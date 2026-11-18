@@ -21,6 +21,7 @@ import type {
   SessionEntry,
   TaskRecord,
   TaskSubmission,
+  WorkItemWire,
 } from "./types";
 
 export interface Loadable<T> {
@@ -364,6 +365,16 @@ export class AppData extends Store<AppDataSnapshot> {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
       return { ok: false, error: failure };
+    }
+  }
+
+  /** DPES-673. Read-only: the daemon normalizes the text and stores nothing; the user confirms the criteria. */
+  async normalizeWorkItem(input: string): Promise<MutationResult<WorkItemWire>> {
+    try {
+      const { work_item } = await this.connection.api().intakeNormalize(input);
+      return { ok: true, value: work_item };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
     }
   }
 

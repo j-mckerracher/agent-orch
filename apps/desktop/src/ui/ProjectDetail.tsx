@@ -1,7 +1,7 @@
 /** S2: project detail, derived counts and task submission. */
 import { useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError, type DaemonError } from "../daemon/errors";
-import type { AutonomyPolicy, DeliveryPolicy, TaskKind } from "../daemon/types";
+import type { AutonomyPolicy, DeliveryPolicy, TaskKind, WorkItemWire } from "../daemon/types";
 import {
   FIXTURE_SAVE_TEXT,
   MAX_CHECKS,
@@ -18,6 +18,8 @@ import type { ProjectDefaults } from "../sources/surfaces/types";
 import { Crumbs } from "./ConnectionStrip";
 import { TASK_STATES, basename, pendingApprovals, stateLabel } from "./format";
 import { buildSubmission } from "./submission";
+import { intakeBlock } from "./intake";
+import { WorkItemIntake } from "./WorkItemIntake";
 import { useGate, useServices, useSource, useStore, useSurface } from "./services";
 import { NOT_CONNECTED_REASON } from "./views/settings/settingsModel";
 import { SaveButton, useSaveGuard } from "./views/settings/SaveBar";
@@ -253,6 +255,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const [errors, setErrors] = useState<string[]>([]);
   const [failure, setFailure] = useState<DaemonError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [workItem, setWorkItem] = useState<WorkItemWire | null>(null);
   const agents = useSource(() => sources.agents.listAgents(), "agents", sources.agents.provenance);
   const availability = useSource(
     () => sources.execution.availability(),
@@ -276,10 +279,11 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const answerPending = tasks.status !== "error" && approvals.status !== "error" && (gate.connected || gate.settling);
   const pendingText = pending ? String(pending.length) : answerPending ? "…" : "unknown";
   const set = (patch: Parameters<typeof drafts.patchSubmit>[1]) => drafts.patchSubmit(projectId, patch);
+  const block = intakeBlock(workItem);
 
   const submit = async () => {
     setFailure(null);
-    const built = buildSubmission(projectId, inPlace ? { ...draft, delivery: "ReportOnly" } : draft);
+    const built = buildSubmission(projectId, inPlace ? { ...draft, delivery: "ReportOnly" } : draft, workItem);
     if (!built.ok) {
       setErrors(built.errors);
       return;
@@ -361,6 +365,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
       <section aria-label="New task" className="ps-section">
         <h2>New task</h2>
+        <WorkItemIntake value={workItem} onChange={setWorkItem} />
         <form
           className="ps-form"
           onSubmit={(event) => {
@@ -437,12 +442,13 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
             <input value={draft.maxRepairs} onChange={(e) => set({ maxRepairs: e.target.value })} />
           </label>
           <div className="ps-form-footer">
-            <Button type="submit" variant="primary" disabled={!gate.can("tasks") || busy}>
+            <Button type="submit" variant="primary" disabled={!gate.can("tasks") || busy || block !== null}>
               Submit
             </Button>
             {!gate.connected && (
               <span className="muted"> Submission is unavailable while offline; the draft is kept.</span>
             )}
+            {block !== null && <span className="muted"> {block}</span>}
             <p className="muted">
               Submitting queues the task. Eligible queued work may start automatically when the scheduler can run it.
             </p>

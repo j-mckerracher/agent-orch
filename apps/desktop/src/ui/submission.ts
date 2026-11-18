@@ -1,6 +1,7 @@
 import type { SubmitDraft } from "./drafts";
-import type { TaskSubmission } from "../daemon/types";
+import type { TaskSubmission, WorkItemWire } from "../daemon/types";
 import { isFixtureId } from "../daemon/api";
+import { intakeBlock } from "./intake";
 
 export type SubmissionResult = { ok: true; submission: TaskSubmission } | { ok: false; errors: string[] };
 
@@ -36,9 +37,11 @@ function canonicalAgentId(value: string): "codex" | "claude-code" | null {
 }
 
 /** Validates the form locally; the daemon remains the authority on the contract. */
-export function buildSubmission(projectId: string, draft: SubmitDraft): SubmissionResult {
+export function buildSubmission(projectId: string, draft: SubmitDraft, workItem: WorkItemWire | null = null): SubmissionResult {
   const errors: string[] = [];
   if (draft.objective.trim() === "") errors.push("Objective is required.");
+  const block = intakeBlock(workItem);
+  if (block !== null) errors.push(block);
   const agent = canonicalAgentId(draft.agent);
   if (draft.agent.trim() !== "" && agent === null) errors.push("Agent must be codex or claude-code.");
   const dependencies = ids(draft.dependencies);
@@ -73,6 +76,7 @@ export function buildSubmission(projectId: string, draft: SubmitDraft): Submissi
       autonomy: draft.autonomy,
       max_retries: maxRetries,
       max_repairs: maxRepairs,
+      ...(workItem === null ? {} : { work_item: workItem }),
     },
   };
 }

@@ -220,7 +220,8 @@ export const MACOS = {
   diagnostics: { passed: 28, sequence: [0, 6, 7, 15, 0] },
   // DPES-1105 usage controls (PR #97) adds two real-daemon e2e files (3 and 1 tests): 8 files and 46 tests become 10 and 50,
   // as the macOS desktop-e2e gate measured them in CI run 43945842537.
-  e2eFiles: 10,
+  // DPES-673 work-item intake adds one real-daemon e2e file of five scenarios: 10 files and 53 tests become 11 and 58.
+  e2eFiles: 11,
 };
 
 // `node --test "scripts/**/*.test.mjs"`: no test is platform-gated, so both platforms run the same number. The 26
@@ -280,7 +281,8 @@ export const NODE_SELF_TESTS = { passed: 146 };
 // The top bar open task count adds one test in TopBar.test.tsx: 2355.
 // The archived workstreams box and the settings layout (DPES-1044) add one file and six tests: 126 files, 2361 tests, as the
 // Windows desktop-vitest gate measured them in CI run 44380025826.
-export const VITEST = { files: 126, tests: 2361 };
+// DPES-673 work-item intake adds WorkItemIntake.test.tsx and intake.test.ts: 128 files and 2373 tests, as the desktop vitest run measured them.
+export const VITEST = { files: 128, tests: 2373 };
 // DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
 // Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
 // (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran
@@ -288,7 +290,8 @@ export const VITEST = { files: 126, tests: 2361 };
 // DPES-1105 approval card (PR #118) adds one real-daemon e2e test (CI run 43994386560: 51 tests in 10 files): 51.
 // DPES-1105 approver credential adds one real-daemon e2e test (CI run 44023050296: 52 tests): 52.
 // Project coordinator replies add one real-daemon UI scenario.
-export const E2E_TESTS = 53;
+// DPES-673 work-item intake adds five real-daemon scenarios (CI run 44390853446: 58 tests in 11 files): 58.
+export const E2E_TESTS = 58;
 
 // The harness-free lifecycle test prints `STEP 1` .. `STEP n`, then `lifecycle: PASS`.
 export const LIFECYCLE_STEPS = 8;

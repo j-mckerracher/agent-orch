@@ -18,6 +18,12 @@ Open a project and use the New task form. Fill in Objective, pick the Agent (`co
 
 Parent task and Dependencies are optional task IDs. A task waits until its dependencies finish.
 
+## Attach a work item
+
+The New task form can start from a work item. Paste the work item text, a Jira key such as `DPES-673`, or a GitHub issue reference such as `owner/repo#12`, and click Read work item. MCAO shows the source, title, ask, and numbered acceptance criteria. A bare key or reference is recorded as the source and title only; MCAO does not fetch it from Jira or GitHub.
+
+Submit stays disabled until you confirm every acceptance criterion. A criterion marked drafted was drafted by MCAO rather than taken from the work item; confirm it too. Nothing is confirmed for you. Click Discard work item to submit the task without one.
+
 ## Tasks from the global orchestrator
 
 A task the global orchestrator proposes joins the "Global tasks" workstream, which is made the first time it is needed. It joins another workstream only when you name that workstream. If it is not clear which project a task belongs to, the task runs in the [home directory](settings.md#home-directory) when you have set one. A task in the home directory runs in that folder itself, not in a worktree, and only reports.
