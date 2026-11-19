@@ -1,11 +1,12 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutputLine } from "../../../daemon/types";
+import { OUTPUT_UI_LINES } from "../../../daemon/appData";
 import { FakeDaemon, mkSession, mkTask } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
 import { ServicesProvider, type Services } from "../../services";
 import { OutputTail } from "./OutputTail";
-import { OUTPUT_POLL_MS, OUTPUT_UI_LINES } from "./useOutputTail";
+import { OUTPUT_POLL_MS } from "./useOutputTail";
 
 const REPO = "/work/repo";
 const line = (sequence: number, text: string, extra: Partial<OutputLine> = {}): OutputLine => ({
@@ -189,5 +190,42 @@ describe("OutputTail", () => {
     expect(rows[0]).toHaveTextContent("row-101");
     expect(rows[rows.length - 1]).toHaveTextContent("row-300");
     expect(screen.getByText("Older lines were dropped and are not shown.")).toBeInTheDocument();
+  });
+
+  it("sends no second read while one is in flight, even on a visibility change", async () => {
+    const { fake, services } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "one")] });
+    fake.delayNext("sessions.output_tail", 100);
+    await start(services);
+    expect(tailCalls(fake)).toHaveLength(1);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(tailCalls(fake)).toHaveLength(1);
+    await settle(100);
+    expect(screen.getByText("one")).toBeInTheDocument();
+    await settle(OUTPUT_POLL_MS);
+    expect(tailCalls(fake)).toHaveLength(2);
+  });
+
+  it("applies the newest read when a slower earlier read answers last", async () => {
+    const { fake, services, view, ui } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "one")] });
+    fake.delayNext("sessions.output_tail", 150);
+    await start(services);
+    fake.outputs.set("s1", { lines: [line(1, "one"), line(2, "two")] });
+    view.rerender(ui(false));
+    await settle(200);
+    expect(screen.getAllByText(/^(one|two)$/).map((n) => n.textContent)).toEqual(["one", "two"]);
+  });
+
+  it("sets no state when the panel unmounts while a read is in flight", async () => {
+    const { fake, services, view } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "late")] });
+    fake.delayNext("sessions.output_tail", 150);
+    await start(services);
+    view.unmount();
+    await settle(200);
+    expect(services.data.getSnapshot().outputTails).toEqual({});
   });
 });
