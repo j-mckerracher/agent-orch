@@ -353,7 +353,8 @@ impl ProposeExec {
                 };
                 // Actions run under the mutation gate: do not probe a CLI here. These
                 // defaults were checked on save; the executor rechecks before launching.
-                let contract = api.checked_contract_without_catalog(&submit, &submit.idempotency_key)?;
+                let contract =
+                    api.checked_contract_without_catalog(&submit, &submit.idempotency_key)?;
                 api.admit_contract(&contract)?;
             }
         }

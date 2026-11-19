@@ -1792,7 +1792,7 @@ fn acquire_data_directory_lock(data_dir: &Path) -> Result<DataDirectoryLock, Str
 }
 
 fn open_store(data_dir: &Path) -> Result<SqliteStore, String> {
-    SqliteStore::new(&data_dir.join(STORE_FILE_NAME))
+    SqliteStore::open_with_first_run_defaults(&data_dir.join(STORE_FILE_NAME))
         .map_err(|error| format!("cannot open task store in {}: {error}", data_dir.display()))
 }
 

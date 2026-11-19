@@ -19,6 +19,7 @@
 #![allow(dead_code)]
 
 use orchestrator_ipc::{ApproverSecret, Capability, Client};
+use orchestrator_store::SqliteStore;
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::Write;
@@ -104,6 +105,9 @@ impl Layout {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
         }
+        // The daemon seeds the claude-code dispatch default (DPES-776) only when it creates the
+        // store. Tests drive fake agents and name their own, so they start from an existing store.
+        SqliteStore::new(&data.join("store.sqlite")).unwrap();
         Self {
             data,
             repo: root.path().join("r"),

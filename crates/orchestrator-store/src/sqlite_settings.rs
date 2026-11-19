@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use orchestrator_core::contract::ModelSelection;
@@ -190,6 +191,32 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     home_directory, dispatch_defaults, default_mode, default_checks_json";
 
 impl SqliteStore {
+    /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
+    /// dispatch defaults; an existing store keeps what it holds, even when that is empty.
+    /// [`SqliteStore::new`] seeds nothing; tests and the daemon's own reopen use it.
+    pub fn open_with_first_run_defaults(path: &Path) -> Result<Self, StoreError> {
+        let first_run = !path.exists();
+        let store = Self::new(path)?;
+        if first_run {
+            // The catalog accepts only aliases (DPES-1105), so this follows the newest Haiku.
+            let defaults = DispatchDefaults {
+                default_agent: Some("claude-code".to_owned()),
+                providers: BTreeMap::from([(
+                    "claude-code".to_owned(),
+                    ModelSelection {
+                        model: Some("haiku".to_owned()),
+                        effort: None,
+                    },
+                )]),
+            };
+            store.update_orchestrator_settings(&SettingsPatch {
+                dispatch_defaults: Some(defaults),
+                ..Default::default()
+            })?;
+        }
+        Ok(store)
+    }
+
     /// The settings row. A new store holds the defaults: load limits 80, 85 and 90, mode on,
     /// base interval 600 s, minimum 60 s, caps 6 and 40, no token budget, wall time 120
     /// minutes. A row whose intervals do not form a valid policy is reported as damaged.

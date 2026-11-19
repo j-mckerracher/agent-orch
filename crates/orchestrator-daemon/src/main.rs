@@ -21,7 +21,7 @@ use api::DaemonApi;
 use executor::ExecutorConfig;
 use orchestrator_diagnostics::{install_panic_hook, Diagnostics};
 use orchestrator_ipc::{ApproverSecret, Server, ServerConfig};
-use orchestrator_store::DataDirectoryLock;
+use orchestrator_store::{DataDirectoryLock, SqliteStore};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
@@ -73,6 +73,10 @@ fn run() -> Result<(), String> {
     // file lazily, so it masks the token by value as soon as it exists.
     orchestrator_diagnostics::watch_secret_file(data_dir.join("daemon.token"));
     let _lock = acquire_lock(&data_dir)?;
+    // A start that creates the store seeds the first-run dispatch defaults before the daemon
+    // opens it. The daemon's own open in `with_executor` seeds nothing.
+    SqliteStore::open_with_first_run_defaults(&data_dir.join("store.sqlite"))
+        .map_err(|error| format!("cannot open daemon store: {error}"))?;
     let config = ExecutorConfig::for_data_dir(&data_dir);
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);
     handler.start_grant_matcher();

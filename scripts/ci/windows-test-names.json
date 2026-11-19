@@ -1403,7 +1403,11 @@
    "finished_tasks_archive_once_keep_their_rows_and_each_emit_one_event",
    "a_no_mistakes_machine_policy_without_checks_is_refused_and_nothing_is_written",
    "migration_0063_applies_to_a_0062_database_and_stores_local_only",
-   "the_machine_policy_round_trips_and_a_patch_for_another_group_keeps_it"
+   "the_machine_policy_round_trips_and_a_patch_for_another_group_keeps_it",
+   "a_new_data_directory_gets_the_first_run_dispatch_defaults",
+   "an_existing_store_keeps_its_empty_dispatch_defaults",
+   "an_explicitly_saved_empty_choice_is_not_replaced_on_reopen",
+   "an_explicitly_saved_model_choice_is_kept_on_reopen"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

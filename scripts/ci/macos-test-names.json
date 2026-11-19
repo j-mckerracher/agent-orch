@@ -1529,7 +1529,11 @@
    "a_task_that_is_not_finished_refuses_the_whole_call_and_writes_nothing",
    "a_no_mistakes_machine_policy_without_checks_is_refused_and_nothing_is_written",
    "the_machine_policy_round_trips_and_a_patch_for_another_group_keeps_it",
-   "migration_0063_applies_to_a_0062_database_and_stores_local_only"
+   "migration_0063_applies_to_a_0062_database_and_stores_local_only",
+   "a_new_data_directory_gets_the_first_run_dispatch_defaults",
+   "an_existing_store_keeps_its_empty_dispatch_defaults",
+   "an_explicitly_saved_empty_choice_is_not_replaced_on_reopen",
+   "an_explicitly_saved_model_choice_is_kept_on_reopen"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
