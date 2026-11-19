@@ -6,7 +6,7 @@
 // requested real-signing check on an unsigned artifact is a FAIL, not a skip.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export const APP_NAME = "MCAO";
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -202,7 +202,9 @@ const runSmoke = (steps, ctx, { oldDaemon, oldVersion, newDaemon, kind }) => {
     "--work", ctx.smokeWork, "--expect-new-version", ctx.version, "--out", out,
   ];
   const label = `daemon smoke against the packaged sidecar${smokeSuffix[kind] ?? SAME_VERSION_LABEL}`;
-  const smoke = ctx.run(ctx.smokeBin, args, { stream: true });
+  // release_smoke seeds its review worktrees with treehouse (DPES-1044); it leases them from the packaged copy beside the sidecar.
+  const treehouse = join(dirname(newDaemon), `treehouse${ctx.platform === "windows" ? ".exe" : ""}`);
+  const smoke = ctx.run(ctx.smokeBin, args, { stream: true, env: { AGENT_ORCH_TREEHOUSE_PROGRAM: treehouse } });
   const problems = [];
   if (smoke.code !== 0) {
     problems.push(`release_smoke exited ${smoke.code}${smoke.signal ? ` (signal ${smoke.signal})` : ""}${smoke.error ? `: ${smoke.error}` : ""}`);
@@ -274,16 +276,18 @@ export const runMacos = (ctx) => {
     const { app, info } = entry;
     const plist = run("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleShortVersionString", join(app, "Contents", "Info.plist")]);
     steps.check(`${label}: bundle version`, plist.out.trim() === info.version ? [] : [`CFBundleShortVersionString is '${plist.out.trim()}', release-info says ${info.version}`], info.version);
-    const missing = ["MCAO", "orchestrator-daemon"].filter((f) => !ctx.exists(join(app, "Contents", "MacOS", f)));
-    steps.check(`${label}: the app executable and the daemon sidecar are in Contents/MacOS`, missing.map((f) => `${f} is missing`));
+    const missing = ["MCAO", "orchestrator-daemon", "treehouse"].filter((f) => !ctx.exists(join(app, "Contents", "MacOS", f)));
+    steps.check(`${label}: the app executable, the daemon sidecar and treehouse are in Contents/MacOS`, missing.map((f) => `${f} is missing`));
 
     const verify = run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", app]);
     const details = parseCodesignDetails(run("codesign", ["-dvv", app]).err);
     if (info.signed) {
       steps.check(`${label}: codesign --verify --deep --strict`, verify.code === 0 ? [] : [verify.err]);
       steps.check(`${label}: Developer ID signature, team and runtime flag`, checkDeveloperIdSignature(details, { notarized: info.notarized }), details.teamId);
-      const sidecar = parseCodesignDetails(run("codesign", ["-dvv", join(app, "Contents", "MacOS", "orchestrator-daemon")]).err);
-      steps.check(`${label}: the sidecar carries the app's team identifier`, sidecar.teamId && sidecar.teamId === details.teamId ? [] : [`sidecar team ${sidecar.teamId}, app team ${details.teamId}`]);
+      for (const name of ["orchestrator-daemon", "treehouse"]) {
+        const sidecar = parseCodesignDetails(run("codesign", ["-dvv", join(app, "Contents", "MacOS", name)]).err);
+        steps.check(`${label}: ${name} carries the app's team identifier`, sidecar.teamId && sidecar.teamId === details.teamId ? [] : [`${name} team ${sidecar.teamId}, app team ${details.teamId}`]);
+      }
       const spctl = assessQuarantined(run, app, ctx.work, label);
       steps.check(`${label}: Gatekeeper (spctl) accepts the quarantined app`, spctl.code === 0 && (!info.notarized || /Notarized Developer ID/.test(spctl.err)) ? [] : [`spctl exited ${spctl.code}: ${spctl.err}`]);
       if (info.notarized) {
@@ -337,12 +341,12 @@ export const runWindows = (ctx) => {
   const install = (label) => {
     const result = run(prepared[label].installer, ["/S", `/D=${installDir}`]);
     steps.check(`${label}: silent per-user install with no elevation prompt`, result.code === 0 ? [] : [`installer exited ${result.code}`], installDir);
-    const missing = ["MCAO", "orchestrator-daemon", "uninstall"].filter((f) => !ctx.exists(exe(f)));
-    steps.check(`${label}: the app, the daemon sidecar and the uninstaller are installed`, missing.map((f) => `${f}.exe is missing`));
+    const missing = ["MCAO", "orchestrator-daemon", "treehouse", "uninstall"].filter((f) => !ctx.exists(exe(f)));
+    steps.check(`${label}: the app, the daemon sidecar, treehouse and the uninstaller are installed`, missing.map((f) => `${f}.exe is missing`));
     const version = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-Item -LiteralPath '${exe("MCAO")}').VersionInfo.ProductVersion`]).out.trim();
     steps.check(`${label}: installed product version`, version.startsWith(prepared[label].info.version) ? [] : [`ProductVersion is '${version}', expected ${prepared[label].info.version}`], version);
     if (prepared[label].info.signed) {
-      for (const name of ["MCAO", "orchestrator-daemon"]) {
+      for (const name of ["MCAO", "orchestrator-daemon", "treehouse"]) {
         steps.check(`${label}: ${name}.exe Authenticode signature`, checkAuthenticode(authenticode(exe(name))));
       }
     }

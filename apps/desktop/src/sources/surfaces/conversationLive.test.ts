@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { stubConversation } from "../../test/m724Stubs";
 import type { ConversationWireEntry } from "../../daemon/types";
@@ -27,13 +27,57 @@ const wire = (
   id: `${turn}:${kind}:${sequence}`,
   turn_id: turn,
   kind,
-  author: kind === "user_message" ? "user" : kind === "reply_chunk" ? "orchestrator" : "system",
+  author: kind === "user_message" ? "user" : kind === "reply_chunk" || kind === "thinking_chunk" ? "orchestrator" : "system",
   body,
   error_code: code,
   created_at: "2026-11-10T21:00:00Z",
 });
 
 describe("mapEntries", () => {
+  const pr = (number: number, url = `https://github.com/octo/demo/pull/${number}`) => ({ task_id: `t-${number}`, number, url });
+
+  it("puts the daemon's pull request links on the reply its turn completed", () => {
+    const entries = mapEntries([
+      wire(1, "t1", "user_message", "hi"),
+      wire(2, "t1", "reply_chunk", "Done."),
+      { ...wire(3, "t1", "turn_completed"), pull_requests: [pr(12), pr(7)] },
+    ]);
+    expect(entries).toHaveLength(2);
+    expect(entries[1]!.pullRequests).toEqual([
+      { taskId: "t-12", number: 12, url: "https://github.com/octo/demo/pull/12" },
+      { taskId: "t-7", number: 7, url: "https://github.com/octo/demo/pull/7" },
+    ]);
+    expect(entries[0]!.pullRequests).toBeUndefined();
+  });
+
+  it("puts the links on the status line of a turn with no reply, and none on a turn without them", () => {
+    const entries = mapEntries([
+      { ...wire(1, "t1", "turn_completed"), pull_requests: [pr(3)] },
+      wire(2, "t2", "turn_completed"),
+    ]);
+    expect(entries[0]).toMatchObject({ kind: "status", pullRequests: [{ number: 3 }] });
+    expect(entries[1]!.pullRequests).toBeUndefined();
+  });
+
+  it("drops any link that is not exactly the daemon's GitHub pull request form", () => {
+    const entries = mapEntries([
+      wire(1, "t1", "reply_chunk", "Done."),
+      {
+        ...wire(2, "t1", "turn_completed"),
+        pull_requests: [
+          pr(1, "http://github.com/octo/demo/pull/1"),
+          pr(2, "https://github.com.evil.example/octo/demo/pull/2"),
+          pr(3, "https://github.com/octo/demo/pull/4"),
+          pr(5, "https://github.com/octo/demo/pull/5/files"),
+          pr(6, "javascript:alert(6)"),
+          pr(7, "https://github.com/oc to/demo/pull/7"),
+          pr(8),
+        ],
+      },
+    ]);
+    expect(entries[0]!.pullRequests).toEqual([{ taskId: "t-8", number: 8, url: "https://github.com/octo/demo/pull/8" }]);
+  });
+
   it("coalesces reply chunks into one reply that stops streaming at the turn end", () => {
     const entries = mapEntries([
       wire(1, "t1", "user_message", "hi"),
@@ -51,6 +95,41 @@ describe("mapEntries", () => {
     ]);
     expect(done).toHaveLength(2);
     expect(done[1]).toMatchObject({ text: "Hello", streaming: false });
+  });
+
+  it("joins a turn's thinking chunks into one entry before its reply and ends it when the reply starts", () => {
+    const thinking = [
+      wire(1, "t1", "user_message", "hi"),
+      wire(2, "t1", "thinking_chunk", "Let me "),
+      wire(3, "t1", "thinking_chunk", "think."),
+    ];
+    expect(mapEntries(thinking).map((e) => [e.kind, e.role, e.text, e.streaming, e.sequence])).toEqual([
+      ["message", "user", "hi", undefined, 1],
+      ["thinking", "coordinator", "Let me think.", true, 3],
+    ]);
+    const replied = mapEntries([...thinking, wire(4, "t1", "reply_chunk", "Hello")]);
+    expect(replied.map((e) => [e.kind, e.text, e.streaming])).toEqual([
+      ["message", "hi", undefined],
+      ["thinking", "Let me think.", false],
+      ["message", "Hello", true],
+    ]);
+  });
+
+  it("keeps thinking apart per turn and ends it with the turn when there is no reply", () => {
+    const entries = mapEntries([
+      wire(1, "t1", "user_message", "a"),
+      wire(2, "t1", "thinking_chunk", "one"),
+      wire(3, "t1", "turn_cancelled"),
+      wire(4, "t2", "user_message", "b"),
+      wire(5, "t2", "thinking_chunk", "two"),
+    ]);
+    expect(entries.map((e) => [e.kind, e.text, e.streaming])).toEqual([
+      ["message", "a", undefined],
+      ["thinking", "one", false],
+      ["status", "This turn was canceled.", undefined],
+      ["message", "b", undefined],
+      ["thinking", "two", true],
+    ]);
   });
 
   it("turns a runtime_unavailable failure into a system status, never reply text", () => {
@@ -300,6 +379,61 @@ describe("live conversation adapter", () => {
     // Without a choice the request has no `selection` key at all, as before the picker sent one.
     expect(second).not.toHaveProperty("selection");
     expect(second!.idempotency_key).not.toBe(first!.idempotency_key);
+  });
+
+  describe("send while the agent is starting (DPES-1106)", () => {
+    const conflict = { code: -32011, message: "operation conflicts with current state" };
+    afterEach(() => vi.useRealTimers());
+
+    it("retries a conflict with the same key until the agent answers, and records the message once", async () => {
+      const fake = populate(new FakeDaemon());
+      stubConversation(fake);
+      fake.failNext("conversations.send", conflict, 2);
+      const s = await live(fake);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const sent = s.conversation.send({ kind: "global" }, "hello");
+      await vi.runAllTimersAsync();
+      const receipt = await sent;
+      const keys = fake.callsTo("conversations.send").map((c) => (c.params as Record<string, string>).idempotency_key);
+      expect(keys).toHaveLength(3);
+      expect(new Set(keys).size).toBe(1);
+      expect(receipt.turn).toMatchObject({ state: "failed", errorCode: "runtime_unavailable" });
+    });
+
+    it("gives up after the retry budget with agent-starting, and keeps the same key until then", async () => {
+      const fake = populate(new FakeDaemon());
+      stubConversation(fake);
+      fake.failNext("conversations.send", conflict, 6);
+      const s = await live(fake);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const sent = expect(s.conversation.send({ kind: "global" }, "hello")).rejects.toMatchObject({
+        kind: "agent-starting",
+        code: -32011,
+      });
+      await vi.runAllTimersAsync();
+      await sent;
+      const keys = fake.callsTo("conversations.send").map((c) => (c.params as Record<string, string>).idempotency_key);
+      expect(keys).toHaveLength(6);
+      expect(new Set(keys).size).toBe(1);
+    });
+
+    it("does not retry a send that fails with another error", async () => {
+      const fake = populate(new FakeDaemon());
+      stubConversation(fake);
+      fake.failNext("conversations.send", { code: -32602, message: "text is empty" });
+      const s = await live(fake);
+      await expect(s.conversation.send({ kind: "global" }, "hello")).rejects.toMatchObject({ kind: "invalid-params" });
+      expect(fake.callsTo("conversations.send")).toHaveLength(1);
+    });
+
+    it("does not retry conversation-busy, which means a turn is already running", async () => {
+      const fake = populate(new FakeDaemon());
+      stubConversation(fake);
+      fake.failNext("conversations.send", { code: -32019, message: "a reply is still running" });
+      const s = await live(fake);
+      await expect(s.conversation.send({ kind: "global" }, "hello")).rejects.toMatchObject({ kind: "conversation-busy" });
+      expect(fake.callsTo("conversations.send")).toHaveLength(1);
+    });
   });
 
   it("refuses a fixture workstream id before any request", async () => {

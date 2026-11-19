@@ -42,9 +42,12 @@ pub struct OrchestratorSettings {
     /// belongs to. The daemon validates the path before it is stored. `None` means none is set.
     pub home_directory: Option<String>,
     pub dispatch_defaults: DispatchDefaults,
-    /// Migration 0063 (DPES-692): the machine-wide task policy, the bottom layer under a
+    /// Migration 0073 (DPES-692): the machine-wide task policy, the bottom layer under a
     /// project's row and a task's own choice. Set through `settings.set` only.
     pub policy_defaults: PolicyDefaults,
+    /// Migration 0066 (DPES-1108 phase 5): the orchestrator runs autonomous-class actions on its
+    /// own. On by default; off makes every action a card for the user again.
+    pub autonomous_actions: bool,
 }
 
 /// Defaults for new tasks only. Provider keys are canonical agent adapter ids.
@@ -163,6 +166,7 @@ pub struct SettingsPatch {
     pub dispatch_defaults: Option<DispatchDefaults>,
     /// Replaces the machine-wide task policy as a whole; an absent group leaves it unchanged.
     pub policy_defaults: Option<PolicyDefaults>,
+    pub autonomous_actions: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -188,7 +192,7 @@ impl Bound {
 const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk_percent, \
     monitoring_mode, base_interval_secs, min_interval_secs, wake_hourly_cap, wake_daily_cap, \
     wake_daily_token_budget, attempt_wall_minutes, chat_pr_delivery, mcp_server_enabled, \
-    home_directory, dispatch_defaults, default_mode, default_checks_json";
+    home_directory, dispatch_defaults, default_mode, default_checks_json, autonomous_actions";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -327,6 +331,9 @@ impl SqliteStore {
             }
             if let Some(value) = patch.chat_pr_delivery {
                 named.push(("chat_pr_delivery", Bound::Integer(i64::from(value))));
+            }
+            if let Some(value) = patch.autonomous_actions {
+                named.push(("autonomous_actions", Bound::Integer(i64::from(value))));
             }
             if let Some(value) = patch.mcp.enabled {
                 named.push(("mcp_server_enabled", Bound::Integer(i64::from(value))));
@@ -557,6 +564,7 @@ async fn read_settings(
         home_directory: row.try_get("home_directory")?,
         dispatch_defaults,
         policy_defaults,
+        autonomous_actions: row.try_get::<i64, _>("autonomous_actions")? != 0,
     })
 }
 

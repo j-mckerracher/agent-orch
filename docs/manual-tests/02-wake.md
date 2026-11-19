@@ -1,6 +1,6 @@
 # 02 Wake: the Global Orchestrator wakes to check on its agents
 
-Setup: [00-setup.md](00-setup.md). Wake events are listed in setup section 6.
+Setup: [00-setup.md](00-setup.md). Wake events are listed in setup section 6. Run these tests with **Let the orchestrator act on its own** off (setup section 5, step 5), so "approve the task" means a click on **Approve**.
 
 UI parts used here, all on the **Workspace** page:
 
@@ -115,7 +115,7 @@ Cancel the task and set the base interval back to `10` minutes afterward.
 **Preconditions:** None.
 
 1. Open Settings, group **Automatic replies**. Set the per-conversation hourly cap to `1`. Click **Save**.
-2. Cause two wake events that need a model turn, at least 70 seconds apart.
+2. Cause two wake events that need a model turn, at least 70 seconds apart, such as two failed tasks. Do not use work checks: a work check past half of the cap is not made at all, so it shows no notice.
 3. Open Global.
 
 **Expected:**

@@ -43,7 +43,7 @@ The Windows list is the published runbook
 | Gate | Command | Where |
 | --- | --- | --- |
 | `node-self-tests` | `node --test "scripts/**/*.test.mjs"` (112 tests on both; the exit code is in `node-self-tests.result.json`) | both |
-| `daemon-build` | `cargo build --locked -p orchestrator-daemon` | both |
+| `daemon-build` | `cargo build --locked -p orchestrator-daemon --bins --examples` | both |
 | `ipc-tests` | `cargo test --locked -p orchestrator-ipc` (55 tests) | both |
 | `windows-transport-tests` | `cargo test --locked -p orchestrator-ipc windows_transport` (13 tests) | Windows |
 | `cli-build` | `cargo build --locked -p orchestrator-cli` (shape: a `Finished` line and the binary; cached output is fine) | Windows |
@@ -89,7 +89,14 @@ name that branch protection watches.
 A changed file selects every job of its group. A selected job must succeed, and an unselected job must be skipped
 (or succeed). The aggregator therefore fails on a failed selected job and on a failed job it did not select, while a
 skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from
-`release.yml` run every Windows job. The macOS job, `gates (macos)`, runs every gate on every event.
+`release.yml` run every Windows job. The macOS gates run as three parallel legs of the `macos` matrix job
+(`macos: engine`, `macos: crates`, `macos: desktop`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`), so no
+leg runs much over eight minutes. The same selection picks the legs: `engine` runs for the engine group, `crates` for
+the engine or smoke group, and `desktop` for the desktop, tauri or package group. A UI-only pull request runs only
+`macos: desktop`, and every other event runs all three. `gates (macos)` is the one verdict over them. It fails if the
+selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes
+`orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests`
+already run whole.
 
 To force every Windows job on a pull request, start a manual run of `ci` on its branch:
 `gh workflow run ci.yml --ref <branch>`. That run is a full run. There is no label trigger: a `labeled` event would
@@ -121,7 +128,7 @@ for that reason only.
 
 ### Usage smoke step (extension point)
 
-The usage smoke step (AI usage, DPES-1105) is written into the harness job and the `gates (macos)` job, after
+The usage smoke step (AI usage, DPES-1105) is written into the harness job and the `macos: crates` leg, after
 `Harness self-tests`. It runs `node --test --test-reporter=tap "scripts/smoke/*.smoke.mjs"` and then
 `node apps/desktop/src-tauri/sidecars/codeburn/require-tap-totals.mjs <tap> 4`, which requires exact TAP totals (pass 4,
 fail 0, cancelled 0, skipped 0). Both jobs run with `if: always()`, so a skipped step leaves its job green, and the
@@ -131,7 +138,7 @@ The smoke test is not under `scripts/**/*.test.mjs`, so `Harness self-tests` doe
 audit job runs the same file on Linux (`audit.yml`).
 
 The step runs when `scripts/ci/windows-jobs.mjs` reports `smoke=true`. On a pull request that is only when
-`crates/orchestrator-local-usage/**`, `scripts/smoke/**`, `apps/desktop/src-tauri/sidecars/**`,
+`crates/orchestrator-local-usage/**`, `scripts/smoke/**`, `apps/desktop/src-tauri/sidecars/codeburn/**`,
 `apps/desktop/scripts/prepare-codeburn-sidecar.mjs`, or the daemon's or the store's usage code changes. Every other event
 (a push to `main`, the nightly schedule, a manual run, a release call) runs it. Docs-only and frontend-only changes do
 not select it.
@@ -140,6 +147,18 @@ not select it.
 no other line changes.
 
 **Cost when it runs:** SMOKE_COST_PLACEHOLDER
+
+### Treehouse fetch step (DPES-1044)
+
+The gates that lease worktrees need the pinned treehouse binary: `engine-build`, `engine-tests-a`,
+`engine-tests-b`, `tauri-tests` and every `macos` leg. Each runs
+`node apps/desktop/scripts/prepare-treehouse-sidecar.mjs --dest "$GITHUB_WORKSPACE/target/treehouse"`, which checks
+the archive and binary SHA-256 pins and the version before it stages anything, then exports
+`AGENT_ORCH_TREEHOUSE_PROGRAM` through `$GITHUB_ENV` for the gates after it. The `release.yml` build jobs run the
+packaging script, which stages the same binary into the installer, so they need no separate fetch.
+
+A change under `apps/desktop/src-tauri/sidecars/treehouse/` or to `prepare-treehouse-sidecar.mjs` selects the engine,
+Tauri and package groups on a pull request.
 
 ### Survivor check and bounded runs
 
@@ -170,7 +189,7 @@ node scripts/ci/sync-expected.mjs /tmp/evidence/gate-evidence-* --dry-run   # th
 It updates `scripts/ci/expected.mjs` and the matching list in `scripts/ci/windows-test-names.json` /
 `macos-test-names.json` from the measured output, reads only gates that exited 0 with no failed test, and
 refuses a run with fewer tests than the pins unless `--allow-removals` is given. Windows counts come from the
-Windows artifacts, macOS counts from `gate-evidence-macos`; run it on both. `node --test "scripts/**/*.test.mjs"`
+Windows artifacts, macOS counts from the `gate-evidence-macos-*` artifacts; run it on both. `node --test "scripts/**/*.test.mjs"`
 still fails when a total, a sequence and a name list disagree. Measure on the platform; do not edit to fit a run. The two
 `single_match` baseline lines in `supervisor.rs` are `CLIPPY_BASELINE` there: they are
 `#[cfg(windows)]` code, so only the Windows `clippy-scoped` gate can show them as new.
@@ -332,6 +351,9 @@ Windows the list of rows this CI cannot prove. The workflow uploads the director
   `libsqlite3-sys` 0.39 or later.
 - MPL-2.0 is in the license allow-list because the desktop graph contains it. Legal needs to
   decide this before a public release.
+- The treehouse scan record (`docs/third-party/treehouse.md`) is checked by
+  `apps/desktop/src-tauri/sidecars/treehouse/treehouse-sidecar.test.mjs`. `audit.yml` runs it with the codeburn record
+  test and requires exact totals of 9 (8 codeburn and 1 treehouse).
 
 ## Release builds and signing
 
@@ -381,6 +403,12 @@ current-user store, passed to Tauri as `certificateThumbprint` through `TAURI_CO
 anything: only the PowerShell call that imports the certificate receives the password, so the
 `npm run package:win` build, Tauri and cargo build scripts never see either value. The macOS
 `APPLE_*` variables must reach the build, because Tauri signs and notarizes itself.
+
+`apps/desktop/scripts/prepare-treehouse-sidecar.mjs` runs in `package.mjs` after the codeburn staging and
+bundles `treehouse` (macOS) or `treehouse.exe` (Windows) beside the daemon. `scripts/release/package.mjs` fails a macOS
+build whose app bundle lacks `Contents/MacOS/treehouse`. The install smoke requires that file in `Contents/MacOS`, checks
+that it carries the app's team identifier, and on Windows checks its Authenticode status with the daemon's. Upstream
+treehouse is unsigned, so its SHA-256 pin is enforced at staging only: Tauri re-signs the file when it bundles it.
 
 `CARGO_TARGET_DIR` must be absolute; any separator style is accepted and normalized, so
 `${{ runner.temp }}/target` (`D:\a\_temp/target`) works on Windows.
