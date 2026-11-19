@@ -10,6 +10,12 @@ These settings apply to new app/daemon tasks across projects, including chat-pro
 
 Existing queued/running tasks, retries, and chat model choices are unchanged. Reassigning a task uses the new provider's defaults; revising a task retains its recorded choices. Standalone CLI execution is unchanged. An unavailable saved selection is refused on submission or before launch, never silently replaced. Clear dispatch defaults and save to remove them; tasks without a provider then require an explicit choice.
 
+## Work classes
+
+A work class is a named set of defaults for agent, model, and effort, such as `debugging` or `review`. A task submitted with a work class uses the class's choices for anything the task leaves unset. Add, edit, or remove classes, then click Save work classes. The whole set saves together.
+
+Names use 1 to 32 lowercase letters, digits, or hyphens, and each must be unique. Model and effort options come from the installed agents' catalogs. Changing a class's agent clears its model and effort, and changing its model clears its effort. Leave a field on the agent default to leave it unset. The daemon checks every class against the live catalog on save; if it refuses one, the notice names the class when it can and the whole set stays unsaved. The daemon limits how many classes you can add. Work classes need the daemon's agents capability; without it the section says they are not available.
+
 ## Machine load limits
 
 New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as whole percents from 50 to 100. Each limit is compared with the average of the last 60 seconds, and 100 turns that check off.

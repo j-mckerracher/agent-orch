@@ -66,6 +66,8 @@ import type {
   Workstream,
   WorkstreamSource,
   WorkstreamTask,
+  WorkClassesReceipt,
+  WorkClassesSnapshot,
 } from "./types";
 
 export type SurfaceFixtureScenario = "success" | "empty" | "loading" | "unavailable" | "unsupported" | "unknown";
@@ -600,6 +602,8 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     homeDirectory: null,
     dispatchDefaults: { defaultAgent: null, providers: {} },
   });
+  // DPES-677. Fixture mode has no saved work classes; the page says nothing was saved.
+  const workClasses: WorkClassesSnapshot = { state: "off", classes: [], maxClasses: 16 };
   const simulated = () =>
     Promise.resolve({
       simulated: true,
@@ -612,6 +616,9 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
       resolve<Record<"open" | "closed", SettingsSnapshot>, SettingsSnapshot>("D17", envelope, ctx, snapshotOf, snapshotOf),
     set: simulated,
     setGroups: simulated,
+    workClasses: () =>
+      resolve<Record<"open" | "closed", SettingsSnapshot>, WorkClassesSnapshot>("D17", envelope, ctx, () => workClasses, () => workClasses),
+    setWorkClasses: () => Promise.resolve<WorkClassesReceipt>({ kind: "fixture" }),
   };
 }
 

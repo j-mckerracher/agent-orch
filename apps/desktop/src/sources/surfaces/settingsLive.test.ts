@@ -46,7 +46,7 @@ describe("live D17 settings adapter", () => {
     const fake = new FakeDaemon();
     fake.stub("settings.get", WIRE);
     const result = await (await settingsOf(fake)).get();
-    expect(result).toMatchObject({ status: "ok", provenance: { kind: "daemon", id: "D17", methods: ["settings.get", "settings.set"] } });
+    expect(result).toMatchObject({ status: "ok", provenance: { kind: "daemon", id: "D17", methods: ["settings.get", "settings.set", "settings.workClasses.get", "settings.workClasses.set"] } });
     expect(result.status === "ok" && result.data).toEqual({
       limits: { cpu: 80, memory: 85, disk: 100 },
       gate: {

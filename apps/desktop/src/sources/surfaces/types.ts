@@ -709,7 +709,7 @@ export interface DecisionQueueSource {
   simulateDismiss(id: string): Promise<SurfaceReceipt>;
 }
 
-// D17 -- SettingsSource. Derived: settings.get / settings.set (capability `settings`), the machine load limits and the gate they feed.
+// D17 -- SettingsSource. Derived: settings.get / settings.set (capability `settings`), the machine load limits and the gate they feed; settings.workClasses.get / set (capability `agents`), the named work classes.
 /** The three limits as whole percents from 50 to 100; 100 turns that meter's check off. */
 export type LoadLimits = Record<LoadMeterName, number>;
 /** What the gate knows of one meter: a 60 second mean, nothing yet, or a check that is off. */
@@ -775,6 +775,34 @@ export interface SettingsReceipt {
   /** What the daemon holds after the change; for a simulated receipt, the fixture as it was. */
   snapshot: SettingsSnapshot;
 }
+/** DPES-677. One named work class. A `null` field is unset: the task's own choice or the agent's default applies. */
+export interface WorkClass {
+  name: string;
+  agent: string | null;
+  model: string | null;
+  effort: string | null;
+}
+/** DPES-677. `off`: no classes file yet. `invalid_configuration` and `unavailable`: no class applies. */
+export type WorkClassesState = "off" | "ok" | "invalid_configuration" | "unavailable";
+export interface WorkClassesSnapshot {
+  state: WorkClassesState;
+  classes: WorkClass[];
+  /** The most classes one set may hold. */
+  maxClasses: number;
+}
+/** DPES-677. A refused set, which writes nothing. `class` is null when the set as a whole is at fault. */
+export interface WorkClassRefusal {
+  class: string | null;
+  field: "classes" | "name" | "agent" | "model" | "effort";
+  /** The daemon's reason code, such as `unknown_model`. */
+  reason: string;
+  /** The daemon's sentence about the refused value. */
+  detail: string;
+}
+export type WorkClassesReceipt =
+  | { kind: "fixture" }
+  | { kind: "saved"; snapshot: WorkClassesSnapshot }
+  | { kind: "refused"; refusal: WorkClassRefusal };
 export interface SettingsSource {
   readonly provenance: Provenance;
   get(): Promise<SurfaceResult<SettingsSnapshot>>;
@@ -782,6 +810,10 @@ export interface SettingsSource {
   set(patch: Partial<LoadLimits>): Promise<SettingsReceipt>;
   /** Phase 3: sends only the supervision and wake-limit fields in `patch`. Same rules as `set`. */
   setGroups(patch: GroupsPatch): Promise<SettingsReceipt>;
+  /** DPES-677. `settings.workClasses.get` (capability `agents`). A failed read is `unsupported` or `unavailable`, never fixture data. */
+  workClasses(): Promise<SurfaceResult<WorkClassesSnapshot>>;
+  /** DPES-677. `settings.workClasses.set` replaces the whole set. A refusal comes back as `refused`, not thrown. Fixture: saves nothing. */
+  setWorkClasses(classes: WorkClass[]): Promise<WorkClassesReceipt>;
 }
 
 // Monitoring (DPES-1105 Phase 3). Derived: monitoring.get / monitoring.set / monitoring.ack (capability `monitoring`).

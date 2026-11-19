@@ -33,6 +33,7 @@ import { ChatPullRequestSection } from "./ChatPullRequestSection";
 import { HomeDirectorySection } from "./HomeDirectorySection";
 import { McpToolsSection } from "./McpToolsSection";
 import { DispatchDefaultsSection } from "./DispatchDefaultsSection";
+import { WorkClassesSection } from "./WorkClassesSection";
 import { GrantsSection } from "./GrantsSection";
 import { NotesSection } from "./NotesSection";
 import { RepositoriesSection } from "./RepositoriesSection";
@@ -199,6 +200,7 @@ export function SettingsView() {
         {!model.live && <Badge tone="placeholder">Fixture data</Badge>}
       </header>
       <DispatchDefaultsSection model={model} />
+      <WorkClassesSection />
       <section aria-labelledby={headingId} className="settings-section">
         <h2 id={headingId}>Machine load limits</h2>
         <p className="settings-intro">{INTRO_TEXT}</p>

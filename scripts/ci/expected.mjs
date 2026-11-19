@@ -221,7 +221,8 @@ export const MACOS = {
   // DPES-1105 usage controls (PR #97) adds two real-daemon e2e files (3 and 1 tests): 8 files and 46 tests become 10 and 50,
   // as the macOS desktop-e2e gate measured them in CI run 43945842537.
   // DPES-673 work-item intake adds one real-daemon e2e file of five scenarios: 10 files and 53 tests become 11 and 58.
-  e2eFiles: 11,
+  // The work classes settings editor (DPES-677) adds one real-daemon e2e file (CI run 44407349614): 12.
+  e2eFiles: 12,
 };
 
 // `node --test "scripts/**/*.test.mjs"`: no test is platform-gated, so both platforms run the same number. The 26
@@ -282,7 +283,8 @@ export const NODE_SELF_TESTS = { passed: 146 };
 // The archived workstreams box and the settings layout (DPES-1044) add one file and six tests: 126 files, 2361 tests, as the
 // Windows desktop-vitest gate measured them in CI run 44380025826.
 // DPES-673 work-item intake adds WorkItemIntake.test.tsx and intake.test.ts: 128 files and 2373 tests, as the desktop vitest run measured them.
-export const VITEST = { files: 128, tests: 2373 };
+// The work classes settings editor (DPES-677) adds two files and 16 tests (CI run 44407349614): 130 files, 2389 tests.
+export const VITEST = { files: 130, tests: 2389 };
 // DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
 // Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
 // (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran
@@ -291,7 +293,8 @@ export const VITEST = { files: 128, tests: 2373 };
 // DPES-1105 approver credential adds one real-daemon e2e test (CI run 44023050296: 52 tests): 52.
 // Project coordinator replies add one real-daemon UI scenario.
 // DPES-673 work-item intake adds five real-daemon scenarios (CI run 44390853446: 58 tests in 11 files): 58.
-export const E2E_TESTS = 58;
+// The work classes settings editor (DPES-677) adds one file and three real-daemon scenarios (CI run 44407349614): 12 files, 61 tests.
+export const E2E_TESTS = 61;
 
 // The harness-free lifecycle test prints `STEP 1` .. `STEP n`, then `lifecycle: PASS`.
 export const LIFECYCLE_STEPS = 8;
