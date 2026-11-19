@@ -4,6 +4,7 @@
 // the fixture adapters below, and the daemon-backed ones in daemonSources.ts.
 import changeRequestFixture from "../fixtures/ui/change-request.json";
 import reviewEvidenceFixture from "../fixtures/ui/review-evidence.json";
+import type { ReviewAttemptWire } from "../daemon/types";
 
 export type Provenance = "daemon" | "fixture";
 
@@ -28,6 +29,8 @@ export interface ReviewEvidence {
     summary: string;
     checks: { name: string; outcome: "passed" | "failed" | "unknown" }[];
   };
+  /** Per-session model and usage receipts; absent when the daemon does not report them (an older daemon). */
+  attempts?: ReviewAttemptWire[];
 }
 
 export type ReviewEvidenceResult =

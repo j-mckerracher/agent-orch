@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../daemon/errors";
 import { ConnectionManager } from "../daemon/connection";
-import type { ReviewEvidenceWire } from "../daemon/types";
+import type { ReviewAttemptWire, ReviewEvidenceWire } from "../daemon/types";
 import { FakeDaemon, until } from "../test/fakeDaemon";
 import { createDaemonChangeRequestSource, createDaemonReviewEvidenceSource, toReviewEvidence } from "./daemonSources";
 
@@ -98,6 +98,23 @@ describe("toReviewEvidence (D7)", () => {
     });
     const result = toReviewEvidence(failed, request);
     expect(result).toMatchObject({ state: "available", evidence: { verification: { outcome: "failed", checks: [] } } });
+  });
+
+  it("carries the per-session attempts into the evidence and leaves them absent when the daemon omits them", () => {
+    const attempts: ReviewAttemptWire[] = [
+      {
+        session_id: "s1",
+        agent: "codex",
+        requested: null,
+        reported_model: null,
+        usage: { input_tokens: null, cache_read_tokens: null, cache_write_tokens: null, output_tokens: null, reasoning_tokens: null },
+        cost: null,
+        coverage: "unknown",
+      },
+    ];
+    expect(toReviewEvidence(wire({ attempts }), request)).toMatchObject({ state: "available", evidence: { attempts } });
+    const omitted = toReviewEvidence(wire(), request);
+    expect(omitted.state === "available" && omitted.evidence.attempts).toBeUndefined();
   });
 });
 

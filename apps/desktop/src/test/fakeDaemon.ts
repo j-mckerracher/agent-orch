@@ -11,6 +11,8 @@ import type {
   DaemonEvent,
   OutputLine,
   ProjectRow,
+  ReviewAttemptWire,
+  ReviewEvidenceWire,
   Session,
   SessionEntry,
   TaskRecord,
@@ -25,6 +27,37 @@ const CANCELLABLE_STATES: ReadonlySet<TaskState> = new Set(["Created", "Queued",
 
 /** States the daemon accepts `tasks.archive` for (the finished ones); mirrors the daemon, as above. */
 const ARCHIVABLE_STATES: ReadonlySet<TaskState> = new Set(["Succeeded", "VerificationFailed", "Failed", "Cancelled"]);
+
+/** Receipts `answerReviewEvidence` reports by default: one per coverage state, so the review route shows all three. */
+const SAMPLE_REVIEW_ATTEMPTS: ReviewAttemptWire[] = [
+  {
+    session_id: "s-reported",
+    agent: "codex",
+    requested: { model: "gpt-5", effort: "high" },
+    reported_model: "gpt-5",
+    usage: { input_tokens: 1200, cache_read_tokens: 300, cache_write_tokens: 40, output_tokens: 500, reasoning_tokens: 90 },
+    cost: { amount_nanos: 2_500_000_000, currency: "USD" },
+    coverage: "reported",
+  },
+  {
+    session_id: "s-partial",
+    agent: "claude",
+    requested: { model: "opus", effort: null },
+    reported_model: null,
+    usage: { input_tokens: 800, cache_read_tokens: null, cache_write_tokens: null, output_tokens: 150, reasoning_tokens: null },
+    cost: null,
+    coverage: "partial",
+  },
+  {
+    session_id: "s-unknown",
+    agent: "codex",
+    requested: null,
+    reported_model: null,
+    usage: { input_tokens: null, cache_read_tokens: null, cache_write_tokens: null, output_tokens: null, reasoning_tokens: null },
+    cost: null,
+    coverage: "unknown",
+  },
+];
 
 export class FakeChannel implements RpcChannel {
   private messageListeners: Array<(message: unknown) => void> = [];
@@ -160,6 +193,54 @@ export class FakeDaemon implements DaemonConnector {
   /** Answers a method with a fixed result or a computed one; use failNext for error replies. */
   stub(method: string, result: unknown | ((params: Record<string, unknown>) => unknown)): void {
     this.stubs.set(method, typeof result === "function" ? (result as (p: Record<string, unknown>) => unknown) : () => result);
+  }
+
+  /**
+   * Answers `review.evidence` for the fake's approvals as a current, verified candidate that reports `attempts`
+   * (null omits the field, as a daemon without attempts does). A later `stub` for the method replaces it.
+   */
+  answerReviewEvidence(attempts: ReviewAttemptWire[] | null = SAMPLE_REVIEW_ATTEMPTS): void {
+    this.stub("review.evidence", (params: Record<string, unknown>) => {
+      const approval = this.approvals.find((a) => a.id === params.approval_id);
+      if (!approval) throw new StubRpcError(-32010, "approval not found");
+      const taskId = approval.action.task_id;
+      const commit = approval.action.candidate_commit;
+      const wire: ReviewEvidenceWire = {
+        task_id: taskId,
+        project_id: "/repo",
+        state: "current",
+        reasons: [],
+        review_state: "awaiting_decision",
+        decision_ready: true,
+        approval: { id: approval.id, state: "requested", kind: "delivery", task_id: taskId, candidate_commit: commit },
+        action: {
+          action: "local_review",
+          destination: { project_id: "/repo" },
+          base_sha: "base-sha",
+          target_ref: `refs/heads/review/${taskId}`,
+          candidate_commit: commit,
+        },
+        digest_relationship: "matches",
+        candidate: { commit, source: "verification", workspace_head: commit },
+        workspace: { id: "ws-1", branch: `task/${taskId}`, base_commit: "base-sha" },
+        verification: [
+          {
+            id: "run-1",
+            status: "passed",
+            commit,
+            started_at_ms: 1,
+            finished_at_ms: 2,
+            matches_candidate: true,
+            details: { checks: [{ name: "cargo test", status: "passed" }] },
+            details_truncated: false,
+          },
+        ],
+        artifacts: [],
+        snapshot: null,
+        change_request: null,
+      };
+      return attempts === null ? wire : { ...wire, attempts };
+    });
   }
 
   failNext(method: string, failure: Failure, times = 1): void {

@@ -12,6 +12,7 @@ import { createFixtureDaemonClient } from "./fixtureDaemon";
 import { ReviewScreen } from "./ReviewScreen";
 import { DecisionBehavior } from "../ui/views/review/DecisionBehavior";
 import { SixFactsRecord } from "../ui/views/review/ReviewRecord";
+import { AttemptsList } from "../ui/views/review/Attempts";
 import { useWorkstreamOf } from "./workstreamOf";
 import { createFixtureChangeRequestSource, createFixtureReviewEvidenceSource } from "./sources";
 
@@ -58,6 +59,9 @@ export function ReviewRoute({ projectId, taskId, query }: ReviewRouteProps) {
       record={(state) => (
         <>
           <SixFactsRecord state={state} fixture={client.provenance === "fixture"} />
+          {state.evidence?.state === "available" && state.evidence.evidence.attempts && (
+            <AttemptsList attempts={state.evidence.evidence.attempts} />
+          )}
           <DecisionBehavior task={state.task} fixture={client.provenance === "fixture"} />
         </>
       )}

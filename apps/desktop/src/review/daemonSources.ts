@@ -103,6 +103,7 @@ export function toReviewEvidence(
       summary: `Verification run ${run.id} reported "${run.status}" for ${run.commit}.`,
       checks: checksOf(run.details),
     },
+    attempts: wire.attempts,
   };
   return { state: "available", evidence };
 }

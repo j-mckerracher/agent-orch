@@ -284,7 +284,8 @@ export const NODE_SELF_TESTS = { passed: 146 };
 // Windows desktop-vitest gate measured them in CI run 44380025826.
 // DPES-673 work-item intake adds WorkItemIntake.test.tsx and intake.test.ts: 128 files and 2373 tests, as the desktop vitest run measured them.
 // The work classes settings editor (DPES-677) adds two files and 16 tests (CI run 44407349614): 130 files, 2389 tests.
-export const VITEST = { files: 130, tests: 2400 };
+// The per-attempt receipts on the project review route (DPES-781) add three tests in existing files (CI run 44521840571): 2403.
+export const VITEST = { files: 130, tests: 2403 };
 // DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
 // Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
 // (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran
