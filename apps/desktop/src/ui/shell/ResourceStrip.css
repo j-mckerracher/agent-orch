@@ -65,3 +65,12 @@
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+/* Shown only while launches are deferred; amber marks a launch the host is holding back. */
+.rs-deferred {
+  margin: 0 0 8px;
+  color: var(--amber);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

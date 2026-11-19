@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Measured, MeterValue, SurfaceResult, SystemMetrics, SystemMetricsSource } from "../../sources/surfaces/types";
+import type { AdmissionReason, LaunchAdmission, Measured, MeterValue, SurfaceResult, SystemMetrics, SystemMetricsSource } from "../../sources/surfaces/types";
 import type { Provenance } from "../../sources/types";
 import { useServices, useSurface, type SurfaceState } from "../services";
 import { Disclosure, Meter } from "../theme";
@@ -21,6 +21,9 @@ import "./ResourceStrip.css";
  * - The green-to-red scale is a redundant, display-only signal. It does not claim an alert
  *   threshold; the number, unit and scope are always printed beside it.
  * - Values from the fixture adapter carry the PLACEHOLDER DATA badge (also while collapsed).
+ * - While the host start gate holds queued tasks back, a note above the meters states the count and
+ *   the breach when the last start check was a breach. It is absent when nothing waits or the daemon
+ *   sends no `admission`.
  *
  * - Only CPU and disk (and any other 0-100% value) are `role="meter"`. ARIA requires a meter
  *   to carry a range. Memory is measured in absolute units with no reported total, so a
@@ -134,6 +137,7 @@ export function ResourceStripView({ state, provenance, nowMs, defaultOpen = fals
       }
       count={<span data-testid="resource-strip-compact">{compactText(rows, nowMs)}</span>}
     >
+      <DeferralNote admission={state.status === "ok" ? state.data.admission : undefined} />
       <div className="rs-list">
         {rows.map(({ key, row }) => {
           const meter = METERS.find((item) => item.key === key)!;
@@ -141,6 +145,31 @@ export function ResourceStripView({ state, provenance, nowMs, defaultOpen = fals
         })}
       </div>
     </Disclosure>
+  );
+}
+
+/** Operator wording for each start-gate breach. */
+const BREACH_TEXT: Record<Exclude<AdmissionReason, "admitted" | "admitted_metric_unknown">, string> = {
+  running_agents_at_limit: "running agents at limit",
+  cpu_over_threshold: "CPU over threshold",
+  memory_over_threshold: "memory over threshold",
+  disk_over_threshold: "disk over threshold",
+};
+
+/** Shown only while the host start gate holds queued tasks back. */
+function DeferralNote({ admission }: { admission: LaunchAdmission | undefined }) {
+  if (!admission || admission.deferredTasks === 0) return null;
+  const { deferredTasks, reason } = admission;
+  const tasks = `${deferredTasks} ${deferredTasks === 1 ? "task" : "tasks"} waiting`;
+  let text: string;
+  if (reason === null) text = `Launches deferred: ${tasks}.`;
+  else if (reason === "admitted" || reason === "admitted_metric_unknown")
+    text = `Launches deferred: ${tasks}. The reason was not kept: a later start check was admitted.`;
+  else text = `Launches deferred: ${BREACH_TEXT[reason]}, ${tasks}.`;
+  return (
+    <p className="rs-deferred" data-testid="resource-strip-deferred">
+      {text}
+    </p>
   );
 }
 

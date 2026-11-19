@@ -597,7 +597,27 @@ export interface SystemMetrics {
   disk: Measured<MeterValue>;
   /** No cross-platform source: expect `unsupported`, never zero. */
   gpu: Measured<MeterValue>;
+  /** Absent when the daemon predates the start gate; then no deferral is shown. */
+  admission?: LaunchAdmission;
 }
+
+/** The host's start gate: queued tasks it holds back, and why its last decision did. */
+export interface LaunchAdmission {
+  /** Queued tasks the last start pass held back; 0 when none wait. */
+  deferredTasks: number;
+  /** `null` when no decision was recorded or the daemon sent a code this app does not know. */
+  reason: AdmissionReason | null;
+}
+
+/** `decision.reason_code` of the start gate; mirrors `ReasonCode` in `crates/orchestrator-host-metrics/src/admission.rs`. */
+export type AdmissionReason =
+  | "admitted"
+  | "admitted_metric_unknown"
+  | "running_agents_at_limit"
+  | "cpu_over_threshold"
+  | "memory_over_threshold"
+  | "disk_over_threshold";
+
 export interface SystemMetricsSource {
   readonly provenance: Provenance;
   metrics(): Promise<SurfaceResult<SystemMetrics>>;

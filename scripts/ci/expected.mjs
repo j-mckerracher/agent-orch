@@ -286,7 +286,8 @@ export const NODE_SELF_TESTS = { passed: 146 };
 // The work classes settings editor (DPES-677) adds two files and 16 tests (CI run 44407349614): 130 files, 2389 tests.
 // The per-attempt receipts on the project review route (DPES-781) add three tests in existing files (CI run 44521840571): 2403.
 // Routing the output tail through the AppData store (DPES-883) adds one overlapping-read test to appData.test.ts and three to OutputTail.test.tsx: 2407.
-export const VITEST = { files: 130, tests: 2407 };
+// The host start-gate deferral note in the System Usage strip (DPES-872) adds 18 tests in existing files: 2425.
+export const VITEST = { files: 130, tests: 2425 };
 // DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
 // Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
 // (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran

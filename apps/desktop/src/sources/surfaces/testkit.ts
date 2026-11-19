@@ -102,7 +102,7 @@ export function populate(fake: FakeDaemon): FakeDaemon {
   return fake;
 }
 
-/** A `host.metrics` result observed 2 s before NOW: every meter ok except GPU (unsupported). */
+/** A `host.metrics` result observed 2 s before NOW: every meter ok except GPU (unsupported), and the start gate admits with nothing queued. */
 export const HOST_METRICS_WIRE = {
   schema_version: 1,
   sample_interval_ms: 2000,
@@ -112,6 +112,12 @@ export const HOST_METRICS_WIRE = {
     { meter: "disk", state: "ok", kind: "capacity", unit: "bytes", scope: "/", value: 100e9, total: 500e9, observed_at: "2026-01-01T11:59:58.000Z", sample_interval_ms: 2000, reason: null },
     { meter: "gpu", state: "unsupported", kind: "utilization", unit: "percent", scope: null, value: null, total: null, observed_at: null, sample_interval_ms: 2000, reason: "No vetted GPU source on this platform." },
   ],
+  admission: {
+    enabled: true,
+    thresholds: { max_cpu_percent: 90, max_memory_percent: 90, max_disk_percent: null, max_running_agents: null },
+    decision: { admitted: true, reason_code: "admitted", breaches: [], unknown: [] },
+    deferred_task_ids: [],
+  },
 };
 
 export const READ_METHODS = [
