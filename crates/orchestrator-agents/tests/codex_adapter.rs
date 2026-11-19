@@ -395,6 +395,31 @@ fn stderr_is_diagnostics_and_nonzero_exit_fails() {
 }
 
 #[test]
+fn stderr_reaches_the_event_stream_as_a_stderr_line() {
+    with_runtime(async {
+        let mut h = spawn_adapter("stderr").await.expect("spawn");
+        let mut events = Vec::new();
+        while let Ok(Some(ev)) = h.next_event().await {
+            events.push(ev);
+        }
+        let lines: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::StderrLine { text } => Some(text.0.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, ["diagnostic line on stderr"]);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::MessageDelta { text } if text == "PONG")),
+            "stdout events must be delivered: {events:?}"
+        );
+    });
+}
+
+#[test]
 fn garbage_stdout_is_a_protocol_error_not_success() {
     with_runtime(async {
         let mut h = spawn_adapter("garbage").await.expect("spawn");

@@ -4,7 +4,7 @@
 //! one flushed JSON command per line, correlates responses by ID, and queues
 //! session events encountered while waiting for responses. Malformed JSON
 //! lines surface as recoverable protocol-error events and fail their turn.
-//! Unknown event types and stderr diagnostics remain ignored. Process exits
+//! Unknown event types remain ignored. Stderr lines surface as `StderrLine` events. Process exits
 //! remain transport facts; they never establish task success.
 //!
 //! `detect_protocol` checks the CLI version and a read-only `get_state` RPC
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, Result, TurnOutcome,
+    AgentLaunchRequest, Result, StderrText, TurnOutcome,
 };
 use crate::routing::RoutableAdapter;
 use crate::usage::{pi_message_end_usage, UsageReport};
@@ -327,6 +327,11 @@ impl PiRpcHandle {
                     let event = self.record_protocol_error(message);
                     self.events.push_back(event);
                 }
+                Some(RpcRecord::Stderr(line)) => {
+                    self.events.push_back(AgentEvent::StderrLine {
+                        text: StderrText(line),
+                    });
+                }
                 Some(RpcRecord::Exited) => {
                     self.in_flight.remove(id);
                     return Err(AgentError::Protocol(format!(
@@ -360,7 +365,9 @@ impl PiRpcHandle {
                         return Ok(Some(record));
                     }
                 }
-                Some(SupervisionEvent::StderrLine(_)) => {}
+                Some(SupervisionEvent::StderrLine(line)) => {
+                    return Ok(Some(RpcRecord::Stderr(line)));
+                }
                 Some(SupervisionEvent::Exited { code, .. }) => {
                     self.exited = true;
                     self.code = code;
@@ -456,6 +463,11 @@ impl AgentHandle for PiRpcHandle {
                 Some(RpcRecord::ProtocolError(message)) => {
                     return Ok(Some(self.record_protocol_error(message)));
                 }
+                Some(RpcRecord::Stderr(line)) => {
+                    return Ok(Some(AgentEvent::StderrLine {
+                        text: StderrText(line),
+                    }));
+                }
                 Some(RpcRecord::Exited) => {
                     return Ok(Some(AgentEvent::SessionExited {
                         exit_code: self.code,
@@ -518,6 +530,7 @@ enum RpcRecord {
     Event(AgentEvent),
     Usage(UsageReport),
     ProtocolError(String),
+    Stderr(String),
     Exited,
 }
 

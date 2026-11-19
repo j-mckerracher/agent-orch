@@ -986,6 +986,8 @@ async fn monitor_agent(
                 println!("approval requested: {description}")
             }
             Ok(Some(AgentEvent::TurnFinished { outcome })) => println!("turn: {outcome:?}"),
+            // Diagnostic stderr is not printed: it may hold secrets.
+            Ok(Some(AgentEvent::StderrLine { .. })) => {}
             Ok(Some(AgentEvent::ProtocolError { message })) => {
                 eprintln!("Codex protocol error: {message}")
             }

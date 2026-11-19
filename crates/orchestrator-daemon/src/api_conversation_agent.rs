@@ -1513,6 +1513,10 @@ async fn drive(turn: Turn, sink: &ReplySink) {
                 return;
             }
         };
+        // Diagnostic stderr neither changes the turn nor drains usage.
+        if matches!(event, AgentEvent::StderrLine { .. }) {
+            continue;
+        }
         drain(&mut *handle, sink);
         match event {
             AgentEvent::MessageDelta { text } => {

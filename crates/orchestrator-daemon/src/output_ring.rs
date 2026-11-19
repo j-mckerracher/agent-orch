@@ -2,10 +2,10 @@
 //! read-only `sessions.output_tail` RPC (DPES-848).
 //!
 //! What it holds: the text the executor already reads from each agent through
-//! its adapter, split into lines. Message text is stored as `stdout` and
-//! protocol errors as `stderr`. The adapters keep raw stderr diagnostic and do
-//! not hand it to the executor, so raw stderr that is not a protocol error is
-//! not retained here.
+//! its adapter, split into lines. Message text is stored as `stdout`; protocol
+//! errors and raw agent stderr lines are stored as `stderr`. Raw stderr is
+//! diagnostic only: it never fails a turn, and it is kept in memory under the
+//! same bounds.
 //!
 //! Bounds (all hard):
 //! - at most [`RING_LINES`] lines per session; older lines are dropped;
@@ -378,6 +378,18 @@ mod tests {
         ring.push_text(Stream::Stdout, &format!("{}\n", "é".repeat(MAX_LINE_BYTES)));
         ring.push_text(Stream::Stdout, "short\n");
         let tail = ring.tail(10, 0);
+        assert!(tail.lines[0].line_truncated);
+        assert_eq!(tail.lines[0].text.len(), MAX_LINE_BYTES);
+        assert!(!tail.lines[1].line_truncated);
+    }
+
+    #[test]
+    fn a_long_stderr_line_is_cut_and_flagged_like_stdout() {
+        let mut ring = OutputRing::new();
+        ring.push_text(Stream::Stderr, &format!("{}\n", "é".repeat(MAX_LINE_BYTES)));
+        ring.push_text(Stream::Stderr, "short\n");
+        let tail = ring.tail(10, 0);
+        assert_eq!(tail.lines[0].stream, Stream::Stderr);
         assert!(tail.lines[0].line_truncated);
         assert_eq!(tail.lines[0].text.len(), MAX_LINE_BYTES);
         assert!(!tail.lines[1].line_truncated);

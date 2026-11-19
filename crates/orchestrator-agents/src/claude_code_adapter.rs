@@ -3,8 +3,9 @@
 //! The caller owns the argument array. Use `ClaudeCodeAdapter::args_for_prompt`
 //! to build the fixed, restricted invocation. `spawn` passes it verbatim to the
 //! runtime supervisor, so callers must not append flags that weaken its policy.
-//! The adapter translates stdout only. Stderr stays diagnostic, and process
-//! exit codes remain transport facts rather than task results. Permission
+//! The adapter parses stdout into protocol events. Stderr arrives as `StderrLine`
+//! events and never fails the protocol. Process exit codes remain transport facts
+//! rather than task results. Permission
 //! prompts are disabled, and only `Read`, `Edit`, and `Write` are exposed by
 //! the helper. `--restricted` confines file tools to the caller's working
 //! directory. Each handle owns one parser, and mutable handle calls consume
@@ -25,7 +26,7 @@ use uuid::Uuid;
 
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, Result, TurnOutcome,
+    AgentLaunchRequest, Result, StderrText, TurnOutcome,
 };
 use crate::routing::RoutableAdapter;
 use crate::usage::{claude_result_usage, UsageReport};
@@ -174,7 +175,11 @@ impl AgentHandle for ClaudeCodeHandle {
                         return Ok(Some(map_protocol_result(result)));
                     }
                 }
-                Some(SupervisionEvent::StderrLine(_)) => {}
+                Some(SupervisionEvent::StderrLine(line)) => {
+                    return Ok(Some(AgentEvent::StderrLine {
+                        text: StderrText(line),
+                    }));
+                }
                 Some(SupervisionEvent::Exited { code, .. }) => {
                     self.code = code;
                     self.exited = true;

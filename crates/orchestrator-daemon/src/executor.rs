@@ -1722,6 +1722,11 @@ async fn monitor_agent_with(
                     supervision_error,
                 });
             }
+            Some(Ok(Some(event @ AgentEvent::StderrLine { .. }))) => {
+                // Diagnostic output: only the output tail keeps it. Touching the
+                // pulse or draining usage here would change stall and usage accounting.
+                record_output(job, &event);
+            }
             Some(Ok(Some(event))) => {
                 record_output(job, &event);
                 if let Some(pulse) = pulse {
@@ -1781,12 +1786,15 @@ async fn monitor_agent_with(
 fn record_output(job: &Job, event: &AgentEvent) {
     match event {
         AgentEvent::MessageDelta { text } => job.output.push(&job.session_id, Stream::Stdout, text),
-        AgentEvent::ProtocolError { message } => {
-            job.output.push(&job.session_id, Stream::Stderr, message);
-            job.output.push(&job.session_id, Stream::Stderr, "\n");
-        }
+        AgentEvent::ProtocolError { message } => record_stderr_line(job, message),
+        AgentEvent::StderrLine { text } => record_stderr_line(job, &text.0),
         _ => {}
     }
+}
+
+fn record_stderr_line(job: &Job, line: &str) {
+    job.output.push(&job.session_id, Stream::Stderr, line);
+    job.output.push(&job.session_id, Stream::Stderr, "\n");
 }
 
 fn describe_exit(exit: &AgentExit) -> (&'static str, String, String) {

@@ -848,7 +848,9 @@
    "api::landing_tests::landing_the_snapshot_lists_a_pull_request_of_a_project_with_no_saved_defaults_by_the_machine_default",
    "api::projects_defaults_tests::effective_policy_clamps_an_inherited_in_place_policy_not_a_task_choice",
    "api::projects_defaults_tests::effective_policy_layers_task_then_project_then_machine",
-   "api::projects_defaults_tests::effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice"
+   "api::projects_defaults_tests::effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice",
+   "executor::output_ring::tests::a_long_stderr_line_is_cut_and_flagged_like_stdout",
+   "task_stderr_reaches_output_tail_and_limit_applies"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",

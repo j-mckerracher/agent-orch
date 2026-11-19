@@ -89,6 +89,22 @@ pub enum AgentEvent {
     ProtocolError {
         message: String,
     },
+    /// One raw stderr line. Diagnostic only: never a turn outcome, and not
+    /// agent liveness or usage.
+    StderrLine {
+        text: StderrText,
+    },
+}
+
+/// One line of an agent's raw stderr, kept for the output tail. It may hold
+/// secrets, so Debug never prints the text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StderrText(pub String);
+
+impl std::fmt::Debug for StderrText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StderrText(<redacted {} bytes>)", self.0.len())
+    }
 }
 
 /// Outcome of a completed turn.
@@ -162,4 +178,19 @@ pub trait AgentHandle: Send {
     /// Consume the stream until the process has exited and return the
     /// terminal outcome.
     async fn wait(&mut self) -> Result<AgentExit>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_never_prints_raw_stderr_text() {
+        let event = AgentEvent::StderrLine {
+            text: StderrText("top-secret-line".to_owned()),
+        };
+        let debug = format!("{event:?}");
+        assert!(!debug.contains("top-secret-line"));
+        assert!(debug.contains("<redacted 15 bytes>"));
+    }
 }

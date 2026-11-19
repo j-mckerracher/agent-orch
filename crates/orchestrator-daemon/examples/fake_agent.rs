@@ -16,6 +16,7 @@
 //! - `[fake:control]` replies with control, bidirectional and invisible characters.
 //! - `[fake:flood]` replies with more text than a turn may store.
 //! - `[fake:unreadable]` prints an event the parser does not know, so the turn fails.
+//! - `[fake:stderr]` writes one diagnostic line to stderr, then replies normally.
 //! - `[fake:limit]` ends a Codex turn the way an exhausted spend cap does: an error
 //!   event, then `turn.failed`, then exit code 1.
 //! - `[fake:echo]` replies with the prompt's context and history lines.
@@ -278,6 +279,10 @@ fn turn(args: &[String], prompt: &str, dialect: Dialect) {
             Ending::Hang => std::thread::sleep(Duration::from_secs(600)),
         }
         return;
+    }
+    if message.contains("[fake:stderr]") {
+        // Diagnostic output the daemon keeps in memory and never prints.
+        eprintln!("fake_agent stderr marker");
     }
     let mut pieces: Vec<String> = Vec::new();
     if message.contains("[fake:fail]") {

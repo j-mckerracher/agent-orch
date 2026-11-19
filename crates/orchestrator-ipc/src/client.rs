@@ -254,6 +254,27 @@ impl Client {
         )
     }
 
+    /// sessions.output_tail: the newest retained output lines of one session.
+    /// The output is not redacted and lives only in the daemon's memory.
+    pub fn sessions_output_tail(
+        &mut self,
+        task_id: &str,
+        session_id: &str,
+        limit: Option<i64>,
+        after_sequence: Option<i64>,
+    ) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Sessions,
+            "sessions.output_tail",
+            json!({
+                "task_id": task_id,
+                "session_id": session_id,
+                "limit": limit,
+                "after_sequence": after_sequence
+            }),
+        )
+    }
+
     pub fn approvals_list(&mut self) -> Result<Value, IpcError> {
         self.call_feature(Capability::Approvals, "approvals.list", Value::Null)
     }
