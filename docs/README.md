@@ -10,7 +10,7 @@ Start with [Install](install.md) and [Getting started](getting-started.md). The 
 - [Permission levels](permission-levels.md): what Restricted, Extended, Auto, and Full allow.
 - [Tasks](tasks.md): submit work that runs in an isolated worktree, then review it.
 - [Project defaults](project-defaults.md): delivery mode, base branch, branch prefix, checks, and merge method.
-- [Settings](settings.md): load limits, standing approvals, notes, and monitoring.
+- [Settings](settings.md): load limits, standing approvals, preferences and learnings, and monitoring.
 
 ## Reference
 
@@ -42,6 +42,7 @@ These documents describe design and implementation. They are written for maintai
 - [Conversation service](m7-08-conversation-service.md): how chat turns run in the daemon.
 - [Usage ledger](usage-ledger.md): how AI usage is recorded and summarized.
 - [codeburn reader](third-party/codeburn.md): the pinned local usage reader.
+- [treehouse](third-party/treehouse.md): the pinned worktree pool tool.
 - [Host metrics](host-metrics.md): the `host.metrics` daemon method.
 - [Queue snapshot](queue-snapshot.md): the `queue.snapshot` daemon method.
 - [Assignment profile policy](assignment-profile-policy-v1.md): how work is classified.

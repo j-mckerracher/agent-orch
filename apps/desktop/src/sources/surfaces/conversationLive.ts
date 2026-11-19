@@ -21,6 +21,7 @@ import { DaemonError, asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
 import type {
   ActionProposalWire,
+  ConversationCoordinatorWire,
   ConversationRoutedInWire,
   ConversationWireEntry,
   ConversationWireTarget,
@@ -37,9 +38,11 @@ import type {
   ConversationSource,
   ConversationTarget,
   ConversationTurnInfo,
+  CoordinatorState,
   ModelChoice,
   PermissionLevel,
   Provenance,
+  PullRequestLink,
   RoutedIn,
   SendReceipt,
   WakeRecord,
@@ -147,6 +150,31 @@ export function mapRoutedIn(wire: ConversationRoutedInWire): RoutedIn {
   return { taskId: wire.task_id, title: wire.title, routedAt: wire.routed_at, state: wire.state };
 }
 
+/** Copies a coordinator's state from the wire (DPES-1108). Verbs and authors stay the daemon's strings. */
+export function mapCoordinator(wire: ConversationCoordinatorWire): CoordinatorState {
+  return {
+    scopeSentence: wire.scope_sentence,
+    openTasks: wire.open_tasks,
+    openRequests: wire.open_requests,
+    routedRequests: wire.routed_requests.map((request) => ({
+      id: request.id,
+      work: request.work,
+      answered: request.answered,
+      createdAt: request.created_at,
+    })),
+    reports: wire.reports.map((report) => ({
+      id: report.id,
+      author: report.author,
+      verb: report.verb,
+      requestId: report.request_id,
+      taskId: report.task_id,
+      key: report.key,
+      note: report.note,
+      createdAt: report.created_at,
+    })),
+  };
+}
+
 /** Copies a wake record from the wire. State, outcome and reason stay the daemon's strings, so an unknown one shows as unknown. */
 export function mapWakeRecord(wire: WakeRecordWire): WakeRecord {
   return {
@@ -193,9 +221,32 @@ function actionBlocksOf(entries: readonly ConversationWireEntry[], latest: Conve
   return blocks;
 }
 
+/** Exactly the shape the daemon builds. Anything else is dropped, never shown. */
+const PULL_REQUEST_URL = /^https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}\/pull\/([1-9][0-9]{0,5})$/;
+
+/** The most links one turn shows; the daemon keeps at most this many. */
+const MAX_PULL_REQUEST_LINKS = 5;
+
+/**
+ * The pull request links of a `turn_completed` entry (DPES-1108). Each URL must match the daemon's form and name the
+ * entry's own number; any other entry, or an older daemon, gives none.
+ */
+export function pullRequestLinks(entry: ConversationWireEntry): PullRequestLink[] {
+  if (entry.kind !== "turn_completed" || !Array.isArray(entry.pull_requests)) return [];
+  const links: PullRequestLink[] = [];
+  for (const wire of entry.pull_requests) {
+    if (links.length === MAX_PULL_REQUEST_LINKS) break;
+    const match = typeof wire?.url === "string" ? PULL_REQUEST_URL.exec(wire.url) : null;
+    if (!match || Number(match[1]) !== wire.number || typeof wire.task_id !== "string") continue;
+    links.push({ taskId: wire.task_id, number: wire.number, url: wire.url });
+  }
+  return links;
+}
+
 /**
  * Maps wire entries to view entries. Reply chunks of one turn become a single
  * reply that stays `streaming` until the daemon records the end of the turn;
+ * its thinking chunks become one `thinking` entry before the reply, `streaming` until the reply starts or the turn ends;
  * a failed, canceled or empty turn becomes a `status` line, never a reply.
  * `withProposals` holds the turns that proposed actions (DPES-1105); one of
  * those with no reply says so instead.
@@ -203,6 +254,11 @@ function actionBlocksOf(entries: readonly ConversationWireEntry[], latest: Conve
 export function mapEntries(wire: readonly ConversationWireEntry[], withProposals?: ReadonlySet<string>): ConversationEntry[] {
   const out: ConversationEntry[] = [];
   const replies = new Map<string, ConversationEntry>();
+  const thoughts = new Map<string, ConversationEntry>();
+  const endThinking = (turnId: string) => {
+    const thought = thoughts.get(turnId);
+    if (thought) thought.streaming = false;
+  };
   const status = (entry: ConversationWireEntry, text: string): ConversationEntry => ({
     id: entry.id,
     kind: "status",
@@ -227,7 +283,29 @@ export function mapEntries(wire: readonly ConversationWireEntry[], withProposals
           ...(entry.origin === "wake" ? { origin: "wake" as const } : {}),
         });
         break;
+      case "thinking_chunk": {
+        const thought = thoughts.get(entry.turn_id);
+        if (thought) {
+          thought.text += entry.body;
+          thought.sequence = entry.sequence;
+        } else {
+          const created: ConversationEntry = {
+            id: `${entry.turn_id}:thinking`,
+            kind: "thinking",
+            role: "coordinator",
+            text: entry.body,
+            at: entry.created_at,
+            turnId: entry.turn_id,
+            sequence: entry.sequence,
+            streaming: true,
+          };
+          thoughts.set(entry.turn_id, created);
+          out.push(created);
+        }
+        break;
+      }
       case "reply_chunk":
+        endThinking(entry.turn_id);
         if (reply) {
           reply.text += entry.body;
           reply.sequence = entry.sequence;
@@ -246,16 +324,32 @@ export function mapEntries(wire: readonly ConversationWireEntry[], withProposals
           out.push(created);
         }
         break;
-      case "turn_completed":
-        if (reply) reply.streaming = false;
-        else if (withProposals?.has(entry.turn_id)) out.push(status(entry, "The orchestrator proposed actions without a written reply."));
-        else out.push(status(entry, "The orchestrator finished this turn without a reply."));
+      case "turn_completed": {
+        endThinking(entry.turn_id);
+        let ended: ConversationEntry;
+        if (reply) {
+          reply.streaming = false;
+          ended = reply;
+        } else {
+          ended = status(
+            entry,
+            withProposals?.has(entry.turn_id)
+              ? "The orchestrator proposed actions without a written reply."
+              : "The orchestrator finished this turn without a reply.",
+          );
+          out.push(ended);
+        }
+        const links = pullRequestLinks(entry);
+        if (links.length > 0) ended.pullRequests = links;
         break;
+      }
       case "turn_failed":
+        endThinking(entry.turn_id);
         if (reply) reply.streaming = false;
         out.push(status(entry, failureText(entry.error_code, entry.runtime)));
         break;
       case "turn_cancelled":
+        endThinking(entry.turn_id);
         if (reply) reply.streaming = false;
         out.push(status(entry, "This turn was canceled."));
         break;
@@ -299,6 +393,23 @@ function refuseFixture(target: ConversationTarget): void {
   }
 }
 
+// The daemon answers a send with conflict while the chosen agent CLI is still starting. Nothing is recorded,
+// so the same key is sent again. The daemon answers conflict only within its 15 s retry window; after that it
+// records a failed turn instead. These delays sum to 13.5 s, so the last attempt still lands inside that window.
+const SEND_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 6000];
+
+async function retryWhileStarting<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof DaemonError) || error.kind !== "conflict") throw error;
+      if (retry === SEND_RETRY_DELAYS_MS.length) throw new DaemonError("agent-starting", error.message, error.code);
+      await new Promise((resolve) => setTimeout(resolve, SEND_RETRY_DELAYS_MS[retry]));
+    }
+  }
+}
+
 export function createLiveConversation(
   connection: ConnectionManager,
   provenance: Provenance,
@@ -338,6 +449,7 @@ export function createLiveConversation(
           let wakeRecords: WakeRecordWire[] | undefined;
           let wakeMore: boolean | undefined;
           let routedIn: ConversationRoutedInWire[] | undefined;
+          let coordinator: ConversationCoordinatorWire | undefined;
           let jumpedTo: number | null = null;
           // The first read starts at the beginning and learns `latest_sequence`. A long log is then
           // read from `latest_sequence - MAX_LIVE_SEQUENCE_SPAN`, so the newest entries and the
@@ -356,6 +468,7 @@ export function createLiveConversation(
             wakeRecords = result.wake_records;
             wakeMore = result.wake_records_more;
             routedIn = result.routed_in;
+            coordinator = result.coordinator;
             more = result.more;
             if (!more) break;
             after = result.next_after_sequence;
@@ -382,6 +495,7 @@ export function createLiveConversation(
             ...(wakeRecords ? { wake: wakeRecords.map(mapWakeRecord) } : {}),
             wakeMore: wakeMore ?? false,
             ...(routedIn && routedIn.length > 0 ? { routedIn: routedIn.map(mapRoutedIn) } : {}),
+            ...(coordinator ? { coordinator: mapCoordinator(coordinator) } : {}),
           };
       };
       return liveRead(provenance, now, () => restartOnHistoryChange(readOnce), describeNotFound(target));
@@ -396,7 +510,9 @@ export function createLiveConversation(
       const fingerprint = permission === undefined ? [text, selection ?? null] : [text, selection ?? null, permission];
       const key = keys.keyFor(scope, JSON.stringify(fingerprint));
       try {
-        const result = await connection.api().conversationsSend(toWireTarget(target), text, key, selection, permission);
+        const result = await retryWhileStarting(() =>
+          connection.api().conversationsSend(toWireTarget(target), text, key, selection, permission),
+        );
         keys.settle(scope, null);
         const { entry } = result;
         // A replay of a message that a clear deleted has no entry body and no turn (DPES-1105).

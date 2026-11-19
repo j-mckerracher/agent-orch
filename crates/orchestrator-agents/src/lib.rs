@@ -22,6 +22,7 @@ pub mod mcp_wiring;
 pub mod permission;
 pub mod pi_rpc_adapter;
 pub mod routing;
+pub mod task_session;
 pub mod usage;
 pub mod workflow_agent;
 
@@ -40,9 +41,11 @@ pub use copilot_adapter::{
     CopilotAdapter, CopilotRun, COPILOT_AGENT, PINNED_VERSION as COPILOT_PINNED_VERSION,
 };
 pub use copilot_sign_in::{CopilotSignIn, SignInRecord, SignInState};
+pub use locate::locate_program;
 pub use mcp_wiring::{McpWiring, MCP_SERVER_NAME, MCP_TOOLS};
 pub use pi_rpc_adapter::PiRpcAdapter;
 pub use routing::{
     select_adapter, AdapterCapabilityGap, Capability, RoutableAdapter, RoutingError,
 };
+pub use task_session::{resume_refusal, TaskSession};
 pub use usage::{ReportedCost, UsageReport};
