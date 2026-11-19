@@ -121,7 +121,8 @@
    "session::tests::output_tail_maps_to_the_sessions_capability_like_other_session_reads",
    "session::tests::the_server_refuses_intake_normalize_without_the_tasks_capability",
    "session::tests::work_class_settings_map_to_the_agents_capability",
-   "session::tests::the_server_refuses_output_tail_without_the_sessions_capability"
+   "session::tests::the_server_refuses_output_tail_without_the_sessions_capability",
+   "integration_tests::a_named_invalid_params_refusal_keeps_its_code_and_carries_its_message"
   ],
   "daemon": [
    "api::usage::warnings::tests::missing_configuration_is_off_and_bad_configuration_is_disclosed",
@@ -947,7 +948,8 @@
    "executor::tests::a_claude_cli_without_the_agent_flags_launches_plain_and_warns_naming_the_flag",
    "executor::tests::a_missing_workflow_agent_warns_on_the_attempt_and_still_launches_plain",
    "executor::tests::an_agent_without_a_launcher_is_accepted_at_submit_when_its_cli_is_absent",
-   "executor::tests::extended_codex_is_invalid_params_even_when_its_cli_cannot_be_probed"
+   "executor::tests::extended_codex_is_invalid_params_even_when_its_cli_cannot_be_probed",
+   "a_refused_submission_override_does_not_name_the_valid_class"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",

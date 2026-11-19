@@ -42,7 +42,7 @@ use sha2::{Digest, Sha256};
 
 use orchestrator_core::permission::PermissionLevel;
 
-use crate::executor::{agent_command, Executor, ExecutorConfig, COPILOT_RUNS_DIR};
+use crate::executor::{agent_command, log_safe, Executor, ExecutorConfig, COPILOT_RUNS_DIR};
 use crate::idempotency;
 use orchestrator_diagnostics::Level;
 
@@ -495,7 +495,10 @@ impl RpcHandler for DaemonApi {
         // Caller mistakes (invalid params, unknown ids) stay quiet.
         if let Err(error) = &result {
             let level = match error {
-                RpcError::InvalidParams | RpcError::NotFound | RpcError::ParentNotFound => None,
+                RpcError::InvalidParams
+                | RpcError::InvalidParamsDetail(_)
+                | RpcError::NotFound
+                | RpcError::ParentNotFound => None,
                 RpcError::Internal => Some(Level::Error),
                 _ => Some(Level::Warn),
             };
@@ -801,7 +804,13 @@ impl DaemonApi {
             &agent
         };
         let agent = canonical_agent_id(agent)
-            .ok_or(RpcError::InvalidParams)?
+            .ok_or_else(|| match &class {
+                Some(class) if agent.trim().is_empty() => RpcError::InvalidParamsDetail(format!(
+                    "work class \"{}\" sets no agent and the submission names none",
+                    log_safe(class)
+                )),
+                _ => RpcError::InvalidParams,
+            })?
             .to_owned();
         let selection = match (selection, defaults.providers.get(&agent)) {
             (None, saved) => saved.cloned(),
@@ -849,11 +858,7 @@ impl DaemonApi {
         let contract = self.checked_contract_without_catalog(request, key)?;
         if let Some(selection) = &contract.model_selection {
             let catalog = selection_catalog.ok_or(RpcError::Internal)?;
-            self.check_resolved_selection(
-                request.contract.work_class.as_deref(),
-                catalog,
-                selection,
-            )?;
+            self.check_selection(request.contract.work_class.as_deref(), catalog, selection)?;
         }
         Ok(contract)
     }
@@ -1097,8 +1102,8 @@ impl DaemonApi {
     }
 
     /// Refuses an objective the operating system could not pass to the agent
-    /// CLI. `RpcError` carries no detail, so the actionable message goes to the
-    /// diagnostics log and the caller sees `InvalidParams`.
+    /// CLI. `InvalidParams` carries no detail, so the actionable message goes to
+    /// the diagnostics log and the caller sees `InvalidParams`.
     fn check_agent_command_line(&self, contract: &TaskContract) -> Result<(), RpcError> {
         let workflow_agent = (self.config.locate_workflow_agent)();
         let Some((program, args)) = agent_command(
@@ -1295,7 +1300,7 @@ impl DaemonApi {
     /// whose exact recorded process has exited is retired for that exact
     /// generation, which marks its request `Failed`. An owner that is not
     /// provably alive (missing or inconclusive identity) is left untouched.
-    /// Both return `Conflict` before any request is created. `RpcError` carries
+    /// Both return `Conflict` before any request is created. `Conflict` carries
     /// no detail, so recovery guidance goes to the diagnostics log.
     fn require_live_cancellation_owner(&self, task_id: &str) -> Result<(), RpcError> {
         let owners = self

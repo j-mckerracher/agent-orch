@@ -1558,7 +1558,7 @@ fn error_code(error: &WorkstreamStoreError) -> &'static str {
 /// `internal`.
 fn rpc_error_code(error: &RpcError) -> &'static str {
     match error {
-        RpcError::InvalidParams => INVALID,
+        RpcError::InvalidParams | RpcError::InvalidParamsDetail(_) => INVALID,
         RpcError::NotFound | RpcError::ParentNotFound => "not_found",
         RpcError::Conflict => "conflict",
         RpcError::Forbidden => "forbidden",

@@ -426,3 +426,56 @@ fn requests_reject_unknown_fields_and_control_params() {
     client.shutdown().unwrap();
     daemon.join().unwrap();
 }
+
+/// Refuses every method; `tasks.submit` names what it refused.
+struct Refusals;
+
+impl RpcHandler for Refusals {
+    fn capabilities(&self) -> Vec<Capability> {
+        vec![Capability::Health, Capability::Tasks]
+    }
+
+    fn dispatch(&self, method: &str, _: Value) -> Result<Value, RpcError> {
+        match method {
+            "tasks.submit" => Err(RpcError::InvalidParamsDetail(
+                "work class \"review\" is not defined or its settings are unreadable".into(),
+            )),
+            _ => Err(RpcError::InvalidParams),
+        }
+    }
+
+    fn events_after(&self, _: i64, _: usize) -> Result<Vec<IpcEvent>, RpcError> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_named_invalid_params_refusal_keeps_its_code_and_carries_its_message() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start_with_handler(dir.path(), std::sync::Arc::new(Refusals));
+    ready(dir.path());
+
+    let mut stream = authenticated_stream(dir.path(), &["health", "tasks"]);
+    let mut call = |id: i64, method: &str| -> Value {
+        crate::protocol::write(
+            &mut stream,
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}}),
+        )
+        .unwrap();
+        crate::protocol::read(&mut stream).unwrap()
+    };
+    let named = call(1, "tasks.submit");
+    assert_eq!(named["error"]["code"], -32602);
+    assert_eq!(
+        named["error"]["message"],
+        "work class \"review\" is not defined or its settings are unreadable"
+    );
+    let plain = call(2, "tasks.list");
+    assert_eq!(plain["error"]["code"], -32602);
+    assert_eq!(plain["error"]["message"], "request parameters are invalid");
+    drop(stream);
+
+    let mut client = Client::connect(dir.path()).unwrap();
+    client.shutdown().unwrap();
+    daemon.join().unwrap();
+}

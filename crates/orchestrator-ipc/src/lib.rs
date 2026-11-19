@@ -166,10 +166,14 @@ pub struct IpcEvent {
 }
 
 /// Sanitized failure returned by a method handler.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RpcError {
     InvalidParams,
+    /// Invalid params whose message names what was refused, such as the work class
+    /// behind a submit. Same code as `InvalidParams`. The message goes to the caller,
+    /// so it must be sanitized.
+    InvalidParamsDetail(String),
     NotFound,
     ParentNotFound,
     Conflict,
@@ -196,9 +200,9 @@ pub enum RpcError {
 }
 
 impl RpcError {
-    pub(crate) const fn code(self) -> i32 {
+    pub(crate) const fn code(&self) -> i32 {
         match self {
-            Self::InvalidParams => -32602,
+            Self::InvalidParams | Self::InvalidParamsDetail(_) => -32602,
             Self::NotFound => -32010,
             Self::ParentNotFound => -32020,
             Self::Conflict => -32011,
@@ -219,9 +223,10 @@ impl RpcError {
         }
     }
 
-    pub(crate) const fn message(self) -> &'static str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::InvalidParams => "request parameters are invalid",
+            Self::InvalidParamsDetail(detail) => detail.as_str(),
             Self::NotFound => "resource was not found",
             Self::ParentNotFound => {
                 "parent task was not found; provide an existing task ID or leave the parent blank"

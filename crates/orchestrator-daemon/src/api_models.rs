@@ -239,24 +239,38 @@ impl DaemonApi {
         Ok(Some(catalog))
     }
 
-    /// Submit-time gate. A request that can never be satisfied is
-    /// `InvalidParams`; one that fails because the adapter's state could not
-    /// be established (not installed, signed out, unreadable) is `Conflict`.
+    /// Submit-time gate. A request that can never be satisfied is `InvalidParams`, or
+    /// `InvalidParamsDetail` naming the work class that supplied it. One that fails
+    /// because the adapter's state could not be established (not installed, signed out,
+    /// unreadable) is `Conflict`.
     pub(super) fn check_selection(
         &self,
+        class: Option<&str>,
         catalog: &AgentCatalog,
         selection: &ModelSelection,
     ) -> Result<(), RpcError> {
         check(catalog, selection).map_err(|error| {
             eprintln!(
-                "orchestrator-daemon: model selection for agent {} refused: {}",
+                "orchestrator-daemon: model selection for agent {}{} refused: {}",
                 log_safe(&catalog.agent),
+                class.map_or_else(String::new, |class| {
+                    format!(" (work class {})", log_safe(class))
+                }),
                 log_safe(&error.to_string())
             );
-            if error.reason.is_invalid_request() {
-                RpcError::InvalidParams
-            } else {
-                RpcError::Conflict
+            if !error.reason.is_invalid_request() {
+                return RpcError::Conflict;
+            }
+            let supplier = class.filter(|class| {
+                work_classes::supplied(&self.config.data_dir, class, error.reason, selection)
+            });
+            match supplier {
+                Some(class) => RpcError::InvalidParamsDetail(format!(
+                    "work class \"{}\" is refused: {}",
+                    log_safe(class),
+                    log_safe(&error.detail)
+                )),
+                None => RpcError::InvalidParams,
             }
         })
     }

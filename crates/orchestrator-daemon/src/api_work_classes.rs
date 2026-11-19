@@ -5,9 +5,10 @@
 //! * `settings.workClasses.set` replaces the whole set. Every class is checked
 //!   against the live agent catalog first; one refused class refuses the call and
 //!   writes nothing. The refusal is a typed result (`saved: false` with the
-//!   class and field), because an RPC error carries no detail.
+//!   class and field), because an RPC error carries at most a message.
 //! * `tasks.submit` takes an optional `work_class`. Each of agent, model and
-//!   effort comes from the task when it names one, else from the class.
+//!   effort comes from the task when it names one, else from the class. A
+//!   refusal the class caused names it in the `InvalidParams` message.
 //!
 //! Persistence follows `usage-token-warnings.json`: a small versioned JSON file
 //! beside the database, not a table. The store holds task history and has no
@@ -283,7 +284,10 @@ pub(super) fn resolve(
             "orchestrator-daemon: work class {} refused: no such work class",
             log_safe(name)
         );
-        return Err(RpcError::InvalidParams);
+        return Err(RpcError::InvalidParamsDetail(format!(
+            "work class \"{}\" is not defined or its settings are unreadable",
+            log_safe(name)
+        )));
     };
     let agent = if agent.trim().is_empty() {
         defaults.agent.unwrap_or_default()
@@ -304,6 +308,28 @@ pub(super) fn resolve(
         selection,
         class: Some(name.to_owned()),
     })
+}
+
+/// Whether class `name` itself sets the field `reason` refuses to the value in
+/// `selection`, and not the submission or the saved dispatch defaults.
+pub(super) fn supplied(
+    data_dir: &Path,
+    name: &str,
+    reason: SelectionReason,
+    selection: &ModelSelection,
+) -> bool {
+    let Loaded::Ok(classes) = load(data_dir) else {
+        return false;
+    };
+    let Some(defaults) = classes.get(name) else {
+        return false;
+    };
+    let (own, chosen) = match catalog_field(reason) {
+        "model" => (&defaults.model, &selection.model),
+        "effort" => (&defaults.effort, &selection.effort),
+        _ => return false,
+    };
+    own.is_some() && own == chosen
 }
 
 impl DaemonApi {
@@ -383,26 +409,6 @@ impl DaemonApi {
         let mut result = listing(&Loaded::Ok(classes));
         result["saved"] = json!(true);
         Ok(result)
-    }
-
-    /// Submit-time gate for a resolved selection. The refusal is the same as
-    /// `check_selection`; the class is added to the daemon log, since an RPC
-    /// error carries no detail.
-    pub(super) fn check_resolved_selection(
-        &self,
-        class: Option<&str>,
-        catalog: &orchestrator_agents::AgentCatalog,
-        selection: &ModelSelection,
-    ) -> Result<(), RpcError> {
-        self.check_selection(catalog, selection).map_err(|error| {
-            if let Some(class) = class {
-                eprintln!(
-                    "orchestrator-daemon: work class {} resolved to a selection that was refused",
-                    log_safe(class)
-                );
-            }
-            error
-        })
     }
 }
 
@@ -545,7 +551,7 @@ mod tests {
 
         assert!(matches!(
             resolve(data, Some("missing"), "codex", None),
-            Err(RpcError::InvalidParams)
+            Err(RpcError::InvalidParamsDetail(message)) if message.contains("\"missing\"")
         ));
     }
 
@@ -555,7 +561,7 @@ mod tests {
         fs::write(directory.path().join(CONFIG_FILE), "not json").unwrap();
         assert!(matches!(
             resolve(directory.path(), Some("x"), "codex", None),
-            Err(RpcError::InvalidParams)
+            Err(RpcError::InvalidParamsDetail(message)) if message.contains("\"x\"")
         ));
         let plain = resolve(directory.path(), None, "codex", None).unwrap();
         assert_eq!(plain.agent, "codex");

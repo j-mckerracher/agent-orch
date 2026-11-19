@@ -181,6 +181,12 @@ fn refused(response: Value) {
     assert_eq!(response["error"]["code"], INVALID_PARAMS, "{response}");
 }
 
+fn refused_naming(response: Value, class: &str) {
+    assert_eq!(response["error"]["code"], INVALID_PARAMS, "{response}");
+    let message = response["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(&format!("\"{class}\"")), "{message}");
+}
+
 fn set(client: &mut Rpc, classes: Value) -> Value {
     client.result("settings.workClasses.set", json!({"classes": classes}))
 }
@@ -345,18 +351,24 @@ fn submit_applies_class_values_field_wise_and_refuses_what_no_longer_validates()
         json!({"model": "gpt-6-luna", "effort": "medium"})
     );
 
-    refused(submit(
-        &mut client,
-        &project,
-        "unknown",
-        json!({"work_class": "nope", "agent": "codex"}),
-    ));
-    refused(submit(
-        &mut client,
-        &project,
-        "no-agent",
-        json!({"work_class": "quick"}),
-    ));
+    refused_naming(
+        submit(
+            &mut client,
+            &project,
+            "unknown",
+            json!({"work_class": "nope", "agent": "codex"}),
+        ),
+        "nope",
+    );
+    refused_naming(
+        submit(
+            &mut client,
+            &project,
+            "no-agent",
+            json!({"work_class": "quick"}),
+        ),
+        "quick",
+    );
 
     // The class's model disappears from the live catalog: the next submit re-validates.
     fs::write(
@@ -367,18 +379,48 @@ fn submit_applies_class_values_field_wise_and_refuses_what_no_longer_validates()
     fixture.stop(client, daemon);
     let daemon = fixture.start();
     let mut client = fixture.client();
-    refused(submit(
-        &mut client,
-        &project,
-        "stale",
-        json!({"work_class": "review"}),
-    ));
+    refused_naming(
+        submit(
+            &mut client,
+            &project,
+            "stale",
+            json!({"work_class": "review"}),
+        ),
+        "review",
+    );
     let tasks = client.result("tasks.list", Value::Null);
     assert_eq!(
         tasks.as_array().unwrap().len(),
         3,
         "the refused submit created no task"
     );
+    fixture.stop(client, daemon);
+}
+
+#[test]
+fn a_refused_submission_override_does_not_name_the_valid_class() {
+    let fixture = Fixture::new();
+    let daemon = fixture.start();
+    let mut client = fixture.client();
+    let project = fixture.project(&mut client);
+    assert_eq!(
+        set(
+            &mut client,
+            json!([{"name": "review", "agent": "codex", "model": "gpt-6-luna"}])
+        )["saved"],
+        true
+    );
+    let response = submit(
+        &mut client,
+        &project,
+        "override-bogus",
+        json!({"work_class": "review", "model_selection": {"model": "bogus"}}),
+    );
+    assert_eq!(
+        response["error"]["message"],
+        "request parameters are invalid"
+    );
+    refused(response);
     fixture.stop(client, daemon);
 }
 
@@ -396,7 +438,9 @@ fn without_a_work_class_submission_is_unchanged_even_when_the_file_is_broken() {
     ));
     assert_eq!(plain["contract"]["agent"], "codex");
     assert!(plain["contract"].get("model_selection").is_none());
-    refused(submit(&mut client, &project, "blank", json!({})));
+    let blank = submit(&mut client, &project, "blank", json!({}));
+    assert_eq!(blank["error"]["message"], "request parameters are invalid");
+    refused(blank);
 
     fs::write(fixture.layout.data.join("work-classes.json"), "{ not json").unwrap();
     let broken = get(&mut client);
@@ -409,12 +453,15 @@ fn without_a_work_class_submission_is_unchanged_even_when_the_file_is_broken() {
         json!({"agent": "codex", "model_selection": {"model": "gpt-6-luna"}}),
     ));
     assert_eq!(still["contract"]["model_selection"]["model"], "gpt-6-luna");
-    refused(submit(
-        &mut client,
-        &project,
-        "named",
-        json!({"agent": "codex", "work_class": "x"}),
-    ));
+    refused_naming(
+        submit(
+            &mut client,
+            &project,
+            "named",
+            json!({"agent": "codex", "work_class": "x"}),
+        ),
+        "x",
+    );
     // A valid set repairs the file.
     assert_eq!(set(&mut client, json!([]))["saved"], true);
     assert_eq!(get(&mut client)["state"], "ok");

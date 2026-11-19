@@ -315,6 +315,7 @@ impl DaemonApi {
                 .filter(|agent| !defaults.providers.contains_key(*agent))
             {
                 self.check_selection(
+                    None,
                     &self.catalog(agent),
                     &ModelSelection {
                         model: None,
@@ -323,7 +324,7 @@ impl DaemonApi {
                 )?;
             }
             for (agent, selection) in &defaults.providers {
-                self.check_selection(&self.catalog(agent), selection)?;
+                self.check_selection(None, &self.catalog(agent), selection)?;
             }
         }
         // Resolved before the key is claimed, so a path that does not exist yet does not

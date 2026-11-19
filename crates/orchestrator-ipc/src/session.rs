@@ -614,7 +614,7 @@ fn write_error(
     stream: &mut Box<dyn IpcStream>,
     id: RpcId,
     code: i32,
-    message: &'static str,
+    message: &str,
 ) -> io::Result<()> {
     protocol::write(
         stream,
