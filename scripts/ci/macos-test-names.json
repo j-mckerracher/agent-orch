@@ -949,7 +949,19 @@
    "executor::tests::a_missing_workflow_agent_warns_on_the_attempt_and_still_launches_plain",
    "executor::tests::an_agent_without_a_launcher_is_accepted_at_submit_when_its_cli_is_absent",
    "executor::tests::extended_codex_is_invalid_params_even_when_its_cli_cannot_be_probed",
-   "a_refused_submission_override_does_not_name_the_valid_class"
+   "a_refused_submission_override_does_not_name_the_valid_class",
+   "api::landing_merge_tests::landing_follows_the_machine_default_for_a_project_with_no_saved_defaults",
+   "api::landing_merge_tests::landing_keeps_a_project_row_over_the_machine_default",
+   "api::landing_merge_tests::landing_refuses_a_project_with_no_saved_defaults_when_the_machine_default_is_local_only",
+   "api::landing_tests::landing_the_snapshot_lists_a_pull_request_of_a_project_with_no_saved_defaults_by_the_machine_default",
+   "api::projects_defaults_tests::effective_policy_clamps_an_inherited_in_place_policy_not_a_task_choice",
+   "api::projects_defaults_tests::effective_policy_layers_task_then_project_then_machine",
+   "api::projects_defaults_tests::effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice",
+   "invalid_policy_config_is_rejected_and_nothing_is_stored",
+   "in_place_project_clamps_inherited_policy_but_refuses_an_explicit_pull_request",
+   "task_wins_over_project_wins_over_machine_through_the_real_daemon",
+   "machine_layer_survives_a_restart_and_is_read_back_by_settings_get",
+   "the_machine_layer_is_not_settable_without_the_approver"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1514,7 +1526,10 @@
    "settlement_after_cancel_is_superseded_and_writes_nothing",
    "an_unknown_task_is_not_found_and_writes_nothing",
    "finished_tasks_archive_once_keep_their_rows_and_each_emit_one_event",
-   "a_task_that_is_not_finished_refuses_the_whole_call_and_writes_nothing"
+   "a_task_that_is_not_finished_refuses_the_whole_call_and_writes_nothing",
+   "a_no_mistakes_machine_policy_without_checks_is_refused_and_nothing_is_written",
+   "the_machine_policy_round_trips_and_a_patch_for_another_group_keeps_it",
+   "migration_0063_applies_to_a_0062_database_and_stores_local_only"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

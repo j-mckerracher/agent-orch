@@ -37,6 +37,27 @@ npm test
 
 Squash, Merge commit, or Rebase. This is the method used when a pull request is merged.
 
+## Which default a task gets
+
+A task's own choice comes first. A field the task leaves on Inherit takes the first layer that sets it:
+
+1. The task's choice in the New task form.
+2. This project's delivery mode and checks, if the project has saved defaults.
+3. The machine-wide default, if one is saved. Without one, a task is review only, with no checks.
+
+A project with no saved defaults also lands by the machine-wide default: its pull requests are watched and merged as the machine's delivery mode says, with the default merge method. A project's saved defaults replace the machine-wide default in full, landing included.
+
+A task in the [home directory](#the-home-directory) only reports: an inherited delivery there is ReportOnly with no checks, and an explicit delivery other than ReportOnly, or any verification command, is refused.
+
+The New task form shows the delivery and verification a task would get, and the layer that decides each. The app does not edit the machine-wide default yet; it is saved by the daemon's `settings.set` (`policy_defaults`).
+
+## Remaining
+
+DPES-692 stays In Progress. Two items are not in this slice:
+
+- The pstack playbook toggle (excluded) and agent defaults (deferred).
+- Editing the machine-wide layer in the app. It is not in the board text.
+
 ## The home directory
 
 The [home directory](settings.md#home-directory) is a project whose tasks run in its folder, with no worktree and nothing to review or land. These defaults do not apply to it, and its tasks take ReportOnly delivery only.

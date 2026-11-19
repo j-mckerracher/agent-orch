@@ -17,6 +17,8 @@ use std::time::Duration;
 use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::interval::{IntervalPolicy, IntervalPolicyError};
 use orchestrator_core::load_gate::{LoadLimits, LoadMeter};
+use orchestrator_core::policy_layers::PolicyDefaults;
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::supervision::{MonitoringMode, WakeLimits};
 use sqlx::{Row, SqliteConnection};
 
@@ -39,6 +41,9 @@ pub struct OrchestratorSettings {
     /// belongs to. The daemon validates the path before it is stored. `None` means none is set.
     pub home_directory: Option<String>,
     pub dispatch_defaults: DispatchDefaults,
+    /// Migration 0063 (DPES-692): the machine-wide task policy, the bottom layer under a
+    /// project's row and a task's own choice. Set through `settings.set` only.
+    pub policy_defaults: PolicyDefaults,
 }
 
 /// Defaults for new tasks only. Provider keys are canonical agent adapter ids.
@@ -155,6 +160,8 @@ pub struct SettingsPatch {
     pub home_directory: Option<Option<String>>,
     /// Replaces this group; an absent group leaves it unchanged.
     pub dispatch_defaults: Option<DispatchDefaults>,
+    /// Replaces the machine-wide task policy as a whole; an absent group leaves it unchanged.
+    pub policy_defaults: Option<PolicyDefaults>,
 }
 
 impl SettingsPatch {
@@ -180,7 +187,7 @@ impl Bound {
 const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk_percent, \
     monitoring_mode, base_interval_secs, min_interval_secs, wake_hourly_cap, wake_daily_cap, \
     wake_daily_token_budget, attempt_wall_minutes, chat_pr_delivery, mcp_server_enabled, \
-    home_directory, dispatch_defaults";
+    home_directory, dispatch_defaults, default_mode, default_checks_json";
 
 impl SqliteStore {
     /// The settings row. A new store holds the defaults: load limits 80, 85 and 90, mode on,
@@ -313,6 +320,19 @@ impl SqliteStore {
                 defaults.validate()?;
                 let json = serde_json::to_string(defaults).map_err(|_| damaged())?;
                 named.push(("dispatch_defaults", Bound::Owned(json)));
+            }
+            if let Some(policy) = &patch.policy_defaults {
+                policy
+                    .validate()
+                    .map_err(|error| invalid_input(error.as_str()))?;
+                let checks = serde_json::to_string(&policy.checks).map_err(|_| damaged())?;
+                if checks.len() > 4096 {
+                    return Err(invalid_input(
+                        "the machine checks are above 4096 bytes as JSON",
+                    ));
+                }
+                named.push(("default_mode", Bound::Text(policy.mode.as_str())));
+                named.push(("default_checks_json", Bound::Owned(checks)));
             }
 
             // Set only the columns the patch names. A write must never touch a column it was
@@ -489,6 +509,15 @@ async fn read_settings(
     let dispatch_defaults: DispatchDefaults =
         serde_json::from_str(row.try_get("dispatch_defaults")?).map_err(|_| damaged())?;
     dispatch_defaults.validate().map_err(|_| damaged())?;
+    let default_mode_text: String = row.try_get("default_mode")?;
+    let default_mode = ProjectMode::parse(&default_mode_text).ok_or_else(damaged)?;
+    let default_checks: Vec<Vec<String>> =
+        serde_json::from_str(row.try_get("default_checks_json")?).map_err(|_| damaged())?;
+    let policy_defaults = PolicyDefaults {
+        mode: default_mode,
+        checks: default_checks,
+    };
+    policy_defaults.validate().map_err(|_| damaged())?;
     Ok(OrchestratorSettings {
         load,
         supervision,
@@ -500,6 +529,7 @@ async fn read_settings(
         },
         home_directory: row.try_get("home_directory")?,
         dispatch_defaults,
+        policy_defaults,
     })
 }
 

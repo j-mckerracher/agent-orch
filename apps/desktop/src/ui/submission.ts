@@ -1,5 +1,5 @@
 import type { SubmitDraft } from "./drafts";
-import type { TaskSubmission, WorkItemWire } from "../daemon/types";
+import type { TaskPolicyChoice, TaskSubmission, WorkItemWire } from "../daemon/types";
 import { isFixtureId } from "../daemon/api";
 import { intakeBlock } from "./intake";
 
@@ -36,6 +36,21 @@ function canonicalAgentId(value: string): "codex" | "claude-code" | null {
   }
 }
 
+/** The picks the daemon takes: an `Inherit` field is left out. `error` names a verification pick that has no command. */
+export function policyChoiceOf(draft: SubmitDraft): { choice: TaskPolicyChoice; error: string | null } {
+  const choice: TaskPolicyChoice = draft.delivery === "Inherit" ? {} : { delivery: draft.delivery };
+  if (draft.verification === "None") return { choice: { ...choice, verification: "None" }, error: null };
+  if (draft.verification === "Commands") {
+    const commands = draft.commands
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).filter(Boolean))
+      .filter((argv) => argv.length > 0);
+    if (commands.length === 0) return { choice, error: "Add at least one verification command, or choose None." };
+    return { choice: { ...choice, verification: { Commands: { commands } } }, error: null };
+  }
+  return { choice, error: null };
+}
+
 /** Validates the form locally; the daemon remains the authority on the contract. */
 export function buildSubmission(projectId: string, draft: SubmitDraft, workItem: WorkItemWire | null = null): SubmissionResult {
   const errors: string[] = [];
@@ -52,15 +67,8 @@ export function buildSubmission(projectId: string, draft: SubmitDraft, workItem:
   if (new Set(dependencies).size !== dependencies.length) errors.push("Dependencies must not repeat a task ID.");
   const maxRetries = limit(draft.maxRetries, "Max retries", errors);
   const maxRepairs = limit(draft.maxRepairs, "Max repairs", errors);
-  let verification: TaskSubmission["verification"] = "None";
-  if (draft.verification === "Commands") {
-    const commands = draft.commands
-      .split("\n")
-      .map((line) => line.trim().split(/\s+/).filter(Boolean))
-      .filter((argv) => argv.length > 0);
-    if (commands.length === 0) errors.push("Add at least one verification command, or choose None.");
-    verification = { Commands: { commands } };
-  }
+  const policy = policyChoiceOf(draft);
+  if (policy.error !== null) errors.push(policy.error);
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -71,8 +79,7 @@ export function buildSubmission(projectId: string, draft: SubmitDraft, workItem:
       kind: draft.kind,
       ...(agent === null ? {} : { agent }),
       dependencies,
-      verification,
-      delivery: draft.delivery,
+      ...policy.choice,
       autonomy: draft.autonomy,
       max_retries: maxRetries,
       max_repairs: maxRepairs,

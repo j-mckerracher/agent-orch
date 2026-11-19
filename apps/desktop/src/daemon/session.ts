@@ -46,6 +46,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "projects.list": "projects",
   "projects.register": "projects",
   "projects.get_defaults": "projects",
+  "projects.effective_policy": "projects",
   "projects.set_defaults": "projects",
   "tasks.submit": "tasks",
   "tasks.list": "tasks",

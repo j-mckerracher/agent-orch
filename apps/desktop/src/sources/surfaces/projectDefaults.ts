@@ -198,5 +198,7 @@ export function createLiveProjectDefaults(
         throw error;
       }
     },
+    effectivePolicy: (projectId, choice) =>
+      liveRead(provenance, now, () => connection.api().projectsEffectivePolicy({ project_id: projectId, ...choice })),
   };
 }

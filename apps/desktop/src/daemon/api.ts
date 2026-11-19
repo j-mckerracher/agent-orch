@@ -32,6 +32,8 @@ import type {
   ProjectRow,
   ProjectDefaultsResultWire,
   ProjectDefaultsWire,
+  EffectivePolicyParams,
+  EffectivePolicyResult,
   ResolveDecision,
   ReviewApprovalRequest,
   ReviewApprovalResult,
@@ -154,6 +156,18 @@ export class DaemonApi {
       project_id: realId(projectId),
       ...defaults,
       idempotency_key: idempotencyKey,
+    });
+  }
+
+  /**
+   * DPES-692 (capability `projects`). The delivery and verification a task would get, each with the layer that decides it:
+   * the task's own choice, then the project's saved defaults, then the machine-wide default. Omit a field the task did not choose.
+   */
+  async projectsEffectivePolicy(params: EffectivePolicyParams): Promise<EffectivePolicyResult> {
+    return this.session.request("projects.effective_policy", {
+      project_id: realId(params.project_id),
+      ...(params.delivery === undefined ? {} : { delivery: params.delivery }),
+      ...(params.verification === undefined ? {} : { verification: params.verification }),
     });
   }
 

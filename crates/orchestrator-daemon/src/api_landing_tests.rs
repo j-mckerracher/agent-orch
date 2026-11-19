@@ -4,6 +4,8 @@
 //! Git work tree because the poller asks the `GitHub` double for the repository of a project
 //! that `Repository::new` accepts.
 
+use orchestrator_core::policy_layers::PolicyDefaults;
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::Attempt;
 use orchestrator_git::github::{CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::github_fake::{Call, FakeGitHub, Method};
@@ -998,6 +1000,35 @@ fn landing_the_snapshot_lists_the_full_head_and_counts_and_nothing_remote() {
         &l.api.config.load.read(std::time::Instant::now()),
     );
     assert!(!local.contains("Pull requests"), "{local}");
+}
+
+#[test]
+fn landing_the_snapshot_lists_a_pull_request_of_a_project_with_no_saved_defaults_by_the_machine_default(
+) {
+    let l = landing();
+    super::landing_merge_tests::inheriting_task(&l, ProjectMode::DirectPr);
+    let snapshot = |api: &DaemonApi| {
+        build_snapshot(
+            &api.store,
+            &ConversationTarget::Global,
+            true,
+            &api.config.load.read(std::time::Instant::now()),
+        )
+    };
+
+    let listed = snapshot(&l.api);
+    assert!(listed.contains("Pull requests: 1"), "{listed}");
+    assert!(listed.contains("task task-inherits"), "{listed}");
+
+    l.api
+        .store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            policy_defaults: Some(PolicyDefaults::LOCAL),
+            ..Default::default()
+        })
+        .unwrap();
+    let left_out = snapshot(&l.api);
+    assert!(!left_out.contains("Pull requests"), "{left_out}");
 }
 
 #[test]

@@ -11,12 +11,14 @@ Open a project and use the New task form. Fill in Objective, pick the Agent (`co
 | Field | Options | Meaning |
 | --- | --- | --- |
 | Kind | Implement, Investigate | Implement writes code in the worktree. Investigate is read-only research that produces a report. |
-| Verification | None, Commands | With Commands, one command per line runs against the finished work. |
-| Delivery | ReportOnly, LocalReview, PullRequest | ReportOnly never merges code. LocalReview waits for your authorization. PullRequest pushes a branch and opens a pull request. |
+| Verification | Inherit, None, Commands | Inherit is the default and takes the project's or machine's checks. With Commands, one command per line runs against the finished work. |
+| Delivery | Inherit, ReportOnly, LocalReview, PullRequest | Inherit is the default and takes the project's or machine's delivery. ReportOnly never merges code. LocalReview waits for your authorization. PullRequest pushes a branch and opens a pull request. |
 | Autonomy | WorkspaceWrites, ApprovalRequired | WorkspaceWrites lets the agent write inside the worktree. ApprovalRequired needs approval for consequential actions. |
 | Max retries, Max repairs | numbers | Bounds on re-running a failed task and repairing a failed verification. |
 
 Parent task and Dependencies are optional task IDs. A task waits until its dependencies finish.
+
+See [Project defaults](project-defaults.md#which-default-a-task-gets) for which layer decides an Inherit field.
 
 ## Attach a work item
 

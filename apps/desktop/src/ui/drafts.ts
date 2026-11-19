@@ -2,15 +2,19 @@
 import { Store } from "../daemon/store";
 import type { TaskKind, DeliveryPolicy, AutonomyPolicy } from "../daemon/types";
 
+/** A pick in the New task form. `Inherit` sends nothing, so the daemon applies the project's default, then the machine's. */
+export type DeliveryChoice = DeliveryPolicy | "Inherit";
+export type VerificationChoice = "Inherit" | "None" | "Commands";
+
 export interface SubmitDraft {
   objective: string;
   kind: TaskKind;
   agent: string;
   parentId: string;
   dependencies: string;
-  verification: "None" | "Commands";
+  verification: VerificationChoice;
   commands: string;
-  delivery: DeliveryPolicy;
+  delivery: DeliveryChoice;
   autonomy: AutonomyPolicy;
   maxRetries: string;
   maxRepairs: string;
@@ -22,9 +26,9 @@ export const emptySubmitDraft = (): SubmitDraft => ({
   agent: "",
   parentId: "",
   dependencies: "",
-  verification: "None",
+  verification: "Inherit",
   commands: "",
-  delivery: "LocalReview",
+  delivery: "Inherit",
   autonomy: "ApprovalRequired",
   maxRetries: "1",
   maxRepairs: "1",

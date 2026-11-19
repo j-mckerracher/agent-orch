@@ -7,6 +7,8 @@
 use orchestrator_core::landing::CheckState;
 use orchestrator_core::landing::MergeMethod;
 use orchestrator_core::orchestrator_action::{parse_block, Action, BlockScope};
+use orchestrator_core::policy_layers::PolicyDefaults;
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_git::github::{CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::github_fake::{Call, Method};
 use orchestrator_store::{
@@ -20,7 +22,8 @@ use super::landing::{lock, SETTLE_INTERVAL_MS};
 use super::landing_api::{merge_denial, with_project_merge_methods, MergePolicy};
 use super::landing_tests::{
     failed_pr_task, landing, merge_action, now, set_mode, store_pull_request,
-    submit_pr_task_not_finished, succeeded_task, view, Landing, BRANCH, HEAD, NUMBER, OTHER,
+    submit_pr_task_not_finished, succeeded_pr_task, succeeded_task, view, Landing, BRANCH, HEAD,
+    NUMBER, OTHER,
 };
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1301,6 +1304,80 @@ fn merge_grant_never_runs_a_proposal_from_an_auto_turn() {
     assert_failed_with(&l, &ids[0], "invalid");
     assert_eq!(l.calls().len(), before);
     assert_eq!(l.github.merge_count(), 0);
+}
+
+/// A finished pull request task of a project with no saved defaults, its pull request stored,
+/// and the machine default set to `mode`. Only the machine layer can say how it lands.
+pub(super) fn inheriting_task(l: &Landing, mode: ProjectMode) -> String {
+    let project = l.data.path().join("inherits").to_str().unwrap().to_owned();
+    l.api
+        .store
+        .register_project(&orchestrator_core::records::Project {
+            id: project.clone(),
+            root_path: project.clone(),
+            settings: json!({}),
+        })
+        .unwrap();
+    let task = "task-inherits".to_owned();
+    succeeded_pr_task(&l.api, &task, &project, BRANCH);
+    store_pull_request(&l.api, &task, &project, NUMBER);
+    l.api
+        .store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            policy_defaults: Some(PolicyDefaults {
+                mode,
+                checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    task
+}
+
+#[test]
+fn landing_follows_the_machine_default_for_a_project_with_no_saved_defaults() {
+    let l = landing();
+    let task = inheriting_task(&l, ProjectMode::DirectPr);
+
+    let ids = propose_checked(&l.api, "t-machine", &merge_action(&task, NUMBER, HEAD));
+    let stored = proposal(&l.api, &ids[0]);
+    assert_eq!(stored.state, ProposalState::Pending, "{stored:?}");
+    assert_eq!(stored.denial, None);
+
+    l.api
+        .store
+        .approve_action_proposal(&ids[0], "user")
+        .unwrap();
+    l.api.merge_pending(now());
+    let after = proposal(&l.api, &ids[0]);
+    assert_ne!(
+        after.error_code.as_deref(),
+        Some("project_mode"),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn landing_refuses_a_project_with_no_saved_defaults_when_the_machine_default_is_local_only() {
+    let l = landing();
+    let task = inheriting_task(&l, ProjectMode::LocalOnly);
+
+    let ids = propose_checked(&l.api, "t-machine", &merge_action(&task, NUMBER, HEAD));
+    let stored = proposal(&l.api, &ids[0]);
+    assert_eq!(stored.state, ProposalState::Failed);
+    assert_eq!(stored.denial.as_deref(), Some("project_mode"));
+}
+
+#[test]
+fn landing_keeps_a_project_row_over_the_machine_default() {
+    let l = landing();
+    inheriting_task(&l, ProjectMode::DirectPr);
+    store_pull_request(&l.api, &l.task, &l.project, NUMBER);
+    set_mode(&l.api, &l.project, "local-only");
+
+    let ids = propose_checked(&l.api, "t-row", &merge_action(&l.task, NUMBER, HEAD));
+    let stored = proposal(&l.api, &ids[0]);
+    assert_eq!(stored.denial.as_deref(), Some("project_mode"), "{stored:?}");
 }
 
 #[test]

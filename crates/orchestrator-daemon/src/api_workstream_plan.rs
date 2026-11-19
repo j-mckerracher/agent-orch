@@ -117,7 +117,7 @@ impl SetTaskPolicyParams {
         let mut next = resubmission(old);
         next.permission = Some(self.permission.unwrap_or(old.permission));
         next.autonomy = self.autonomy.unwrap_or(old.autonomy);
-        next.delivery = self.delivery.unwrap_or(old.delivery);
+        next.delivery = Some(self.delivery.unwrap_or(old.delivery));
         next.max_retries = self.max_retries.unwrap_or(old.max_retries);
         next.max_repairs = self.max_repairs.unwrap_or(old.max_repairs);
         next
@@ -625,8 +625,8 @@ fn resubmission(contract: &TaskContract) -> TaskSubmission {
         kind: contract.kind,
         agent: contract.agent.clone(),
         dependencies: contract.dependencies.clone(),
-        verification: contract.verification.clone(),
-        delivery: contract.delivery,
+        verification: Some(contract.verification.clone()),
+        delivery: Some(contract.delivery),
         autonomy: contract.autonomy,
         max_retries: contract.max_retries,
         max_repairs: contract.max_repairs,

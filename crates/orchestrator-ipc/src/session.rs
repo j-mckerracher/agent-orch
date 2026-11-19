@@ -420,6 +420,7 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "projects.list"
         | "projects.register"
         | "projects.get_defaults"
+        | "projects.effective_policy"
         | "projects.set_defaults" => Some(Capability::Projects),
         // DPES-673: draft normalization shares the capability of the submit it feeds.
         "tasks.submit" | "tasks.list" | "tasks.get" | "tasks.cancel" | "tasks.retry"

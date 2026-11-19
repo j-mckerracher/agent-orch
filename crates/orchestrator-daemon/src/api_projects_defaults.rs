@@ -18,8 +18,9 @@
 use std::path::Path;
 
 use orchestrator_core::authorization::Authorization;
-use orchestrator_core::contract::TaskKind;
+use orchestrator_core::contract::{DeliveryPolicy, TaskKind, VerificationPolicy};
 use orchestrator_core::orchestrator_action::{Action, ProposeTask};
+use orchestrator_core::policy_layers::{resolve, EffectivePolicy, TaskChoice};
 use orchestrator_core::project_mode::{drops, MergeMethod, ProjectDefaults, ProjectMode};
 use orchestrator_core::task_envelope::{
     chat_task_envelope, check_task, in_place_envelope, task_envelope_for, Denial,
@@ -35,6 +36,15 @@ const LOG: &str = "projects";
 #[serde(deny_unknown_fields)]
 struct GetParams {
     project_id: String,
+}
+
+/// `projects.effective_policy`: the project, and the task's own choices if it made any.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EffectiveParams {
+    project_id: String,
+    delivery: Option<DeliveryPolicy>,
+    verification: Option<VerificationPolicy>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -175,6 +185,44 @@ impl DaemonApi {
             .project_defaults_or_local(&project.id)
             .map_err(map_store_error)?;
         Ok(json!({"defaults": defaults_wire(&row)}))
+    }
+
+    /// The delivery and verification a task gets (DPES-692): its own choice, else the project's
+    /// saved defaults, else the machine default. An in-place project clamps what it inherits.
+    pub(super) fn effective_policy(
+        &self,
+        task: TaskChoice,
+        project_id: &str,
+        in_place: bool,
+    ) -> Result<EffectivePolicy, RpcError> {
+        let stored = self
+            .store
+            .project_defaults(project_id)
+            .map_err(map_store_error)?
+            .as_ref()
+            .map(typed);
+        let machine = self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .policy_defaults;
+        Ok(resolve(&task, stored.as_ref(), &machine, in_place))
+    }
+
+    /// `projects.effective_policy` (DPES-692). Reads only: the delivery and verification a task
+    /// would get, each with the layer that decides it.
+    pub(super) fn projects_effective_policy(&self, params: Value) -> Result<Value, RpcError> {
+        let request: EffectiveParams = parse_params(params)?;
+        let project = self
+            .store
+            .get_project(&request.project_id)
+            .map_err(map_store_error)?;
+        let task = TaskChoice {
+            delivery: request.delivery,
+            verification: request.verification,
+        };
+        let effective = self.effective_policy(task, &request.project_id, project.is_in_place())?;
+        Ok(json!(effective))
     }
 
     /// `projects.set_defaults`: replaces one project's defaults. User-only (routed in the ipc

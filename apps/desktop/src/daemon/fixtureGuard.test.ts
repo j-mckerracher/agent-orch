@@ -116,6 +116,12 @@ const ROWS: Row[] = [
     (a) => a.projectsSetDefaults(FX, DEFAULTS_WIRE, "k"),
     (a) => a.projectsSetDefaults(REAL, DEFAULTS_WIRE, "k"),
   ),
+  row(
+    "projectsEffectivePolicy",
+    "projects.effective_policy",
+    (a) => a.projectsEffectivePolicy({ project_id: FX }),
+    (a) => a.projectsEffectivePolicy({ project_id: REAL }),
+  ),
   row("actionsResolve", "actions.resolve", (a) => a.actionsResolve(FX, "approve", DIGEST, "k"), (a) => a.actionsResolve(REAL, "approve", DIGEST, "k")),
   row("agentsValidateSelection", "agents.validate_selection", (a) => a.agentsValidateSelection(FX, { model: "m" }), (a) => a.agentsValidateSelection("codex", { model: "m" })),
   row("settingsWorkClassesSet", "settings.workClasses.set", (a) => a.settingsWorkClassesSet([{ name: "review", agent: FX }]), (a) => a.settingsWorkClassesSet([{ name: "review", agent: "codex" }])),

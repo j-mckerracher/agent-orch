@@ -115,6 +115,27 @@ describe("live project defaults source", () => {
     expect(fake.callsTo("projects.set_defaults")).toEqual([]);
   });
 
+  it("project_defaults_live_effective_policy_sends_only_the_task_picks_and_returns_each_layer", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.effective_policy", {
+      delivery: { value: "PullRequest", layer: "project" },
+      verification: { value: "None", layer: "task" },
+    });
+    const result = await (await liveSource(fake)).effectivePolicy(PROJECT, { verification: "None" });
+    expect(result).toMatchObject({ status: "ok", data: { delivery: { value: "PullRequest", layer: "project" }, verification: { layer: "task" } } });
+    expect(fake.callsTo("projects.effective_policy")).toEqual([
+      { method: "projects.effective_policy", params: { project_id: PROJECT, verification: "None" } },
+    ]);
+  });
+
+  it("project_defaults_live_effective_policy_on_a_daemon_without_projects_is_unsupported", async () => {
+    const fake = new FakeDaemon();
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "projects");
+    const result = await (await liveSource(fake)).effectivePolicy(PROJECT, {});
+    expect(result.status).toBe("unsupported");
+    expect(fake.callsTo("projects.effective_policy")).toEqual([]);
+  });
+
   it("project_defaults_live_save_sends_the_full_wire_with_a_key_and_returns_what_the_daemon_holds", async () => {
     const fake = new FakeDaemon();
     fake.stub("projects.set_defaults", { defaults: { ...WIRE, merge_method: "rebase" } });

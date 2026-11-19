@@ -226,15 +226,15 @@ describe("S2 project detail and submission", () => {
       objective: "Add a login page",
       agent: "codex",
       autonomy: "ApprovalRequired",
-      delivery: "LocalReview",
       max_retries: 1,
       max_repairs: 1,
     });
     expect(params.contract).not.toHaveProperty("id");
+    expect(params.contract).not.toHaveProperty("delivery");
     expect(params.idempotency_key).toBeTruthy();
   });
 
-  it("submits a task for the home directory with ReportOnly delivery and does not offer another", async () => {
+  it("submits a task for the home directory without a delivery pick and does not offer another", async () => {
     const fake = seeded();
     fake.projects = [{ id: REPO, in_place: true }];
     const { user } = await mount(fake, { route });
@@ -245,7 +245,8 @@ describe("S2 project detail and submission", () => {
     await user.click(screen.getByRole("button", { name: "Submit" }));
     await until(() => fake.callsTo("tasks.submit").length === 1, "submitted");
     const params = fake.callsTo("tasks.submit")[0]!.params as { contract: Record<string, unknown> };
-    expect(params.contract).toMatchObject({ project_id: REPO, delivery: "ReportOnly" });
+    expect(params.contract).toMatchObject({ project_id: REPO });
+    expect(params.contract).not.toHaveProperty("delivery");
   });
 
   it("does not offer ReadOnly autonomy, which the daemon rejects", async () => {

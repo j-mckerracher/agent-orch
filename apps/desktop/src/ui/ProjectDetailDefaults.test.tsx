@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../daemon/errors";
+import type { EffectivePolicyResult } from "../daemon/types";
 import { createFixtureSurfaces } from "../sources/surfaces/fixtures";
 import { notOk, observation, okResult } from "../sources/surfaces/result";
 import type { ProjectDefaults, ProjectDefaultsSource, SurfaceSources } from "../sources/surfaces/types";
@@ -22,16 +23,23 @@ afterEach(() => {
   while (stops.length) stops.pop()!();
 });
 
-/** A daemon-provenance source whose read answers `read` and whose save is `set`. */
-function source(read: () => ReturnType<ProjectDefaultsSource["get"]>, set: ProjectDefaultsSource["set"]): ProjectDefaultsSource {
-  return { provenance: DAEMON, get: read, set };
+const NO_POLICY: ProjectDefaultsSource["effectivePolicy"] = () =>
+  Promise.resolve(notOk(DAEMON, "unsupported", "No effective policy in this test.", observation(0)));
+
+/** A daemon-provenance source: `read` answers the defaults, `set` saves them, `effective` resolves the policy. */
+function source(
+  read: ProjectDefaultsSource["get"],
+  set: ProjectDefaultsSource["set"],
+  effective: ProjectDefaultsSource["effectivePolicy"] = NO_POLICY,
+): ProjectDefaultsSource {
+  return { provenance: DAEMON, get: read, set, effectivePolicy: effective };
 }
 const answering = (defaults: ProjectDefaults) => () => Promise.resolve(okResult(DAEMON, defaults, observation(0)));
 
-async function page(projectDefaults: ProjectDefaultsSource, approver: boolean | null = true) {
+async function page(projectDefaults: ProjectDefaultsSource, approver: boolean | null = true, inPlace = false) {
   const fake = new FakeDaemon();
   fake.approver = approver;
-  fake.projects = [{ id: PROJECT }];
+  fake.projects = [inPlace ? { id: PROJECT, in_place: true } : { id: PROJECT }];
   const surfaces: SurfaceSources = { ...createFixtureSurfaces(), projectDefaults };
   const services: Services = createServices({
     connector: fake,
@@ -164,5 +172,52 @@ describe("project defaults section", () => {
     await page(source(answering(SAVED), vi.fn()));
     await screen.findByRole("region", { name: SECTION });
     expect(screen.queryByRole("button", { name: /remove project/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("effective policy in the New task form", () => {
+  const newTask = () => within(screen.getByRole("region", { name: "New task" }));
+
+  const RESOLVED: EffectivePolicyResult = {
+    delivery: { value: "PullRequest", layer: "project" },
+    verification: { value: "None", layer: "machine" },
+  };
+  const resolving = (result: EffectivePolicyResult = RESOLVED) =>
+    vi.fn(() => Promise.resolve(okResult(DAEMON, result, observation(0))));
+
+  it("policy_form_shows_what_a_task_inherits_and_which_layer_decides_it", async () => {
+    const effective = resolving();
+    await page(source(answering(SAVED), vi.fn(), effective));
+    expect(
+      await screen.findByText("Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default)."),
+    ).toBeInTheDocument();
+    expect(effective).toHaveBeenCalledWith(PROJECT, {});
+  });
+
+  it("policy_form_asks_for_only_the_delivery_the_user_picked", async () => {
+    const effective = resolving();
+    const user = await page(source(answering(SAVED), vi.fn(), effective));
+    await screen.findByText(/Delivery: PullRequest/);
+    await user.selectOptions(newTask().getByRole("combobox", { name: /^Delivery/ }), "ReportOnly");
+    await waitFor(() => expect(effective).toHaveBeenLastCalledWith(PROJECT, { delivery: "ReportOnly" }));
+  });
+
+  it("policy_form_names_a_verification_pick_with_no_command_instead_of_resolving_it", async () => {
+    const user = await page(source(answering(SAVED), vi.fn(), resolving()));
+    await user.selectOptions(await newTask().findByRole("combobox", { name: /^Verification/ }), "Commands");
+    expect(await screen.findByText("Add at least one verification command, or choose None.")).toBeInTheDocument();
+  });
+
+  it("policy_form_shows_the_home_directory_clamp_as_the_project_layer", async () => {
+    const effective = resolving({
+      delivery: { value: "ReportOnly", layer: "project" },
+      verification: { value: "None", layer: "project" },
+    });
+    await page(source(answering(SAVED), vi.fn(), effective), true, true);
+    expect(
+      await screen.findByText("Delivery: ReportOnly (from this project's defaults). Verification: None (from this project's defaults)."),
+    ).toBeInTheDocument();
+    expect(newTask().getByRole("combobox", { name: /^Delivery/ })).toBeDisabled();
+    expect(effective).toHaveBeenCalledWith(PROJECT, {});
   });
 });

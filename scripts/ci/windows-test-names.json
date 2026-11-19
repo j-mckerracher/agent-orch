@@ -841,7 +841,14 @@
    "api::archive_tests::a_task_that_is_not_finished_refuses_the_whole_archive_and_writes_nothing",
    "api::archive_tests::an_archived_task_drops_out_of_its_workstream_view_but_not_the_store_links",
    "api::archive_tests::archived_tasks_leave_the_list_and_tasks_get_still_answers",
-   "api::archive_tests::archiving_again_is_a_no_op_and_an_unknown_task_is_not_found"
+   "api::archive_tests::archiving_again_is_a_no_op_and_an_unknown_task_is_not_found",
+   "api::landing_merge_tests::landing_follows_the_machine_default_for_a_project_with_no_saved_defaults",
+   "api::landing_merge_tests::landing_keeps_a_project_row_over_the_machine_default",
+   "api::landing_merge_tests::landing_refuses_a_project_with_no_saved_defaults_when_the_machine_default_is_local_only",
+   "api::landing_tests::landing_the_snapshot_lists_a_pull_request_of_a_project_with_no_saved_defaults_by_the_machine_default",
+   "api::projects_defaults_tests::effective_policy_clamps_an_inherited_in_place_policy_not_a_task_choice",
+   "api::projects_defaults_tests::effective_policy_layers_task_then_project_then_machine",
+   "api::projects_defaults_tests::effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1393,7 +1400,10 @@
    "settlement_after_cancel_is_superseded_and_writes_nothing",
    "an_unknown_task_is_not_found_and_writes_nothing",
    "a_task_that_is_not_finished_refuses_the_whole_call_and_writes_nothing",
-   "finished_tasks_archive_once_keep_their_rows_and_each_emit_one_event"
+   "finished_tasks_archive_once_keep_their_rows_and_each_emit_one_event",
+   "a_no_mistakes_machine_policy_without_checks_is_refused_and_nothing_is_written",
+   "migration_0063_applies_to_a_0062_database_and_stores_local_only",
+   "the_machine_policy_round_trips_and_a_patch_for_another_group_keeps_it"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

@@ -48,7 +48,7 @@ use orchestrator_core::landing::{
 use orchestrator_core::orchestrator_action::{
     Action, ActionBlock, ActionKind as ProposalKind, MergePullRequest,
 };
-use orchestrator_core::project_mode::ProjectMode;
+use orchestrator_core::project_mode::{ProjectDefaults, ProjectMode};
 use orchestrator_core::standing_grant::{GrantScope, StandingGrant};
 use orchestrator_core::task_envelope::Denial;
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
@@ -239,6 +239,25 @@ pub(super) fn with_project_merge_methods(store: &SqliteStore, block: ActionBlock
     })
 }
 
+/// The mode a project lands by and the merge method it allows, as submit resolves them: the
+/// project's saved row in full, else the machine default's mode with the default method. A
+/// store that cannot be read is an error, so nothing is assumed.
+pub(super) fn landing_of(
+    store: &SqliteStore,
+    project_id: &str,
+) -> Result<(ProjectMode, MergeMethod), StoreError> {
+    Ok(match store.project_defaults(project_id)? {
+        Some(row) => {
+            let defaults = super::projects_defaults::typed(&row);
+            (defaults.mode, defaults.merge_method)
+        }
+        None => (
+            store.orchestrator_settings()?.policy_defaults.mode,
+            ProjectDefaults::LOCAL.merge_method,
+        ),
+    })
+}
+
 /// The refusal a `delivery.merge` meets against the STORED pull request, for the card when it
 /// is made and again when the user approves. Local reads only. A task or pull request that is
 /// not stored, or a store that cannot be read, refuses (`stale`): no reading is not green. A
@@ -262,21 +281,20 @@ pub(super) fn merge_denial(
     if row.number != merge.pr_number {
         return refuse(MergeRefusal::HeadMoved);
     }
-    let Ok(defaults) = store.project_defaults_or_local(&task.contract.project_id) else {
+    let Ok((mode, project_method)) = landing_of(store, &task.contract.project_id) else {
         return refuse(MergeRefusal::ProjectMode);
     };
-    let defaults = super::projects_defaults::typed(&defaults);
     let method = merge
         .method
         .as_deref()
         .and_then(MergeMethod::parse)
-        .unwrap_or(defaults.merge_method);
+        .unwrap_or(project_method);
     merge_verdict(
         &merge.head_sha,
         &row.observation(),
-        defaults.mode,
+        mode,
         method,
-        defaults.merge_method,
+        project_method,
         now_ms,
         STORED_MAX_AGE_MS,
     )
@@ -285,15 +303,12 @@ pub(super) fn merge_denial(
 }
 
 impl DaemonApi {
-    /// The mode of a project and the merge method it allows. A project that cannot be read is
-    /// an error, so nothing is assumed.
+    /// The mode of a project and the merge method it allows (see `landing_of`).
     pub(super) fn project_landing(
         &self,
         project_id: &str,
     ) -> Result<(ProjectMode, MergeMethod), StoreError> {
-        let row = self.store.project_defaults_or_local(project_id)?;
-        let defaults = super::projects_defaults::typed(&row);
-        Ok((defaults.mode, defaults.merge_method))
+        landing_of(&self.store, project_id)
     }
 
     /// The refusal a pending `delivery.merge` meets against the stored pull request as it is

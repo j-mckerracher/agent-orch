@@ -1,7 +1,7 @@
 /** S2: project detail, derived counts and task submission. */
 import { useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError, type DaemonError } from "../daemon/errors";
-import type { AutonomyPolicy, DeliveryPolicy, TaskKind, WorkItemWire } from "../daemon/types";
+import type { AutonomyPolicy, PolicyLayer, TaskKind, TaskPolicyChoice, WorkItemWire } from "../daemon/types";
 import {
   FIXTURE_SAVE_TEXT,
   MAX_CHECKS,
@@ -17,7 +17,8 @@ import {
 import type { ProjectDefaults } from "../sources/surfaces/types";
 import { Crumbs } from "./ConnectionStrip";
 import { TASK_STATES, basename, pendingApprovals, stateLabel } from "./format";
-import { buildSubmission } from "./submission";
+import type { DeliveryChoice, SubmitDraft, VerificationChoice } from "./drafts";
+import { buildSubmission, policyChoiceOf } from "./submission";
 import { intakeBlock } from "./intake";
 import { WorkItemIntake } from "./WorkItemIntake";
 import { useGate, useServices, useSource, useStore, useSurface } from "./services";
@@ -247,6 +248,36 @@ function ProjectDefaultsSection({ projectId }: { projectId: string }) {
   );
 }
 
+const LAYER_TEXT: Record<PolicyLayer, string> = {
+  task: "set on this task",
+  project: "from this project's defaults",
+  machine: "from the machine default",
+};
+
+/** What a task submitted with these picks gets. The daemon resolves it; this shows its answer and the layer that decides it. */
+function EffectivePolicyNotice({ projectId, choice, error }: { projectId: string; choice: TaskPolicyChoice; error: string | null }) {
+  const { surfaces } = useServices();
+  const source = surfaces.projectDefaults;
+  const loaded = useSurface(
+    () => source.effectivePolicy(projectId, choice),
+    `effective-policy:${projectId}:${JSON.stringify(choice)}`,
+    source.provenance,
+  );
+  if (error !== null) return <p className="muted ps-wide">{error}</p>;
+  if (loaded.status === "loading" || loaded.status === "unsupported") return null;
+  if (loaded.status !== "ok") return <p className="muted ps-wide">Effective policy unavailable: {loaded.reason}</p>;
+  const { delivery, verification } = loaded.data;
+  const verificationText =
+    verification.value === "None"
+      ? "None"
+      : `Commands: ${verification.value.Commands.commands.map((argv) => argv.join(" ")).join("; ")}`;
+  return (
+    <p className="muted ps-wide">
+      Delivery: {delivery.value} ({LAYER_TEXT[delivery.layer]}). Verification: {verificationText} ({LAYER_TEXT[verification.layer]}).
+    </p>
+  );
+}
+
 export function ProjectDetail({ projectId }: { projectId: string }) {
   const { data, router, drafts, sources } = useServices();
   const { projects, tasks, approvals } = useStore(data);
@@ -280,10 +311,12 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const pendingText = pending ? String(pending.length) : answerPending ? "…" : "unknown";
   const set = (patch: Parameters<typeof drafts.patchSubmit>[1]) => drafts.patchSubmit(projectId, patch);
   const block = intakeBlock(workItem);
+  const picks: SubmitDraft = inPlace ? { ...draft, delivery: "Inherit" } : draft;
+  const policy = policyChoiceOf(picks);
 
   const submit = async () => {
     setFailure(null);
-    const built = buildSubmission(projectId, inPlace ? { ...draft, delivery: "ReportOnly" } : draft, workItem);
+    const built = buildSubmission(projectId, picks, workItem);
     if (!built.ok) {
       setErrors(built.errors);
       return;
@@ -401,8 +434,9 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
             Verification
             <select
               value={draft.verification}
-              onChange={(e) => set({ verification: e.target.value as "None" | "Commands" })}
+              onChange={(e) => set({ verification: e.target.value as VerificationChoice })}
             >
+              <option>Inherit</option>
               <option>None</option>
               <option>Commands</option>
             </select>
@@ -416,16 +450,18 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           <label>
             Delivery
             <select
-              value={inPlace ? "ReportOnly" : draft.delivery}
+              value={inPlace ? "Inherit" : draft.delivery}
               disabled={inPlace}
-              onChange={(e) => set({ delivery: e.target.value as DeliveryPolicy })}
+              onChange={(e) => set({ delivery: e.target.value as DeliveryChoice })}
             >
+              <option>Inherit</option>
               <option>ReportOnly</option>
               <option>LocalReview</option>
               <option>PullRequest</option>
             </select>
             {inPlace && <span className="muted"> This folder is the home directory: a task runs in it directly and only reports.</span>}
           </label>
+          <EffectivePolicyNotice projectId={projectId} choice={policy.choice} error={policy.error} />
           <label>
             Autonomy
             <select value={draft.autonomy} onChange={(e) => set({ autonomy: e.target.value as AutonomyPolicy })}>

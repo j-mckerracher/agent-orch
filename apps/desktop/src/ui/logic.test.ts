@@ -25,8 +25,6 @@ describe("buildSubmission", () => {
         kind: "Implement",
         agent: "codex",
         dependencies: [],
-        verification: "None",
-        delivery: "LocalReview",
         autonomy: "ApprovalRequired",
         max_retries: 1,
         max_repairs: 1,

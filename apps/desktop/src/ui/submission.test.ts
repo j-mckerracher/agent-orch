@@ -32,3 +32,38 @@ describe("buildSubmission agent identifiers", () => {
     expect(result).toEqual({ ok: false, errors: ["Agent must be codex or claude-code."] });
   });
 });
+
+describe("buildSubmission policy picks", () => {
+  it("leaves out delivery and verification the form left on Inherit", () => {
+    const result = buildSubmission("/repo", { ...emptySubmitDraft(), objective: "Use defaults" });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.submission).not.toHaveProperty("delivery");
+      expect(result.submission).not.toHaveProperty("verification");
+    }
+  });
+
+  it("sends a delivery and a verification the user picked", () => {
+    const result = buildSubmission("/repo", {
+      ...emptySubmitDraft(),
+      objective: "Implement the task",
+      delivery: "PullRequest",
+      verification: "Commands",
+      commands: "cargo test --locked",
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      submission: { delivery: "PullRequest", verification: { Commands: { commands: [["cargo", "test", "--locked"]] } } },
+    });
+  });
+
+  it("refuses a Commands pick with no command, as before", () => {
+    const result = buildSubmission("/repo", {
+      ...emptySubmitDraft(),
+      objective: "Implement the task",
+      verification: "Commands",
+      commands: "  ",
+    });
+    expect(result).toEqual({ ok: false, errors: ["Add at least one verification command, or choose None."] });
+  });
+});

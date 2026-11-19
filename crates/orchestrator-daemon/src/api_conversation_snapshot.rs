@@ -17,11 +17,13 @@ use orchestrator_core::approval::ApprovalActionKind;
 use orchestrator_core::load_gate::{Reading, Unknown};
 use orchestrator_core::notes::MAX_NOTE_BYTES;
 use orchestrator_core::orchestrator_action::ActionKind;
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::workstream::{AcceptanceGate, GateState, Objective, Workstream};
 use orchestrator_store::{ConversationTarget, OpenTask, SqliteStore, Store, WorkstreamStoreError};
 
 use super::conversation_agent::sanitize;
+use super::landing_api::landing_of;
 use super::load::LoadReading;
 use super::reports::{newest_reports, report_title};
 
@@ -639,11 +641,8 @@ fn pull_requests(store: &SqliteStore) -> Option<Block> {
         .iter()
         .filter(|row| {
             *aimed.entry(row.project_id.clone()).or_insert_with(|| {
-                store
-                    .project_defaults(&row.project_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|defaults| defaults.mode != "local-only")
+                landing_of(store, &row.project_id)
+                    .is_ok_and(|(mode, _)| mode != ProjectMode::LocalOnly)
             })
         })
         .map(|row| {

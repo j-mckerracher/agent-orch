@@ -425,3 +425,203 @@ fn settings_carry_chat_pr_delivery_and_it_is_off_by_default() {
         Err(RpcError::InvalidParams)
     );
 }
+
+/// Writes the machine-wide task policy through `settings.set`, with no checks.
+fn set_machine(api: &DaemonApi, mode: &str) {
+    call(
+        api,
+        "settings.set",
+        json!({
+            "idempotency_key": format!("machine-{mode}"),
+            "policy_defaults": {"mode": mode, "checks": []},
+        }),
+    )
+    .unwrap();
+}
+
+/// A project row with `local-only` and no checks, which the machine default does not reach.
+fn set_local_row(api: &DaemonApi) {
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: ALPHA.to_owned(),
+            mode: "local-only".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+}
+
+/// A real directory and its canonical form, as the home directory setting saves it.
+fn home_dir() -> (tempfile::TempDir, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical = home_directory::resolve(directory.path().to_str().unwrap()).unwrap();
+    (directory, canonical.to_str().unwrap().to_owned())
+}
+
+/// A `tasks.submit` body that names no delivery or verification, so the task inherits.
+fn inheriting_submit(project_id: &str) -> Value {
+    json!({
+        "idempotency_key": "inherit",
+        "contract": {
+            "project_id": project_id,
+            "parent_id": null,
+            "objective": OBJECTIVE,
+            "kind": "Implement",
+            "agent": "codex",
+            "dependencies": [],
+            "autonomy": "WorkspaceWrites",
+            "max_retries": 1,
+            "max_repairs": 1
+        }
+    })
+}
+
+#[test]
+fn effective_policy_layers_task_then_project_then_machine() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    let nothing = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        nothing["delivery"],
+        json!({"value": "LocalReview", "layer": "machine"})
+    );
+    assert_eq!(
+        nothing["verification"],
+        json!({"value": "None", "layer": "machine"})
+    );
+
+    set_machine(&api, "direct-pr");
+    assert_eq!(
+        call(&api, "settings.get", Value::Null).unwrap()["policy_defaults"],
+        json!({"mode": "direct-pr", "checks": []})
+    );
+    let machine = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        machine["delivery"],
+        json!({"value": "PullRequest", "layer": "machine"})
+    );
+
+    // A project row decides in full, so the machine default no longer reaches the task.
+    set_local_row(&api);
+    let project = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        project["delivery"],
+        json!({"value": "LocalReview", "layer": "project"})
+    );
+
+    // A task's own choice wins over the layers below it, field by field.
+    let task = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA, "delivery": "PullRequest"}),
+    )
+    .unwrap();
+    assert_eq!(
+        task["delivery"],
+        json!({"value": "PullRequest", "layer": "task"})
+    );
+    assert_eq!(
+        task["verification"],
+        json!({"value": "None", "layer": "project"})
+    );
+}
+
+#[test]
+fn effective_policy_clamps_an_inherited_in_place_policy_not_a_task_choice() {
+    let (_directory, api) = new_api();
+    let (_home, path) = home_dir();
+    call(
+        &api,
+        "settings.set",
+        json!({"idempotency_key": "home-clamp", "home_directory": path}),
+    )
+    .unwrap();
+    set_machine(&api, "direct-pr");
+
+    let inherited = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": path}),
+    )
+    .unwrap();
+    assert_eq!(
+        inherited["delivery"],
+        json!({"value": "ReportOnly", "layer": "project"})
+    );
+    assert_eq!(
+        inherited["verification"],
+        json!({"value": "None", "layer": "project"})
+    );
+
+    // An explicit choice is not clamped here; the submit refusal decides it.
+    let explicit = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": path, "delivery": "PullRequest"}),
+    )
+    .unwrap();
+    assert_eq!(
+        explicit["delivery"],
+        json!({"value": "PullRequest", "layer": "task"})
+    );
+}
+
+#[test]
+fn effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_machine(&api, "direct-pr");
+
+    // The contract the submit builds: the resolved policy, without admitting a task.
+    let request: TaskSubmitParams = serde_json::from_value(inheriting_submit(ALPHA)).unwrap();
+    let contract = api
+        .checked_contract_without_catalog(&request, "inherit-alpha")
+        .unwrap();
+    assert_eq!(contract.delivery, DeliveryPolicy::PullRequest);
+    assert_eq!(contract.verification, VerificationPolicy::None);
+
+    // In place, the inherited policy is clamped to report-only, and an explicit
+    // PullRequest is still refused as before.
+    let (_home, path) = home_dir();
+    call(
+        &api,
+        "settings.set",
+        json!({"idempotency_key": "home-submit", "home_directory": path}),
+    )
+    .unwrap();
+    let inherited: TaskSubmitParams = serde_json::from_value(inheriting_submit(&path)).unwrap();
+    let clamped = api
+        .checked_contract_without_catalog(&inherited, "inherit-home")
+        .unwrap();
+    assert_eq!(clamped.delivery, DeliveryPolicy::ReportOnly);
+    assert_eq!(clamped.verification, VerificationPolicy::None);
+
+    let mut explicit_body = inheriting_submit(&path);
+    explicit_body["contract"]["delivery"] = json!("PullRequest");
+    let explicit: TaskSubmitParams = serde_json::from_value(explicit_body).unwrap();
+    assert_eq!(
+        api.checked_contract_without_catalog(&explicit, "explicit-home")
+            .err(),
+        Some(RpcError::InvalidParams)
+    );
+    assert_eq!(task_count(&api), 0);
+}

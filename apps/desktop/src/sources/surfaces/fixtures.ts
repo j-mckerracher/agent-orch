@@ -711,6 +711,9 @@ function projectDefaultsSource(ctx: Ctx): ProjectDefaultsSource {
       return Promise.resolve(okResult(provenance, FIXTURE_PROJECT_DEFAULTS[projectId] ?? local, observation(ctx.now())));
     },
     set: (_projectId, defaults) => Promise.resolve({ simulated: true, provenance, defaults }),
+    // Fixture data has no daemon to resolve the layers, so the method reads as unsupported and the form shows nothing.
+    effectivePolicy: () =>
+      Promise.resolve(notOk(provenance, "unsupported", "Fixture data cannot resolve the layered policy.", observation(ctx.now()))),
   };
 }
 

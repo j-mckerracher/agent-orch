@@ -21,6 +21,7 @@ use orchestrator_core::contract::{
     VerificationPolicy,
 };
 use orchestrator_core::identity::ProcessClassification;
+use orchestrator_core::policy_layers::TaskChoice;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
@@ -109,8 +110,12 @@ struct TaskSubmission {
     #[serde(default)]
     agent: String,
     dependencies: Vec<String>,
-    verification: VerificationPolicy,
-    delivery: DeliveryPolicy,
+    /// Absent means inherit: the project's saved defaults, then the machine's (DPES-692).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification: Option<VerificationPolicy>,
+    /// Absent means inherit, as for `verification`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<DeliveryPolicy>,
     autonomy: AutonomyPolicy,
     max_retries: u32,
     max_repairs: u32,
@@ -404,6 +409,7 @@ impl RpcHandler for DaemonApi {
             "projects.list" => self.projects_list(params),
             "projects.register" => self.register_project(params),
             "projects.get_defaults" => self.projects_get_defaults(params),
+            "projects.effective_policy" => self.projects_effective_policy(params),
             "projects.set_defaults" => self.projects_set_defaults(params),
             "intake.normalize" => self.intake_normalize(params),
             "tasks.submit" => self.submit_task(params),
@@ -892,6 +898,20 @@ impl DaemonApi {
             );
             return Err(RpcError::InvalidParams);
         }
+        let project = self
+            .store
+            .get_project(&request.contract.project_id)
+            .map_err(map_store_error)?;
+        // A choice the task leaves out inherits (DPES-692). An in-place project clamps what it
+        // inherits; an explicit choice is refused below, as before.
+        let effective = self.effective_policy(
+            TaskChoice {
+                delivery: request.contract.delivery,
+                verification: request.contract.verification.clone(),
+            },
+            &request.contract.project_id,
+            project.is_in_place(),
+        )?;
         let contract = TaskContract {
             id: idempotency::stable_id("task", key),
             project_id: request.contract.project_id.clone(),
@@ -900,8 +920,8 @@ impl DaemonApi {
             kind: request.contract.kind,
             agent: request.contract.agent.clone(),
             dependencies: request.contract.dependencies.clone(),
-            verification: request.contract.verification.clone(),
-            delivery: request.contract.delivery,
+            verification: effective.verification.value,
+            delivery: effective.delivery.value,
             autonomy: request.contract.autonomy,
             max_retries: request.contract.max_retries,
             max_repairs: request.contract.max_repairs,
@@ -909,10 +929,6 @@ impl DaemonApi {
             permission,
             work_item: request.contract.work_item.clone(),
         };
-        let project = self
-            .store
-            .get_project(&contract.project_id)
-            .map_err(map_store_error)?;
         // A task in the home directory leaves nothing to review or land.
         if project.is_in_place() && contract.delivery != DeliveryPolicy::ReportOnly {
             return Err(RpcError::InvalidParams);

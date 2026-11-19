@@ -572,7 +572,7 @@ export interface WorkstreamTaskPolicyPatch {
 }
 
 /** Body of `tasks.submit` `contract`; the daemon assigns the task id. */
-export interface TaskSubmission {
+export interface TaskSubmission extends TaskPolicyChoice {
   project_id: string;
   parent_id?: string | null;
   objective: string;
@@ -580,8 +580,6 @@ export interface TaskSubmission {
   /** Required unless `work_class` names a class that sets the agent. */
   agent?: string;
   dependencies: string[];
-  verification: VerificationPolicy;
-  delivery: DeliveryPolicy;
   autonomy: AutonomyPolicy;
   max_retries: number;
   max_repairs: number;
@@ -599,6 +597,26 @@ export interface TaskSubmission {
    * created. It is stored on the task and returned in `contract.work_item`.
    */
   work_item?: WorkItemWire;
+}
+
+/** DPES-692. Which layer decided a policy: the task's own choice, the project's saved defaults, or the machine-wide default. */
+export type PolicyLayer = "task" | "project" | "machine";
+
+/** DPES-692. What a task explicitly chose for delivery and verification. An absent field inherits: the project's saved defaults, then the machine's. */
+export interface TaskPolicyChoice {
+  delivery?: DeliveryPolicy;
+  verification?: VerificationPolicy;
+}
+
+/** DPES-692. Params of `projects.effective_policy`: the project and the task's own choices, if it made any. */
+export interface EffectivePolicyParams extends TaskPolicyChoice {
+  project_id: string;
+}
+
+/** DPES-692. Result of `projects.effective_policy`: the value a task gets and the layer that decides it. */
+export interface EffectivePolicyResult {
+  delivery: { value: DeliveryPolicy; layer: PolicyLayer };
+  verification: { value: VerificationPolicy; layer: PolicyLayer };
 }
 
 /** DPES-673. Where a work item came from; `reference` is a Jira key or `owner/repo#N`, recorded and never fetched. */
