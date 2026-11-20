@@ -292,7 +292,7 @@ The shell (M7-02, tokens by M7-01) wraps every route, including all accepted M5 
 | OX-A3 / A4     |                                                  |               |
 |  Workstreams   +--------------------------------------------------+---------------+
 |  tree (scrolls | OX-A9 resource strip (collapsible, bottom clearance reserved)    |
-|  independently)|                                                                  |
+|  independently)| Launches deferred: <reason>, N tasks waiting                     |
 | OX-A5 theme    |                                                                  |
 +----------------+------------------------------------------------------------------+
 Below 761 px the sidebar becomes a top block (at most 42 dvh); the text dependency
@@ -347,7 +347,7 @@ Screen mapping tables describe the accepted M5 data source and status. Candidate
 | OX-A6 | Top-bar daily-usage pill and info popover (reported vs estimated, window, timezone) | Usage pill | none | missing | D12 | M7-06 (backend), M7-16 (UI) |
 | OX-A7 | Top-bar search "Search tasks, sessions, artifacts, decisions, errors" | Local search over loaded records, with an explicit "searches loaded records only" note | Loaded `projects.list`, `tasks.list`, `sessions.list`, `approvals.list` | existing (local); global index deferred | D15 | M7-16 |
 | OX-A8 | Counts "N workstreams · N tasks · N running · N require attention" | Top-bar counts | derived: projects, `tasks.list`, `approvals.list` | existing (derived) | D9, D11 | M7-16 |
-| OX-A9 | System Usage in the activity panel: CPU, Memory, GPU, Disk (`role="meter"`) | Resource strip; unsupported or unavailable shown as text, never 0 | none | missing (GPU deferred) | D13 | M7-04, M7-17 |
+| OX-A9 | System Usage in the activity panel: CPU, Memory, GPU, Disk (`role="meter"`) | Resource strip; unsupported or unavailable shown as text, never 0. While `host.metrics` `admission.deferred_task_ids` is non-empty, a "Launches deferred: `<reason>`, N tasks waiting" note shows inside the expanded strip. `<reason>` is the operator text for `admission.deferred_decision.reason_code` (`running agents at limit`, `CPU over threshold`, `memory over threshold`, `disk over threshold`); not `admission.decision`, which a later admitted check overwrites. The shipped desktop build still reads `admission.decision?.reason_code` in `mapAdmission` (`apps/desktop/src/sources/surfaces/liveMetrics.ts:130`), so until that changes a deferral followed by an admitted check shows "The reason was not kept" | none | missing (GPU deferred) | D13 | M7-04, M7-17 |
 | OX-A10 | Ambient particle-wave background (WebGPU, Canvas2D fallback) | Optional bundled module | none (client) | on by default (D-9, DPES-1105) | — | M7-18 (optional) |
 | OX-A11 | (not drawn) Connection state | C1 re-hosted in the shell | `health`, `events.subscribe` epoch and sequence | existing | D6 | M7-02, M7-15 |
 
