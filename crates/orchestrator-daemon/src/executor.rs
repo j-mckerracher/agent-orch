@@ -895,6 +895,7 @@ impl Inner {
             .count();
         let mut deferred = Vec::new();
         let mut last_decision = None;
+        let mut deferred_decision = None;
         let mut launched_project = None;
         for task_id in &plan.started {
             let Some(task) = tasks.iter().find(|task| &task.contract.id == task_id) else {
@@ -903,6 +904,7 @@ impl Inner {
             let decision = self.admission.check(running);
             if !decision.admitted {
                 deferred.push(task_id.clone());
+                deferred_decision = Some(decision.clone());
                 last_decision = Some(decision);
                 continue;
             }
@@ -920,9 +922,11 @@ impl Inner {
         } else if launched_project.is_some() {
             *last_started_project = launched_project;
         }
-        let changed = self
-            .admission
-            .record(last_decision.as_ref(), deferred.clone());
+        let changed = self.admission.record(
+            last_decision.as_ref(),
+            deferred_decision.as_ref(),
+            deferred.clone(),
+        );
         if let (true, Some(decision)) = (changed, &last_decision) {
             if !decision.admitted {
                 diag.warn(

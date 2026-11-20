@@ -868,6 +868,7 @@
    "executor::output_ring::tests::the_guard_ends_the_session_when_dropped",
    "executor::output_ring::tests::the_limit_is_capped_at_the_maximum",
    "executor::output_ring::tests::the_store_keeps_only_a_few_ended_sessions",
+   "executor::tests::a_pass_that_defers_one_start_and_admits_another_keeps_the_deferral_reason",
    "executor::tests::a_start_over_the_cpu_threshold_is_deferred_with_a_reason_then_admitted_when_it_drops",
    "executor::tests::an_unreadable_meter_never_blocks_a_start_and_is_reported_unknown",
    "executor::tests::output_tail_defaults_clamps_and_rejects_bad_input_and_unknown_sessions",

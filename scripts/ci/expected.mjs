@@ -176,7 +176,8 @@ export const MACOS = {
   // DPES-1108 phase 6 preferences adds 7 daemon tests: 866 in the phase 9 integration, re-synced from CI.
   // DPES-1108 phase 7 coordinators adds 8 daemon unit tests: 874 in the phase 9 integration, re-synced from CI.
   // DPES-1108 phase 8 adds 4 daemon unit tests: 878 in the phase 9 integration, re-synced from CI.
-  daemon: { passed: 897, ignored: 1, sequence: [758, 95, 2, 5, 13, 1, 2, 2, 4, 5, 4, 1, 6] },
+  // The defer-then-admit host.metrics regression (DPES-872) adds one Unix-only executor test: 897 becomes 898.
+  daemon: { passed: 898, ignored: 1, sequence: [759, 95, 2, 5, 13, 1, 2, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured

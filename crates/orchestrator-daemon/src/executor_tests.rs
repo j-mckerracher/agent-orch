@@ -3070,6 +3070,72 @@ fn a_start_over_the_cpu_threshold_is_deferred_with_a_reason_then_admitted_when_i
     let state = admission(&api);
     assert_eq!(state["decision"]["reason_code"], "admitted");
     assert_eq!(state["deferred_task_ids"], json!([]));
+    assert!(state["deferred_decision"].is_null());
+    api.shutdown();
+}
+
+#[test]
+fn a_pass_that_defers_one_start_and_admits_another_keeps_the_deferral_reason() {
+    use crate::api::load::tests::{at, close_gate, cpu};
+    let fixture = Fixture::new();
+    let hold = fixture.marker("hold");
+    // Both starts land in one pass: its first check breaches and its second clears. Checks after
+    // that wait for `hold`, so the test reads this pass's outcome before the next pass records.
+    let checks = Arc::new(AtomicU32::new(0));
+    let reading = checks.clone();
+    let held = hold.clone();
+    let source = move || match reading.fetch_add(1, Ordering::SeqCst) {
+        0 => cpu_snapshot(90.0),
+        1 => cpu_snapshot(10.0),
+        _ => {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !held.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            cpu_snapshot(90.0)
+        }
+    };
+    // A closed load gate keeps both tasks Queued until both are submitted.
+    let load = Arc::new(crate::api::load::LoadHandle::default());
+    let shared = load.clone();
+    let last = close_gate(&load);
+    let api = fixture.api_with(&succeeding_agent(&fixture), move |config| {
+        config.load = shared;
+        config.admission = AdmissionConfig {
+            thresholds: Thresholds {
+                max_cpu_percent: Some(50.0),
+                ..Thresholds::default()
+            },
+            source: Some(Arc::new(source)),
+        };
+    });
+    let first = fixture.submit(&api, "defer-then-admit-1", 0);
+    let second = fixture.submit(&api, "defer-then-admit-2", 0);
+    for n in 1..=8 {
+        load.record(cpu(0.0), at(last, n));
+    }
+
+    wait_until("the pass to record its outcome", || {
+        admission(&api)["deferred_task_ids"] != json!([])
+    });
+    let state = admission(&api);
+    let deferred = state["deferred_task_ids"][0].as_str().unwrap().to_owned();
+    let admitted = if deferred == first { &second } else { &first };
+    assert_eq!(state["deferred_task_ids"], json!([deferred]));
+    assert_eq!(state["decision"]["admitted"], true);
+    assert_eq!(state["deferred_decision"]["admitted"], false);
+    assert_eq!(
+        state["deferred_decision"]["reason_code"],
+        "cpu_over_threshold"
+    );
+    assert_eq!(state["deferred_decision"]["breaches"][0]["threshold"], 50.0);
+    assert_eq!(task(&api, &deferred)["state"], "Queued");
+    wait_until("the admitted start to leave the queue", || {
+        task(&api, admitted)["state"] != "Queued"
+    });
+
+    fs::write(&hold, "go").unwrap();
+    wait_state(&api, admitted, "Succeeded");
     api.shutdown();
 }
 

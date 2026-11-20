@@ -60,6 +60,7 @@ impl AdmissionConfig {
 #[derive(Default)]
 struct Status {
     last: Option<Decision>,
+    deferred_decision: Option<Decision>,
     deferred_task_ids: Vec<String>,
 }
 
@@ -102,12 +103,20 @@ impl AdmissionGate {
     }
 
     /// Records the outcome of a pass; returns true when the reason code
-    /// changed (callers log only changes). A pass with no candidates keeps the last
-    /// decision and clears the deferred list.
-    pub(crate) fn record(&self, decision: Option<&Decision>, deferred: Vec<String>) -> bool {
+    /// changed (callers log only changes). `deferred_decision` is the pass's last
+    /// deferring check, kept even when a later start in the pass was admitted.
+    /// A pass with no candidates keeps the last decision and clears the deferred
+    /// list and its decision.
+    pub(crate) fn record(
+        &self,
+        decision: Option<&Decision>,
+        deferred_decision: Option<&Decision>,
+        deferred: Vec<String>,
+    ) -> bool {
         let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
         let previous = status.last.as_ref().map(|d| d.reason_code);
         status.deferred_task_ids = deferred;
+        status.deferred_decision = deferred_decision.cloned();
         match decision {
             Some(decision) => {
                 status.last = Some(decision.clone());
@@ -118,8 +127,8 @@ impl AdmissionGate {
     }
 
     /// The `admission` object of `host.metrics`: `enabled`, the thresholds,
-    /// the last decision (`null` before any start was considered) and the
-    /// task ids currently deferred.
+    /// the last decision (`null` before any start was considered), the task ids
+    /// currently deferred and the decision that deferred them (`null` if none).
     pub(crate) fn to_json(&self) -> Value {
         let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
         json!({
@@ -127,6 +136,7 @@ impl AdmissionGate {
             "thresholds": self.config.thresholds,
             "decision": status.last,
             "deferred_task_ids": status.deferred_task_ids,
+            "deferred_decision": status.deferred_decision,
         })
     }
 }
