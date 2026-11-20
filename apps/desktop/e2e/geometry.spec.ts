@@ -194,7 +194,7 @@ test("activity controls receive pointer input and activate at 760 CSS px", async
 });
 
 const censusRoutes = [
-  "#/workspace", "#/workstreams", "#/agents", "#/review", "#/projects",
+  "#/workspace", "#/workstreams", "#/agents", "#/review", "#/projects", "#/settings",
   "#/project/fixture%3Aproject-alpha", "#/project/fixture%3Aproject-alpha/tasks/all",
   "#/project/fixture%3Aproject-alpha/task/fixture%3Atask-auth-1",
   "#/project/fixture%3Aproject-alpha/preview/fixture%3Atask-auth-1",
@@ -595,4 +595,52 @@ test.describe("connection strip collapse (DPES-1105)", () => {
     expect(sidebar.y, "sidebar top").toBeCloseTo(0, 0);
     expect(sidebar.y + sidebar.height, "sidebar bottom").toBeCloseTo(900, 0);
   });
+});
+
+test("splitter and toggle colors resolve from theme tokens in light and dark", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/?fixture=1#/workspace");
+  await expect(page.getByTestId("fixture-banner")).toBeVisible();
+  const splitter = page.getByRole("separator", { name: "Resize sidebar" });
+
+  async function colors(theme: "light" | "dark") {
+    await page.evaluate((value) => document.documentElement.setAttribute("data-theme", value), theme);
+    await splitter.focus();
+    return page.evaluate(() => {
+      const token = (name: string) => {
+        const probe = document.createElement("span");
+        probe.style.color = `var(${name})`;
+        document.body.append(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      };
+      const handle = document.querySelector<HTMLElement>(".shell-splitter")!;
+      const toggle = getComputedStyle(document.querySelector<HTMLElement>(".shell-splitter-toggle")!);
+      return {
+        actual: {
+          toggleBorder: toggle.borderTopColor,
+          toggleBackground: toggle.backgroundColor,
+          toggleText: toggle.color,
+          handleOutline: getComputedStyle(handle).outlineColor,
+          handleBar: getComputedStyle(handle, "::after").backgroundColor,
+        },
+        expected: {
+          toggleBorder: token("--line"),
+          toggleBackground: token("--panel"),
+          toggleText: token("--muted"),
+          handleOutline: token("--blue"),
+          handleBar: token("--blue"),
+        },
+      };
+    });
+  }
+
+  const light = await colors("light");
+  const dark = await colors("dark");
+  expect(light.actual).toEqual(light.expected);
+  expect(dark.actual).toEqual(dark.expected);
+  for (const key of Object.keys(light.actual) as Array<keyof typeof light.actual>) {
+    expect(dark.actual[key], key).not.toBe(light.actual[key]);
+  }
 });

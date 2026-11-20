@@ -936,7 +936,16 @@
    "notifications::tests::real_event_timestamps_set_the_age_and_a_future_timestamp_is_not_real",
    "notifications::tests::reminder_fires_at_four_hours_then_every_four_hours_from_the_real_request_time",
    "notifications::tests::tray_indicator_pixels_distinguish_zero_pending_and_unknown",
-   "notifications::tests::unavailable_status_preserves_native_command_failure_contract"
+   "notifications::tests::unavailable_status_preserves_native_command_failure_contract",
+   "window_geometry::tests::bounds_oversized_offscreen_geometry",
+   "window_geometry::tests::converts_logical_minimum_to_bounded_physical_pixels",
+   "window_geometry::tests::keeps_negative_monitor_origins",
+   "window_geometry::tests::keeps_valid_geometry_unchanged",
+   "window_geometry::tests::lowers_minimum_when_display_is_smaller",
+   "window_geometry::tests::resize_clamps_size_without_moving_partly_visible_window",
+   "window_geometry::tests::resize_drag_across_two_monitors_does_not_move_window",
+   "window_geometry::tests::resize_that_leaves_every_work_area_moves_window_inside",
+   "window_geometry::tests::startup_restore_clamps_offscreen_geometry"
   ],
   "git-lib": [
    "identity_failure_fails_acquisition_with_the_os_error_and_keeps_the_artifact",

@@ -75,7 +75,8 @@ export const WINDOWS = {
   // CI run 44023050296: the Windows ipc lib has 83 tests, so 69 are filtered out.
   windowsTransport: { passed: 14, sequence: [14], filteredOut: 108 },
   // DPES-1105 approver credential (CI run 44023050296, measured on Windows): four host tests (launch and the real-daemon bridge), 18 passed.
-  tauri: { passed: 40, sequence: [40, 0, 0] },
+  // Window geometry bounds (DPES-1102) add nine host tests (CI run 44607533201, measured on Windows): 49 passed.
+  tauri: { passed: 49, sequence: [49, 0, 0] },
   // Derived from the sources' cfg gates and checked against the Priority 12r2 Windows run, which
   // ran git-lib at 46 (the 47 once derived counted the two cfg(unix) tests and missed the
   // cfg(windows) one) and cleanup_safety at 3 (two of its five tests are cfg(unix)).
@@ -185,7 +186,8 @@ export const MACOS = {
   // pin is 2467 passed and 2 ignored; minus daemon 882+1, store 432+1 and ipc 121 that is 1032 passed and none ignored.
   workspace: { passed: 1042, ignored: 0 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
-  tauri: { passed: 42, sequence: [42, 0, 0] },
+  // Window geometry bounds (DPES-1102) add nine host tests (CI run 44607533201, measured on macOS): 51 passed.
+  tauri: { passed: 51, sequence: [51, 0, 0] },
   gitLib: { passed: 105, sequence: [105] },
   cliCleanupSafety: { passed: 4, sequence: [4] },
   privateFs: { passed: 8, sequence: [8, 0] },
@@ -287,7 +289,8 @@ export const NODE_SELF_TESTS = { passed: 149 };
 // conversationLive.test.ts: 128 files, 2385 tests, as a full local `npx vitest run` counted them.
 // Together in the phase 9 integration: 131 files, 2438 tests, as a full local `npx vitest run` counted them.
 // With main (DPES-1106 agent thinking) merged in: 133 files, 2458 tests, as a full local `npx vitest run` counted them.
-export const VITEST = { files: 137, tests: 2522 };
+// Window and splitter resize bounds (DPES-1102) add four tests in existing files: 2526.
+export const VITEST = { files: 137, tests: 2526 };
 // DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
 // Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
 // (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran
