@@ -26,7 +26,7 @@ const FIXED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Every capability a user-only method needs, so a refusal can only come from the approver gate.
 /// `ConversationHistory` routes `coordinator.set_scope` (DPES-1108 phase 7).
-const NEGOTIATED: [Capability; 12] = [
+const NEGOTIATED: [Capability; 13] = [
     Capability::Health,
     Capability::Tasks,
     Capability::OrchestratorActions,
@@ -39,6 +39,7 @@ const NEGOTIATED: [Capability; 12] = [
     Capability::StandingApprovals,
     Capability::Coordinator,
     Capability::ConversationHistory,
+    Capability::Sessions,
 ];
 
 /// Answers with the method name and records every call that reaches it, so a
@@ -596,6 +597,9 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "decisions.reconcile",
             "tasks.discard",
             "coordinator.set_scope",
+            "sessions.attach",
+            "sessions.detach",
+            "sessions.steer",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));

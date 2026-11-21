@@ -9,6 +9,7 @@ import { OutputTail } from "./OutputTail";
 import { rowFromTask, type WorkRow } from "./model";
 import { SessionControls } from "./SessionControls";
 import { SessionThinking } from "./SessionThinking";
+import { SteerPanel, type SteerActions } from "./SteerPanel";
 import { TaskControls } from "./TaskControls";
 
 const PAYLOAD_LIMIT = 200;
@@ -42,8 +43,9 @@ function uniqueKinds(entries: ReadonlyArray<{ kind: string }>): string[] {
 }
 
 function Selected({ initial, live }: { initial: WorkRow; live: boolean }) {
-  const { data } = useServices();
+  const { data, connection } = useServices();
   const snapshot = useStore(data);
+  const { generation } = useStore(connection);
   const [chosen, setChosen] = useState<string | null>(null);
   const [kind, setKind] = useState("");
   const real = live && initial.origin === "real";
@@ -58,6 +60,16 @@ function Selected({ initial, live }: { initial: WorkRow; live: boolean }) {
   const session = sessions.find((s) => s.id === chosen) ?? sessions[sessions.length - 1] ?? null;
 
   const running = session?.state === "Spawning" || session?.state === "Running";
+
+  // Steering needs a real selected session on a live daemon; a fixture row never reaches a mutation.
+  const steerActions: SteerActions | null =
+    real && session
+      ? {
+          attach: () => data.attachSession(row.id, session.id),
+          detach: () => data.detachSession(row.id, session.id),
+          steer: (message) => data.steerSession(row.id, session.id, message),
+        }
+      : null;
 
   useEffect(() => {
     if (!real || !session) return;
@@ -116,6 +128,13 @@ function Selected({ initial, live }: { initial: WorkRow; live: boolean }) {
 
       <TaskControls key={row.id} row={row} live={live} />
       <SessionControls row={row} session={session} live={live} />
+      {session && (
+        <SteerPanel
+          key={`${session.id}:${generation}`}
+          target={{ taskId: row.id, sessionId: session.id, adapter: session.adapter ?? "unknown", running }}
+          actions={steerActions}
+        />
+      )}
 
       {real && session && (
         <>

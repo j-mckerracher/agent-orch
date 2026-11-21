@@ -135,6 +135,23 @@ function realIdFields(value: unknown, idField = false): void {
   }
 }
 
+/** The daemon waits up to 15 s for Pi; the desktop request must outlast that. */
+const STEER_REQUEST_TIMEOUT_MS = 20_000;
+
+/** `sessions.attach` / `sessions.detach`: whether this connection holds the single steer writer claim. */
+export interface SessionClaim {
+  task_id: string;
+  session_id: string;
+  writer: boolean;
+}
+
+/** `sessions.steer`: `queued` means Pi delivers it after its current tool calls, not that Pi read it. */
+export interface SessionSteer {
+  task_id: string;
+  session_id: string;
+  disposition: "handled" | "queued";
+}
+
 export class DaemonApi {
   constructor(private readonly session: DaemonSession) {}
 
@@ -278,6 +295,31 @@ export class DaemonApi {
       ...(options.after === undefined ? {} : { after: options.after }),
       ...(options.limit === undefined ? {} : { limit: options.limit }),
     });
+  }
+
+  /** User-only. Takes the steer writer claim if it is free; `writer: false` means another connection holds it. */
+  async sessionsAttach(taskId: string, sessionId: string): Promise<SessionClaim> {
+    return this.session.request("sessions.attach", {
+      task_id: realId(taskId),
+      session_id: realId(sessionId),
+    });
+  }
+
+  /** User-only. Releases the claim; a no-op on the daemon when this connection does not hold it. */
+  async sessionsDetach(taskId: string, sessionId: string): Promise<SessionClaim> {
+    return this.session.request("sessions.detach", {
+      task_id: realId(taskId),
+      session_id: realId(sessionId),
+    });
+  }
+
+  /** User-only. Refusals arrive as DaemonError; `steer-unconfirmed` means delivery is unknown. */
+  async sessionsSteer(taskId: string, sessionId: string, message: string): Promise<SessionSteer> {
+    return this.session.request(
+      "sessions.steer",
+      { task_id: realId(taskId), session_id: realId(sessionId), message },
+      STEER_REQUEST_TIMEOUT_MS,
+    );
   }
 
   approvalsList(): Promise<Approval[]> {

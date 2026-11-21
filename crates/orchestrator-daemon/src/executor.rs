@@ -5,8 +5,8 @@
 //! then repeatedly asks the core [`Scheduler`] which `Queued` tasks may start
 //! and launches them. Each launched task gets its own supervisor thread that
 //! owns the agent handle until the process is reaped, so a client disconnect
-//! never affects running work: no request or connection state reaches these
-//! threads.
+//! never affects running work. An operator steer reaches a session only as a message on
+//! its steer route, which the thread that owns the agent answers (DPES-1095).
 //!
 //! Every state change goes through a store operation, and each of those
 //! operations appends its durable journal event in the same transaction, so
@@ -29,19 +29,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
+use crate::steer::{bounded_reason, SteerAnswer, SteerRequest, SteerRoutes, STEER_ANSWER_TIMEOUT};
 use orchestrator_agents::cli_compat::{
     CliHelp, CompatibilityCache, CompatibilityError, Executable,
 };
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
 use orchestrator_agents::{
     locate_program, pi_catalog, resume_refusal, task_session, AgentAdapter, AgentCatalog,
-    AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter, CodexAdapter,
-    CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
+    AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter,
+    CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
 };
 use orchestrator_core::contract::{ModelSelection, TaskKind};
 use orchestrator_core::permission::PermissionLevel;
@@ -126,6 +128,9 @@ pub(crate) struct ExecutorConfig {
     /// Finds the pstack workflow agent each attempt runs as. Called per launch, so a
     /// plugin installed after the daemon starts is picked up. Tests inject a fixture.
     pub(crate) locate_workflow_agent: fn() -> Option<WorkflowAgent>,
+    /// Steer routes of the running sessions. The API takes their writer claims and sends steers;
+    /// each session's monitor answers them (DPES-1095).
+    pub(crate) steer: Arc<SteerRoutes>,
 }
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
@@ -296,6 +301,7 @@ impl ExecutorConfig {
             load: Arc::default(),
             load_feed,
             locate_workflow_agent: workflow_agent::locate,
+            steer: Arc::default(),
         }
     }
 }
@@ -2027,7 +2033,21 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         known_session,
     );
     let pulse = Some(inner.pulse.as_ref());
-    let monitored = monitor_agent_with(handle, store, &owner, job, pulse, Some(&mut tail)).await;
+    let steers = inner
+        .config
+        .steer
+        .register(&job.session_id, &job.agent, handle.accepts_steer());
+    let monitored = monitor_agent_with(
+        handle,
+        store,
+        &owner,
+        job,
+        pulse,
+        Some(&mut tail),
+        Some(steers),
+    )
+    .await;
+    inner.config.steer.forget(&job.session_id);
     inner.pulse.forget(&job.session_id);
     tail.drain(store, job);
     if let (COPILOT_AGENT, Ok(outcome)) = (job.agent.as_str(), &monitored) {
@@ -2140,11 +2160,12 @@ async fn monitor_agent(
     owner: &CancellationOwner,
     job: &Job,
 ) -> Result<MonitorOutcome, String> {
-    monitor_agent_with(handle, store, owner, job, None, None).await
+    monitor_agent_with(handle, store, owner, job, None, None, None).await
 }
 
 /// `pulse`, when given, is touched at the start and on every agent event. `tail`, when given,
 /// reads the worker's status file about once a second and learns the agent's session id.
+/// `steers`, when given, receives operator steers and answers each one.
 async fn monitor_agent_with(
     mut handle: Box<dyn AgentHandle>,
     store: &SqliteStore,
@@ -2152,6 +2173,7 @@ async fn monitor_agent_with(
     job: &Job,
     pulse: Option<&SessionPulse>,
     mut tail: Option<&mut StatusTail>,
+    steers: Option<Receiver<SteerRequest>>,
 ) -> Result<MonitorOutcome, String> {
     let requested_model = requested_codex_model(job);
     let requested_model = requested_model.as_deref();
@@ -2221,6 +2243,59 @@ async fn monitor_agent_with(
                     }
                 }
             }
+        }
+        // Operator steers are answered on the thread that owns the handle. Each waits at most
+        // STEER_ANSWER_TIMEOUT; a silent agent is reported unconfirmed, and the loop keeps
+        // running so that cancellation still gets through.
+        let pending: Vec<SteerRequest> = steers
+            .as_ref()
+            .map(|inbox| inbox.try_iter().collect())
+            .unwrap_or_default();
+        for request in pending {
+            let steer = handle.steer(&request.message);
+            let answer = match tokio::time::timeout(STEER_ANSWER_TIMEOUT, steer).await {
+                Ok(Ok(disposition)) => {
+                    job.diag.info(
+                        LOG,
+                        "steer_delivered",
+                        &job.event_fields(&[("disposition", &format!("{disposition:?}"))]),
+                    );
+                    SteerAnswer::Delivered(disposition)
+                }
+                Ok(Err(AgentError::SteerRefused(reason))) => {
+                    let reason = bounded_reason(&reason);
+                    job.diag.warn(
+                        LOG,
+                        "steer_refused",
+                        &job.event_fields(&[("reason", &reason)]),
+                    );
+                    SteerAnswer::Refused(reason)
+                }
+                Ok(Err(AgentError::SteerUnsupported)) => {
+                    job.diag.warn(
+                        LOG,
+                        "steer_refused",
+                        &job.event_fields(&[("reason", "unsupported")]),
+                    );
+                    SteerAnswer::Refused("the agent does not accept steering".to_owned())
+                }
+                Ok(Err(error)) => {
+                    let error = bounded_reason(&error.to_string());
+                    job.diag.error(
+                        LOG,
+                        "steer_unconfirmed",
+                        &job.event_fields(&[("error", &error)]),
+                    );
+                    SteerAnswer::Unconfirmed
+                }
+                Err(_elapsed) => {
+                    job.diag
+                        .error(LOG, "steer_unanswered", &job.event_fields(&[]));
+                    SteerAnswer::Unconfirmed
+                }
+            };
+            // The requester may have stopped waiting; then nobody reads this answer.
+            let _ = request.reply.send(answer);
         }
         let event = tokio::select! {
             result = handle.next_event() => Some(result),

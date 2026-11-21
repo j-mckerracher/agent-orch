@@ -8,6 +8,7 @@
  * trusted (M5-02 D3).
  */
 import type { ConnectionManager } from "./connection";
+import type { SessionClaim, SessionSteer } from "./api";
 import { DaemonError, asDaemonError, isMissingFeature } from "./errors";
 import { mapHold } from "../sources/surfaces/holds";
 import type { HoldItem } from "../sources/surfaces/types";
@@ -479,6 +480,36 @@ export class AppData extends Store<AppDataSnapshot> {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
       return { ok: false, error: failure };
+    }
+  }
+
+  /** Takes the single steer claim for this connection. Attach is a claim, not a change: no tracker or key. */
+  async attachSession(taskId: string, sessionId: string): Promise<MutationResult<SessionClaim>> {
+    try {
+      const value = await this.connection.api().sessionsAttach(taskId, sessionId);
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
+    }
+  }
+
+  /** Releases the steer claim. A no-op on the daemon when this connection does not hold it. */
+  async detachSession(taskId: string, sessionId: string): Promise<MutationResult<SessionClaim>> {
+    try {
+      const value = await this.connection.api().sessionsDetach(taskId, sessionId);
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
+    }
+  }
+
+  /** Not idempotent: a steer is never auto-retried, so no tracker or key. An unknown outcome comes back as an error. */
+  async steerSession(taskId: string, sessionId: string, message: string): Promise<MutationResult<SessionSteer>> {
+    try {
+      const value = await this.connection.api().sessionsSteer(taskId, sessionId, message);
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
     }
   }
 

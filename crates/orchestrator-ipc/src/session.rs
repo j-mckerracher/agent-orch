@@ -230,6 +230,12 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
     }
     state.touch();
 
+    let connection = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
+    let _closed = ConnectionClosed {
+        state: state.clone(),
+        connection,
+    };
+
     let mut subscription = None;
     let mut live = None;
     while !state.stopping.load(Ordering::Acquire) {
@@ -250,6 +256,7 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
                 &state,
                 &capabilities,
                 approver,
+                connection,
                 request,
                 &mut subscription,
             ) {
@@ -266,6 +273,22 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
 }
 
 static NEXT_SUBSCRIPTION_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Tells the handler that a connection closed, on every exit from `serve` (DPES-1095).
+struct ConnectionClosed {
+    state: Arc<State>,
+    connection: u64,
+}
+
+impl Drop for ConnectionClosed {
+    fn drop(&mut self) {
+        if let Some(handler) = &self.state.handler {
+            handler.connection_closed(self.connection);
+        }
+    }
+}
+
 const MAX_BUFFERED_EVENTS: usize = 256;
 
 struct Subscription {
@@ -293,6 +316,7 @@ fn handle_request(
     state: &State,
     capabilities: &[Capability],
     approver: bool,
+    connection: u64,
     request: RpcRequest,
     subscription: &mut Option<Subscription>,
 ) -> bool {
@@ -394,7 +418,8 @@ fn handle_request(
     if let Some((id, _)) = &traced {
         trace(format_args!("request start id={id} method={method}"));
     }
-    let outcome = handler.dispatch_in(method, request.params, &CallContext::new(capabilities));
+    let context = CallContext::new(capabilities).with_connection(connection);
+    let outcome = handler.dispatch_in(method, request.params, &context);
     if let Some((id, started)) = &traced {
         let status = match &outcome {
             Ok(_) => "ok".to_owned(),
@@ -439,7 +464,10 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "sessions.get"
         | "sessions.events"
         | "sessions.output_tail"
-        | "sessions.thinking" => Some(Capability::Sessions),
+        | "sessions.thinking"
+        | "sessions.attach"
+        | "sessions.detach"
+        | "sessions.steer" => Some(Capability::Sessions),
         "approvals.list" | "approvals.resolve" => Some(Capability::Approvals),
         "workspaces.diff" => Some(Capability::Workspaces),
         "delivery.request" => Some(Capability::Delivery),

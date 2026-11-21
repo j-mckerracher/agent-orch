@@ -196,6 +196,13 @@ pub enum RpcError {
     GrantNotFound,
     /// The standing grant's terms are refused, such as a kind no grant may cover (DPES-1105).
     GrantInvalid,
+    /// A steer the daemon refused. Daemon sentences name the cause; an agent refusal
+    /// carries that agent's reason, sanitized and capped (DPES-1095).
+    SteerRefused(String),
+    /// A steer was sent but no answer came back, so delivery is unknown (DPES-1095).
+    SteerUnconfirmed,
+    /// The connection does not hold the steer claim for the session (DPES-1095).
+    SteerNotWriter,
     Internal,
 }
 
@@ -219,6 +226,9 @@ impl RpcError {
             Self::ProposalInvalid => -32023,
             Self::GrantNotFound => -32024,
             Self::GrantInvalid => -32025,
+            Self::SteerRefused(_) => -32026,
+            Self::SteerUnconfirmed => -32027,
+            Self::SteerNotWriter => -32028,
             Self::Internal => -32603,
         }
     }
@@ -245,6 +255,9 @@ impl RpcError {
             Self::ProposalInvalid => "action proposal cannot be approved now",
             Self::GrantNotFound => "standing grant was not found",
             Self::GrantInvalid => "standing grant terms are not allowed",
+            Self::SteerRefused(reason) => reason.as_str(),
+            Self::SteerUnconfirmed => "the agent did not confirm the steer; delivery is unknown",
+            Self::SteerNotWriter => "attach to this session before steering it",
             Self::Internal => "internal operation failed",
         }
     }
@@ -256,15 +269,36 @@ impl RpcError {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CallContext<'a> {
     capabilities: &'a [Capability],
+    connection: Option<u64>,
 }
 
 impl<'a> CallContext<'a> {
-    /// A session that negotiated no capability beyond the handshake.
-    pub const NONE: CallContext<'static> = CallContext { capabilities: &[] };
+    /// A session that negotiated no capability beyond the handshake, on no connection.
+    pub const NONE: CallContext<'static> = CallContext {
+        capabilities: &[],
+        connection: None,
+    };
 
     /// The context of a session that negotiated `capabilities`.
     pub fn new(capabilities: &'a [Capability]) -> Self {
-        Self { capabilities }
+        Self {
+            capabilities,
+            connection: None,
+        }
+    }
+
+    /// The same context, carried by connection `connection` (DPES-1095). A claim is held
+    /// under this id and released when the connection closes.
+    pub fn with_connection(self, connection: u64) -> Self {
+        Self {
+            connection: Some(connection),
+            ..self
+        }
+    }
+
+    /// The connection this call arrived on, when it arrived on one.
+    pub fn connection(&self) -> Option<u64> {
+        self.connection
     }
 
     /// Whether the session negotiated `capability`.
@@ -295,6 +329,12 @@ pub trait RpcHandler: Send + Sync + 'static {
     ) -> Result<serde_json::Value, RpcError> {
         let _ = context;
         self.dispatch(method, params)
+    }
+
+    /// Called once when a connection closes, so the handler releases what that connection
+    /// holds, such as a steer claim (DPES-1095).
+    fn connection_closed(&self, connection: u64) {
+        let _ = connection;
     }
 
     /// Loads a bounded, ordered page of durable events after a cursor.

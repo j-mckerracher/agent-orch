@@ -409,6 +409,10 @@ impl RpcHandler for DaemonApi {
         ]
     }
 
+    fn connection_closed(&self, connection: u64) {
+        self.config.steer.release_connection(connection);
+    }
+
     fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         self.dispatch_in(method, params, &CallContext::NONE)
     }
@@ -442,6 +446,9 @@ impl RpcHandler for DaemonApi {
             "sessions.events" => self.session_events(params),
             "sessions.output_tail" => self.session_output_tail(params),
             "sessions.thinking" => self.session_thinking(params),
+            "sessions.attach" => self.session_attach(params, context),
+            "sessions.detach" => self.session_detach(params, context),
+            "sessions.steer" => self.session_steer(params, context),
             "approvals.list" => self.list_approvals(params),
             "approvals.resolve" => self.resolve_approval(params),
             "workspaces.diff" => self.workspace_diff(params),
@@ -2161,6 +2168,8 @@ pub(crate) mod report;
 mod reports;
 #[path = "api_review.rs"]
 mod review;
+#[path = "api_steer.rs"]
+mod steer;
 #[path = "api_thinking.rs"]
 mod thinking;
 use review::map_review_error;
@@ -2242,6 +2251,9 @@ mod reports_tests;
 #[cfg(test)]
 #[path = "api_routing_tests.rs"]
 mod routing_tests;
+#[cfg(test)]
+#[path = "api_steer_tests.rs"]
+mod steer_tests;
 #[cfg(test)]
 #[path = "api_workstream_plan_tests.rs"]
 mod workstream_plan_tests;

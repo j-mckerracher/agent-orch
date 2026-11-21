@@ -112,6 +112,7 @@ impl Fixture {
             load: Default::default(),
             load_feed: false,
             locate_workflow_agent: fixture_workflow_agent,
+            steer: Arc::default(),
         }
     }
 
@@ -3646,4 +3647,301 @@ fn task_thinking_is_stored_and_served_by_sessions_thinking_not_the_output() {
             .iter()
             .any(|line| line.contains("weighing"))
     );
+}
+
+/// Operator steers reach the agent handle only through the monitor that owns it (DPES-1095).
+mod steer_paths {
+    use super::*;
+    use crate::steer::{SteerError, SteerRoutes};
+    use orchestrator_agents::SteerDisposition;
+    use std::future::{pending, ready, Future};
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use std::thread;
+
+    const ANSWER_WAIT: Duration = Duration::from_secs(5);
+    const SESSION: &str = "steer-session";
+    const WRITER: u64 = 1;
+
+    /// A Pi-like handle: it never emits an event, so the monitor ends only when the task is
+    /// cancelled, and it answers each steer with the next scripted result.
+    struct SteerHandle {
+        answers: Vec<orchestrator_agents::Result<SteerDisposition>>,
+        delivered: Arc<Mutex<Vec<String>>>,
+        supports: bool,
+    }
+
+    impl AgentHandle for SteerHandle {
+        fn pid(&self) -> u32 {
+            0
+        }
+        fn try_exited(&self) -> std::io::Result<bool> {
+            Ok(false)
+        }
+        fn next_event<'a, 'b>(
+            &'a mut self,
+        ) -> Pin<
+            Box<dyn Future<Output = orchestrator_agents::Result<Option<AgentEvent>>> + Send + 'b>,
+        >
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(pending())
+        }
+        fn cancel<'a, 'b>(
+            &'a mut self,
+        ) -> Pin<Box<dyn Future<Output = orchestrator_agents::Result<()>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(ready(Ok(())))
+        }
+        fn wait<'a, 'b>(
+            &'a mut self,
+        ) -> Pin<Box<dyn Future<Output = orchestrator_agents::Result<AgentExit>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(ready(Ok(AgentExit::Cancelled {
+                code: None,
+                last_message: None,
+            })))
+        }
+        fn accepts_steer(&self) -> bool {
+            self.supports
+        }
+        fn steer<'a, 'b, 'c>(
+            &'a mut self,
+            message: &'b str,
+        ) -> Pin<Box<dyn Future<Output = orchestrator_agents::Result<SteerDisposition>> + Send + 'c>>
+        where
+            'a: 'c,
+            'b: 'c,
+            Self: 'c,
+        {
+            if !self.supports {
+                return Box::pin(ready(Err(AgentError::SteerUnsupported)));
+            }
+            self.delivered.lock().unwrap().push(message.to_owned());
+            let answer = self.answers.remove(0);
+            Box::pin(ready(answer))
+        }
+    }
+
+    /// A monitor running on its own thread over `handle`, with the route a session gets.
+    struct Running {
+        routes: Arc<SteerRoutes>,
+        store: Arc<SqliteStore>,
+        task_id: String,
+        monitor: thread::JoinHandle<Result<MonitorOutcome, String>>,
+    }
+
+    fn start(task_id: &str, handle: SteerHandle) -> Running {
+        let fixture = Fixture::new();
+        let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+        fixture.register(&store);
+        // No worktree: the monitor never reads one, and leasing one needs the treehouse sidecar.
+        store.create(&queued_contract(&fixture, task_id)).unwrap();
+        store.transition(task_id, TaskEvent::Admit).unwrap();
+        let attempt_id = format!("{task_id}-attempt-1");
+        let session_id = format!("{task_id}-session-1");
+        store
+            .add_attempt(
+                task_id,
+                &Attempt {
+                    id: attempt_id.clone(),
+                    task_id: task_id.into(),
+                    attempt_number: 1,
+                    state: AttemptState::Pending,
+                    failure_reason: None,
+                    summary: None,
+                    changed_files: None,
+                },
+            )
+            .unwrap();
+        store
+            .transition(task_id, TaskEvent::ExecutionStarted)
+            .unwrap();
+        store
+            .update_attempt_state(task_id, &attempt_id, AttemptState::Running)
+            .unwrap();
+        store
+            .add_session(
+                task_id,
+                &Session {
+                    id: session_id.clone(),
+                    attempt_id: attempt_id.clone(),
+                    adapter: "pi".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .unwrap();
+        store
+            .update_session_state(task_id, &session_id, SessionState::Running)
+            .unwrap();
+        let owner = CancellationOwner::new(
+            task_id.into(),
+            attempt_id,
+            session_id,
+            uuid::Uuid::new_v4().simple().to_string(),
+        )
+        .unwrap();
+        store.register_cancellation_owner(&owner).unwrap();
+        let routes = Arc::new(SteerRoutes::default());
+        let inbox = routes.register(SESSION, "pi", handle.accepts_steer());
+        if handle.supports {
+            assert_eq!(routes.attach(SESSION, WRITER), Ok(true));
+        }
+        let store = Arc::new(store);
+        let monitor = {
+            let store = store.clone();
+            let task_id = task_id.to_owned();
+            thread::spawn(move || {
+                let job = Job {
+                    task_id: owner.task_id.clone(),
+                    attempt_id: owner.attempt_id.clone(),
+                    session_id: owner.session_id.clone(),
+                    agent: "pi".into(),
+                    objective: task_id,
+                    model_selection: None,
+                    permission: Default::default(),
+                    worktree: PathBuf::new(),
+                    in_place: false,
+                    status_dir: PathBuf::new(),
+                    session: JobSession::New(String::new()),
+                    diag: orchestrator_diagnostics::Diagnostics::memory(),
+                    output: Default::default(),
+                };
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap()
+                    .block_on(monitor_agent_with(
+                        Box::new(handle),
+                        &store,
+                        &owner,
+                        &job,
+                        None,
+                        None,
+                        Some(inbox),
+                    ))
+            })
+        };
+        Running {
+            routes,
+            store,
+            task_id: task_id.to_owned(),
+            monitor,
+        }
+    }
+
+    impl Running {
+        fn steer(&self, message: &str) -> Result<SteerDisposition, SteerError> {
+            self.routes
+                .steer(SESSION, WRITER, message.to_owned(), ANSWER_WAIT)
+        }
+
+        /// Cancels the task, which is the only way this monitor ends.
+        fn finish(self) -> MonitorOutcome {
+            self.store
+                .request_cancellation_for_task(&self.task_id)
+                .unwrap();
+            self.monitor.join().unwrap().unwrap()
+        }
+    }
+
+    fn handle(answers: Vec<orchestrator_agents::Result<SteerDisposition>>) -> SteerHandle {
+        SteerHandle {
+            answers,
+            delivered: Arc::default(),
+            supports: true,
+        }
+    }
+
+    #[test]
+    fn the_monitor_hands_the_operator_message_to_the_agent_and_returns_its_disposition() {
+        let steering = handle(vec![
+            Ok(SteerDisposition::Queued),
+            Ok(SteerDisposition::Handled),
+        ]);
+        let delivered = steering.delivered.clone();
+        let running = start("steer-ok", steering);
+        assert_eq!(running.steer("go left"), Ok(SteerDisposition::Queued));
+        assert_eq!(running.steer("then right"), Ok(SteerDisposition::Handled));
+        assert_eq!(*delivered.lock().unwrap(), ["go left", "then right"]);
+        let outcome = running.finish();
+        assert!(outcome.cancellation_succeeded);
+    }
+
+    #[test]
+    fn an_agent_refusal_reaches_the_operator_bounded_and_never_as_delivered() {
+        let long = format!("rejected\u{7}{}", "x".repeat(500));
+        let running = start(
+            "steer-refused",
+            handle(vec![Err(AgentError::SteerRefused(long))]),
+        );
+        let Err(SteerError::Refused(reason)) = running.steer("go left") else {
+            panic!("a refused steer must be an error");
+        };
+        assert!(reason.starts_with("rejected?"), "control bytes are masked");
+        assert_eq!(reason.chars().count(), 200);
+        running.finish();
+    }
+
+    #[test]
+    fn an_agent_failure_that_is_not_a_refusal_is_unconfirmed() {
+        let running = start(
+            "steer-broken",
+            handle(vec![Err(AgentError::Protocol("pipe closed".into()))]),
+        );
+        assert_eq!(running.steer("go left"), Err(SteerError::Unconfirmed));
+        running.finish();
+    }
+
+    #[test]
+    fn a_handle_that_takes_no_steer_is_refused_before_anything_reaches_it() {
+        let steering = SteerHandle {
+            answers: Vec::new(),
+            delivered: Arc::default(),
+            supports: false,
+        };
+        let delivered = steering.delivered.clone();
+        let running = start("steer-unsupported", steering);
+        assert_eq!(
+            running.routes.attach(SESSION, WRITER),
+            Err(SteerError::NotAccepted("pi".into()))
+        );
+        assert_eq!(
+            running.steer("go left"),
+            Err(SteerError::NotAccepted("pi".into()))
+        );
+        assert!(delivered.lock().unwrap().is_empty());
+        running.finish();
+    }
+
+    #[test]
+    fn a_steer_waiting_when_the_task_is_cancelled_is_never_reported_delivered() {
+        let steering = handle(vec![Ok(SteerDisposition::Handled)]);
+        let delivered = steering.delivered.clone();
+        let running = start("steer-cancelled", steering);
+        // Cancellation is read before steers, so the monitor cancels and returns first.
+        running
+            .store
+            .request_cancellation_for_task(&running.task_id)
+            .unwrap();
+        let result = running.steer("too late");
+        let outcome = running.monitor.join().unwrap().unwrap();
+        assert!(outcome.cancellation_succeeded);
+        assert!(delivered.lock().unwrap().is_empty());
+        assert!(
+            matches!(
+                result,
+                Err(SteerError::Unconfirmed | SteerError::NotRunning)
+            ),
+            "got {result:?}"
+        );
+    }
 }

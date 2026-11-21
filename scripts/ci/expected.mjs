@@ -67,7 +67,7 @@ export const WINDOWS = {
   // DPES-1108 phase 7 coordinators adds 8 daemon unit tests: 732 in the phase 9 integration, re-synced from CI.
   // DPES-1108 phase 8 adds 4 daemon unit tests: 736 in the phase 9 integration, re-synced from CI.
   // With main merged (DPES-1106): one real-daemon test and the agent_thinking store binary (5) plus one store lib test; re-synced from CI.
-  daemon: { passed: 747, ignored: 1, sequence: [641, 90, 2, 5, 0, 1, 2, 2, 0, 0, 4, 1, 0] },
+  daemon: { passed: 766, ignored: 1, sequence: [660, 90, 2, 5, 0, 1, 2, 2, 0, 0, 4, 1, 0] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The ipc lib is 59 on Windows (58 plus the selection capability test), so 59 - 14 = 45 are filtered out (CI run 43734333632).
   // PR #113, CI run 43981399384: the Windows ipc lib has 62 tests, so 48 are filtered out.
@@ -177,7 +177,7 @@ export const MACOS = {
   // DPES-1108 phase 7 coordinators adds 8 daemon unit tests: 874 in the phase 9 integration, re-synced from CI.
   // DPES-1108 phase 8 adds 4 daemon unit tests: 878 in the phase 9 integration, re-synced from CI.
   // The defer-then-admit host.metrics regression (DPES-872) adds one Unix-only executor test: 897 becomes 898.
-  daemon: { passed: 898, ignored: 1, sequence: [759, 95, 2, 5, 13, 1, 2, 2, 4, 5, 4, 1, 6] },
+  daemon: { passed: 922, ignored: 1, sequence: [783, 95, 2, 5, 13, 1, 2, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured
@@ -185,7 +185,7 @@ export const MACOS = {
   // 978 passed and none ignored. The CLI help probe test of PR #229 (orchestrator-agents) makes 979, as the macOS
   // workspace-tests gate measured on this branch (CI run 44565723305). After PR #224 (DPES-1108), main's whole-workspace
   // pin is 2467 passed and 2 ignored; minus daemon 882+1, store 432+1 and ipc 121 that is 1032 passed and none ignored.
-  workspace: { passed: 1042, ignored: 0 },
+  workspace: { passed: 1049, ignored: 0 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
   // Window geometry bounds (DPES-1102) add nine host tests (CI run 44607533201, measured on macOS): 51 passed.
   tauri: { passed: 51, sequence: [51, 0, 0] },
@@ -292,7 +292,7 @@ export const NODE_SELF_TESTS = { passed: 149 };
 // With main (DPES-1106 agent thinking) merged in: 133 files, 2458 tests, as a full local `npx vitest run` counted them.
 // Window and splitter resize bounds (DPES-1102) add four tests in existing files: 2526.
 // The resource strip deferral reason (DPES-872) adds one test in liveMetrics.test.ts: 2527.
-export const VITEST = { files: 137, tests: 2527 };
+export const VITEST = { files: 138, tests: 2550 };
 // DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
 // Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
 // (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran

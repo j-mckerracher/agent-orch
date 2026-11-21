@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, Result, StderrText, TurnOutcome,
+    AgentLaunchRequest, Result, StderrText, SteerDisposition, TurnOutcome,
 };
 use crate::routing::RoutableAdapter;
 use crate::usage::{pi_message_end_usage, UsageReport};
@@ -183,7 +183,7 @@ impl RoutableAdapter for PiRpcAdapter {
     fn capabilities(&self) -> AgentCapabilities {
         AgentCapabilities {
             streaming: true, // PiRpcHandle::next_event parses JSONL events (pi_rpc_adapter.rs:384-399, 443-495).
-            interactive_input: true, // send_command writes prompt/follow_up RPCs and reads correlated replies (pi_rpc_adapter.rs:240-318).
+            interactive_input: true, // send_command writes prompt/follow_up/steer RPCs and reads correlated replies (pi_rpc_adapter.rs:240-318).
             structured_output: true, // parse_record decodes JSON responses and events (pi_rpc_adapter.rs:443-495).
             cancellation: true, // PiRpcHandle::cancel closes stdin and cancels the supervisor (pi_rpc_adapter.rs:402-409).
             session_resumption: false, // AgentHandle exposes no resume operation (contract.rs:116-126).
@@ -499,6 +499,56 @@ impl AgentHandle for PiRpcHandle {
             }
         }
         Err(SupervisorError::NoExit.into())
+    }
+
+    fn accepts_steer(&self) -> bool {
+        true
+    }
+
+    /// Sends `steer` mid-turn. Pi's response is the only acknowledgement; a
+    /// refused or unexplained response is an error, never a silent success.
+    async fn steer(&mut self, message: &str) -> Result<SteerDisposition> {
+        if message.trim().is_empty() {
+            return Err(AgentError::SteerRefused(
+                "steer message is empty".to_owned(),
+            ));
+        }
+        if self.cancelled || self.exited {
+            return Err(AgentError::SteerRefused(
+                "Pi RPC session is closed; steer not sent".to_owned(),
+            ));
+        }
+        let id = self
+            .send_command(serde_json::json!({"type":"steer","message":message}))
+            .await?;
+        let response = self.read_response(&id).await?;
+        if response.command != "steer" {
+            return Err(AgentError::Protocol(format!(
+                "Pi steer answered by command {}",
+                response.command
+            )));
+        }
+        if !response.success {
+            return Err(AgentError::SteerRefused(
+                response
+                    .error
+                    .as_deref()
+                    .unwrap_or("Pi gave no error text")
+                    .to_owned(),
+            ));
+        }
+        match response
+            .data
+            .as_ref()
+            .and_then(|data| data.get("disposition"))
+            .and_then(Value::as_str)
+        {
+            Some("handled") => Ok(SteerDisposition::Handled),
+            Some("queued") => Ok(SteerDisposition::Queued),
+            other => Err(AgentError::Protocol(format!(
+                "Pi steer response has no known disposition: {other:?}"
+            ))),
+        }
     }
 }
 

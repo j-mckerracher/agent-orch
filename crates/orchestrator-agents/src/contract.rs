@@ -141,6 +141,15 @@ pub enum AgentExit {
     },
 }
 
+/// What Pi did with one steering message, as Pi reported it (DPES-1095).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerDisposition {
+    /// An input handler consumed the message.
+    Handled,
+    /// Pi queued the message for a later model call.
+    Queued,
+}
+
 #[derive(Debug, Error)]
 pub enum AgentError {
     #[error("agent binary not found: {0}")]
@@ -153,6 +162,12 @@ pub enum AgentError {
     /// pin refused it. No process was started.
     #[error("agent unavailable: {0}")]
     Unavailable(String),
+    /// The agent runs but takes no operator input (DPES-1095).
+    #[error("agent does not accept steering input")]
+    SteerUnsupported,
+    /// The agent refused an operator steer, so the message was not delivered (DPES-1095).
+    #[error("agent refused steering: {0}")]
+    SteerRefused(String),
 }
 
 #[async_trait]
@@ -182,6 +197,17 @@ pub trait AgentHandle: Send {
     /// Consume the stream until the process has exited and return the
     /// terminal outcome.
     async fn wait(&mut self) -> Result<AgentExit>;
+    /// Whether this handle takes operator steering input. Only Pi does; every other
+    /// harness keeps this default, so a steer to it is refused, never faked.
+    fn accepts_steer(&self) -> bool {
+        false
+    }
+    /// Delivers one operator message to a running agent. Called only when
+    /// [`AgentHandle::accepts_steer`] is true.
+    async fn steer(&mut self, message: &str) -> Result<SteerDisposition> {
+        let _ = message;
+        Err(AgentError::SteerUnsupported)
+    }
 }
 
 #[cfg(test)]

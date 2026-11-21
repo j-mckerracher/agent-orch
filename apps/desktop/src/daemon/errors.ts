@@ -33,6 +33,9 @@ export type DaemonErrorKind =
   | "proposal-invalid"
   | "grant-not-found"
   | "grant-invalid"
+  | "steer-refused"
+  | "steer-not-writer"
+  | "steer-unconfirmed"
   | "internal"
   | "timeout"
   | "disconnected"
@@ -63,6 +66,9 @@ const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
   [-32023]: "proposal-invalid",
   [-32024]: "grant-not-found",
   [-32025]: "grant-invalid",
+  [-32026]: "steer-refused",
+  [-32027]: "steer-unconfirmed",
+  [-32028]: "steer-not-writer",
   [-32603]: "internal",
 };
 
@@ -231,6 +237,18 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   "grant-invalid": {
     reason: "The daemon refused the terms of this standing approval.",
     nextStep: "Check the kinds and the limits, then try again.",
+  },
+  "steer-refused": {
+    reason: "The daemon did not send the steer. The reason is shown above.",
+    nextStep: "Resolve the reason, then send again.",
+  },
+  "steer-not-writer": {
+    reason: "Another window holds the steer claim for this session.",
+    nextStep: "Attach to the session to take the claim.",
+  },
+  "steer-unconfirmed": {
+    reason: "The daemon did not confirm the steer. The agent may or may not have received it.",
+    nextStep: "Check the agent's output before sending the message again.",
   },
   internal: {
     reason: "The daemon reported an internal error.",
