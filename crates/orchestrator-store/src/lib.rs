@@ -137,6 +137,7 @@ pub use sqlite_workstreams::{
     WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
 };
 pub mod audit_envelope;
+mod audit_sanitize;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod sqlite_reconcile;

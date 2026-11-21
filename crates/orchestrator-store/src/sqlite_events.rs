@@ -7,6 +7,7 @@
 use serde_json::Value;
 use sqlx::Row;
 
+use crate::audit_sanitize::durable_payload;
 use crate::{SqliteStore, StoreError};
 
 const MAX_EVENT_PAGE: usize = 1024;
@@ -254,7 +255,7 @@ pub(crate) async fn append_durable_event(
     .bind(task_id)
     .bind(session_id)
     .bind(kind)
-    .bind(serde_json::to_string(payload)?)
+    .bind(serde_json::to_string(&durable_payload(payload))?)
     .execute(&mut **transaction)
     .await?;
     Ok(())

@@ -1659,7 +1659,15 @@
    "a_new_data_directory_gets_the_first_run_dispatch_defaults",
    "an_existing_store_keeps_its_empty_dispatch_defaults",
    "an_explicitly_saved_empty_choice_is_not_replaced_on_reopen",
-   "an_explicitly_saved_model_choice_is_kept_on_reopen"
+   "an_explicitly_saved_model_choice_is_kept_on_reopen",
+   "audit_sanitize::tests::hashes_and_commits_are_stored_verbatim",
+   "audit_sanitize::tests::ids_kinds_and_states_pass_through_unchanged",
+   "audit_sanitize::tests::authorization_headers_and_spaced_assignments_in_reason_are_masked",
+   "audit_sanitize::tests::credentials_under_kept_keys_are_masked",
+   "audit_sanitize::tests::nested_objects_and_arrays_follow_the_same_allowlist",
+   "audit_sanitize::tests::prompt_and_tool_payloads_are_dropped_and_only_their_size_is_kept",
+   "audit_sanitize::tests::url_userinfo_in_kept_text_is_masked",
+   "stored_release_row_masks_credentials_in_operator_reason"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

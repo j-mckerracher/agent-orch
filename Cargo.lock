@@ -1091,6 +1091,7 @@ version = "0.1.27"
 dependencies = [
  "jiff",
  "orchestrator-core",
+ "orchestrator-diagnostics",
  "orchestrator-private-fs",
  "serde",
  "serde_json",

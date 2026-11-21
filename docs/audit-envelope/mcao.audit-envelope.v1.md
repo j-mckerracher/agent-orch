@@ -109,7 +109,12 @@ owned by their existing contracts.
 
 The schema accepts nullable repo, PR and commit references for future trusted producers; this
 mapper emits null because the selected session facts lack those sources. It never forwards the
-raw journal payload. Caller-owned sanitization must run before durable audit spooling or sending;
+raw journal payload. The store sanitizes every `durable_events` payload before the row is written
+(`crates/orchestrator-store/src/audit_sanitize.rs`). Only allowlisted keys, such as ids, kinds,
+states, counts and hashes, keep their values. Any other string is stored as `<key>_bytes`, its
+byte length, and any other value is dropped. The operator's `reason` text is kept with credentials
+masked by `orchestrator_diagnostics::redact`. Rows written before this change are not rewritten.
+Caller-owned sanitization must still run before durable audit spooling or sending;
 schema validation alone does not establish that strings are safe. Never include prompts, messages,
 tool inputs/results, credentials, tokens, signed URLs, request bodies, or raw user identities.
 Operational diagnostics and traces are not durable audit delivery evidence.

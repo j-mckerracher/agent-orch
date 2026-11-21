@@ -516,3 +516,44 @@ fn unmapped_kind_and_empty_session_refuse_without_a_partial_event() {
         })
     );
 }
+
+const CREDENTIAL: &str = "ghp_0123456789abcdefghijABCDEFGHIJ";
+
+#[test]
+fn stored_release_row_masks_credentials_in_operator_reason() {
+    let (_directory, store) = new_store();
+    record_task_stream(&store);
+    let owner = CancellationOwner::new(
+        TASK.into(),
+        "attempt-1".into(),
+        SESSION.into(),
+        "0123456789abcdef0123456789abcdef".into(),
+    )
+    .expect("valid cancellation owner");
+    store
+        .register_cancellation_owner(&owner)
+        .expect("register cancellation owner");
+    store
+        .update_session_state(TASK, SESSION, SessionState::Aborted)
+        .expect("abort session");
+    store
+        .update_attempt_state(TASK, "attempt-1", AttemptState::Cancelled)
+        .expect("cancel attempt");
+    let reason = format!("operator confirmed exit, pasted {CREDENTIAL} by mistake");
+    store
+        .manually_resolve_cancellation_owner(&owner, true, None, &reason)
+        .expect("manually release cancellation owner");
+    let rows = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task lineage");
+    let row = rows.last().expect("release is the last journal row");
+    assert_eq!(row.kind, "cancellation.owner_manually_released");
+    assert!(
+        !row.payload.to_string().contains(CREDENTIAL),
+        "credential reached the stored audit row: {}",
+        row.payload
+    );
+    assert_eq!(row.payload["attempt_id"], "attempt-1");
+    assert_eq!(row.payload["session_id"], SESSION);
+    assert_eq!(row.payload["process_exit_confirmed_by_operator"], true);
+}
