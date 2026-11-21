@@ -201,6 +201,17 @@ describe("mapHostMetrics", () => {
       const malformed = { ...gate("cpu_over_threshold", []), deferred_task_ids: "t-1" } as unknown as HostAdmissionWire;
       expect(data(mapHostMetrics(wire(HOST_METRICS_WIRE.meters, { admission: malformed }), NOW)).admission).toBeUndefined();
     });
+
+    it("keeps the reason that held tasks back when a later check admitted another", () => {
+      const admission: HostAdmissionWire = {
+        enabled: true,
+        thresholds: { max_cpu_percent: 90, max_memory_percent: null, max_disk_percent: null, max_running_agents: null },
+        decision: { admitted: true, reason_code: "admitted", breaches: [], unknown: [] },
+        deferred_task_ids: ["t-1"],
+        deferred_decision: { admitted: false, reason_code: "cpu_over_threshold", breaches: [{ reason_code: "cpu_over_threshold", observed: 96.1, threshold: 90 }], unknown: [] },
+      };
+      expect(data(mapHostMetrics(wire(HOST_METRICS_WIRE.meters, { admission }), NOW)).admission).toEqual({ deferredTasks: 1, reason: "cpu_over_threshold" });
+    });
   });
 });
 

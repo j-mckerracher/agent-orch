@@ -127,8 +127,12 @@ const isAdmissionReason = (code: unknown): code is AdmissionReason =>
 /** The start gate. An older daemon omits it, and a malformed object is treated the same way. */
 function mapAdmission(admission: HostAdmissionWire | undefined): LaunchAdmission | undefined {
   if (!admission || !Array.isArray(admission.deferred_task_ids)) return undefined;
-  const code = admission.decision?.reason_code;
-  return { deferredTasks: admission.deferred_task_ids.length, reason: isAdmissionReason(code) ? code : null };
+  const deferredTasks = admission.deferred_task_ids.length;
+  // While tasks wait, the check that held them back: a later admitted check overwrites `decision`.
+  const held = deferredTasks > 0 ? admission.deferred_decision : null;
+  // Older daemons omit deferred_decision; for them the last decision is the only reason available.
+  const code = (held ?? admission.decision)?.reason_code;
+  return { deferredTasks, reason: isAdmissionReason(code) ? code : null };
 }
 
 /** Maps one `host.metrics` result. Exported for tests. */

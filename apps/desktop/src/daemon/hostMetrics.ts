@@ -58,6 +58,8 @@ export interface HostAdmissionWire {
   decision: HostDecisionWire | null;
   /** Queued tasks the last start pass held back; empty when none wait. */
   deferred_task_ids: string[];
+  /** The last check that held back `deferred_task_ids`; null when none wait. Additive (DPES-872); older daemons omit it. */
+  deferred_decision?: HostDecisionWire | null;
 }
 
 export interface HostMetricsWire {

@@ -664,7 +664,7 @@ export interface SystemMetrics {
   admission?: LaunchAdmission;
 }
 
-/** The host's start gate: queued tasks it holds back, and why its last decision did. */
+/** The host's start gate: queued tasks it holds back, and the check that held them. */
 export interface LaunchAdmission {
   /** Queued tasks the last start pass held back; 0 when none wait. */
   deferredTasks: number;
@@ -672,7 +672,7 @@ export interface LaunchAdmission {
   reason: AdmissionReason | null;
 }
 
-/** `decision.reason_code` of the start gate; mirrors `ReasonCode` in `crates/orchestrator-host-metrics/src/admission.rs`. */
+/** `reason_code` of a start-gate decision; mirrors `ReasonCode` in `crates/orchestrator-host-metrics/src/admission.rs`. */
 export type AdmissionReason =
   | "admitted"
   | "admitted_metric_unknown"

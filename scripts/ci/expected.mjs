@@ -291,7 +291,8 @@ export const NODE_SELF_TESTS = { passed: 149 };
 // Together in the phase 9 integration: 131 files, 2438 tests, as a full local `npx vitest run` counted them.
 // With main (DPES-1106 agent thinking) merged in: 133 files, 2458 tests, as a full local `npx vitest run` counted them.
 // Window and splitter resize bounds (DPES-1102) add four tests in existing files: 2526.
-export const VITEST = { files: 137, tests: 2526 };
+// The resource strip deferral reason (DPES-872) adds one test in liveMetrics.test.ts: 2527.
+export const VITEST = { files: 137, tests: 2527 };
 // DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
 // Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
 // (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran

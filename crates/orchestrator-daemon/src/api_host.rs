@@ -79,8 +79,9 @@ impl DaemonApi {
     }
 
     /// Start-admission state: thresholds, last decision and deferred tasks.
-    /// Not enabled (and no decision) when no threshold is configured or the
-    /// daemon has no executor.
+    /// `enabled` is false when no threshold is configured, but a start that was
+    /// considered is still recorded (as `admitted`). Without an executor `enabled`
+    /// is false and the rest are empty or null.
     fn admission_json(&self) -> Value {
         self.executor.as_ref().map_or_else(
             || {
