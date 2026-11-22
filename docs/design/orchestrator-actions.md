@@ -148,7 +148,7 @@ Phase 2 delivers proposals inside a workstream's scope. Phase 3 reports task eve
 | 2. Action block parsed by the daemon | Works at every level, no tool | Same | Same | Proposals by construction. Fits coordinator proposals and approval integrity |
 | 3. Shell to `agent-orch` | Needs Bash: not at Restricted | Needs a sandbox that allows the socket | Shell denied at Restricted | Shell can do anything else. Rejected |
 
-Recommendation: option 2 for phases 1 to 5. The prior holds; nothing in the code or the help text argues against it. Two help-text facts help later: Claude has `--json-schema` and Codex `exec` has `--output-schema` for a structured final response. They could enforce the block shape on two of three CLIs, but they make the whole reply JSON, which breaks streaming of the visible text. Evaluate them after the live check. Option 1 follows in phase 6b as three read-only tools (task detail, a state-only session timeline, the stored report), off by default behind a user setting, offered only to Restricted user chats. The tools return ids, short titles, states, counts and stored report text; never paths, secrets, diffs or session output.
+Recommendation: option 2 for phases 1 to 5. The prior holds; nothing in the code or the help text argues against it. Two help-text facts help later: Claude has `--json-schema` and Codex `exec` has `--output-schema` for a structured final response. They could enforce the block shape on two of three CLIs, but they make the whole reply JSON, which breaks streaming of the visible text. Evaluate them after the live check. Option 1 follows in phase 6b as three read-only tools (task detail, a state-only session timeline, the stored report), off by default behind a user setting, offered only to Restricted user chats. *Superseded by N13: the server is offered to user chats at every level, and never to wake turns or report relays.* The tools return ids, short titles, states, counts and stored report text; never paths, secrets, diffs or session output.
 
 ### Machinery to add
 
@@ -253,7 +253,7 @@ and is never bound to a task.
   seconds when idle, at most 20 calls per tick, and a backoff capped at 15 minutes. A rate-limit
   answer pauses it for 15 minutes. `pulls.list` is read only. `pulls.refresh` is read only and
   capped at 20 reads per minute across all tasks, with at least 10 seconds between reads of one task.
-- **The `delivery.merge` card.** Only a Restricted chat turn may propose it. The user approves it
+- **The `delivery.merge` card.** Any chat turn may propose it, but only a Restricted chat turn's card can be approved; a merge card from any other level is stored failed (N13). The user approves it
   per action from an approver session. The card binds the head commit and the merge method,
   both fixed when the proposal is made. The task must have succeeded with pull request delivery.
   The code re-reads the pull request at execution. It writes a claim to the ledger before the host
@@ -364,7 +364,7 @@ Daemon tests with the fake CLI harness in `crates/orchestrator-daemon/tests/conv
 - Store: migrations apply on a copy of the previous schema; event tables refuse update and delete.
 - Phase 2: an envelope denial disables approval and records the reason.
 - 6a: a task routed to a workstream shows in its snapshot and conversation view; a workstream conversation cannot create a workstream or route a task elsewhere.
-- 6b: with the setting off, no flag or server exists; on, only Restricted user chats get the server; the tools return no path, token, diff or session output (fake agent only).
+- 6b: with the setting off, no flag or server exists; on, only Restricted user chats get the server (superseded by N13: every level's user chats get it); the tools return no path, token, diff or session output (fake agent only).
 
 Vitest: the card renders the exact parameters; Approve calls `actions.resolve` with a stable key and disables while in flight; each state renders; fixture mode labels and creates nothing; accessible names and live-region announcements; no cards without the capability.
 
