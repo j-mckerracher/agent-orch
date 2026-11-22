@@ -1510,7 +1510,11 @@ fn a_copilot_turn_gets_the_mcp_server_at_every_level_and_none_with_the_setting_o
     assert_eq!(lines.len(), 4, "{lines:?}");
     for line in &lines[..3] {
         assert!(line.contains("--additional-mcp-config"), "{line}");
-        assert!(line.contains("--allow-tool mcao(task_report)"), "{line}");
+        // `--allow-tool` takes a list, so the MCP flags must end the command line.
+        assert!(
+            line.trim_end().ends_with("--allow-tool mcao(task_report)"),
+            "{line}"
+        );
     }
     assert!(
         !lines[3].contains("--additional-mcp-config"),
