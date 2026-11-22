@@ -2119,7 +2119,10 @@ mod tests {
 
     fn mcp_view(dir: &Path) -> Arc<crate::mcp_server::McpView> {
         let store = SqliteStore::new(&dir.join("store.sqlite")).unwrap();
-        Arc::new(crate::mcp_server::McpView::new(Arc::new(store)))
+        Arc::new(crate::mcp_server::McpView::new(
+            Arc::new(store),
+            "turn-1".to_owned(),
+        ))
     }
 
     fn claude_selected(dir: &Path, agent: &'static str, help: Option<CliHelp>) -> Selected {

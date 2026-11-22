@@ -6,7 +6,7 @@ use orchestrator_store::{
 
 use super::conversation_agent::build_prompt;
 use super::conversation_runtime::{
-    level_allows_actions, turn_actions, RuntimeIdentity, TurnRequest,
+    level_may_propose_actions, turn_actions, RuntimeIdentity, TurnRequest,
 };
 use super::workstreams::{ReviseObjectiveParams, UpdateParams};
 use super::*;
@@ -554,7 +554,7 @@ fn every_permission_level_may_carry_and_resolve_actions() {
         PermissionLevel::Auto,
         PermissionLevel::Full,
     ] {
-        assert!(level_allows_actions(level), "{level:?}");
+        assert!(level_may_propose_actions(level), "{level:?}");
     }
 }
 

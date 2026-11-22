@@ -987,8 +987,8 @@ impl DaemonApi {
                 if current.digest != request.digest {
                     return Err(RpcError::ProposalInvalid);
                 }
-                // Defense in depth: only a Restricted or Auto turn may carry proposals, and a
-                // merge card only a Restricted one (DPES-1105).
+                // Defense in depth: a proposal may come from any level, and a merge card only from a
+                // Restricted turn (DPES-1105).
                 let turn = self
                     .store
                     .conversation_turn(&current.turn_id)
@@ -999,7 +999,7 @@ impl DaemonApi {
                 {
                     level == Some(orchestrator_core::permission::PermissionLevel::Restricted)
                 } else {
-                    level.is_some_and(super::conversation_runtime::level_allows_actions)
+                    level.is_some_and(super::conversation_runtime::level_may_propose_actions)
                 };
                 if !allowed {
                     return Err(RpcError::ProposalInvalid);

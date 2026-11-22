@@ -410,18 +410,29 @@ impl Shared {
 /// shell can edit the store or replace the daemon, and no credential stops that. The user
 /// accepted that limit, and a Full turn is an explicit per-turn choice.
 pub(crate) fn turn_actions(negotiated: bool, level: PermissionLevel) -> bool {
-    negotiated && level_allows_actions(level)
+    negotiated && level_may_propose_actions(level)
 }
 
-/// Every level's turns may carry proposals and have their stored proposals resolved. Merge
+/// Every level's turns may propose actions, and the user may resolve the stored proposals of
+/// any of them. A proposal is a card the user approves, so the level never withholds it. Merge
 /// cards and standing approvals stay Restricted-only (`api_landing`, `grant_matcher`). The
 /// match is exhaustive, so a new level must decide this too.
-pub(crate) fn level_allows_actions(level: PermissionLevel) -> bool {
+pub(crate) fn level_may_propose_actions(level: PermissionLevel) -> bool {
     match level {
         PermissionLevel::Restricted
         | PermissionLevel::Extended
         | PermissionLevel::Auto
         | PermissionLevel::Full => true,
+    }
+}
+
+/// Whether a turn at this level may run its actions on its own, without the user's click
+/// (DPES-1108 phase 5). Only Restricted and Auto. A Full turn's proposals stay cards for the user
+/// to approve, as the Full confirmation requires, until the user decides otherwise.
+pub(crate) fn level_may_act_unattended(level: PermissionLevel) -> bool {
+    match level {
+        PermissionLevel::Restricted | PermissionLevel::Auto => true,
+        PermissionLevel::Extended | PermissionLevel::Full => false,
     }
 }
 
@@ -1119,7 +1130,7 @@ impl ConversationService {
             }),
             actions,
             wake: wake.cloned(),
-            mcp: self.mcp_view(wake.is_some(), relay.is_some()),
+            mcp: self.mcp_view(turn_id, wake.is_some(), relay.is_some()),
             charter: match target {
                 ConversationTarget::Project(id) => {
                     Some(coordinator_charter(&self.shared.store, id))
@@ -1148,7 +1159,7 @@ impl ConversationService {
     /// The read-only view for a turn that may be offered the MCP server. One read of the
     /// settings; a read error means off. A turn that relays a scout report is never
     /// offered it: it already runs at the least authority.
-    fn mcp_view(&self, wake: bool, relay: bool) -> Option<Arc<McpView>> {
+    fn mcp_view(&self, turn_id: &str, wake: bool, relay: bool) -> Option<Arc<McpView>> {
         let enabled = !relay
             && self
                 .shared
@@ -1156,7 +1167,8 @@ impl ConversationService {
                 .orchestrator_settings()
                 .map(|settings| settings.mcp.enabled)
                 .unwrap_or(false);
-        turn_mcp(enabled, wake).then(|| Arc::new(McpView::new(self.shared.store.clone())))
+        turn_mcp(enabled, wake)
+            .then(|| Arc::new(McpView::new(self.shared.store.clone(), turn_id.to_owned())))
     }
 
     /// Refuses a selected agent only when the daemon has no pins at all. A

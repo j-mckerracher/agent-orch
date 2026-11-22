@@ -2733,9 +2733,57 @@ fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
     a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(None);
 }
 
+/// A Full user turn's cards wait for the user (DPES-1105 round 2): the daemon does not run them on
+/// its own at Full. The polls after completion show that nothing ran. The user's approval still
+/// runs a card.
 #[test]
-fn a_full_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
-    a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(Some("full"));
+fn a_full_user_turns_autonomous_cards_wait_for_the_user() {
+    let layout = Layout::new();
+    let block = block_titled("Full work").replace(
+        "]}\n```",
+        ",{\"kind\":\"task.cancel\",\"task_id\":\"task-1\"}]}\n```",
+    );
+    let reply_file = script(&layout, &format!("On it.\n{block}"));
+    let daemon = start(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
+    let mut chat = Chat::open(&layout);
+    let sent = chat.send_params(json!({
+        "target": global(),
+        "text": "[fake:script]",
+        "idempotency_key": "m-1",
+        "permission": "full",
+    }));
+    let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(page["turn"]["permission_level"], "full", "{page}");
+    let ids = proposals_of(&page, &turn_id);
+    assert_eq!(ids.len(), 3, "{page}");
+
+    // The matcher runs right after completion, so a window of polls shows whether it ran anything.
+    for _ in 0..20 {
+        let page = chat.get(&global(), 0);
+        for id in &ids {
+            assert_eq!(state_in(&page, id), "pending", "{page}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let listed = chat.call("workstreams.list", json!({}));
+    assert_eq!(listed["result"].as_array().unwrap().len(), 0, "{listed}");
+
+    let approved = resolve(&mut chat, &ids[0], "approve", "k-approve");
+    assert_eq!(
+        approved["result"]["proposal"]["state"], "executed",
+        "{approved}"
+    );
+    let listed = chat.call("workstreams.list", json!({}));
+    assert_eq!(listed["result"].as_array().unwrap().len(), 1, "{listed}");
+    stop(&layout, daemon, chat);
+
+    let store = store_after_stop(&layout);
+    assert_ne!(
+        store.proposal_approver(&ids[0]).unwrap().as_deref(),
+        Some("agent")
+    );
 }
 
 /// A merge is never approvable from any turn but a Restricted one (DPES-1105): a Full turn that
