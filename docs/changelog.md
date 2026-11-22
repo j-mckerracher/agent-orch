@@ -5,6 +5,15 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.42](https://github.com/mc-innersource/motif-mcao/compare/v0.1.41...v0.1.42) (2026-11-22)
+
+
+### Bug Fixes
+
+* **agents:** DPES-1106 - Fall back to standard install folders when locating agent CLIs ([cc45e4f](https://github.com/mc-innersource/motif-mcao/commit/cc45e4f679bb1acb1cb249335d9c59f938fd12dc))
+* **agents:** DPES-1106 - Locate agent CLIs in standard install folders and report refusal reasons in Settings ([0cf6878](https://github.com/mc-innersource/motif-mcao/commit/0cf6878092f6b5c7ab304ff64334ff95ba67b7fd))
+* **desktop:** DPES-1106 - Disable uninstalled default providers and show refusal reason on Save ([77c7d90](https://github.com/mc-innersource/motif-mcao/commit/77c7d9000159d3c5965fa7c5624dac33cef468e2))
+
 ## [0.1.41](https://github.com/mc-innersource/motif-mcao/compare/v0.1.40...v0.1.41) (2026-11-22)
 
 
