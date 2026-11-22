@@ -10,7 +10,8 @@ export function OutputTail({ taskId, sessionId, running }: { taskId: string; ses
     <section aria-label="Recent output" className="agents-controls agents-output">
       <h4>Recent output</h4>
       <p className="agents-sub">
-        Read-only, shown as plain text. Output is not redacted and may contain secrets.
+        Read-only, shown as plain text. Output is best-effort redacted for common credential
+        patterns, may still contain secrets, and is kept in memory only.
         {running ? " Refreshes about every 2 seconds while the session runs." : ""}
       </p>
       {!connected && <p role="status">Not connected to the daemon: recent output is not refreshing.</p>}

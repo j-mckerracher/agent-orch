@@ -3096,6 +3096,8 @@ mod running_listing_tests {
     }
 }
 
+#[path = "output_redact.rs"]
+pub(crate) mod output_redact;
 #[path = "output_ring.rs"]
 pub(crate) mod output_ring;
 

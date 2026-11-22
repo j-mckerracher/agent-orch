@@ -58,7 +58,7 @@ describe("OutputTail", () => {
     expect(within(log).getByText("building")).toBeInTheDocument();
     expect(within(log).getByText("<b>warn</b> **x**")).toBeInTheDocument();
     expect(log.querySelector("b")).toBeNull();
-    expect(panel).toHaveTextContent(/may contain secrets/);
+    expect(panel).toHaveTextContent(/best-effort redacted.*may still contain secrets/);
     expect(within(panel).queryByRole("button")).toBeNull();
     expect(within(panel).queryByRole("textbox")).toBeNull();
   });

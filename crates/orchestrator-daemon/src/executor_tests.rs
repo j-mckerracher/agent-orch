@@ -1134,6 +1134,52 @@ fn output_tail_of_a_session_the_daemon_has_no_output_for_is_empty_and_flagged() 
 }
 
 #[test]
+fn output_tail_returns_redacted_lines_for_both_streams() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    // Built at runtime so no token-shaped literal sits in the source.
+    let token = format!("ghp_{}", "a".repeat(36));
+    let agent = fixture.script(
+        "leaky-agent",
+        &format!(
+            "{THREAD_STARTED}{}printf 'GITHUB_TOKEN={token}\\n' >&2\nwhile [ ! -f '{}' ]; do sleep 0.05; done\necho produced > agent-output.txt\n{TURN_COMPLETED}",
+            message_line(&format!("Authorization: Bearer {}", "b".repeat(24))),
+            release.display(),
+        ),
+    );
+    let api = fixture.api(&agent);
+    let task_id = fixture.submit(&api, "redacted-1", 0);
+    wait_state(&api, &task_id, "Running");
+    let text_on = |tail: &Value, stream: &str| {
+        tail["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["stream"] == stream)
+            .map(|line| line["text"].as_str().unwrap().to_owned())
+    };
+    wait_until("a line on each stream", || {
+        output_tail(&api, &task_id, json!({})).is_ok_and(|tail| {
+            text_on(&tail, "stdout").is_some() && text_on(&tail, "stderr").is_some()
+        })
+    });
+
+    let tail = output_tail(&api, &task_id, json!({})).unwrap();
+    assert_eq!(
+        text_on(&tail, "stdout").as_deref(),
+        Some("Authorization: Bearer [REDACTED]")
+    );
+    assert_eq!(
+        text_on(&tail, "stderr").as_deref(),
+        Some("GITHUB_TOKEN=[REDACTED]")
+    );
+    assert!(!tail.to_string().contains(&token));
+    fs::write(&release, "").unwrap();
+    wait_state(&api, &task_id, "Succeeded");
+    api.shutdown();
+}
+
+#[test]
 fn unlaunchable_task_fails_with_a_recorded_attempt_instead_of_hanging() {
     let fixture = Fixture::new();
     let api = fixture.api(&succeeding_agent(&fixture));

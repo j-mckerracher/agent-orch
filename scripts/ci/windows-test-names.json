@@ -913,7 +913,21 @@
    "steer::tests::forgetting_a_session_or_closing_a_connection_releases_claims",
    "steer::tests::one_connection_holds_the_writer_claim_and_others_observe",
    "steer::tests::steer_needs_the_claim_and_reaches_the_monitor",
-   "steer::tests::unknown_or_finished_sessions_are_not_running"
+   "steer::tests::unknown_or_finished_sessions_are_not_running",
+   "executor::output_redact::tests::a_key_body_sharing_the_end_line_is_blanked_up_to_the_marker",
+   "executor::output_redact::tests::a_long_line_is_redacted_all_the_way_to_its_end",
+   "executor::output_redact::tests::a_pem_private_key_is_blanked_line_by_line_with_its_markers_kept",
+   "executor::output_redact::tests::a_pgp_private_key_block_is_blanked_until_its_end_line",
+   "executor::output_redact::tests::a_quoted_value_holding_escaped_quotes_is_redacted_whole",
+   "executor::output_redact::tests::a_secret_flag_value_is_redacted_after_a_space_or_an_equals_sign",
+   "executor::output_redact::tests::a_single_line_private_key_block_is_blanked_between_its_markers",
+   "executor::output_redact::tests::a_url_password_holding_at_signs_is_redacted_up_to_the_last_one",
+   "executor::output_redact::tests::an_unterminated_private_key_block_redacts_the_rest_of_the_output",
+   "executor::output_redact::tests::each_credential_pattern_is_replaced_and_its_context_kept",
+   "executor::output_redact::tests::ordinary_text_and_code_pass_through_unchanged",
+   "executor::output_redact::tests::very_long_lines_are_redacted_in_linear_time",
+   "executor::output_ring::tests::a_credential_split_by_the_cap_is_dropped_with_its_prefix",
+   "executor::output_ring::tests::a_line_that_redaction_lengthens_past_the_cap_is_cut_and_flagged"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",

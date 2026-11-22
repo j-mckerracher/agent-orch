@@ -274,7 +274,11 @@ export class DaemonApi {
     });
   }
 
-  /** Read-only; `limit` defaults to 40 and is clamped to 100 by the daemon. Output is not redacted. */
+  /**
+   * Read-only; `limit` defaults to 40 and is clamped to 100 by the daemon. Output is
+   * best-effort redacted for common credential patterns, may still contain secrets, and is
+   * kept in memory only.
+   */
   async sessionsOutputTail(
     taskId: string,
     sessionId: string,

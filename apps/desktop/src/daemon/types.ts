@@ -228,7 +228,7 @@ export interface OutputLine {
   line_truncated: boolean;
 }
 
-/** `sessions.output_tail`: a bounded, read-only, unredacted view of a session's recent output. */
+/** `sessions.output_tail`: a bounded, read-only view of a session's recent output, best-effort redacted by the daemon. */
 export interface SessionOutputTail {
   task_id: string;
   session_id: string;

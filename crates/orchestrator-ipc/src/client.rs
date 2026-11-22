@@ -255,7 +255,8 @@ impl Client {
     }
 
     /// sessions.output_tail: the newest retained output lines of one session.
-    /// The output is not redacted and lives only in the daemon's memory.
+    /// The output is redacted best-effort (pattern matching, not a guarantee) and lives only
+    /// in the daemon's memory.
     pub fn sessions_output_tail(
         &mut self,
         task_id: &str,
