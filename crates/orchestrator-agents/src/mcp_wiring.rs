@@ -1,9 +1,8 @@
 //! How a CLI is told about the per-turn read-only MCP server (DPES-1105 phase 6b).
 //!
-//! Only Claude Code is wired. Codex and Copilot stay design text until their forms are
-//! verified. The server entry is the daemon's own `--mcp-relay` child; its environment
-//! holds the per-turn secret, so a [`McpWiring`] never prints it and never leaves the
-//! process except in the argv of the one turn's CLI.
+//! Claude Code, Copilot and Codex are wired. The server entry is the daemon's own
+//! `--mcp-relay` child; its environment holds the per-turn secret, so a [`McpWiring`]
+//! never prints it and never leaves the process except in the argv of the one turn's CLI.
 
 use std::fmt;
 
@@ -36,13 +35,22 @@ impl McpWiring {
     /// The value of Claude's `--mcp-config`: one stdio server. Built by serde_json, so a
     /// quote or backslash in the executable path is escaped, never concatenated.
     pub fn claude_config_json(&self) -> String {
+        self.config_json("stdio")
+    }
+
+    /// The value of Copilot's `--additional-mcp-config`: the same server as a `local` entry.
+    pub fn copilot_config_json(&self) -> String {
+        self.config_json("local")
+    }
+
+    fn config_json(&self, server_type: &str) -> String {
         let env: Map<String, Value> = self
             .env
             .iter()
             .map(|(name, value)| (name.clone(), Value::String(value.clone())))
             .collect();
         let mut server = Map::new();
-        server.insert("type".into(), Value::String("stdio".into()));
+        server.insert("type".into(), Value::String(server_type.into()));
         server.insert("command".into(), Value::String(self.command.clone()));
         server.insert(
             "args".into(),
@@ -61,6 +69,15 @@ impl McpWiring {
         MCP_TOOLS
             .iter()
             .map(|tool| format!("mcp__{MCP_SERVER_NAME}__{tool}"))
+            .collect()
+    }
+
+    /// The `--allow-tool` rules: one `mcao(<tool>)` per tool, so Copilot's `-p` run does not
+    /// deny them.
+    pub fn copilot_allow_rules() -> Vec<String> {
+        MCP_TOOLS
+            .iter()
+            .map(|tool| format!("{MCP_SERVER_NAME}({tool})"))
             .collect()
     }
 }
@@ -97,15 +114,38 @@ mod tests {
     }
 
     #[test]
-    fn claude_config_json_round_trips_windows_paths_and_quotes() {
+    fn copilot_config_json_has_one_local_server_with_the_same_command_args_and_env() {
+        let value: Value =
+            serde_json::from_str(&wiring("/usr/bin/daemon").copilot_config_json()).unwrap();
+        let servers = value["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1);
+        let server = &servers["mcao"];
+        assert_eq!(server["type"], "local");
+        assert_eq!(server["command"], "/usr/bin/daemon");
+        assert_eq!(
+            server["args"],
+            serde_json::json!(["--mcp-relay", "--port", "4242"])
+        );
+        assert_eq!(
+            server["env"],
+            serde_json::json!({"MCAO_MCP_SECRET": "s3cr3t-value"})
+        );
+    }
+
+    #[test]
+    fn server_config_json_round_trips_windows_paths_and_quotes() {
         for command in [
             r"C:\Program Files\MCAO\orchestrator-daemon.exe",
             r#"C:\Users\a "quoted" dir\daemon.exe"#,
             "/tmp/with space/and\"quote/daemon",
         ] {
-            let json = wiring(command).claude_config_json();
-            let value: Value = serde_json::from_str(&json).unwrap();
-            assert_eq!(value["mcpServers"]["mcao"]["command"], command, "{json}");
+            for json in [
+                wiring(command).claude_config_json(),
+                wiring(command).copilot_config_json(),
+            ] {
+                let value: Value = serde_json::from_str(&json).unwrap();
+                assert_eq!(value["mcpServers"]["mcao"]["command"], command, "{json}");
+            }
         }
     }
 
@@ -117,6 +157,18 @@ mod tests {
                 "mcp__mcao__task_detail",
                 "mcp__mcao__session_events",
                 "mcp__mcao__task_report"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_copilot_allow_rules_name_each_tool_under_the_server() {
+        assert_eq!(
+            McpWiring::copilot_allow_rules(),
+            [
+                "mcao(task_detail)",
+                "mcao(session_events)",
+                "mcao(task_report)"
             ]
         );
     }

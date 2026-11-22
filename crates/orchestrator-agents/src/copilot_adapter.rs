@@ -38,6 +38,7 @@ use crate::contract::{
 use crate::copilot_parser::CopilotParser;
 use crate::copilot_sign_in::{record_for_exit, SignInRecord};
 use crate::copilot_usage::read_usage;
+use crate::mcp_wiring::McpWiring;
 use crate::modes::ResolvedMode;
 use crate::routing::RoutableAdapter;
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
@@ -279,6 +280,19 @@ impl CopilotAdapter {
         }
         if let Some(effort) = effort {
             args.extend(["--reasoning-effort".to_owned(), effort.to_owned()]);
+        }
+        args
+    }
+
+    /// The flags that give a conversation run the read-only MCP server: the server config and
+    /// one allow rule per tool, because `-p` denies any tool no rule allows. Every level takes them.
+    pub fn mcp_args(wiring: &McpWiring) -> Vec<String> {
+        let mut args = vec![
+            "--additional-mcp-config".to_owned(),
+            wiring.copilot_config_json(),
+        ];
+        for rule in McpWiring::copilot_allow_rules() {
+            args.extend(["--allow-tool".to_owned(), rule]);
         }
         args
     }
@@ -629,6 +643,28 @@ impl RoutableAdapter for CopilotAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_args_pass_the_server_config_and_one_allow_rule_per_tool() {
+        let wiring = McpWiring {
+            command: "/bin/daemon".into(),
+            args: vec!["--mcp-relay".into()],
+            env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+        };
+        assert_eq!(
+            CopilotAdapter::mcp_args(&wiring),
+            vec![
+                "--additional-mcp-config".to_owned(),
+                wiring.copilot_config_json(),
+                "--allow-tool".to_owned(),
+                "mcao(task_detail)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(session_events)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(task_report)".to_owned(),
+            ]
+        );
+    }
 
     #[test]
     fn the_first_line_of_the_version_output_is_the_version() {

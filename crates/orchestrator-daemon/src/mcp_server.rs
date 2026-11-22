@@ -6,8 +6,9 @@
 //! titles, state tags, counts, times and the stored report text. The listener holds a
 //! [`McpView`], a façade with no write method, so a bug here cannot reach a write.
 //!
-//! Nothing starts a server yet: the turn wiring is a later set, so the module is dead code
-//! outside tests until then.
+//! The conversation runtime starts one for each user turn while the user has turned the setting
+//! on, at every permission level, and never for a wake turn or a report relay
+//! (`api_conversation_runtime`).
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};

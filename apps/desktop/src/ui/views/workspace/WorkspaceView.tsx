@@ -40,7 +40,7 @@ import { CoordinatorStrip } from "./CoordinatorStrip";
 import { REMOVE_OPEN_WORK_TEXT, scopeLockReason } from "./coordinatorModel";
 import { newerRecord } from "./actionCardModel";
 import { DEFAULT_PERMISSION_LEVEL } from "./permissionLevel";
-import { effectiveMode, modeLabels, modeOffer, modesDiffer, readSavedMode, saveMode, selectedOptions } from "./modeChoice";
+import { effectiveMode, modeLabels, modeOffer, modesDiffer, readSavedMode, saveMode } from "./modeChoice";
 import { GLOBAL_TARGET, parseTargetKey, projectLabel, targetId, targetKey, type TargetOption } from "./targets";
 import { Timestamp } from "../../chat/Timestamp";
 import { useActionDecisions } from "./useActionDecisions";
@@ -348,8 +348,6 @@ function resolveKey(
   return "global";
 }
 
-const ACTIONS_LEVEL_NOTE = "Action proposals are off in this mode. The orchestrator can answer, but it cannot propose changes.";
-
 interface ConversationProps {
   option: TargetOption;
   options: readonly TargetOption[];
@@ -540,9 +538,6 @@ function Conversation({
   const modeOnWire = live && gate.can("chat_modes") ? (choice === null ? {} : effective) : undefined;
   const permissionOnWire = live && !gate.can("chat_modes") && gate.can("permission_levels") ? DEFAULT_PERMISSION_LEVEL : undefined;
   const choiceOnWire = choice ?? undefined;
-  // Action proposals are off in a mode whose option cannot propose them (DPES-1105).
-  const actionsLevelNote =
-    live && target.kind !== "project" && actionsShown && selectedOptions(offer.groups, effective).some((item) => !item.allowsActions);
   // What the last reply ran in, from the daemon. A wake turn was not sent by the user, so it reports nothing (DPES-1105).
   const reportedMode = live && turn && turn.trigger !== "wake" ? (turn.mode ?? null) : null;
   const sentRecord = turn ? sentModes.current.get(turn.id) : undefined;
@@ -853,7 +848,6 @@ function Conversation({
             {target.kind !== "project" && (
               <ModeNotes last={lastReply} />
             )}
-            {actionsLevelNote && <p className="ws-small">{ACTIONS_LEVEL_NOTE}</p>}
           </>
         }
       />

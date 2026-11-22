@@ -1383,7 +1383,7 @@ fn fake_copilot(layout: &Layout, stream: &str, code: i32) -> (PathBuf, PathBuf) 
     let body = format!(
         "#!/bin/sh\n\
          if [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'GitHub Copilot CLI 1.0.113.'\n  exit 0\nfi\n\
-         if [ \"$1\" = \"--help\" ]; then\n  printf '%s\\n' --prompt --output-format --log-level --no-auto-update --no-ask-user --no-custom-instructions --disable-builtin-mcps --disallow-temp-dir --usage-output-file -C --allow-tool --deny-tool --allow-all --assisted-approval --model --reasoning-effort --max-ai-credits\n  exit 0\nfi\n\
+         if [ \"$1\" = \"--help\" ]; then\n  printf '%s\\n' --prompt --output-format --log-level --no-auto-update --no-ask-user --no-custom-instructions --disable-builtin-mcps --disallow-temp-dir --usage-output-file -C --additional-mcp-config --allow-tool --deny-tool --allow-all --assisted-approval --model --reasoning-effort --max-ai-credits\n  exit 0\nfi\n\
          if [ \"$1\" = \"--acp\" ]; then\n\
          while IFS= read -r line; do\n\
          id=$(printf '%s' \"$line\" | /usr/bin/sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
@@ -1477,6 +1477,51 @@ fn each_copilot_level_launches_with_its_flags_and_records_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_copilot_turn_gets_the_mcp_server_at_every_level_and_none_with_the_setting_off() {
+    let layout = Layout::new();
+    let (copilot, log) = fake_copilot(&layout, COPILOT_COMPLETED, 0);
+    let daemon = start(&layout, &[("AGENT_ORCH_COPILOT_PROGRAM", &text(&copilot))]);
+    let mut chat = Chat::open(&layout);
+    mcp_set(&mut chat, true);
+    let choice = json!({"agent": "github-copilot"});
+    for (level, key) in [("restricted", "m-1"), ("auto", "m-2"), ("full", "m-3")] {
+        chat.send_params(json!({
+            "target": global(),
+            "text": "hi",
+            "idempotency_key": key,
+            "selection": choice,
+            "permission": level,
+        }));
+        let page = chat.settled(&global());
+        assert_eq!(page["turn"]["state"], "completed", "{page}");
+    }
+    mcp_set(&mut chat, false);
+    chat.send_params(json!({
+        "target": global(),
+        "text": "hi",
+        "idempotency_key": "m-4",
+        "selection": choice,
+        "permission": "restricted",
+    }));
+    assert_eq!(chat.settled(&global())["turn"]["state"], "completed");
+    stop(&layout, daemon, chat);
+
+    let lines = launch_lines(&log);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for line in &lines[..3] {
+        assert!(line.contains("--additional-mcp-config"), "{line}");
+        assert!(line.contains("--allow-tool mcao(task_report)"), "{line}");
+    }
+    assert!(
+        !lines[3].contains("--additional-mcp-config"),
+        "{}",
+        lines[3]
+    );
+    assert!(!lines[3].contains("mcao("), "{}", lines[3]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_copilot_that_is_not_signed_in_fails_the_turn_with_its_reason() {
     let layout = Layout::new();
     let (copilot, log) = fake_copilot(&layout, COPILOT_NOT_SIGNED_IN, 1);
@@ -1512,7 +1557,8 @@ fn a_listed_model_and_effort_for_copilot_reach_the_cli_and_an_unlisted_one_never
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].contains("--model claude-haiku-4.5") && lines[0].contains("--reasoning-effort low"),
+        lines[0].contains("--model claude-haiku-4.5")
+            && lines[0].contains("--reasoning-effort low"),
         "{}",
         lines[0]
     );
@@ -1523,7 +1569,10 @@ fn a_listed_model_and_effort_for_copilot_reach_the_cli_and_an_unlisted_one_never
         "m-2",
         json!({"agent": "github-copilot", "model": "not-listed"}),
     );
-    assert_eq!(sent["turn"]["error_code"], "selection_unknown_model", "{sent}");
+    assert_eq!(
+        sent["turn"]["error_code"], "selection_unknown_model",
+        "{sent}"
+    );
     assert_eq!(launch_lines(&log).len(), 1, "the agent was launched again");
     stop(&layout, daemon, chat);
 }
@@ -2281,7 +2330,7 @@ fn the_same_request_twice_gives_one_pending_proposal() {
 /// Global orchestrator must propose there. A Full turn in a session that negotiated the
 /// capability gets the block stripped: no card, and nothing to approve.
 #[test]
-fn proposals_exist_only_for_a_restricted_or_auto_turn_and_only_their_approval_runs() {
+fn every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused() {
     let layout = Layout::new();
     let log = layout.data.join("agent.log");
     let reply_file = script(&layout, "");
@@ -2316,9 +2365,9 @@ fn proposals_exist_only_for_a_restricted_or_auto_turn_and_only_their_approval_ru
         turns.push((level, turn_id));
     }
 
-    // Only the Restricted and Auto turns' cards exist, and they are the ones to approve.
+    // Every turn's cards exist. The Auto turn's merge card is stored failed: merge is Restricted-only.
     let page = chat.get(&global(), 0);
-    assert_eq!(page["proposals"].as_array().unwrap().len(), 5, "{page}");
+    assert_eq!(page["proposals"].as_array().unwrap().len(), 7, "{page}");
     let merge = page["proposals"]
         .as_array()
         .unwrap()
@@ -2327,7 +2376,7 @@ fn proposals_exist_only_for_a_restricted_or_auto_turn_and_only_their_approval_ru
         .unwrap();
     assert_eq!(merge["state"], "failed", "{merge}");
     assert_eq!(merge["denial"], "delivery_not_authorized", "{merge}");
-    for (level, turn_id) in &turns[..2] {
+    for (level, turn_id) in &turns {
         let ids = proposals_of(&page, turn_id);
         assert_eq!(
             ids.len(),
@@ -2350,15 +2399,15 @@ fn proposals_exist_only_for_a_restricted_or_auto_turn_and_only_their_approval_ru
     }
     stop(&layout, daemon, chat);
 
-    // Only the Restricted and Auto turns were told the block format.
+    // Every turn was told the block format.
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 3, "{lines:?}");
-    assert!(lines[0].contains("mcao-actions"), "{}", lines[0]);
-    assert!(lines[1].contains("mcao-actions"), "{}", lines[1]);
-    assert!(!lines[2].contains("mcao-actions"), "{}", lines[2]);
+    for line in &lines {
+        assert!(line.contains("mcao-actions"), "{line}");
+    }
 
     let store = store_after_stop(&layout);
-    for (level, turn_id) in &turns[..2] {
+    for (level, turn_id) in &turns {
         assert_eq!(
             block_outcome(&store, turn_id),
             Some(ActionBlockOutcome::Accepted),
@@ -2367,7 +2416,7 @@ fn proposals_exist_only_for_a_restricted_or_auto_turn_and_only_their_approval_ru
     }
     assert_eq!(
         block_outcome(&store, &turns[2].1),
-        Some(ActionBlockOutcome::Stripped)
+        Some(ActionBlockOutcome::Accepted)
     );
     assert_eq!(
         proposal_rows(&store),
@@ -2375,11 +2424,13 @@ fn proposals_exist_only_for_a_restricted_or_auto_turn_and_only_their_approval_ru
             "delivery.merge failed",
             "objective.add executed",
             "objective.add executed",
+            "objective.add executed",
+            "workstream.create executed",
             "workstream.create executed",
             "workstream.create executed",
         ]
     );
-    assert_eq!(store.list_workstreams(None).unwrap().len(), 2);
+    assert_eq!(store.list_workstreams(None).unwrap().len(), 3);
 }
 
 #[test]
@@ -2618,11 +2669,13 @@ fn an_approved_card_creates_the_workstream_once_and_the_next_snapshot_says_so() 
     assert_eq!(store.list_workstreams(None).unwrap().len(), 1);
 }
 
-/// With the default settings a user turn's autonomous cards run on their own on a real daemon
-/// (DPES-1108 phase 5): the matcher thread runs them right after the turn completes, approved by
-/// the orchestrator, while a user-word card from the same block waits for the user.
-#[test]
-fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
+/// A user turn's autonomous cards run on their own on a real daemon (DPES-1108 phase 5) at the
+/// given permission level, or the default when none is given: the matcher thread runs them right
+/// after the turn completes, approved by the orchestrator, while a user-word card from the same
+/// block waits for the user.
+fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(
+    permission: Option<&str>,
+) {
     let layout = Layout::new();
     let block = block_titled("Autonomous work").replace(
         "]}\n```",
@@ -2631,7 +2684,11 @@ fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
     let reply_file = script(&layout, &format!("On it.\n{block}"));
     let daemon = start(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
     let mut chat = Chat::open(&layout);
-    let sent = chat.send(&global(), "[fake:script]", "m-1");
+    let mut params = json!({"target": global(), "text": "[fake:script]", "idempotency_key": "m-1"});
+    if let Some(level) = permission {
+        params["permission"] = json!(level);
+    }
+    let sent = chat.send_params(params);
     let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
     let page = chat.settled(&global());
     assert_eq!(page["turn"]["state"], "completed", "{page}");
@@ -2669,6 +2726,54 @@ fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
             "workstream.create executed"
         ]
     );
+}
+
+#[test]
+fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
+    a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(None);
+}
+
+#[test]
+fn a_full_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
+    a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(Some("full"));
+}
+
+/// A merge is never approvable from any turn but a Restricted one (DPES-1105): a Full turn that
+/// proposes one stores it failed, so nothing can approve it.
+#[test]
+fn a_merge_card_from_a_full_turn_is_stored_failed_and_never_approvable() {
+    let layout = Layout::new();
+    let reply_file = script(
+        &layout,
+        &format!("Merge.\n{}", block_titled_with_merge("Merge")),
+    );
+    let daemon = start_proposal_only(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
+    let mut chat = Chat::open(&layout);
+    let sent = chat.send_params(json!({
+        "target": global(),
+        "text": "[fake:script]",
+        "idempotency_key": "m-1",
+        "permission": "full",
+    }));
+    let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(page["turn"]["permission_level"], "full", "{page}");
+    let merge = page["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|proposal| proposal["kind"] == "delivery.merge")
+        .unwrap()
+        .clone();
+    assert_eq!(merge["state"], "failed", "{merge}");
+    assert_eq!(merge["denial"], "delivery_not_authorized", "{merge}");
+    let ids = proposals_of(&page, &turn_id);
+    let refused = resolve(&mut chat, merge["id"].as_str().unwrap(), "approve", "r-1");
+    assert_eq!(refused["error"]["code"], PROPOSAL_REFUSED, "{refused}");
+    assert!(refused.get("result").is_none(), "{refused}");
+    assert!(!ids.is_empty(), "{page}");
+    stop(&layout, daemon, chat);
 }
 
 #[test]
@@ -3171,6 +3276,8 @@ fn the_approver_secret_is_not_in_the_log_a_snapshot_or_any_error() {
 // envelope when its turn completes, and nothing is created until the user approves.
 
 const PROPOSAL_NOT_PENDING: i64 = -32022;
+/// The code for a proposal the daemon will not approve at all, such as a failed merge card.
+const PROPOSAL_REFUSED: i64 = -32023;
 /// A well-formed project code. A proposal is stored whether or not a project has it.
 const PROJECT_CODE: &str = "p-3fa9c1d2";
 const TASK_OBJECTIVE: &str = "Add unit tests for the retry module.";
@@ -3362,18 +3469,20 @@ fn a_pull_request_task_proposal_is_stored_denied_and_resolve_says_proposal_not_p
     assert_eq!(proposal_rows(&store), ["task.propose failed"]);
 }
 
-/// Only a Restricted or Auto turn carries proposals, task proposals included. A Full
-/// turn gets the block stripped: no card, and nothing to approve.
+/// A Full turn carries proposals as a Restricted one does: its block becomes a pending card,
+/// and nothing runs until the user approves it.
 #[test]
-fn a_full_turn_cannot_propose_a_task() {
+fn a_full_turn_can_propose_a_task() {
     let layout = Layout::new();
-    let reply_file = script(&layout, &task_block(PROJECT_CODE, "LocalReview"));
-    let daemon = start(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
+    let reply_file = script(&layout, "");
+    let daemon = start_proposal_only(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
     let mut chat = Chat::open(&layout);
+    let code = register_project(&layout, &mut chat, "m-1");
+    std::fs::write(&reply_file, task_block(&code, "LocalReview")).unwrap();
     let sent = chat.send_params(json!({
         "target": global(),
         "text": "[fake:script]",
-        "idempotency_key": "m-1",
+        "idempotency_key": "m-2",
         "permission": "full",
     }));
     let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
@@ -3381,15 +3490,17 @@ fn a_full_turn_cannot_propose_a_task() {
     assert_eq!(page["turn"]["state"], "completed", "{page}");
     assert_eq!(page["turn"]["permission_level"], "full", "{page}");
     assert_eq!(reply(&page), "Task below.\n");
-    assert_eq!(page["proposals"], json!([]), "{page}");
+    let ids = proposals_of(&page, &turn_id);
+    assert_eq!(ids.len(), 1, "{page}");
+    assert_eq!(page["proposals"][0]["state"], "pending", "{page}");
     stop(&layout, daemon, chat);
 
     let store = store_after_stop(&layout);
     assert_eq!(
         block_outcome(&store, &turn_id),
-        Some(ActionBlockOutcome::Stripped)
+        Some(ActionBlockOutcome::Accepted)
     );
-    assert!(proposal_rows(&store).is_empty());
+    assert_eq!(proposal_rows(&store), ["task.propose pending"]);
 }
 
 /// Waits until the task's agent has exited, so that stopping the daemon leaves no agent behind.
@@ -3939,15 +4050,18 @@ fn a_restart_between_approve_and_execute_holds_and_archives_once() {
 }
 
 #[test]
-fn a_full_turn_cannot_propose_a_revise_hold_or_remove() {
+fn a_full_turn_can_propose_a_revise_hold_or_remove() {
     let layout = Layout::new();
-    let reply_file = script(&layout, &phase4_block(PROJECT_CODE, &date_in_days(3)));
-    let daemon = start(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
+    seed_task_with_approval(&layout);
+    let reply_file = script(&layout, "");
+    let daemon = start_proposal_only(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
     let mut chat = Chat::open(&layout);
+    let code = register_project(&layout, &mut chat, "m-1");
+    std::fs::write(&reply_file, phase4_block(&code, &date_in_days(3))).unwrap();
     let sent = chat.send_params(json!({
         "target": global(),
         "text": "[fake:script]",
-        "idempotency_key": "m-1",
+        "idempotency_key": "m-2",
         "permission": "full",
     }));
     let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
@@ -3955,15 +4069,23 @@ fn a_full_turn_cannot_propose_a_revise_hold_or_remove() {
     assert_eq!(page["turn"]["state"], "completed", "{page}");
     assert_eq!(page["turn"]["permission_level"], "full", "{page}");
     assert_eq!(reply(&page), "Three below.\n");
-    assert_eq!(page["proposals"], json!([]), "{page}");
+    let ids = proposals_of(&page, &turn_id);
+    assert_eq!(ids.len(), 3, "{page}");
     stop(&layout, daemon, chat);
 
     let store = store_after_stop(&layout);
     assert_eq!(
         block_outcome(&store, &turn_id),
-        Some(ActionBlockOutcome::Stripped)
+        Some(ActionBlockOutcome::Accepted)
     );
-    assert!(proposal_rows(&store).is_empty());
+    assert_eq!(
+        proposal_rows(&store),
+        [
+            "decision.hold pending",
+            "project.remove pending",
+            "task.revise pending"
+        ]
+    );
     assert!(store.active_decision_holds().unwrap().is_empty());
     assert!(store.archived_project_ids().unwrap().is_empty());
 }
@@ -3989,11 +4111,11 @@ fn mcp_daemon(layout: &Layout, log: &Path, extra: &[(&str, &str)]) -> Daemon {
     start(layout, &env)
 }
 
-/// The user turns the setting on, as the desktop does.
-fn mcp_enable(chat: &mut Chat) {
+/// The user turns the setting on or off, as the desktop does. It is on by default.
+fn mcp_set(chat: &mut Chat, enabled: bool) {
     let response = chat.call(
         "settings.set",
-        json!({"idempotency_key": "mcp-on", "mcp": {"enabled": true}}),
+        json!({"idempotency_key": format!("mcp-{enabled}"), "mcp": {"enabled": enabled}}),
     );
     assert!(response.get("error").is_none(), "{response}");
 }
@@ -4079,6 +4201,7 @@ fn with_the_setting_off_no_mcp_flag_reaches_any_agent() {
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
+    mcp_set(&mut chat, false);
     mcp_turn(&mut chat, "hi", "m-1", None);
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -4098,7 +4221,7 @@ fn with_the_setting_on_a_restricted_claude_turn_gets_the_mcp_config_and_allow_li
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
     mcp_turn(&mut chat, "hi", "m-1", None);
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -4118,18 +4241,20 @@ fn with_the_setting_on_a_restricted_claude_turn_gets_the_mcp_config_and_allow_li
 }
 
 #[test]
-fn auto_and_full_turns_never_get_mcp_flags_even_with_the_setting_on() {
+fn auto_and_full_turns_get_the_mcp_server_too_with_the_setting_on() {
     let layout = Layout::new();
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
     mcp_turn(&mut chat, "hi", "m-1", Some("auto"));
     mcp_turn(&mut chat, "hi", "m-2", Some("full"));
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 2, "{lines:?}");
     for line in &lines {
-        mcp_has_no_mcp_flag(line);
+        assert!(line.contains(r#""--mcp-config""#), "{line}");
+        assert!(line.contains("mcp__mcao__task_report"), "{line}");
+        assert!(mcp_prompt(line).contains(MCP_LINE), "{line}");
     }
     stop(&layout, daemon, chat);
 }
@@ -4144,7 +4269,7 @@ fn a_help_that_does_not_list_mcp_config_runs_the_turn_without_mcp() {
         &[("FAKE_AGENT_HELP_MODE", "missing:--mcp-config")],
     );
     let mut chat = Chat::open(&layout);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
     mcp_turn(&mut chat, "hi", "m-1", None);
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -4158,7 +4283,7 @@ fn an_unreadable_help_blocks_even_when_mcp_is_optional() {
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[("FAKE_AGENT_HELP_MODE", "unreadable")]);
     let mut chat = Chat::open(&layout);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
     let sent = chat.send(&global(), "hi", "m-1");
     assert_eq!(
         sent["turn"]["error_code"], "runtime_compatibility_unconfirmed",
@@ -4174,7 +4299,7 @@ fn the_mcp_port_is_closed_after_the_turn_and_after_a_cancel() {
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
 
     mcp_turn(&mut chat, "hi", "m-1", None);
     let finished = mcp_wait_for_launch(&log);
@@ -4215,7 +4340,7 @@ fn two_mcp_turns_have_different_ports_and_secrets() {
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
     mcp_turn(&mut chat, "one", "m-1", None);
     mcp_turn(&mut chat, "two", "m-2", None);
     let lines = launch_lines(&log);
@@ -4233,7 +4358,7 @@ fn the_mcp_secret_is_not_in_the_prompt_the_transcript_the_diagnostics_or_the_sto
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
     let page = mcp_turn(&mut chat, "[fake:echo]", "m-1", None);
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -4266,7 +4391,7 @@ fn the_mcp_data_line_follows_the_server_in_the_launch_prompt() {
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
     mcp_turn(&mut chat, "off", "m-1", None);
-    mcp_enable(&mut chat);
+    mcp_set(&mut chat, true);
     mcp_turn(&mut chat, "on", "m-2", None);
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 2, "{lines:?}");

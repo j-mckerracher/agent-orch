@@ -32,6 +32,17 @@ enum Opened {
 /// Stores one accepted block as the proposals of a completed global turn, as a finished reply
 /// does, and returns the effective proposal ids in block order.
 fn turn(api: &DaemonApi, id: &str, opened: Opened, actions: &str) -> Vec<String> {
+    turn_at(api, id, opened, PermissionLevel::Restricted, actions)
+}
+
+/// [`turn`] at a permission level: the level changes the turn, not the cards it proposes.
+fn turn_at(
+    api: &DaemonApi,
+    id: &str,
+    opened: Opened,
+    level: PermissionLevel,
+    actions: &str,
+) -> Vec<String> {
     let trigger = match opened {
         Opened::Wake => TurnTrigger::Wake,
         Opened::User | Opened::Relay => TurnTrigger::User,
@@ -53,7 +64,7 @@ fn turn(api: &DaemonApi, id: &str, opened: Opened, actions: &str) -> Vec<String>
         .record_conversation_turn_permission(
             id,
             TurnPermission {
-                level: PermissionLevel::Restricted,
+                level,
                 profile: "test-profile".into(),
             },
         )
@@ -95,23 +106,26 @@ fn autonomy_off(api: &DaemonApi) {
 
 /// A user turn's autonomous cards run at once, in block order, approved by the orchestrator,
 /// and a task it starts cites the turn as its origin.
-#[test]
-fn a_user_turn_runs_its_autonomous_cards_at_once_and_the_task_cites_the_turn() {
+/// A user turn's autonomous cards run at once, in block order, approved by the orchestrator,
+/// and a task it starts cites the turn as its origin. Restricted, Auto and Full run the same
+/// class: the level changes the turn, not its cards.
+fn a_user_turn_runs_its_autonomous_cards_at(level: PermissionLevel) {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
-    let ids = turn(
+    let ids = turn_at(
         &api,
         "user-1",
         Opened::User,
+        level,
         &format!(
             r#"{{"kind": "workstream.create", "ref": "w", "title": "Docs"}}, {{"kind": "objective.add", "workstream_ref": "w", "title": "Plan"}}, {}"#,
             propose_task(&code, "Write the docs.", "LocalReview")
         ),
     );
-    assert_eq!(run(&api, "user-1", &ids), 3);
+    assert_eq!(run(&api, "user-1", &ids), 3, "{level:?}");
     for id in &ids {
-        assert_eq!(state(&api, id), ProposalState::Executed, "{id}");
+        assert_eq!(state(&api, id), ProposalState::Executed, "{level:?} {id}");
         assert_eq!(
             api.store.proposal_approver(id).unwrap().as_deref(),
             Some(AUTONOMOUS_ACTOR)
@@ -141,26 +155,53 @@ fn a_user_turn_runs_its_autonomous_cards_at_once_and_the_task_cites_the_turn() {
     assert_eq!(card["grant_id"], Value::Null, "{card}");
 }
 
-/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn.
 #[test]
-fn user_word_cards_stay_pending() {
+fn a_restricted_user_turn_runs_its_autonomous_cards_at_once() {
+    a_user_turn_runs_its_autonomous_cards_at(PermissionLevel::Restricted);
+}
+
+#[test]
+fn an_auto_user_turn_runs_its_autonomous_cards_at_once() {
+    a_user_turn_runs_its_autonomous_cards_at(PermissionLevel::Auto);
+}
+
+#[test]
+fn a_full_user_turn_runs_its_autonomous_cards_at_once() {
+    a_user_turn_runs_its_autonomous_cards_at(PermissionLevel::Full);
+}
+
+/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn.
+/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn. At Full they
+/// still wait for the user, as they do at Restricted.
+fn user_word_cards_stay_pending_at(level: PermissionLevel) {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let task = submit_queued(&api, "queued-1", "Queued work.");
     let code = project_code(ALPHA);
-    let ids = turn(
+    let ids = turn_at(
         &api,
         "user-1",
         Opened::User,
+        level,
         &format!(
             r#"{{"kind": "task.cancel", "task_id": "{task}"}}, {{"kind": "task.revise", "task_id": "{task}", "added_intent": "More."}}, {{"kind": "decision.hold", "task_id": "{task}", "until": "2099-01-01"}}, {{"kind": "project.remove", "project": "{code}"}}"#
         ),
     );
-    assert_eq!(run(&api, "user-1", &ids), 0);
+    assert_eq!(run(&api, "user-1", &ids), 0, "{level:?}");
     for id in &ids {
-        assert_eq!(state(&api, id), ProposalState::Pending, "{id}");
+        assert_eq!(state(&api, id), ProposalState::Pending, "{level:?} {id}");
     }
     assert_eq!(api.store.get(&task).unwrap().state, TaskState::Queued);
+}
+
+#[test]
+fn user_word_cards_stay_pending() {
+    user_word_cards_stay_pending_at(PermissionLevel::Restricted);
+}
+
+#[test]
+fn a_full_turns_user_word_cards_stay_pending() {
+    user_word_cards_stay_pending_at(PermissionLevel::Full);
 }
 
 /// A wake turn may raise a decision on existing work, but may not create a task or a

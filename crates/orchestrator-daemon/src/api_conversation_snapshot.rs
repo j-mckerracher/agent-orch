@@ -27,7 +27,7 @@ use orchestrator_store::{
 
 use super::conversation_agent::sanitize;
 use super::load::LoadReading;
-use super::reports::{newest_reports, report_title};
+use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 
 /// Largest snapshot, in bytes. Shares the command line with the preamble.
 const SNAPSHOT_MAX_BYTES: usize = 6 * 1024;
@@ -59,14 +59,18 @@ const RANK_WORKSTREAMS: u8 = 3;
 const RANK_OPEN_TASKS: u8 = 4;
 /// Proposals of this conversation, cut first when the snapshot is full.
 const RANK_PROPOSALS: u8 = 5;
-/// Scout reports not yet relayed, cut after every list above.
+/// Scout reports, cut after every list above.
 const RANK_REPORTS: u8 = 6;
 /// Pull requests listed in the snapshot (DPES-1105 phase 4c), cut with the reports.
 const RANK_PULLS: u8 = 6;
 /// Newest pull requests read for the snapshot, so the line count stays bounded.
 const PULL_LINES: usize = 20;
-/// Newest reports read for the snapshot, so the line count stays bounded.
-const REPORT_LINES: usize = 50;
+/// Unrelayed reports listed in the snapshot, the newest first. Their text is never in it.
+const REPORT_UNRELAYED_LINES: usize = 50;
+/// Relayed reports listed in the snapshot, the newest first, taken from the newest reports.
+const REPORT_RELAYED_LINES: usize = 10;
+/// The newest reports, relayed or not, that the listed relayed reports are taken from.
+const REPORT_RELAYED_WINDOW: usize = 50;
 /// Newest proposals of this conversation listed (DPES-1105).
 const PROPOSALS_LISTED: usize = 10;
 /// The shared and local preferences (DPES-1108 phase 6): kept with the projects list, ahead of
@@ -866,9 +870,9 @@ fn approvals(store: &SqliteStore) -> Block {
     }
 }
 
-/// Scout reports the user has not had relayed: the task id and an 80 byte title, never any
-/// report text (DPES-1105 phase 4a). A report's text reaches a turn only through the user's
-/// relay.
+/// The newest scout reports, relayed or not: the task id, an 80 byte title and whether the user
+/// has had it relayed, never any report text (DPES-1105 phase 4a). A report's text reaches a turn
+/// through the user's relay or the read-only `task_report` tool.
 /// Questions open for the user (DPES-1108 phase 3), oldest first: the question and task ids
 /// and the question cut to 80 bytes, redacted. Each holds its task back until the user answers.
 fn questions(store: &SqliteStore) -> Block {
@@ -903,27 +907,47 @@ fn questions(store: &SqliteStore) -> Block {
 }
 
 fn reports(store: &SqliteStore) -> Block {
-    let Ok(summaries) = newest_reports(store, REPORT_LINES) else {
-        return Block::unavailable("Scout reports ready");
+    let Ok(unrelayed) = newest_unrelayed_reports(store, REPORT_UNRELAYED_LINES) else {
+        return Block::unavailable("Scout reports");
     };
-    let items: Vec<String> = summaries
+    // The relayed reports come from the newest window, so an old relayed report is not listed.
+    let Ok(recent) = newest_reports(store, REPORT_RELAYED_WINDOW) else {
+        return Block::unavailable("Scout reports");
+    };
+    let relayed: Vec<_> = recent
         .iter()
-        .filter(|summary| summary.relayed_at.is_none())
+        .filter(|summary| summary.relayed_at.is_some())
+        .take(REPORT_RELAYED_LINES)
+        .collect();
+    let mut items: Vec<String> = unrelayed
+        .iter()
+        .chain(relayed.iter().copied())
         .map(|summary| {
             let title = store.get(&summary.task_id).map_or_else(
                 |_| String::new(),
                 |task| report_title(&task.contract.objective),
             );
+            let state = if summary.relayed_at.is_some() {
+                "relayed"
+            } else {
+                "not yet relayed"
+            };
             format!(
-                "- task {} '{}' (not yet relayed)",
+                "- task {} '{}' ({state})",
                 field(&summary.task_id, TEXT_BYTES),
                 title
             )
         })
         .collect();
+    let total = items.len();
+    if !items.is_empty() {
+        items.push(
+            "Full text: the task_report tool, when the read-only tools are listed.".to_owned(),
+        );
+    }
     Block {
-        head: format!("Scout reports ready: {}", items.len()),
-        total: items.len(),
+        head: format!("Scout reports: {total}"),
+        total,
         items,
         rank: RANK_REPORTS,
     }
