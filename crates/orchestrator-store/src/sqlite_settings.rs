@@ -42,7 +42,7 @@ pub struct OrchestratorSettings {
     /// belongs to. The daemon validates the path before it is stored. `None` means none is set.
     pub home_directory: Option<String>,
     pub dispatch_defaults: DispatchDefaults,
-    /// Migration 0073 (DPES-692): the machine-wide task policy, the bottom layer under a
+    /// Migration 0076 (DPES-692): the machine-wide task policy, the bottom layer under a
     /// project's row and a task's own choice. Set through `settings.set` only.
     pub policy_defaults: PolicyDefaults,
     /// Migration 0066 (DPES-1108 phase 5): the orchestrator runs autonomous-class actions on its

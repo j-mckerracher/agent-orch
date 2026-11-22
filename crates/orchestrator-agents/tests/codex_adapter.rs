@@ -183,6 +183,7 @@ async fn spawn_adapter(mode: &str) -> orchestrator_agents::Result<Box<dyn AgentH
     let adapter = orchestrator_agents::CodexAdapter::new().with_program(fake_exe());
     adapter
         .spawn(AgentLaunchRequest {
+            git_guard: false,
             program: fake_exe(),
             args: vec![mode.to_string()],
             working_dir: WORKDIR.clone(),
@@ -245,12 +246,17 @@ fn deprecated_error_item_and_command_lifecycle_do_not_fail_a_successful_turn() {
             events.as_slice(),
             [
                 AgentEvent::SessionStarted { .. },
+                AgentEvent::ToolStarted { tool_id: started_id, name, .. },
+                AgentEvent::ToolFinished { tool_id: finished_id, success: true, .. },
                 AgentEvent::MessageDelta { text },
                 AgentEvent::TurnFinished {
                     outcome: TurnOutcome::Success
                 },
                 AgentEvent::SessionExited { exit_code: Some(0) }
             ] if text == "TASK_DEMO_OK"
+                && name == "shell"
+                && started_id == "item_1"
+                && finished_id == "item_1"
         ));
         assert!(matches!(
             h.wait().await.expect("wait"),
@@ -270,6 +276,7 @@ fn oversized_stdout_and_stderr_lines_are_truncated_with_a_marker() {
 
     with_runtime(async {
         let mut sup = ChildSupervisor::launch(&LaunchRequest {
+            git_guard: false,
             program: fake_exe(),
             args: vec!["oversized".into()],
             working_dir: WORKDIR.clone(),
@@ -307,6 +314,7 @@ fn stream_lines_are_not_returned_after_exit_when_a_descendant_keeps_pipes_open()
         let temp = tempfile::tempdir().expect("tempdir");
         let marker = temp.path().join("release-descendant");
         let mut sup = ChildSupervisor::launch(&LaunchRequest {
+            git_guard: false,
             program: fake_exe(),
             args: vec![
                 "exit-with-descendant".into(),
@@ -469,6 +477,7 @@ fn supervisor_cancel_kills_descendants() {
     // blocks. Canceling must kill the whole tree, not just the child.
     with_runtime(async {
         let mut sup = ChildSupervisor::launch(&LaunchRequest {
+            git_guard: false,
             program: fake_exe(),
             args: vec!["hang-spawn".into()],
             working_dir: WORKDIR.clone(),

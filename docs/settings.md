@@ -6,6 +6,8 @@ Open Settings from the sidebar. Each group has its own Save button.
 
 Choose a default provider, then set the model and effort for each provider. Save dispatch defaults to keep these choices across app and daemon restarts. Switching the default provider preserves the other providers' choices. Model and effort options come from the installed agents' catalogs; refresh the list if a catalog is still loading.
 
+Under **Per-provider overrides**, a model or effort picker with nothing to choose from is greyed out, with the reason beneath it. Pi lists no models or efforts. GitHub Copilot lists the models its account can use and the levels each supports, and shows an empty model picker only when the daemon could not read that list. A picker with nothing to choose means the provider runs with its own default. A choice you saved earlier stays selectable so you can switch it back to **Provider default**, which clears that provider's override.
+
 These settings apply to new app/daemon tasks across projects, including chat-proposed tasks and workstream tasks. Explicit task choices take precedence, followed by named work classes, then these defaults. An explicit provider uses only that provider's saved choices. An explicit different model does not inherit effort from the saved model. Choosing provider defaults leaves model or effort selection to the provider.
 
 Existing queued/running tasks, retries, and chat model choices are unchanged. Reassigning a task uses the new provider's defaults; revising a task retains its recorded choices. Standalone CLI execution is unchanged. An unavailable saved selection is refused on submission or before launch, never silently replaced. A new data directory starts with Claude Code as the default provider and the `haiku` model (the newest Haiku); the daemon or the CLI sets this when it first creates the store. An existing store is never reseeded, so your saved choices, including cleared defaults, are kept. Clear dispatch defaults and save to remove them; tasks without a provider then require an explicit choice.
@@ -45,6 +47,15 @@ Each entry has a short key and one line of text. Saving a key that already exist
 The orchestrator can propose a new preference. You see the key and the text on the card and approve it like any other action; a preference is never saved on its own. A learning the orchestrator records after your message is saved at once while "Let the orchestrator act on its own" is on, and the card says it was done on its own; a learning from an automatic update waits for your approval. Nothing is deleted without you: a removed or replaced entry moves to Removed entries, and you can restore it from there.
 
 Do not put passwords, tokens, or file paths in an entry. The daemon refuses entries that look like these.
+
+## Notifications
+
+**Settings** > **Notifications** controls the desktop reminders for decisions that wait for you. These controls apply when you click them. The page has no **Save changes** bar. Each button shows what happened next to it:
+
+- **Save reminder interval** shows "Saving…" while it runs, then "Saved. Reminders repeat every 2 hours.", "Saved. Reminders are off." or "Already set to every 4 hours." A line under the select reads "Saved: every 4 hours." or "Not saved yet. Saved: every 4 hours." A custom value shows its range, "Enter a whole number from 5 to 1440 minutes.", under the field and marks the field invalid before you click.
+- **Enable notifications**, **Retry permission** and **Disable notifications** say "Notifications enabled.", "Notifications disabled. Your reminder interval is kept.", or why the system did not allow notifications and what to do (allow them in System Settings > Notifications, then choose **Retry permission**).
+- **Acknowledge reminders** and **Defer reminders 60 minutes** say "Reminders silenced for the decisions pending now." and "Reminders deferred for 60 minutes."
+- A failure appears as an alert beside the control with the reason from the app and a **Retry** button. The value stays as you typed it. A live status update does not remove a confirmation or a failure. Editing the control clears it.
 
 ## Home directory
 

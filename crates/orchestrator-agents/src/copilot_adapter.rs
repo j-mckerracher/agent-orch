@@ -11,8 +11,9 @@
 //! - passes `--max-ai-credits` only when the caller turns the credit cap on (a
 //!   soft cap, see [`AI_CREDIT_CAP`]);
 //! - passes a widening flag only at the Full level, which the user chose, and
-//!   never passes a model or effort on a normal run (see
-//!   [`CopilotAdapter::sign_in_check_args`] for the one exception).
+//!   passes a model or effort only when the caller names one (see
+//!   [`CopilotAdapter::selection_args`]; [`CopilotAdapter::sign_in_check_args`]
+//!   names its own model).
 //!
 //! The worktree is source isolation, not a sandbox. Built-in file edits are not
 //! OS-sandboxed (Copilot's own sandbox help says so), so the write rule is
@@ -37,6 +38,7 @@ use crate::contract::{
 use crate::copilot_parser::CopilotParser;
 use crate::copilot_sign_in::{record_for_exit, SignInRecord};
 use crate::copilot_usage::read_usage;
+use crate::modes::ResolvedMode;
 use crate::routing::RoutableAdapter;
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
 
@@ -73,6 +75,7 @@ pub(crate) async fn probe_version(
     limit: Duration,
 ) -> std::result::Result<String, String> {
     let mut supervisor = ChildSupervisor::launch(&LaunchRequest {
+        git_guard: false,
         program: program.to_path_buf(),
         args: vec!["--version".to_owned()],
         working_dir: std::env::temp_dir(),
@@ -182,20 +185,21 @@ impl CopilotAdapter {
     /// (`--assisted-approval`). Git push is denied by rule. Full passes
     /// `--allow-all`, the user's per-turn choice.
     pub fn conversation_args(
-        level: PermissionLevel,
+        mode: &ResolvedMode,
         prompt: &str,
         usage_file: &Path,
         scratch: &Path,
         credit_cap: bool,
     ) -> Option<Vec<String>> {
-        let flags = match level {
+        let flags = match mode.tier {
             PermissionLevel::Restricted => restricted_flags(),
             PermissionLevel::Auto => auto_flags(scratch),
             PermissionLevel::Full => vec!["--allow-all".to_owned()],
             PermissionLevel::Extended => return None,
         };
-        let mut args = base_args(prompt, usage_file, scratch, level, credit_cap);
+        let mut args = base_args(prompt, usage_file, scratch, mode.tier, credit_cap);
         args.extend(flags);
+        args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
         Some(args)
     }
 
@@ -203,7 +207,8 @@ impl CopilotAdapter {
     /// under the worktree and has no URL or memory tool. Restricted has no shell.
     /// Extended allows shell only for read-only git commands, and an unmatched
     /// shell request is denied in `-p` with no judge. Auto sends a shell request
-    /// with no allow rule to the judge, and denies `git push` by rule. Full passes
+    /// with no allow rule to the judge, and denies `git push`, `git remote`, `git credential`,
+    /// `git config` and `gh` by rule. Full passes
     /// `--allow-all`, the user's per-task choice.
     ///
     /// `agent`, when given, adds its plugin dir and runs it as the workflow
@@ -240,7 +245,16 @@ impl CopilotAdapter {
                 ("--deny-tool", "url"),
                 ("--deny-tool", "memory"),
             ]),
-            PermissionLevel::Auto => auto_flags(worktree),
+            PermissionLevel::Auto => {
+                let mut flags = auto_flags(worktree);
+                flags.extend(pairs(&[
+                    ("--deny-tool", "shell(git remote)"),
+                    ("--deny-tool", "shell(git credential)"),
+                    ("--deny-tool", "shell(git config)"),
+                    ("--deny-tool", "shell(gh:*)"),
+                ]));
+                flags
+            }
             PermissionLevel::Full => vec!["--allow-all".to_owned()],
         };
         let mut args = base_args(objective, usage_file, worktree, level, credit_cap);
@@ -255,8 +269,21 @@ impl CopilotAdapter {
         args
     }
 
-    /// The Restricted conversation arguments plus the one model this adapter
-    /// ever names: the explicit sign-in check. Normal runs pass no `--model`.
+    /// The flags that carry a model or reasoning level the user chose. The caller adds them to a
+    /// conversation or task vector. A run with no choice adds nothing, so the CLI uses the model
+    /// from the user's Copilot settings.
+    pub fn selection_args(model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(model) = model {
+            args.extend(["--model".to_owned(), model.to_owned()]);
+        }
+        if let Some(effort) = effort {
+            args.extend(["--reasoning-effort".to_owned(), effort.to_owned()]);
+        }
+        args
+    }
+
+    /// The Restricted conversation arguments plus the model of the explicit sign-in check.
     pub fn sign_in_check_args(usage_file: &Path, scratch: &Path, credit_cap: bool) -> Vec<String> {
         let mut args = base_args(
             SIGN_IN_PROMPT,
@@ -321,6 +348,7 @@ impl CopilotAdapter {
             return SignInRecord::refused(error.to_string());
         }
         let request = AgentLaunchRequest {
+            git_guard: false,
             program,
             args,
             working_dir,
@@ -354,6 +382,7 @@ fn spawn_copilot_handle(
     run: Option<CopilotRun>,
 ) -> Result<CopilotHandle> {
     let sup = ChildSupervisor::launch(&LaunchRequest {
+        git_guard: request.git_guard,
         program: request.program,
         args: request.args,
         working_dir: request.working_dir,
@@ -596,7 +625,7 @@ impl RoutableAdapter for CopilotAdapter {
             cancellation: true, // CopilotHandle::cancel calls ChildSupervisor::cancel.
             session_resumption: false, // `--resume` and `--continue` are never passed.
             approvals: false, // Prompts are denied with `--no-ask-user` and deny rules.
-            model_selection: false, // Normal runs never pass `--model` or `--reasoning-effort`.
+            model_selection: true, // `selection_args` passes `--model` and `--reasoning-effort`.
         }
     }
 }

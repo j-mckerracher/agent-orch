@@ -90,12 +90,18 @@ impl ApproverSecret {
 /// supersedes the user's Approved approval for another candidate, and recorded
 /// changes block every later approve of that approval.
 ///
+/// `tasks.force_start` is the user's word that a queued task starts now, past the worker caps
+/// and the load gate that exist to protect the machine, so only the user's app may say it.
+///
 /// The four `decisions.*` methods (DPES-1108 phase 3) are the user's own decisions: only
 /// the user answers, defers or reconciles a question, and the list, which carries the
 /// questions the user is asked, is read by the user's app alone.
 ///
 /// `tasks.discard` (DPES-1108 phase 5) is the user's word that a task's committed work is not
 /// wanted, which is what lets that task be archived and its slot returned.
+///
+/// `tasks.message` (DPES-1106) is the user's own words to a waiting worker, queued as the user's
+/// and not the orchestrator's.
 ///
 /// `coordinator.set_scope` (DPES-1108 phase 7) writes the sentence a coordinator's charter is
 /// rendered from and the global orchestrator routes by: persistent text every later prompt
@@ -127,6 +133,8 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "decisions.defer",
     "decisions.reconcile",
     "tasks.discard",
+    "tasks.message",
+    "tasks.force_start",
     "coordinator.set_scope",
     "sessions.attach",
     "sessions.detach",

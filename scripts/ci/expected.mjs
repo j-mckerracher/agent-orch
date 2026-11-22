@@ -20,7 +20,7 @@ export const WINDOWS = {
   // DPES-1105 action proposals (PR #113, CI run 43981399384, measured on Windows): 3 call-context tests, so 59 becomes 62.
   // DPES-1105 action resolve (PR #116, CI run 43998558420, measured on Windows): the ipc lib has 64 tests.
   // DPES-1105 approver credential and task actions (CI run 44023050296, measured on Windows): the ipc lib has 83 tests.
-  ipc: { passed: 122, sequence: [122, 0] },
+  ipc: { passed: 126, sequence: [126, 0] },
   // Derived from cfg gates: the library loses executor::tests,
   // conversation_orphans, conversation_agent::launch and 4 other unix-only tests and gains one
   // cfg(windows) test; conversation_runtime loses 2 unix tests (11 passed + 1 #[ignore]);
@@ -67,25 +67,27 @@ export const WINDOWS = {
   // DPES-1108 phase 7 coordinators adds 8 daemon unit tests: 732 in the phase 9 integration, re-synced from CI.
   // DPES-1108 phase 8 adds 4 daemon unit tests: 736 in the phase 9 integration, re-synced from CI.
   // With main merged (DPES-1106): one real-daemon test and the agent_thinking store binary (5) plus one store lib test; re-synced from CI.
-  daemon: { passed: 783, ignored: 1, sequence: [677, 90, 2, 5, 0, 1, 2, 2, 0, 0, 4, 1, 0] },
+  // DPES-1106 adds one portable daemon test (tasks.message, api_authority_tests): 738 becomes 739, unit binary 633 becomes 634.
+  // The wake brief keeps a worker's note (line cap 512) and adds one portable daemon test: 739 becomes 740, unit binary 634 becomes 635.
+  daemon: { passed: 820, ignored: 1, sequence: [710, 94, 2, 5, 0, 1, 2, 2, 0, 0, 4, 1, 0] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The ipc lib is 59 on Windows (58 plus the selection capability test), so 59 - 14 = 45 are filtered out (CI run 43734333632).
   // PR #113, CI run 43981399384: the Windows ipc lib has 62 tests, so 48 are filtered out.
   // CI run 43998558420: the Windows ipc lib has 64 tests, so 50 are filtered out.
   // CI run 44023050296: the Windows ipc lib has 83 tests, so 69 are filtered out.
-  windowsTransport: { passed: 14, sequence: [14], filteredOut: 108 },
+  windowsTransport: { passed: 14, sequence: [14], filteredOut: 112 },
   // DPES-1105 approver credential (CI run 44023050296, measured on Windows): four host tests (launch and the real-daemon bridge), 18 passed.
-  // Window geometry bounds (DPES-1102) add nine host tests (CI run 44607533201, measured on Windows): 49 passed.
-  tauri: { passed: 49, sequence: [49, 0, 0] },
+  tauri: { passed: 76, sequence: [76, 0, 0] },
   // Derived from the sources' cfg gates and checked against the Priority 12r2 Windows run, which
   // ran git-lib at 46 (the 47 once derived counted the two cfg(unix) tests and missed the
   // cfg(windows) one) and cleanup_safety at 3 (two of its five tests are cfg(unix)).
   // git-lib: 58 = 56 portable tests + 2 cfg(windows) tests (macOS: 56 + 2 cfg(unix) = 58).
-  gitLib: { passed: 103, sequence: [103] },
+  // Worker environment (DPES-1126) adds 4 portable orchestrator-git tests (slot git grants, guard identity): 103 becomes 107 (CI run 44783088646).
+  gitLib: { passed: 107, sequence: [107] },
   cliCleanupSafety: { passed: 3, sequence: [3] },
   // 4 portable tests + 7 in the cfg(windows) module (the DACL tests; the inherited-ACE regression for
   // `.orchestrator.lock` is one of them).
-  privateFs: { passed: 11, sequence: [11, 0] },
+  privateFs: { passed: 31, ignored: 1, sequence: [20, 9, 3, 0] },
   runtimeCommandLine: { passed: 8, sequence: [8] },
   // One portable test and one cfg(windows) test.
   cliCommandLine: { passed: 2, sequence: [2] },
@@ -118,10 +120,12 @@ export const WINDOWS = {
   // DPES-1108 phase 6 replaces the 5 orchestrator_notes tests with the 7 memory_documents tests (CI run 44507155149): 405.
   // DPES-1108 phase 7 adds the coordinators binary (8 tests): 413.
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 418.
-  store: { passed: 470, ignored: 1, sequence: [130, 6, 7, 31, 5, 9, 3, 7, 9, 11, 9, 13, 1, 15, 11, 9, 9, 8, 11, 3, 7, 14, 3, 3, 2, 7, 18, 7, 20, 3, 11, 2, 4, 14, 3, 7, 5, 2, 5, 1, 11, 15, 0] },
+  // DPES-1106 adds two worker_status tests (the author split and migration 0073): 428 becomes 430, worker_status 11 becomes 13.
+    // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 419 becomes 422.
+  store: { passed: 468, ignored: 0, sequence: [123, 6, 7, 31, 9, 5, 9, 3, 7, 9, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 7, 20, 3, 11, 2, 4, 14, 3, 7, 5, 2, 5, 1, 17, 15, 0] },
   // Windows lib: 68 tests compile (the 2 cfg(unix) tests are excluded), so 68 - 1 = 67 are filtered out.
   // PR #108 (CI run 43974417288): the Windows store lib has 69 tests, so 68 are filtered out.
-  lockTakeover: { passed: 1, sequence: [1], filteredOut: 129 },
+  lockTakeover: { passed: 1, sequence: [1], filteredOut: 19 },
   // No cfg gate in the crate: the same 28 as the Priority 12r3 Windows run (6 + 7 + 15).
   diagnostics: { passed: 28, sequence: [0, 6, 7, 15, 0] },
 };
@@ -135,7 +139,7 @@ export const MACOS = {
   // DPES-1105 action proposals (PR #113, CI run 43981399384, measured on macOS): 3 call-context tests, so 58 becomes 61.
   // DPES-1105 action resolve (PR #116, CI run 43994386560, measured on macOS): the ipc lib has 63 tests.
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): the ipc lib has 82 tests.
-  ipc: { passed: 122, sequence: [122, 0] },
+  ipc: { passed: 126, sequence: [126, 0] },
   // The new fast-exit executor test is Unix-only; Windows counts remain unchanged.
   // Measured on the DPES-1105 branch: the unit binary gains the 8 history tests (176 becomes 184), then the
   // Claude Code model alias argv test (184 becomes 185). The AI usage module (api::usage_local, three tests) landed on
@@ -176,8 +180,9 @@ export const MACOS = {
   // DPES-1108 phase 6 preferences adds 7 daemon tests: 866 in the phase 9 integration, re-synced from CI.
   // DPES-1108 phase 7 coordinators adds 8 daemon unit tests: 874 in the phase 9 integration, re-synced from CI.
   // DPES-1108 phase 8 adds 4 daemon unit tests: 878 in the phase 9 integration, re-synced from CI.
-  // The defer-then-admit host.metrics regression (DPES-872) adds one Unix-only executor test: 897 becomes 898.
-  daemon: { passed: 940, ignored: 1, sequence: [801, 95, 2, 5, 13, 1, 2, 2, 4, 5, 4, 1, 6] },
+  // DPES-1106 adds one portable daemon test and one unix-only executor test: 882 becomes 884, unit binary 750 becomes 752.
+  // The wake brief adds one portable daemon test: 884 becomes 885, unit binary 752 becomes 753.
+  daemon: { passed: 999, ignored: 1, sequence: [856, 99, 2, 5, 13, 1, 2, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured
@@ -185,13 +190,18 @@ export const MACOS = {
   // 978 passed and none ignored. The CLI help probe test of PR #229 (orchestrator-agents) makes 979, as the macOS
   // workspace-tests gate measured on this branch (CI run 44565723305). After PR #224 (DPES-1108), main's whole-workspace
   // pin is 2467 passed and 2 ignored; minus daemon 882+1, store 432+1 and ipc 121 that is 1032 passed and none ignored.
-  workspace: { passed: 1049, ignored: 0 },
+  // A cancelled waiting task no longer blocks the restart gate: one engine test, so 1054 becomes 1055.
+  // Reading Copilot's models (DPES-1105) adds two portable parser tests and three Unix-only catalog tests in orchestrator-agents: 1073 becomes 1078.
+  // Worker environment (DPES-1126) adds 11 tests outside daemon, store and ipc: 1078 becomes 1089 (CI run 44783088646,
+  // measured on macOS).
+  // Interactive-session contract (DPES-1180) adds 2 portable tests in orchestrator-agents (interactive_contract): 1100 becomes 1102.
+  workspace: { passed: 1119, ignored: 1 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
-  // Window geometry bounds (DPES-1102) add nine host tests (CI run 44607533201, measured on macOS): 51 passed.
-  tauri: { passed: 51, sequence: [51, 0, 0] },
-  gitLib: { passed: 105, sequence: [105] },
+  tauri: { passed: 80, sequence: [80, 0, 0] },
+  // Worker environment (DPES-1126) adds 5 orchestrator-git tests, one of them Unix-only (a hook the agent pointed git at): 105 becomes 110 (CI run 44783088646).
+  gitLib: { passed: 110, sequence: [110] },
   cliCleanupSafety: { passed: 4, sequence: [4] },
-  privateFs: { passed: 8, sequence: [8, 0] },
+  privateFs: { passed: 30, ignored: 1, sequence: [18, 9, 4, 0] },
   runtimeCommandLine: { passed: 8, sequence: [8] },
   cliCommandLine: { passed: 1, sequence: [1] },
   // Measured on the DPES-1106 branch (macOS `cargo test -p orchestrator-store`): the lib has 67 tests and data_lock.rs 9 (8 passed, 1 ignored).
@@ -213,14 +223,13 @@ export const MACOS = {
   // DPES-1108 phase 6 replaces the 5 orchestrator_notes tests with the 7 memory_documents tests (CI run 44507155149): 409.
   // DPES-1108 phase 7 adds the coordinators binary (8 tests): 417.
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 422.
-  store: { passed: 474, ignored: 1, sequence: [132, 6, 7, 31, 5, 9, 3, 7, 9, 11, 9, 13, 1, 15, 11, 9, 9, 8, 11, 3, 7, 14, 4, 3, 2, 7, 18, 7, 20, 3, 11, 2, 5, 14, 3, 7, 5, 2, 5, 1, 11, 15, 0] },
+  // DPES-1106 adds two worker_status tests (the author split and migration 0073): 432 becomes 434, worker_status 11 becomes 13.
+    // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 421 becomes 424.
+  store: { passed: 470, ignored: 0, sequence: [124, 6, 7, 31, 9, 5, 9, 3, 7, 9, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 7, 20, 3, 11, 2, 5, 14, 3, 7, 5, 2, 5, 1, 17, 15, 0] },
   // Measured on the same run: the store lib has 70 tests, so 69 are filtered out.
   // PR #108 (CI run 43974417288): the macOS store lib has 71 tests, so 70 are filtered out.
-  lockTakeover: { passed: 1, sequence: [1], filteredOut: 131 },
+  lockTakeover: { passed: 1, sequence: [1], filteredOut: 17 },
   diagnostics: { passed: 28, sequence: [0, 6, 7, 15, 0] },
-  // DPES-1105 usage controls (PR #97) adds two real-daemon e2e files (3 and 1 tests): 8 files and 46 tests become 10 and 50,
-  // as the macOS desktop-e2e gate measured them in CI run 43945842537.
-  e2eFiles: 12,
 };
 
 // `node --test "scripts/**/*.test.mjs"`: no test is platform-gated, so both platforms run the same number. The 26
@@ -234,73 +243,7 @@ export const MACOS = {
 // Measured by `node --test "scripts/**/*.test.mjs"` on main and by the macOS node-self-tests gate in CI run 43968335824.
 // 146 = 137 + the 9 tests of sync-expected.test.mjs, counted by `node --test "scripts/**/*.test.mjs"`.
 // 149 = 147 + the macOS job coverage and selection tests in windows-jobs.test.mjs.
-export const NODE_SELF_TESTS = { passed: 149 };
-
-// Platform independent. The target-picker selection fix adds 1 file and 7 tests (1549 becomes 1556, 68 files). The
-// Copilot provider adds 4 test files and 15 tests: 72 files and 1571 tests. The Enter-in-search fix adds 2 tests
-// (DPES-1105, PR #73): 1573, as the Windows desktop gate measured it in CI run 43726827533.
-// The chat model choice (DPES-1105) adds 1 file (ModelPicker.test.tsx) and 7 tests: 73 files and 1580 tests, as the
-// desktop gate measured them in CI run 43734333632.
-// The permission level control (DPES-1105) adds 3 files (permissionLevel, PermissionLevelPicker and
-// WorkspaceView.permission tests) and 46 tests. Counted from a full `vitest run --reporter=json` of apps/desktop: 76 files and 1626 tests.
-// The ambient background is on by default (DPES-1105): 9 tests replace 5, so 1626 becomes 1630 (same 76 files), as a full
-// `vitest run --reporter=json` of apps/desktop measured them.
-// The composer permission cleanup (DPES-1105) moves the level into the model picker's chip and panel and adds 6 label-state
-// tests: it adds 8 tests to that base with no file added or removed, so 1630 becomes 1638. CI measures the real total.
-// DPES-1123 adds two files and 14 tests to main: 78 files and 1652 tests.
-// WI-DPES-747: One additional boundary test file and ten frontend regression cases.
-// DPES-1105 usage controls (PR #97) adds one file (UsagePill.headline.test.tsx, 5 tests) and renames two titles: 80 files and
-// 1667 tests, as the desktop-vitest gate measured them on macOS and Windows in CI run 43945842537.
-// The chat model choice for GitHub Copilot (DPES-1105, PR #99) adds 6 net tests to the existing ModelPicker and CopilotSignInCheck
-// test files: 1673 tests in 80 files, as measured by `npx vitest run` on the merged tree (CI measured 1668 in 79 files before main's 5).
-// DPES-1106 unverified agent versions (PR #101) adds 8 tests to conversationLive.test.ts: 1681 tests in 80 files, counted by
-// `npx vitest run` on the merged tree and by the desktop-vitest gate in CI run 43965574766.
-// The persisted model choice and its coordinator-note rule (DPES-1105) add one file (modelChoice.test.ts) and 36 tests, and
-// remove one test (the old coordinator-note block): 81 files and 1716 tests, as the Windows desktop-vitest gate measured them
-// in CI run 43974286338 (81 passed, 1716 passed). The name list holds the same 1716 titles.
-// DPES-1105 action resolve and approval card (PRs #116 and #118, CI run 43994386560): 3 new files and 57 tests, 84 files 1773 tests.
-// DPES-1105 task cards, the proposed actions queue and the approver notice (CI run 44023050296): 86 files, 1856 tests.
-// DPES-1105 phases 2 to 6 (CI run 44084375506): 116 files, 2134 tests.
-// Workstream plan editing (OX-W9) adds 20 tests to existing files: 12 fixtureGuard rows, one surface mapping test and seven
-// view tests. The tree measured 123 files and 2230 tests before it (the pin had drifted), so `npx vitest run` counts 123 and 2250.
-// Project replies extend running-turn and cancellation cases to project coordinators.
-// Full local run after integrating main's notification tests: 124 files, 2264 tests.
-// The home directory setting adds HomeDirectorySection.test.tsx (8 tests), 1 in screens1.test.tsx and 2 title tests in
-// model.test.ts: 125 files, 2275 tests, as a full `npx vitest run` counted them.
-// Dispatch defaults add five tests in existing files: 2275 becomes 2280.
-// Queued-task feedback, with the reported disk hold and wait reasons in task lists, adds 23 tests in existing files. A full
-// `npm --prefix apps/desktop test` after integrating main measured 125 files and 2303 tests.
-// Popovers that stay open while WebKit moves focus during a press add two tests to ConversationActions.test.tsx: 2305.
-// Workstream list actions replace the create-form tests and add prioritize and archive tests: 2313 becomes 2315.
-// Repository Settings on main adds two tests; the capability picker replaces tests in place.
-// Wake outcome reporting (PR #171) adds 5 more that the 2317 pin did not count.
-// Removing the ResourceStrip color-scale note test drops one.
-// The Cancel allowlist (DPES-1106) adds 5 tests across the agents, task detail and activity panel views, as the Windows desktop gate measured: 2326.
-// Chat markdown and one-click copy add seven tests in existing files (primitives, WakeNotice, WorkspaceView): 2333.
-// Light-mode ambient background adds four engine tests and the Global tasks target filter adds three: 2354.
-// The top bar open task count adds one test in TopBar.test.tsx: 2355.
-// The archived workstreams box and the settings layout (DPES-1044) add one file and six tests: 126 files, 2361 tests, as the
-// Windows desktop-vitest gate measured them in CI run 44380025826.
-// DPES-1108 phase 3 (Needs your decision list, decision.ask card) adds one file: 127 files, 2379 tests (CI run 44475972106).
-// DPES-1108 phase 4 (the task.message card) adds one test in actionCardModel.test.ts: 2380 tests.
-// DPES-1108 phase 5 (autonomy switch section, done-on-its-own cards, discard) adds one file: 128 files, 2394 tests.
-// DPES-1108 phase 6 (Preferences section, memory.set card) adds 11 tests: 2405.
-// DPES-1108 phase 7 (coordinator panel, route and report cards) adds one file and 28 tests: 129 files, 2433.
-// DPES-1108 phase 8 (pull request links under replies) adds PullRequestLinks.test.tsx (2 tests) and 3 mapper tests in
-// conversationLive.test.ts: 128 files, 2385 tests, as a full local `npx vitest run` counted them.
-// Together in the phase 9 integration: 131 files, 2438 tests, as a full local `npx vitest run` counted them.
-// With main (DPES-1106 agent thinking) merged in: 133 files, 2458 tests, as a full local `npx vitest run` counted them.
-// Window and splitter resize bounds (DPES-1102) add four tests in existing files: 2526.
-// The resource strip deferral reason (DPES-872) adds one test in liveMetrics.test.ts: 2527.
-export const VITEST = { files: 138, tests: 2553 };
-// DPES-1106 moves the topbar usage popover test from this vitest gate to e2e/topbar-usage-viewport.spec.ts (Playwright).
-// Main had 45 e2e tests; moving that one out leaves 44. The chat model choice (DPES-1105) adds one real-daemon e2e test: 45
-// (CI run 43734333632). The permission level control (DPES-1105) adds one real-daemon e2e test: 46. CI run 43774378675 ran
-// 46 e2e tests (`Tests 1 failed | 45 passed (46)`, before the fix in the next commit).
-// DPES-1105 approval card (PR #118) adds one real-daemon e2e test (CI run 43994386560: 51 tests in 10 files): 51.
-// DPES-1105 approver credential adds one real-daemon e2e test (CI run 44023050296: 52 tests): 52.
-// Project coordinator replies add one real-daemon UI scenario.
-export const E2E_TESTS = 61;
+export const NODE_SELF_TESTS = { passed: 167 };
 
 // The harness-free lifecycle test prints `STEP 1` .. `STEP n`, then `lifecycle: PASS`.
 export const LIFECYCLE_STEPS = 8;

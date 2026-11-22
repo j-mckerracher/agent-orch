@@ -92,6 +92,7 @@ impl AgentAdapter for CodexAdapter {
         // `detect` is the capability gate; a spawn of a missing binary
         // fails at launch and is reported as a launch error, not silently.
         let sup = ChildSupervisor::launch(&LaunchRequest {
+            git_guard: request.git_guard,
             program: request.program,
             args: request.args,
             working_dir: request.working_dir,
@@ -134,6 +135,9 @@ impl AgentHandle for CodexHandle {
 
     async fn next_event(&mut self) -> Result<Option<AgentEvent>> {
         loop {
+            if let Some(event) = self.parser.take_pending() {
+                return Ok(Some(event));
+            }
             let ev = match self.sup.next_event().await {
                 Some(e) => e,
                 None => return Ok(None),

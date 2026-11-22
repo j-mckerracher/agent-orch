@@ -34,6 +34,7 @@ use orchestrator_core::identity::{
     plan_process_reconciliation, ProcessClassification, ProcessIdentity, ProcessObservation,
     ProcessPlatform,
 };
+use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState};
 #[cfg(test)]
@@ -45,16 +46,14 @@ use orchestrator_engine::verify::{verify_attempt, Verified};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, BranchPrefix, Released, Repository, Treehouse,
 };
+use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError};
 #[cfg(test)]
 use orchestrator_runtime::reconcile::DeliveryEvidence;
 use orchestrator_runtime::reconcile::{
     capture_exact_process_identity, capture_process_identity, observe_owner_process,
     observe_process,
 };
-use orchestrator_store::{
-    CancellationOwner, CancellationStatus, DataDirectoryLock, DataDirectoryLockError, SqliteStore,
-    Store,
-};
+use orchestrator_store::{CancellationOwner, CancellationStatus, SqliteStore, Store};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 #[cfg(windows)]
@@ -339,7 +338,7 @@ pub async fn run_task(
         max_retries: 0,
         max_repairs: 0,
         model_selection: None,
-        permission: Default::default(),
+        permission: TASK_DEFAULT_PERMISSION,
         work_item: None,
     };
     store
@@ -465,6 +464,7 @@ pub async fn run_task(
     let wrapper_args = capture_args(&agent_path, &task_paths, objective, workflow_agent.as_ref())?;
     let handle = match adapter
         .spawn(AgentLaunchRequest {
+            git_guard: false,
             program: wrapper,
             args: wrapper_args,
             working_dir: metadata.worktree.clone(),
@@ -990,8 +990,13 @@ async fn monitor_agent(
             Ok(Some(AgentEvent::ToolFinished { success, .. })) => {
                 println!("tool finished: {success}")
             }
-            Ok(Some(AgentEvent::ApprovalRequested { description, .. })) => {
-                println!("approval requested: {description}")
+            Ok(Some(
+                AgentEvent::ApprovalRequested {
+                    description: text, ..
+                }
+                | AgentEvent::PlanProposed { plan: text, .. },
+            )) => {
+                println!("approval requested: {text}")
             }
             Ok(Some(AgentEvent::TurnFinished { outcome })) => println!("turn: {outcome:?}"),
             // Diagnostic stderr is not printed: it may hold secrets.

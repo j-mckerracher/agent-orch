@@ -17,6 +17,7 @@ import { presentError } from "../../../daemon/errors";
 import type { Approval, SessionEntry, TaskContract, TaskRecord, TaskState } from "../../../daemon/types";
 import type {
   Measured,
+  PermissionLevel,
   Workstream,
   WorkstreamLifecycle,
   WorkstreamObjective,
@@ -24,7 +25,9 @@ import type {
 } from "../../../sources/surfaces/types";
 import type { Provenance } from "../../../sources/types";
 import { pendingApprovals } from "../../format";
+import type { Tone } from "../../theme";
 import { useGate, useServices, useStore, useSurface } from "../../services";
+import { taskPermissionLevel } from "../workspace/permissionLevel";
 
 export interface WsWorker {
   sessionId: string;
@@ -53,6 +56,8 @@ export interface WsTask {
   openable: boolean;
   /** The loaded task contract (kind and policy) that plan edits start from; null when no record is loaded. */
   contract: TaskContract | null;
+  /** The level the task ran with, from its record; null when no record is loaded. Plan edits start from it. */
+  permission: PermissionLevel | null;
 }
 
 export interface WsGroup {
@@ -120,15 +125,6 @@ export function taskCount(count: number): string {
 /** A task's display name: its objective, or its id when the objective is blank. */
 export function taskLabelOf(task: Pick<WsTask, "id" | "objective">): string {
   return task.objective.trim() === "" ? task.id : task.objective;
-}
-
-/** Most words a task title shows in the sidebar. */
-export const TASK_TITLE_WORDS = 5;
-
-/** A task's short title: the first five words of its label, with "…" when cut. */
-export function taskTitleOf(task: Pick<WsTask, "id" | "objective">): string {
-  const words = taskLabelOf(task).trim().split(/\s+/);
-  return words.length <= TASK_TITLE_WORDS ? words.join(" ") : `${words.slice(0, TASK_TITLE_WORDS).join(" ")}…`;
 }
 
 function approvalKind(approval: Approval): string {
@@ -213,6 +209,7 @@ function wsTaskOf(
     pendingDecision: pendingApprovals(approvals ?? []).some((approval) => approval.action.task_id === base.id),
     openable: !isFixtureId(base.id),
     contract: record?.contract ?? null,
+    permission: record ? taskPermissionLevel(record) : null,
   };
 }
 
@@ -293,6 +290,7 @@ export function groupsFromSource(workstreams: readonly Workstream[]): WsGroup[] 
       pendingDecision: false,
       openable: false,
       contract: null,
+      permission: null,
     })),
     counts: ws.counts,
     objectives: ws.objectives,
@@ -300,12 +298,25 @@ export function groupsFromSource(workstreams: readonly Workstream[]): WsGroup[] 
   }));
 }
 
-/** Workstreams still in play: an archived one stays listed (read-only) but is not counted. */
-export const activeCount = (workstreams: readonly { state: string }[]): number =>
-  workstreams.filter((ws) => ws.state !== "archived").length;
+/** Succeeded tasks out of all tasks, from the live task rows; null when the tasks could not be read. */
+export function progressOf(group: Pick<WsGroup, "tasks" | "unreadReason">): { done: number; total: number } | null {
+  if (group.unreadReason !== null) return null;
+  return { done: group.tasks.filter((task) => task.state === "Succeeded").length, total: group.tasks.length };
+}
+
+/**
+ * The status chip. "Needs attention" uses the signal behind the top bar's "N require attention":
+ * a task of this workstream with a pending approval.
+ */
+export function workstreamStatus(group: Pick<WsGroup, "state" | "tasks" | "unreadReason">): { label: string; tone: Tone } {
+  if (group.state === "archived") return { label: "Archived", tone: "neutral" };
+  if (group.state === "suspended") return { label: "Suspended", tone: "warn" };
+  if (group.unreadReason !== null) return { label: "Tasks unknown", tone: "neutral" };
+  return group.tasks.some((task) => task.pendingDecision) ? { label: "Needs attention", tone: "warn" } : { label: "On track", tone: "ok" };
+}
 
 /*
- * Every consumer of D9 (this view, the sidebar tree, the top-bar counts) reloads when a
+ * Every consumer of D9 (this view and the Workspace target picker) reloads when a
  * workstream mutation lands, so none of them keeps showing the pre-mutation revision.
  */
 let version = 0;
@@ -327,7 +338,7 @@ export function useWorkstreamsVersion(): number {
 }
 
 /**
- * Loads the workstream model for the view and the sidebar tree. The mode is chosen by the
+ * Loads the workstream model for the Workstreams view. The mode is chosen by the
  * D9 source's provenance and never changes at runtime: a failed live load is shown as
  * such, never replaced by fixture data.
  */

@@ -30,9 +30,12 @@ const JIRA_KEY: WorkItemWire = {
   acceptance_criteria: CRITERIA,
 };
 
-function openProject(fake: FakeDaemon) {
+async function openProject(fake: FakeDaemon) {
   fake.projects = [{ id: REPO }];
-  return mount(fake, { route: { name: "project", projectId: REPO }, daemonSources: true });
+  const mounted = await mount(fake, { route: { name: "project", projectId: REPO }, daemonSources: true });
+  await mounted.user.click(await screen.findByRole("button", { name: "New task" }));
+  await screen.findByRole("dialog", { name: "New task" });
+  return mounted;
 }
 
 describe("work item intake on the new task form", () => {
@@ -48,7 +51,7 @@ describe("work item intake on the new task form", () => {
     expect(within(review).getByText("Source: Pasted text")).toBeInTheDocument();
     expect(within(review).getByText("Add a login page")).toBeInTheDocument();
 
-    const submit = screen.getByRole("button", { name: "Submit" });
+    const submit = screen.getByRole("button", { name: "Create task" });
     expect(submit).toBeDisabled();
     expect(screen.getByText(`${BLOCKED} (2 not confirmed).`)).toBeInTheDocument();
 
@@ -84,7 +87,7 @@ describe("work item intake on the new task form", () => {
     expect(screen.queryByRole("region", { name: REVIEW })).not.toBeInTheDocument();
 
     await user.type(screen.getByLabelText("Objective"), "Ship the login page");
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Create task" }));
     await waitFor(() => expect(fake.callsTo("tasks.submit")).toHaveLength(1));
     const { contract } = fake.callsTo("tasks.submit")[0]!.params as { contract: Record<string, unknown> };
     expect(contract).toMatchObject({ objective: "Ship the login page" });

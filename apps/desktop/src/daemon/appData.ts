@@ -106,6 +106,8 @@ export interface OutputTailState {
   olderDropped: boolean;
   error: DaemonError | null;
   cursor: number;
+  /** ISO instant of the last successful read. The daemon's output lines carry no times of their own. */
+  readAt: string | null;
 }
 
 /** Lines kept per session output tail. */
@@ -121,12 +123,14 @@ export const EMPTY_OUTPUT_TAIL: OutputTailState = {
   olderDropped: false,
   error: null,
   cursor: 0,
+  readAt: null,
 };
 
 /** Folds one `sessions.output_tail` answer into the state the read continued from. */
 function mergeOutputTail(base: OutputTailState, page: SessionOutputTail): OutputTailState {
+  const readAt = new Date().toISOString();
   if (!page.available) {
-    return { loaded: true, available: false, ended: page.ended, lines: [], olderDropped: false, error: null, cursor: 0 };
+    return { loaded: true, available: false, ended: page.ended, lines: [], olderDropped: false, error: null, cursor: 0, readAt };
   }
   // A cursor ahead of the daemon's means its output restarted: drop what is shown.
   const restarted = page.last_sequence < base.cursor;
@@ -142,6 +146,7 @@ function mergeOutputTail(base: OutputTailState, page: SessionOutputTail): Output
     olderDropped: (!restarted && base.olderDropped) || page.truncated_lines || lines.length < merged.length,
     error: null,
     cursor: page.last_sequence,
+    readAt,
   };
 }
 
@@ -521,6 +526,37 @@ export class AppData extends Store<AppDataSnapshot> {
       const { discarded } = await this.connection.api().tasksDiscard(taskId, key);
       this.tracker.settle(scope, null);
       return { ok: true, value: discarded };
+    } catch (error) {
+      const failure = asDaemonError(error);
+      this.tracker.settle(scope, failure);
+      return { ok: false, error: failure };
+    }
+  }
+
+  /** Starts a queued task now, past the worker caps and the load gate. User-only. */
+  async forceStartTask(taskId: string): Promise<MutationResult<boolean>> {
+    const scope = `force-start:${taskId}`;
+    const key = this.tracker.keyFor(scope, taskId);
+    try {
+      const { forced } = await this.connection.api().tasksForceStart(taskId, key);
+      this.tracker.settle(scope, null);
+      void this.refreshAll();
+      return { ok: true, value: forced };
+    } catch (error) {
+      const failure = asDaemonError(error);
+      this.tracker.settle(scope, failure);
+      return { ok: false, error: failure };
+    }
+  }
+
+  /** Sends the user's message to a task that is not running or being verified (DPES-1106). User-only; the key is reused only while the outcome is unknown. */
+  async messageTask(taskId: string, text: string): Promise<MutationResult<boolean>> {
+    const scope = `message:${taskId}`;
+    const key = this.tracker.keyFor(scope, text);
+    try {
+      const { queued } = await this.connection.api().tasksMessage(taskId, text, key);
+      this.tracker.settle(scope, null);
+      return { ok: true, value: queued };
     } catch (error) {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);

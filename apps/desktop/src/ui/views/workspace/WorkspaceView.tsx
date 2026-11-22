@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
 import { PROJECT_CONVERSATIONS_REQUIRED } from "../../../sources/surfaces/conversationLive";
@@ -8,14 +8,21 @@ import type {
   ActionProposal,
   ConversationEntry,
   ConversationTranscript,
+  Measured,
   ModelChoice,
-  PermissionLevel,
+  ModelProvider,
+  ModeGroup,
+  ModeSelection,
   Workstream,
 } from "../../../sources/surfaces/types";
 import type { Route } from "../../router";
 import { useGate, useServices, useStore, useSurface, type SurfaceState } from "../../services";
 import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
+import { ChatComposer } from "../../chat/ChatComposer";
+import { ActivityLog } from "../../activity/ActivityLog";
+import { ActivityStatus, phaseLabel } from "../../activity/ActivityStatus";
+import { ChatLog } from "../../chat/ChatLog";
 import { Badge, Bubble, Button, CopyButton, EmptyState, Markdown } from "../../theme";
 import { PullRequestLinks } from "./PullRequestLinks";
 import { ErrorNotice, Notice } from "../../widgets";
@@ -26,16 +33,16 @@ import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { MonitoringChip } from "./MonitoringChip";
 import { ModelPicker } from "./ModelPicker";
 import { NEW_UPDATE_TEXT, WAKE_RUNNING_TEXT, notifyingCount, placeWake, quietTurnIds, unseenFor } from "./monitoringModel";
-import { PermissionLevelNotes } from "./PermissionLevelPicker";
+import { ModeDropdown, ModeNotes, type LastReplyMode } from "./ModeDropdown";
 import { ReturnBrief } from "./ReturnBrief";
 import { RoutedInStrip } from "./RoutedInStrip";
 import { CoordinatorStrip } from "./CoordinatorStrip";
 import { REMOVE_OPEN_WORK_TEXT, scopeLockReason } from "./coordinatorModel";
-import { ThinkingBlock } from "./ThinkingBlock";
 import { newerRecord } from "./actionCardModel";
-import { permissionForSend, readSavedLevel, saveLevel } from "./permissionLevel";
+import { DEFAULT_PERMISSION_LEVEL } from "./permissionLevel";
+import { effectiveMode, modeLabels, modeOffer, modesDiffer, readSavedMode, saveMode, selectedOptions } from "./modeChoice";
 import { GLOBAL_TARGET, parseTargetKey, projectLabel, targetId, targetKey, type TargetOption } from "./targets";
-import { formatAt } from "./time";
+import { Timestamp } from "../../chat/Timestamp";
 import { useActionDecisions } from "./useActionDecisions";
 import { useMonitoring, type MonitoringModel } from "./useMonitoring";
 import { useRetained } from "./useRetained";
@@ -82,12 +89,15 @@ export function WorkspaceView() {
   const [fixtureRemoved, setFixtureRemoved] = useState<readonly string[]>([]);
   const [addOpen, setAddOpen] = useState(false);
   const [addBusy, setAddBusy] = useState<string | null>(null);
+  const [addError, setAddError] = useState<DaemonError | null>(null);
   const [actionNote, setActionNote] = useState<{
     notice: string | null;
     error: DaemonError | null;
     action: string;
     /** A refusal said in plain words instead of the generic failure. */
     refusal?: string;
+    /** Runs the same request again; set for a failure that a second try can fix. */
+    retry?: () => void;
   } | null>(
     null,
   );
@@ -144,12 +154,13 @@ export function WorkspaceView() {
       const failed = asDaemonError(thrown);
       // DPES-1108: the daemon keeps a coordinator that still owns unfinished tasks or an unanswered routed request.
       if (failed.kind === "conflict") setActionNote({ notice: null, error: null, action: "", refusal: REMOVE_OPEN_WORK_TEXT });
-      else setActionNote({ notice: null, error: failed, action: "Removing the coordinator" });
+      else setActionNote({ notice: null, error: failed, action: "Removing the coordinator", retry: () => void removeCoordinator(projectId) });
     }
   };
 
   const addCoordinator = async (projectId: string) => {
     setAddBusy(projectId);
+    setAddError(null);
     setActionNote(null);
     try {
       const receipt = await surfaces.conversation.restoreCoordinator!(projectId);
@@ -159,7 +170,8 @@ export function WorkspaceView() {
       setAddOpen(false);
       setActionNote({ notice: receipt.notice, error: null, action: "" });
     } catch (thrown) {
-      setActionNote({ notice: null, error: asDaemonError(thrown), action: "Adding the coordinator" });
+      // The dialog stays open over this page, so the failure is shown inside it.
+      setAddError(asDaemonError(thrown));
     } finally {
       setAddBusy(null);
     }
@@ -202,13 +214,23 @@ export function WorkspaceView() {
           )}
         </p>
       )}
-      {actionNote?.error && <ErrorNotice error={actionNote.error} action={actionNote.action} />}
+      {actionNote?.error && (
+        <>
+          <ErrorNotice error={actionNote.error} action={actionNote.action} />
+          {actionNote.retry && (
+            <Button variant="quiet" onClick={actionNote.retry}>
+              Retry
+            </Button>
+          )}
+        </>
+      )}
       {actionNote?.refusal && (
         <Notice tone="bad" role="alert">
           {actionNote.refusal}
         </Notice>
       )}
-      {actionNote?.notice && <p role="status">{actionNote.notice}</p>}
+      {/* Always mounted, so a result that appears is announced. It stays until the next coordinator action. */}
+      <div role="status">{actionNote?.notice && <Notice tone="ok">{actionNote.notice}</Notice>}</div>
       <Conversation
         option={option}
         options={options}
@@ -227,13 +249,14 @@ export function WorkspaceView() {
             return rest;
           })
         }
-        onRemoveCoordinator={coordinatorControls ? (projectId) => void removeCoordinator(projectId) : undefined}
+        onRemoveCoordinator={coordinatorControls ? removeCoordinator : undefined}
         addCoordinator={coordinatorControls ? { onAdd: () => setAddOpen(true), reason: addReason } : undefined}
       />
       {addOpen && (
         <AddCoordinatorDialog
           projects={addable}
           busyId={addBusy}
+          error={addError}
           onAdd={(projectId) => void addCoordinator(projectId)}
           onClose={() => setAddOpen(false)}
         />
@@ -325,8 +348,7 @@ function resolveKey(
   return "global";
 }
 
-const ACTIONS_LEVEL_NOTE =
-  "Action proposals work only at Restricted and Auto. At Full the orchestrator can answer but cannot propose changes.";
+const ACTIONS_LEVEL_NOTE = "Action proposals are off in this mode. The orchestrator can answer, but it cannot propose changes.";
 
 interface ConversationProps {
   option: TargetOption;
@@ -344,7 +366,8 @@ interface ConversationProps {
   /** A clear emptied this conversation: drop what the fixture window had simulated for it. */
   onSimulatedCleared: () => void;
   /** Project coordinators only; absent when the surface cannot remove coordinators. */
-  onRemoveCoordinator?: (projectId: string) => void;
+  /** Resolves when the removal ends; its dialog shows pending until then. */
+  onRemoveCoordinator?: (projectId: string) => Promise<void>;
   addCoordinator?: { onAdd: () => void; reason: string | null };
 }
 
@@ -373,21 +396,25 @@ function Conversation({
   // The model choice each message is sent with; null means the daemon default (DPES-1105).
   const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [choiceBlocked, setChoiceBlocked] = useState<string | null>(null);
-  // The level each message runs at (DPES-1105). Only a saved Restricted survives a reload.
-  const [permission, setPermission] = useState<PermissionLevel>(() => readSavedLevel());
-  // The level each turn was sent at, by turn id, so a reply can be checked against what the daemon reports.
-  const sentLevels = useRef(new Map<string, PermissionLevel>());
+  // The modes each agent was set to in this session (DPES-1105). Until one is set, the agent's saved choice applies.
+  const [modesByAgent, setModesByAgent] = useState<Record<string, ModeSelection>>({});
+  // The mode each turn was sent with, by turn id, so a reply can be checked against what the daemon reports.
+  const sentModes = useRef(new Map<string, { agent: string | undefined; mode: ModeSelection }>());
   const [feedback, setFeedback] = useState<{
     key: string;
     notice: string | null;
     error: DaemonError | null;
     turnId?: string;
     action?: string;
+    /** Runs the failed request again, shown beside the error. */
+    retry?: () => void;
   } | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const cancelGuard = useRef(false);
   const notice = feedback?.key === option.key ? feedback.notice : null;
   const error = feedback?.key === option.key ? feedback.error : null;
-  const logRef = useRef<HTMLDivElement>(null);
   const { target } = option;
+  // Hidden until the tasks are listed, and at 0: no count is better than a made-up one.
 
   const loaded = useSurface(
     () => surfaces.conversation.transcript(target),
@@ -411,10 +438,8 @@ function Conversation({
   const awaitingDaemon = shownProposals.some((p) => p.state === "approved");
 
   const lines = transcript.status === "ok" ? transcript.data.entries.length + simulated.length : simulated.length;
-  useEffect(() => {
-    const log = logRef.current;
-    if (log) log.scrollTop = log.scrollHeight;
-  }, [lines, transcript.status]);
+  // The newest line changes as the newest entry grows, which its count does not show.
+  const lastSequence = transcript.status === "ok" ? (transcript.data.entries[transcript.data.entries.length - 1]?.sequence ?? 0) : 0;
 
   // The daemon has no push stream: read again while the latest turn is still running.
   const turn = transcript.status === "ok" ? (transcript.data.turn ?? null) : null;
@@ -423,6 +448,9 @@ function Conversation({
     transcript.status === "ok" &&
     transcript.data.entries.some((entry) => entry.turnId === turn.id && entry.kind === "status");
   const running = live && turn?.state === "running";
+  // What the running turn is doing now. An older daemon sends none, so the status line then has only a wait time.
+  const activity = running && transcript.status === "ok" ? (transcript.data.activity ?? null) : null;
+  const waitingSince = useMemo(() => Date.now(), [turn?.id]);
   // A wake turn is the orchestrator's own: sending is allowed and the daemon cancels it first (DPES-1105 Phase 3).
   const wakeRunning = running && turn?.trigger === "wake";
   const userRunning = running && !wakeRunning;
@@ -482,18 +510,52 @@ function Conversation({
     seenNotifying.current = { key: option.key, count: notifying };
   }, [notifying, option.key]);
 
-  // An older daemon has no permission levels and runs chats read-only, so the level reads Restricted (DPES-1105).
-  const olderDaemon = live && gate.connected && !gate.can("permission_levels");
-  const shownLevel: PermissionLevel = olderDaemon ? "restricted" : permission;
-  // Action proposals run at Restricted and Auto: at Full the daemon gives the agent no block format (DPES-1105).
-  const actionsLevelNote = live && target.kind !== "project" && actionsShown && shownLevel === "full";
-  const permissionOnWire = live ? permissionForSend(permission, !olderDaemon) : undefined;
-  const choiceOnWire = choice ?? undefined;
-  const choosePermission = (next: PermissionLevel) => {
-    saveLevel(next);
-    setPermission(next);
+  const modelLoaded = useSurface(
+    () => surfaces.models.catalog(),
+    `workspace-models#${modelNonce}`,
+    surfaces.models.provenance,
+  );
+  const modelCatalog = useRetained(modelLoaded, "workspace-models");
+  const retryModels = useCallback(() => setModelNonce((value) => value + 1), []);
+  const providers = modelCatalog.status === "ok" ? modelCatalog.data.providers : [];
+  const groupsOf = (modes: Measured<ModeGroup[]> | undefined): ModeGroup[] => (modes?.status === "ok" ? modes.value : []);
+  const groupsFor = (agent: string | undefined) => groupsOf(providers.find((item) => item.id === agent)?.modes);
+  // A choice made in this session, else the one saved for the agent. Read on each render, so groups that load later apply it.
+  const selectionFor = (agent: string, groups: ModeGroup[]): ModeSelection => modesByAgent[agent] ?? readSavedMode(agent, groups);
+  // An older daemon has no chat modes: the control says so, and the message sends the level an older desktop sent.
+  const olderModes = live && gate.connected && !gate.can("chat_modes");
+  const offer = modeOffer(choice?.agent, !olderModes, providers.find((item) => item.id === choice?.agent)?.modes);
+  const selection = choice ? selectionFor(choice.agent, offer.groups) : {};
+  const effective = effectiveMode(offer.groups, selection);
+  const chooseMode = (next: ModeSelection) => {
+    if (choice === null) return;
+    setModesByAgent((prior) => ({ ...prior, [choice.agent]: next }));
+    saveMode(choice.agent, next, offer.groups);
   };
-  const permissionControl = { level: shownLevel, daemonAdvertises: !olderDaemon, onChange: choosePermission };
+  const modeIdsFor = (provider: ModelProvider) => {
+    const groups = groupsOf(provider.modes);
+    return Object.values(effectiveMode(groups, selectionFor(provider.id, groups)));
+  };
+  // A routed message sends no mode, so the daemon runs each agent at its default. Never sent alongside a permission level.
+  const modeOnWire = live && gate.can("chat_modes") ? (choice === null ? {} : effective) : undefined;
+  const permissionOnWire = live && !gate.can("chat_modes") && gate.can("permission_levels") ? DEFAULT_PERMISSION_LEVEL : undefined;
+  const choiceOnWire = choice ?? undefined;
+  // Action proposals are off in a mode whose option cannot propose them (DPES-1105).
+  const actionsLevelNote =
+    live && target.kind !== "project" && actionsShown && selectedOptions(offer.groups, effective).some((item) => !item.allowsActions);
+  // What the last reply ran in, from the daemon. A wake turn was not sent by the user, so it reports nothing (DPES-1105).
+  const reportedMode = live && turn && turn.trigger !== "wake" ? (turn.mode ?? null) : null;
+  const sentRecord = turn ? sentModes.current.get(turn.id) : undefined;
+  const sentLabels = sentRecord ? modeLabels(groupsFor(sentRecord.agent), sentRecord.mode) : null;
+  const reportedLabels = reportedMode ? modeLabels(groupsFor(sentRecord?.agent ?? choice?.agent), reportedMode) : null;
+  const lastReply: LastReplyMode | null =
+    reportedMode && reportedLabels
+      ? {
+          reported: reportedLabels,
+          sent: sentLabels,
+          differs: sentRecord !== undefined && sentLabels !== null && modesDiffer(sentRecord.mode, reportedMode),
+        }
+      : null;
 
   let blocked: string | null = null;
   if (live) {
@@ -505,7 +567,9 @@ function Conversation({
       blocked =
         'This daemon cannot use a chosen model or effort. Open model settings and choose "Use the daemon default", or update the daemon.';
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
-    else if (userRunning) blocked = "The orchestrator is still working on your last message. Wait for it to finish or cancel it.";
+    else if (userRunning) {
+      blocked = `The orchestrator is still working on your last message${activity ? `: ${phaseLabel(activity)}` : ""}. Wait for it to finish or cancel it.`;
+    }
   }
   const empty = draft.trim() === "";
   const canSend = blocked === null && !empty && !busy;
@@ -517,13 +581,13 @@ function Conversation({
     setBusy(true);
     setFeedback(null);
     try {
-      const receipt = await surfaces.conversation.send(target, sent, choiceOnWire, permissionOnWire);
+      const receipt = await surfaces.conversation.send(target, sent, choiceOnWire, permissionOnWire, modeOnWire);
       if (receipt.simulated) {
         onSimulated({ id: receipt.entryId, text: sent, at: receipt.at });
         setFeedback({ key, notice: "SIMULATED: this message was not sent or recorded anywhere.", error: null });
       } else {
         setFeedback({ key, notice: receipt.notice, error: null, ...(receipt.turn ? { turnId: receipt.turn.id } : {}) });
-        if (receipt.turn && permissionOnWire) sentLevels.current.set(receipt.turn.id, permissionOnWire);
+        if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
         setNonce((value) => value + 1);
       }
       // Keep anything typed while the send was in flight.
@@ -547,14 +611,17 @@ function Conversation({
       setFeedback({ key, notice: receipt.notice, error: null });
       setNonce((value) => value + 1);
     } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Clearing the history" });
+      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Clearing the history", retry: () => void clearHistory() });
     } finally {
       setBusy(false);
     }
   };
 
+  // A second press before the first answers would cancel twice, so the guard is a ref, not only the pending state.
   const cancel = async () => {
-    if (!turn || !surfaces.conversation.cancel) return;
+    if (!turn || !surfaces.conversation.cancel || cancelGuard.current) return;
+    cancelGuard.current = true;
+    setCancelling(true);
     const key = option.key;
     try {
       const result = await surfaces.conversation.cancel(target, turn.id);
@@ -565,34 +632,20 @@ function Conversation({
       });
       setNonce((value) => value + 1);
     } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Canceling the reply" });
+      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Canceling the reply", retry: () => void cancel() });
+    } finally {
+      cancelGuard.current = false;
+      setCancelling(false);
     }
   };
 
-  const onSubmit = (event: FormEvent) => {
-    event.preventDefault();
+  // Enter in the model picker confirms its choice; it never sends the message.
+  const onSend = () => {
     if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".ws-model-root")) return;
-    void send();
-  };
-  // Enter sends. Shift+Enter keeps the default newline; Ctrl/Cmd+Enter also sends. Enter that confirms an IME
-  // composition is left to the IME. A send that is not allowed does nothing, and the newline is still
-  // suppressed, so Enter never adds a line the user did not ask for.
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.shiftKey && !event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
     void send();
   };
 
   const headingId = `${ids}-heading`;
-  const sendId = `${ids}-send-reason`;
-  const modelLoaded = useSurface(
-    () => surfaces.models.catalog(),
-    `workspace-models#${modelNonce}`,
-    surfaces.models.provenance,
-  );
-  const modelCatalog = useRetained(modelLoaded, "workspace-models");
-  const retryModels = useCallback(() => setModelNonce((value) => value + 1), []);
   const runtimeUnavailable =
     live && turn?.state === "failed" && turn.errorCode === "runtime_unavailable" && !turnStatusInTranscript;
 
@@ -662,42 +715,61 @@ function Conversation({
   return (
     <section className="ws-conversation" aria-labelledby={headingId}>
       <header className="ws-head">
-        <h2 id={headingId}>Talking to: {option.label}</h2>
+        <h2 id={headingId} className="ws-visually-hidden">
+          Talking to: {option.label}
+        </h2>
+        <ConversationTargetPicker
+          options={options}
+          selectedKey={option.key}
+          onSelect={onSelect}
+          addCoordinator={addCoordinator}
+          globalUnseen={monitoring.supported ? unseenFor(monitoring.state, GLOBAL_TARGET) : 0}
+        />
         {!live && <Badge tone="placeholder">PLACEHOLDER DATA (D10)</Badge>}
-        <p className="ws-scope">{option.scope}</p>
-        {target.kind !== "project" && (
-          <MonitoringChip
-            model={monitoring}
-            target={target}
-            canChange={!live || (gate.can("monitoring") && gate.connection.approver)}
-          />
-        )}
-        {target.kind !== "workstream" && (
-          <ConversationActions
-            option={option}
-            live={live}
-            connected={gate.connected}
-            supported={gate.can("conversation_history")}
-            running={userRunning}
-            busy={busy}
-            onClear={() => void clearHistory()}
-            onRemove={
-              target.kind === "project" && onRemoveCoordinator
-                ? () => onRemoveCoordinator(target.projectId)
-                : undefined
-            }
-          />
-        )}
+        <ConversationActions
+          option={option}
+          live={live}
+          connected={gate.connected}
+          supported={gate.can("conversation_history")}
+          running={userRunning}
+          busy={busy}
+          history={target.kind !== "workstream"}
+          onClear={clearHistory}
+          onRemove={
+            target.kind === "project" && onRemoveCoordinator ? () => onRemoveCoordinator(target.projectId) : undefined
+          }
+        >
+          <p className="ws-scope">{option.scope}</p>
+          {target.kind !== "project" && (
+            <MonitoringChip
+              model={monitoring}
+              target={target}
+              canChange={!live || (gate.can("monitoring") && gate.connection.approver)}
+            />
+          )}
+          {target.kind === "project" && (
+            <CoordinatorStrip
+              key={option.key}
+              snapshot={transcript.status === "ok" ? transcript.data : null}
+              lockReason={scopeLockReason({
+                live,
+                connected: gate.connected,
+                supported: gate.can("conversation_history"),
+                approver: gate.connection.approver,
+              })}
+              onSaveScope={
+                surfaces.conversation.setCoordinatorScope
+                  ? (sentence) => surfaces.conversation.setCoordinatorScope!(target.projectId, sentence)
+                  : undefined
+              }
+              onSaved={() => setNonce((value) => value + 1)}
+            />
+          )}
+        </ConversationActions>
         {target.kind !== "project" && <ReturnBrief />}
       </header>
 
-      <div
-        ref={logRef}
-        className="ws-log"
-        role="log"
-        aria-label={`Conversation with ${option.label}`}
-        tabIndex={0}
-      >
+      <ChatLog key={`log:${option.key}`} label={`Conversation with ${option.label}`} scrollKey={`${lines}:${transcript.status}:${lastSequence}`}>
         <TranscriptBody
           transcript={transcript}
           label={option.label}
@@ -707,7 +779,7 @@ function Conversation({
           leading={leading}
           taskRoute={taskRoute}
         />
-      </div>
+      </ChatLog>
 
       {runtimeUnavailable && turn && (
         <p role="status" className="ws-note ws-runtime">
@@ -721,30 +793,24 @@ function Conversation({
         </p>
       )}
       {userRunning && (
-        <p role="status" className="ws-note ws-runtime">
-          Waiting for the orchestrator&apos;s reply…{" "}
+        <div className="ws-note ws-runtime act-live">
+          <ActivityStatus live={activity} fallback={{ text: "Waiting for the orchestrator's reply…", since: waitingSince }} />
           {surfaces.conversation.cancel && (
-            <Button variant="quiet" onClick={() => void cancel()}>
+            <Button variant="quiet" pending={cancelling} onClick={() => void cancel()}>
               Cancel reply
             </Button>
           )}
-        </p>
+        </div>
       )}
 
       {target.kind === "project" && (
         <div className="ws-chips">
-          <Button variant="quiet" disabled aria-describedby={`${ids}-chips`}>
-            Escalate to Global
-          </Button>
           <NavLink to={{ name: "global", view: "workstreams" }} className="ws-chip-link">
             Show dependency plan
           </NavLink>
           <NavLink to={{ name: "global", view: "review" }} className="ws-chip-link">
             Request review
           </NavLink>
-          <span id={`${ids}-chips`} className="ws-small">
-            Escalate to Global is not available: the daemon has no operation for it.
-          </span>
         </div>
       )}
 
@@ -754,87 +820,43 @@ function Conversation({
         workstream={target.kind === "workstream"}
       />
 
-      {target.kind === "project" && (
-        <CoordinatorStrip
-          key={option.key}
-          snapshot={transcript.status === "ok" ? transcript.data : null}
-          lockReason={scopeLockReason({
-            live,
-            connected: gate.connected,
-            supported: gate.can("conversation_history"),
-            approver: gate.connection.approver,
-          })}
-          onSaveScope={
-            surfaces.conversation.setCoordinatorScope
-              ? (sentence) => surfaces.conversation.setCoordinatorScope!(target.projectId, sentence)
-              : undefined
-          }
-          onSaved={() => setNonce((value) => value + 1)}
-        />
-      )}
 
-      <form className="ws-composer" onSubmit={onSubmit} aria-label={`Message ${option.label}`}>
-        <textarea
-          id={`${ids}-draft`}
-          aria-label={`Message ${option.label}`}
-          rows={1}
-          value={draft}
-          placeholder={COMPOSER_PLACEHOLDER}
-          aria-describedby={blocked ? sendId : undefined}
-          onChange={(event) => onDraft(event.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        <div className="ws-composer-row">
-          <ConversationTargetPicker
-            options={options}
-            selectedKey={option.key}
-            onSelect={onSelect}
-            addCoordinator={addCoordinator}
-            globalUnseen={monitoring.supported ? unseenFor(monitoring.state, GLOBAL_TARGET) : 0}
-          />
-          <ModelPicker
-            catalog={modelCatalog}
-            provenance={surfaces.models.provenance}
-            validate={surfaces.models.validate}
-            copilotSignIn={surfaces.models}
-            onRetry={retryModels}
-            onChoiceChange={setChoice}
-            onChoiceBlocked={setChoiceBlocked}
-            selectionSupported={!live || !gate.connected || gate.can("conversation_selection")}
-            permission={permissionControl}
-          />
-          <Button
-            type="submit"
-            variant="primary"
-            className="ws-send"
-            disabled={!canSend}
-            aria-label={`Send message to ${option.label}`}
-            aria-describedby={blocked ? sendId : undefined}
-          >
-            {busy ? "…" : "↑"}
-          </Button>
-        </div>
-        {target.kind !== "project" && (
-          <PermissionLevelNotes
-            olderDaemon={olderDaemon}
-            lastTurn={
-              live && turn
-                ? {
-                    daemonLevel: turn.permissionLevel ?? null,
-                    sentLevel: sentLevels.current.get(turn.id) ?? null,
-                    trigger: turn.trigger,
-                  }
-                : null
-            }
-          />
-        )}
-        {actionsLevelNote && <p className="ws-small">{ACTIONS_LEVEL_NOTE}</p>}
-        {blocked && (
-          <p id={sendId} className="ws-small ws-blocked">
-            Sending is disabled. {blocked}
-          </p>
-        )}
-      </form>
+      <ChatComposer
+        label={`Message ${option.label}`}
+        sendLabel={`Send message to ${option.label}`}
+        value={draft}
+        onChange={onDraft}
+        onSend={onSend}
+        canSend={canSend}
+        busy={busy}
+        placeholder={COMPOSER_PLACEHOLDER}
+        blocked={blocked}
+        controls={
+          <>
+            <ModeDropdown agent={choice?.agent} groups={offer.groups} selection={selection} disabled={offer.disabled} onChange={chooseMode} />
+            <ModelPicker
+              catalog={modelCatalog}
+              provenance={surfaces.models.provenance}
+              validate={surfaces.models.validate}
+              copilotSignIn={surfaces.models}
+              onRetry={retryModels}
+              refreshing={modelLoaded.status === "loading"}
+              onChoiceChange={setChoice}
+              onChoiceBlocked={setChoiceBlocked}
+              selectionSupported={!live || !gate.connected || gate.can("conversation_selection")}
+              modeIdsFor={modeIdsFor}
+            />
+          </>
+        }
+        notes={
+          <>
+            {target.kind !== "project" && (
+              <ModeNotes last={lastReply} />
+            )}
+            {actionsLevelNote && <p className="ws-small">{ACTIONS_LEVEL_NOTE}</p>}
+          </>
+        }
+      />
       {/* A changing trailing space makes a repeat of the same sentence read again. */}
       <p role="status" aria-live="polite" className="ws-visually-hidden">
         {announced > 0 ? `${NEW_UPDATE_TEXT}${announced % 2 === 0 ? "\u00a0" : ""}` : ""}
@@ -844,6 +866,11 @@ function Conversation({
         {error && (
           <>
             <ErrorNotice error={error} action={feedback?.action ?? "Sending the message"} />
+            {feedback?.retry && (
+              <Button variant="quiet" onClick={feedback.retry}>
+                Retry
+              </Button>
+            )}
             {error.indeterminate && !feedback?.action && (
               <p className="ws-small">
                 The daemon may have recorded it. Your draft is kept; sending again reuses the same request key.
@@ -884,7 +911,7 @@ function TranscriptBody({
       author="You"
       time={
         <>
-          <time dateTime={entry.at}>{formatAt(entry.at)}</time> <Badge tone="placeholder">SIMULATED, not recorded</Badge>
+          <Timestamp at={entry.at} /> <Badge tone="placeholder">SIMULATED, not recorded</Badge>
         </>
       }
       actions={<CopyButton text={entry.text} />}
@@ -948,6 +975,7 @@ function TranscriptBody({
             label={label}
             wakeTurn={entry.turnId !== undefined && wakeTurns.has(entry.turnId)}
             runtime={latestTurn && entry.turnId === latestTurn.id ? latestTurn.runtime : undefined}
+            turnRunning={latestTurn?.state === "running" && entry.turnId === latestTurn.id}
           />
           {afterTurn && entry.turnId !== undefined && entries[index + 1]?.turnId !== entry.turnId && afterTurn(entry.turnId)}
           <WakeRecords records={placement.after.get(entry.id) ?? []} taskRoute={taskRoute} />
@@ -958,30 +986,37 @@ function TranscriptBody({
   );
 }
 
-function EntryBubble({
+/** Re-renders only for an entry that changed: a poll hands back the same entry object when nothing in it moved. */
+const EntryBubble = memo(function EntryBubble({
   entry,
   label,
   wakeTurn,
   runtime,
+  turnRunning,
 }: {
   entry: ConversationEntry;
   label: string;
   wakeTurn: boolean;
   /** The runtime of this entry's turn, when the transcript has it (the latest turn only). */
   runtime: WakeRuntime | undefined;
+  /** The entry's turn is the latest and still running; a tool call of it with no finish yet is in progress. */
+  turnRunning: boolean;
 }) {
   // The opening entry of an automatic turn is event lines inside an update, not something the user wrote.
-  if (entry.origin === "wake") return <WakeLines text={entry.text} runtime={runtime} />;
-  if (entry.kind === "thinking") return <ThinkingBlock text={entry.text} streaming={entry.streaming === true} />;
+  if (entry.origin === "wake") return <WakeLines text={entry.text} at={entry.at} runtime={runtime} />;
+  if (entry.kind === "activity") return <ActivityLog items={entry.items ?? []} streaming={entry.streaming === true} active={turnRunning} at={entry.at} />;
   const human = entry.role === "user";
   // A daemon turn outcome is a system line, never a reply from the orchestrator. It is daemon text, so it stays plain.
   if (entry.kind === "status") {
     return (
       <>
         <div className="ws-state ws-turn-status">
-          <p role="status" className="ws-turn-status-text">
-            {entry.text}
-          </p>
+          <div className="ws-turn-status-body">
+            <Timestamp at={entry.at} />
+            <p role="status" className="ws-turn-status-text">
+              {entry.text}
+            </p>
+          </div>
           <CopyButton text={entry.text} label="Copy status" />
         </div>
         <PullRequestLinks links={entry.pullRequests} />
@@ -994,7 +1029,7 @@ function EntryBubble({
       author={human ? "You" : label}
       time={
         <>
-          <time dateTime={entry.at}>{formatAt(entry.at)}</time>
+          <Timestamp at={entry.at} />
           {entry.streaming && (
             <>
               {" "}
@@ -1024,4 +1059,12 @@ function EntryBubble({
   ) : (
     bubble
   );
-}
+},
+// `runtime` is a new object on every read, so it is compared by value.
+(a, b) =>
+  a.entry === b.entry &&
+  a.label === b.label &&
+  a.wakeTurn === b.wakeTurn &&
+  a.turnRunning === b.turnRunning &&
+  a.runtime?.name === b.runtime?.name &&
+  a.runtime?.version === b.runtime?.version);

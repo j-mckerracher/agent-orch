@@ -1,20 +1,20 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../../../daemon/errors";
 import { ALL_CAPABILITIES, type LoadHoldWire, type LoadMeterWire, type SettingsWire } from "../../../daemon/types";
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
-import { observation, okResult } from "../../../sources/surfaces/result";
-import type { LoadReading, ModelCatalog, Provenance, SettingsSnapshot, SettingsSource } from "../../../sources/surfaces/types";
+import { notOk, observation, okResult } from "../../../sources/surfaces/result";
+import type { LoadReading, ModelCatalog, ModelProvider, Provenance, SettingsSnapshot, SettingsSource } from "../../../sources/surfaces/types";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
-import { ServicesProvider, type Services } from "../../services";
-import { SettingsView } from "./SettingsView";
+import { type Services } from "../../services";
+import { renderSettingsPage } from "../../../test/settingsPage";
 
 const CPU = "CPU limit (percent)";
 const MEMORY = "Memory limit (percent)";
 const DISK = "Disk limit (percent)";
-const SAVE = "Save machine load limits";
+const SAVE = "Save changes";
 const SAVED_TEXT = "Saved. The new limits apply from the next measurement.";
 
 const mean = (meter: LoadMeterWire["meter"], mean_percent: number): LoadMeterWire => ({ meter, state: "mean", mean_percent });
@@ -39,13 +39,7 @@ afterEach(() => {
   while (stops.length) stops.pop()!();
 });
 
-function page(services: Services) {
-  return render(
-    <ServicesProvider services={services}>
-      <SettingsView />
-    </ServicesProvider>,
-  );
-}
+const page = (services: Services, id = "limits") => renderSettingsPage(services, id);
 
 /** A connected daemon session that negotiated `capabilities`; `settings.get` answers `wire` unless the test stubs it again. */
 async function connected(
@@ -56,6 +50,7 @@ async function connected(
   const fake = new FakeDaemon();
   fake.capabilitiesOverride = [...capabilities];
   fake.stub("settings.get", wire);
+  fake.stub("agents.capabilities", []);
   configure(fake);
   const services = createServices({ connector: fake, connection: { backoffMs: [5], requestTimeoutMs: 250 }, data: { coalesceMs: 10 } });
   stops.push(() => {
@@ -83,10 +78,43 @@ const DISPATCH_CATALOG: ModelCatalog = {
       { id: "m2", label: "Model two", efforts: ["medium"] },
     ], observedAt: "2026-11-17T00:00:00Z", ageMs: 0 },
     efforts: { status: "unsupported", reason: "Choose a model to see effort levels." },
+    modes: { status: "unsupported", reason: "Chat modes are not used here." },
   })),
 };
 
-async function dispatchPage(wire: SettingsWire) {
+// Covers the shapes a provider can have: models and efforts (Codex, Claude Code), an ok-but-empty list (Pi), Copilot's
+// models with levels per model, and Copilot when its model list could not be read (DPES-1105).
+const NOW = { observedAt: "2026-11-17T00:00:00Z", ageMs: 0 };
+const COPILOT: ModelProvider = {
+  id: "github-copilot", name: "GitHub Copilot", installed: true, launchable: true, modelSelection: "supported",
+  models: { status: "ok", value: [{ id: "gpt-a", label: "GPT A", efforts: ["low", "high"] }, { id: "mini", label: "Mini", efforts: [] }], ...NOW },
+  efforts: { status: "unsupported", reason: "Effort levels are reported per model." },
+  modes: { status: "unsupported", reason: "Chat modes are not used here." },
+};
+const COPILOT_UNREAD: ModelProvider = {
+  ...COPILOT,
+  models: { status: "unknown", reason: "The Copilot model list could not be read. Retry shortly." },
+};
+const catalogWith = (copilot: ModelProvider): ModelCatalog => ({
+  providers: [
+    DISPATCH_CATALOG.providers[0]!,
+    {
+      id: "claude-code", name: "Claude Code", installed: true, launchable: true, modelSelection: "supported",
+      models: { status: "ok", value: [{ id: "opus", label: "Opus", efforts: [] }, { id: "sonnet", label: "Sonnet", efforts: [] }], ...NOW },
+      efforts: { status: "ok", value: ["low", "high"], ...NOW },
+      modes: { status: "unsupported", reason: "Chat modes are not used here." },
+    },
+    {
+      id: "pi", name: "Pi", installed: true, launchable: true, modelSelection: "unsupported",
+      models: { status: "ok", value: [], ...NOW },
+      efforts: { status: "ok", value: [], ...NOW },
+      modes: { status: "unsupported", reason: "Chat modes are not used here." },
+    },
+    copilot,
+  ],
+});
+
+async function dispatchPage(wire: SettingsWire, catalog: ModelCatalog = DISPATCH_CATALOG) {
   const { fake, services } = await connected(wire);
   let saved = wire;
   fake.stub("settings.get", () => saved);
@@ -95,7 +123,7 @@ async function dispatchPage(wire: SettingsWire) {
     return saved;
   });
   vi.spyOn(services.surfaces.models, "catalog").mockResolvedValue(
-    okResult(services.surfaces.models.provenance, DISPATCH_CATALOG, observation(Date.now())),
+    okResult(services.surfaces.models.provenance, catalog, observation(Date.now())),
   );
   fake.stub("agents.validate_selection", { valid: true });
   return { fake, services };
@@ -105,7 +133,7 @@ describe("Agent dispatch defaults", () => {
   it("saves per-provider pairs, preserves them when switching providers, and restores after remount", async () => {
     const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
     const user = userEvent.setup();
-    const first = page(services);
+    const first = page(services, "agents");
     await user.selectOptions(await screen.findByLabelText("codex model"), "m1");
     await user.selectOptions(screen.getByLabelText("codex effort"), "high");
     await user.selectOptions(screen.getByLabelText("claude-code model"), "m2");
@@ -113,7 +141,7 @@ describe("Agent dispatch defaults", () => {
     await user.selectOptions(screen.getByLabelText("Default provider"), "claude-code");
     await user.selectOptions(screen.getByLabelText("Default provider"), "codex");
     expect(screen.getByLabelText("claude-code effort")).toHaveValue("medium");
-    await user.click(screen.getByRole("button", { name: "Save dispatch defaults" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
     expect(fake.callsTo("settings.set")[0]?.params).toEqual({
       idempotency_key: expect.any(String),
@@ -123,13 +151,25 @@ describe("Agent dispatch defaults", () => {
       },
     });
     first.unmount();
-    page(services);
+    page(services, "agents");
     expect(await screen.findByLabelText("Default provider")).toHaveValue("codex");
-    expect(await screen.findByLabelText("codex effort")).toHaveValue("high");
+    expect(await screen.findByLabelText("Default effort")).toHaveValue("high");
     expect(screen.getByLabelText("claude-code model")).toHaveValue("m2");
-    await user.selectOptions(screen.getByLabelText("codex model"), "m2");
-    expect(screen.getByLabelText("codex effort")).toHaveValue("");
-    expect(within(screen.getByLabelText("codex effort")).queryByRole("option", { name: "high" })).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Default model"), "m2");
+    expect(screen.getByLabelText("Default effort")).toHaveValue("");
+    expect(within(screen.getByLabelText("Default effort")).queryByRole("option", { name: "high" })).not.toBeInTheDocument();
+  });
+
+  it("shows the default provider's model and effort at the top and keeps other providers' overrides in a collapsed disclosure", async () => {
+    const { services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: "codex", providers: { "claude-code": { model: "m2" } } } });
+    page(services, "agents");
+    expect(await screen.findByLabelText("Default model")).toBeInTheDocument();
+    expect(screen.getByLabelText("Default effort")).toBeInTheDocument();
+    expect(screen.queryByLabelText("codex model")).not.toBeInTheDocument();
+    const overrides = screen.getByText("Per-provider overrides").closest("details")!;
+    expect(overrides).not.toHaveAttribute("open");
+    expect(within(overrides).getByText("1 set")).toBeInTheDocument();
+    expect(within(overrides).getByLabelText("claude-code model")).toHaveValue("m2");
   });
 
   it("retains unavailable saved choices, reports validation failures, and lets the user clear them", async () => {
@@ -138,15 +178,138 @@ describe("Agent dispatch defaults", () => {
     });
     fake.stub("agents.validate_selection", { valid: false, reason: "unknown_model", detail: "The selected model is no longer available." });
     const user = userEvent.setup();
-    page(services);
-    expect(await screen.findByLabelText("codex model")).toHaveValue("gone");
-    await user.click(screen.getByRole("button", { name: "Save dispatch defaults" }));
+    page(services, "agents");
+    expect(await screen.findByLabelText("Default model")).toHaveValue("gone");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("codex: The selected model is no longer available.")).toBeInTheDocument();
     expect(fake.callsTo("settings.set")).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "Clear dispatch defaults" }));
-    await user.click(screen.getByRole("button", { name: "Save dispatch defaults" }));
+    await user.click(screen.getByRole("button", { name: "Clear defaults" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({ dispatch_defaults: { default_agent: null, providers: {} } });
+  });
+
+  it("keeps every override usable after saving the default, saves the picks, and clears one with Provider default", async () => {
+    const { fake, services } = await dispatchPage(
+      {
+        ...OPEN,
+        dispatch_defaults: { default_agent: "codex", providers: { pi: { model: "old" }, "github-copilot": { model: "gpt-a" } } },
+      },
+      catalogWith(COPILOT),
+    );
+    const user = userEvent.setup();
+    page(services, "agents");
+    await user.selectOptions(await screen.findByLabelText("Default model"), "m1");
+    await user.selectOptions(screen.getByLabelText("Default effort"), "high");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
+    expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({
+      dispatch_defaults: {
+        default_agent: "codex",
+        providers: { codex: { model: "m1", effort: "high" }, pi: { model: "old" }, "github-copilot": { model: "gpt-a" } },
+      },
+    });
+
+    const overrides = screen.getByText("Per-provider overrides").closest("details")!;
+    expect(within(overrides).getByText("2 set")).toBeInTheDocument();
+    await user.selectOptions(within(overrides).getByLabelText("Claude Code model"), "sonnet");
+    await user.selectOptions(within(overrides).getByLabelText("Claude Code effort"), "low");
+    expect(within(overrides).getByLabelText("Claude Code model")).toHaveValue("sonnet");
+    expect(within(overrides).getByLabelText("Claude Code effort")).toHaveValue("low");
+    expect(within(overrides).getByText("3 set")).toBeInTheDocument();
+    // Copilot lists models, with levels per model: a model with none says so, and one with levels offers them.
+    expect(within(overrides).getByLabelText("GitHub Copilot model")).toBeEnabled();
+    await user.selectOptions(within(overrides).getByLabelText("GitHub Copilot model"), "mini");
+    expect(within(overrides).getByLabelText("GitHub Copilot effort")).toBeDisabled();
+    expect(within(overrides).getByLabelText("GitHub Copilot effort")).toHaveAccessibleDescription(
+      "This model has no effort levels. It runs with its own default effort.",
+    );
+    await user.selectOptions(within(overrides).getByLabelText("GitHub Copilot model"), "gpt-a");
+    await user.selectOptions(within(overrides).getByLabelText("GitHub Copilot effort"), "low");
+    expect(within(overrides).getByLabelText("GitHub Copilot effort")).toHaveValue("low");
+    await user.selectOptions(within(overrides).getByLabelText("Pi model"), "");
+    expect(within(overrides).getByLabelText("Pi model")).toHaveValue("");
+    expect(within(overrides).getByText("2 set")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    await until(() => fake.callsTo("settings.set").length === 2, "second save");
+    const second = (fake.callsTo("settings.set")[1]?.params as { dispatch_defaults: { providers: object } }).dispatch_defaults;
+    expect(second.providers).toEqual({
+      codex: { model: "m1", effort: "high" },
+      "claude-code": { model: "sonnet", effort: "low" },
+      "github-copilot": { model: "gpt-a", effort: "low" },
+    });
+  });
+
+  it("says in place why a provider's model or effort list cannot be chosen from", async () => {
+    const { services } = await dispatchPage(
+      { ...OPEN, dispatch_defaults: { default_agent: "codex", providers: {} } },
+      catalogWith(COPILOT_UNREAD),
+    );
+    page(services, "agents");
+    const overrides = (await screen.findByText("Per-provider overrides")).closest("details")!;
+    // An empty list (status ok) and a list that could not be read are both disabled and described.
+    const NO_MODELS = "This provider lists no models to choose from. It runs with its own default model.";
+    const NO_EFFORTS = "No effort levels to choose from. It runs with its own default effort.";
+    expect(within(overrides).getByLabelText("Pi model")).toBeDisabled();
+    expect(within(overrides).getByLabelText("Pi model")).toHaveAccessibleDescription(NO_MODELS);
+    expect(within(overrides).getByLabelText("Pi effort")).toBeDisabled();
+    expect(within(overrides).getByLabelText("Pi effort")).toHaveAccessibleDescription(NO_EFFORTS);
+    expect(within(overrides).getByLabelText("GitHub Copilot model")).toBeDisabled();
+    expect(within(overrides).getByLabelText("GitHub Copilot model")).toHaveAccessibleDescription(
+      "The Copilot model list could not be read. Retry shortly.",
+    );
+    expect(within(overrides).getByLabelText("GitHub Copilot effort")).toHaveAccessibleDescription(
+      "Effort levels are reported per model. It runs with its own default effort.",
+    );
+    // A provider with a list stays usable and carries no explanation.
+    expect(within(overrides).getByLabelText("Claude Code model")).toBeEnabled();
+    expect(within(overrides).getByLabelText("Claude Code model")).not.toHaveAccessibleDescription();
+  });
+
+  it("Refresh models shows pending, then says the list was refreshed", async () => {
+    const { services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
+    const catalog = vi.mocked(services.surfaces.models.catalog);
+    const user = userEvent.setup();
+    page(services, "agents");
+    await screen.findByLabelText("Default provider");
+    let finish: (() => void) | undefined;
+    catalog.mockImplementationOnce(
+      () => new Promise((resolve) => { finish = () => resolve(okResult(services.surfaces.models.provenance, DISPATCH_CATALOG, observation(Date.now()))); }),
+    );
+    await user.click(screen.getByRole("button", { name: "Refresh models" }));
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Refreshing the model list…")).toBeInTheDocument();
+    await act(async () => finish?.());
+    expect(await screen.findByText("Model list refreshed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh models" })).not.toHaveAttribute("aria-busy");
+  });
+
+  it("Refresh models says why the list was not refreshed in an alert, and Retry reads it again", async () => {
+    const { services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
+    const catalog = vi.mocked(services.surfaces.models.catalog);
+    const user = userEvent.setup();
+    page(services, "agents");
+    await screen.findByLabelText("Default provider");
+    catalog.mockResolvedValueOnce(notOk<ModelCatalog>(services.surfaces.models.provenance, "unavailable", "The daemon did not answer.", observation(Date.now())));
+    await user.click(screen.getByRole("button", { name: "Refresh models" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The model list could not be refreshed. The daemon did not answer.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Model list refreshed.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("Clear defaults and Clear choice say the change is not saved until Save changes", async () => {
+    const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: "codex", providers: { retired: { model: "m" } } } });
+    const user = userEvent.setup();
+    page(services, "agents");
+    await user.click(await screen.findByRole("button", { name: "Clear retired choice" }));
+    expect(await screen.findByText("Cleared. Save changes to apply.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear retired choice" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear defaults" }));
+    expect(screen.getByText("Clearing…")).toBeInTheDocument();
+    expect(await screen.findByText("Cleared. Save changes to apply.")).toBeInTheDocument();
+    expect(fake.callsTo("settings.set")).toHaveLength(0);
   });
 
   it("does not allow a token-only session to save dispatch defaults", async () => {
@@ -157,9 +320,11 @@ describe("Agent dispatch defaults", () => {
     stops.push(() => { services.connection.stop(); services.data.dispose(); });
     services.connection.start();
     await until(() => services.connection.getSnapshot().status === "connected", "connected");
-    page(services);
+    page(services, "agents");
     expect(await screen.findByLabelText("Default provider")).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Save dispatch defaults" }));
+    // The reason is in the section beside the disabled controls, as well as at the Save button.
+    expect(screen.getAllByText(APPROVER_REQUIRED_NOTICE).length).toBeGreaterThan(1);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(fake.callsTo("settings.set")).toHaveLength(0);
   });
 });
@@ -168,25 +333,74 @@ describe("Settings page, live", () => {
   it("registers a local repository from Settings and shows it in the repository list", async () => {
     const { fake, services } = await connected();
     const user = userEvent.setup();
-    page(services);
-    const region = await screen.findByRole("region", { name: "Repositories" });
-    await user.type(within(region).getByLabelText("Repository path"), "/work/new-repo");
-    await user.click(within(region).getByRole("button", { name: "Register repository" }));
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(within(region).getByRole("button", { name: "Add repository" }));
+    await user.type(screen.getByLabelText("Repository path"), "/work/new-repo");
+    await user.click(screen.getByRole("button", { name: "Register repository" }));
 
     expect(await within(region).findByText("Repository registered.")).toBeInTheDocument();
     expect(await within(region).findByRole("list", { name: "Registered repositories" })).toHaveTextContent("/work/new-repo");
     expect(fake.callsTo("projects.register")[0]?.params).toEqual({ path: "/work/new-repo" });
   });
 
+  it("Register repository shows pending on its button, then says the repository was registered", async () => {
+    const { services } = await connected(OPEN, (daemon) => daemon.delayNext("projects.register", 200));
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(within(region).getByRole("button", { name: "Add repository" }));
+    await user.type(screen.getByLabelText("Repository path"), "/work/pending-repo");
+    await user.click(screen.getByRole("button", { name: "Register repository" }));
+    expect(screen.getByRole("button", { name: "Register repository" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Registering…")).toBeInTheDocument();
+    expect(await within(region).findByText("Repository registered.")).toBeInTheDocument();
+  });
+
+  it("a refused repository says why in an alert in the dialog, and Retry registers it", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => daemon.failNext("projects.register", { code: -32000, message: "no" }));
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(within(region).getByRole("button", { name: "Add repository" }));
+    await user.type(screen.getByLabelText("Repository path"), "/work/retry-repo");
+    await user.click(screen.getByRole("button", { name: "Register repository" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The repository was not registered.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(region).findByText("Repository registered.")).toBeInTheDocument();
+    expect(fake.callsTo("projects.register")).toHaveLength(2);
+  });
+
+  it("Retry on a list that already has rows says it is refreshing, then clears the error", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/repo", coordinator_active: false }];
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    expect(await within(region).findByRole("list", { name: "Registered repositories" })).toHaveTextContent("/work/repo");
+    fake.failNext("projects.list", { code: -32000, message: "down" });
+    await act(async () => services.data.refreshAll());
+    const alert = await within(region).findByRole("alert");
+    expect(alert).toHaveTextContent("Refreshing repositories failed.");
+    fake.delayNext("projects.list", 200);
+    await user.click(within(region).getByRole("button", { name: "Retry" }));
+    expect(await within(region).findByText("Refreshing repositories…")).toBeInTheDocument();
+    await waitFor(() => expect(within(region).queryByRole("alert")).not.toBeInTheDocument());
+    expect(within(region).getByRole("list", { name: "Registered repositories" })).toHaveTextContent("/work/repo");
+  });
+
   it("rejects a relative repository path in Settings without calling the daemon", async () => {
     const { fake, services } = await connected();
     const user = userEvent.setup();
-    page(services);
-    const region = await screen.findByRole("region", { name: "Repositories" });
-    await user.type(within(region).getByLabelText("Repository path"), "relative/repo");
-    await user.click(within(region).getByRole("button", { name: "Register repository" }));
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(within(region).getByRole("button", { name: "Add repository" }));
+    await user.type(screen.getByLabelText("Repository path"), "relative/repo");
+    await user.click(screen.getByRole("button", { name: "Register repository" }));
 
-    expect(await within(region).findByRole("alert")).toHaveTextContent("Enter an absolute repository path.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter an absolute repository path.");
     expect(fake.callsTo("projects.register")).toHaveLength(0);
   });
 
@@ -296,6 +510,22 @@ describe("Settings page, live", () => {
     });
   });
 
+  it("settings_page_save_shows_pending_on_the_button_while_the_daemon_answers", async () => {
+    const { services } = await connected(OPEN, (daemon) => {
+      daemon.stub("settings.set", () => OPEN);
+      daemon.delayNext("settings.set", 200);
+    });
+    const user = userEvent.setup();
+    page(services);
+    await field(CPU);
+    const save = screen.getByRole("button", { name: SAVE });
+    await user.click(save);
+    expect(save).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Saving…")).toBeInTheDocument();
+    expect(await screen.findByText(SAVED_TEXT)).toBeInTheDocument();
+    expect(save).not.toHaveAttribute("aria-busy");
+  });
+
   it("settings_page_saves_every_valid_limit_and_announces_the_new_values", async () => {
     const { fake, services } = await connected(OPEN, (daemon) =>
       daemon.stub("settings.set", () => ({ ...OPEN, load: { ...OPEN.load, cpu_percent: 85 } })),
@@ -379,6 +609,18 @@ describe("Settings page, live", () => {
     expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: SAVE })).not.toBeInTheDocument();
     expect(fake.callsTo("settings.get")).toHaveLength(0);
+  });
+
+  it("settings_page_retry_shows_pending_until_the_read_answers", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => daemon.failNext("settings.get", { code: -32603, message: "store busy" }));
+    const user = userEvent.setup();
+    page(services);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The machine load limits could not be read.");
+    fake.delayNext("settings.get", 200);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-busy", "true");
+    expect(await field(CPU)).toHaveValue(80);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("settings_page_shows_an_error_with_retry_when_the_first_read_fails_and_retry_reads_again", async () => {
@@ -518,6 +760,13 @@ describe("Settings page, refresh", () => {
     // The standing approvals section keeps its own result region, so name the loading line.
     expect(screen.getByText("Loading settings…")).toHaveAttribute("role", "status");
     expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+  });
+});
+
+describe("Settings page, notifications", () => {
+  it("settings_page_carries_the_notifications_section_for_decisions_that_need_you", async () => {
+    page(createServices(), "notifications");
+    expect(await screen.findByRole("heading", { level: 3, name: "Decision notifications" })).toBeInTheDocument();
   });
 });
 

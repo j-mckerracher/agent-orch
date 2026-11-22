@@ -2,10 +2,14 @@
 .ws-root {
   display: flex;
   flex-direction: column;
-  min-height: 440px;
   height: 100%;
   min-width: 0;
   color: var(--ink);
+}
+
+/* The workspace fits its column and the log is the only scroller, so a short window shrinks the log instead of scrolling the composer. */
+.ws-root .ws-log {
+  min-height: 0;
 }
 
 .ws-visually-hidden {
@@ -36,66 +40,28 @@
   gap: 4px 10px;
 }
 
-.ws-head h2 {
-  margin: 0;
+/* The conversation target is the title; its panel opens downward, unlike the composer's pickers. */
+.ws-head .ws-popover {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.ws-title-button {
+  padding: 4px 12px;
+  border-color: transparent;
+  background: transparent;
   font: 700 16px/1.3 var(--font-display, var(--font-sans));
 }
 
+.ws-title-button:hover {
+  border-color: var(--control-border);
+}
+
 .ws-scope {
-  flex: 0 1 auto;
-  min-width: 0;
   margin: 0;
-  overflow: hidden;
   color: var(--muted);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ws-log {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 160px;
-  padding: 4px 2px 8px;
-  overflow: auto;
-}
-
-.ws-log .ui-bubble-body {
   overflow-wrap: anywhere;
-}
-
-.ws-state {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  padding: 12px 14px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius-md);
-  color: var(--ink);
-  font-size: 13px;
-}
-
-.ws-state p {
-  margin: 0;
-}
-
-.ws-note,
-.ws-small {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.ws-note {
-  padding-top: 12px;
-}
-
-.ws-blocked {
-  padding: 2px 4px 0;
 }
 
 .ws-chips {
@@ -131,25 +97,6 @@
   background: var(--soft);
 }
 
-.ws-chip-current {
-  color: var(--muted);
-}
-
-.ws-composer {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
-  border: 1px solid var(--control-border);
-  border-radius: 13px;
-  background: var(--panel);
-}
-
-.ws-composer:focus-within {
-  border-color: var(--blue);
-  box-shadow: 0 0 0 var(--focus-width, 2px) var(--focus);
-}
-
 /* app.css gives every label/input a block layout and a 20rem minimum; undo that inside the workspace. */
 .ws-root label {
   margin: 0;
@@ -161,34 +108,10 @@
   min-width: 0;
 }
 
-/* One line at rest (rows={1}); a longer draft scrolls inside the box. */
-.ws-composer textarea {
-  width: 100%;
-  resize: none;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: 13px/1.5 var(--font-sans);
-}
-
-/* The composer shell shows the focus ring for the textarea; the other controls keep their own. */
-.ws-composer textarea:focus-visible {
-  outline: none;
-}
-
 /* Placeholder text uses the readable secondary token (Chrome's default gray fails 4.5:1 on the dark panel). */
-.ws-composer textarea::placeholder,
 .ws-popover input[type="search"]::placeholder {
   color: var(--subtle);
   opacity: 1;
-}
-
-/* One row at every width: the chips shrink and truncate instead of wrapping the send button away. */
-.ws-composer-row {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 8px;
 }
 
 .ws-composer-row .ws-popover-root {
@@ -200,18 +123,11 @@
   margin-left: auto;
 }
 
-/* The conversation target names the thread, so it keeps its width; the model chip gives up space first.
-   The column beside the conversation (shell.css) makes the row narrower than the full window. */
-.ws-composer-row .ws-popover-root:not(.ws-model-root) {
-  flex: none;
-}
-
 .ws-composer-row .ws-chip-button {
   max-width: 100%;
 }
 
-.ws-chip-button > span:first-child,
-.ws-chip-current {
+.ws-chip-button > span:first-child {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -221,25 +137,6 @@
 .ws-target-note {
   color: var(--subtle);
   font-size: 12px;
-}
-
-.ws-composer .ws-send {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 50%;
-  font-size: 15px;
-  line-height: 1;
-}
-
-.ws-feedback p {
-  margin: 4px 0 0;
-  font-size: 12px;
-}
-
-.ws-feedback .notice {
-  margin: 4px 0 0;
 }
 
 /* Popovers open upward from the composer controls. */
@@ -350,8 +247,7 @@
 .ws-chip-link:focus-visible,
 .ws-chip-button:focus-visible,
 .ws-popover input:focus-visible,
-.ws-popover select:focus-visible,
-.ws-log:focus-visible {
+.ws-popover select:focus-visible {
   outline: var(--focus-width, 2px) solid var(--focus);
   outline-offset: 2px;
 }
@@ -367,6 +263,20 @@
 .ws-monitoring-menu {
   top: calc(100% + 8px);
   bottom: auto;
+}
+
+/* The label carries the state; the dot colour only reinforces it. */
+.ws-monitoring-dot[data-tone="on"] {
+  color: var(--green);
+}
+
+.ws-monitoring-dot[data-tone="quiet"],
+.ws-monitoring-dot[data-tone="away"] {
+  color: var(--amber);
+}
+
+.ws-monitoring-dot[data-tone="paused"] {
+  color: var(--red);
 }
 
 .ws-monitoring-paused {
@@ -462,7 +372,7 @@
   overflow-wrap: anywhere;
 }
 
-.ws-turn-status-text {
+.ws-turn-status-body {
   flex: 1 1 0;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -477,7 +387,7 @@
   margin-left: 6px;
 }
 
-/* The shell stacks the activity column below 961px; tighten the top padding when stacked. */
+/* Tighten the top padding at narrow widths. */
 @media (max-width: 960px) {
   .ws-conversation {
     padding-top: 12px;
@@ -485,7 +395,6 @@
 }
 
 @media (forced-colors: active) {
-  .ws-composer,
   .ws-chip-button,
   .ws-chip-link,
   .ws-popover {
@@ -579,4 +488,61 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.ws-coordinator-scope label {
+  flex: 1 1 22rem;
+}
+
+.ws-coordinator-scope input {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+}
+
+/* The header "⋯" menu holds the scope, monitoring, coordinator controls and actions, so it is wider than a plain menu. */
+.ws-actions-panel {
+  width: min(380px, 85vw);
+  max-height: 70vh;
+  overflow: auto;
+  gap: 10px;
+  padding: 10px;
+}
+
+.ws-actions-list {
+  display: grid;
+  gap: 2px;
+}
+
+.ws-actions-panel > .ws-actions-list:not(:first-child) {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+/* Monitoring's mode list opens in the flow of the panel instead of floating over it. */
+.ws-actions-panel .ws-monitoring-menu {
+  position: static;
+  width: auto;
+  max-height: none;
+  padding: 6px 0 0;
+  border: 0;
+  box-shadow: none;
+}
+
+/* The return brief is one line: heading, counts, Show, Dismiss. Detail opens beneath. */
+.ws-brief-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.ws-brief-detail {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ws-brief-detail[hidden] {
+  display: none;
 }

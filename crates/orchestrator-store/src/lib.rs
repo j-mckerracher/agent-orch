@@ -46,11 +46,11 @@
 //! processes can overwrite each other's records and must not share a data
 //! directory. It does not sync the record file or parent directory. A failed
 //! write may leave an ignored `<id>.<pid>.tmp` file.
-mod data_lock;
-pub use data_lock::{DataDirectoryLock, DataDirectoryLockError};
 // Owner-only permissions (0700/0600 on Unix, a protected owner-only DACL on
 // Windows) live in their own crate so the desktop host shares them.
 pub use orchestrator_private_fs::{create_private_dir, create_private_file, restrict_to_owner};
+mod instant;
+pub use instant::utc_instant;
 pub mod sqlite;
 mod sqlite_actions;
 mod sqlite_approvals;
@@ -92,7 +92,7 @@ pub use sqlite_conversations::{
     BegunTurn, ConversationEntry, ConversationError, ConversationPage, ConversationTarget,
     ConversationTurn, TurnOutcome, TurnPermission, TurnState, INTERRUPTED_BY_RESTART,
     MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_BYTES_PER_TURN, MAX_REPLY_CHUNK_BYTES,
-    MAX_THINKING_BYTES_PER_TURN, MAX_WORKSTREAM_ID_BYTES,
+    MAX_THINKING_BYTES_PER_TURN, MAX_TOOL_STARTS, MAX_WORKSTREAM_ID_BYTES,
 };
 pub use sqlite_coordinators::{
     CoordinatorError, CoordinatorFact, CoordinatorReport, CoordinatorSummary, NewCoordinatorFact,
@@ -130,7 +130,7 @@ pub use sqlite_wake::{
     WakeRecord, WakeState, WAKE_PAGE_SIZE,
 };
 pub use sqlite_worker_status::{
-    PendingReply, ReplyKind, ResumeTarget, StatusEvent, WaitError, WorkerQuestion,
+    MessageAuthor, PendingReply, ReplyKind, ResumeTarget, StatusEvent, WaitError, WorkerQuestion,
     MAX_QUEUED_MESSAGES,
 };
 pub use sqlite_workstreams::{
@@ -152,7 +152,8 @@ pub use sqlite_ops::{
     CancellationOwner, CancellationStatus, EventJournalEntry, OpenTask, TaskOverview,
 };
 pub use sqlite_thinking::{
-    SessionThinkingPage, ThinkingChunk, MAX_THINKING_BYTES_PER_SESSION, MAX_THINKING_CHUNK_BYTES,
+    ActivityEntry, SessionActivityPage, SessionThinkingPage, ThinkingChunk,
+    MAX_THINKING_BYTES_PER_SESSION, MAX_THINKING_CHUNK_BYTES,
 };
 pub use sqlite_usage::{
     MetricSessions, ProviderUsage, ReceiptOutcome, UsageBucket, UsageFigures, UsageReceipt,

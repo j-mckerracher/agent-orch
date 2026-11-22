@@ -505,9 +505,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -994,7 +994,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "orchestrator-agents"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "libc",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-cli"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "clap",
  "orchestrator-agents",
@@ -1018,6 +1018,7 @@ dependencies = [
  "orchestrator-diagnostics",
  "orchestrator-engine",
  "orchestrator-git",
+ "orchestrator-private-fs",
  "orchestrator-runtime",
  "orchestrator-store",
  "serde",
@@ -1030,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-core"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "serde",
  "serde_json",
@@ -1039,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-daemon"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "libc",
  "orchestrator-agents",
@@ -1050,6 +1051,7 @@ dependencies = [
  "orchestrator-host-metrics",
  "orchestrator-ipc",
  "orchestrator-local-usage",
+ "orchestrator-private-fs",
  "orchestrator-runtime",
  "orchestrator-store",
  "regex",
@@ -1064,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-diagnostics"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1072,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-engine"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "orchestrator-core",
  "orchestrator-diagnostics",
@@ -1085,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-git"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "orchestrator-core",
  "orchestrator-private-fs",
@@ -1097,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-host-metrics"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "serde",
  "serde_json",
@@ -1107,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-ipc"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "serde",
  "serde_json",
@@ -1119,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-local-usage"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "libc",
  "serde",
@@ -1131,15 +1133,16 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-private-fs"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "tempfile",
+ "thiserror",
  "windows-sys",
 ]
 
 [[package]]
 name = "orchestrator-runtime"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "libc",
  "orchestrator-core",
@@ -1152,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-store"
-version = "0.1.27"
+version = "0.1.39"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -1167,7 +1170,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "windows-sys",
 ]
 
 [[package]]
@@ -1897,9 +1899,9 @@ checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

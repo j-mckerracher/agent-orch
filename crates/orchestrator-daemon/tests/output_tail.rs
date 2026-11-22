@@ -52,6 +52,7 @@ fn wait_for_state(client: &mut Client, task_id: &str, state: &str) {
 fn task_stderr_reaches_output_tail_and_limit_applies() {
     let layout = Layout::new();
     seed::init_repo(&layout.repo);
+    seed::install_pstack_plugin(&layout.home);
     let agent = fake_agent();
     let _daemon =
         Daemon::start_with_env(&layout, &[("AGENT_ORCH_CODEX_PROGRAM", agent.as_os_str())]);
@@ -86,8 +87,9 @@ fn task_stderr_reaches_output_tail_and_limit_applies() {
     let session_id = sessions[0]["session"]["id"].as_str().unwrap().to_owned();
 
     // Assertion messages name fields only: the stderr text must not reach the log.
+    // The reply echoes the brief, so the stderr line sits past the default 40-line tail.
     let tail = client
-        .sessions_output_tail(&task_id, &session_id, None, None)
+        .sessions_output_tail(&task_id, &session_id, Some(100), None)
         .unwrap();
     assert_eq!(tail["available"], true);
     assert_eq!(tail["ended"], true);

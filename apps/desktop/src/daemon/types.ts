@@ -26,6 +26,7 @@ export type Capability =
   | "conversation_selection"
   | "project_conversations"
   | "permission_levels"
+  | "chat_modes"
   | "orchestrator_actions"
   | "settings"
   | "monitoring"
@@ -52,6 +53,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "conversation_selection",
   "project_conversations",
   "permission_levels",
+  "chat_modes",
   "orchestrator_actions",
   "settings",
   "monitoring",
@@ -76,6 +78,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "conversation_selection",
   "project_conversations",
   "permission_levels",
+  "chat_modes",
   "orchestrator_actions",
   "settings",
   "monitoring",
@@ -164,6 +167,16 @@ export interface TaskRecord {
   /** Audit transitions in order; unit variants such as "TaskAdmitted". */
   events: string[];
   version: number;
+  /** DPES-1126. The level the agent actually ran with. Absent from older daemons; read it with `taskPermissionLevel`. */
+  permission_level?: string;
+  /** DPES-1126. Tools the worker lacked during the run. Absent or null when there were none. */
+  tools_notice?: ToolsNoticeWire | null;
+}
+
+/** `tasks.message` result: the message is queued for the worker's next resume (DPES-1106). */
+export interface TaskMessageWire {
+  task_id: string;
+  queued: boolean;
 }
 
 /** `projects.list` row. The id is the canonical repository root. */
@@ -249,6 +262,27 @@ export interface SessionThinkingPage {
   next_cursor: number;
   /** The daemon's size cap was reached, so the log ends early. */
   truncated: boolean;
+}
+
+/** What the agent is doing now: the daemon's durations are measured when it answers, never timestamps. */
+export interface LiveActivityWire {
+  /** `starting`, `thinking`, `tool`, `replying` or `approval`. An unknown word is shown as is. */
+  phase: string;
+  tool: { id: string; name: string; summary: string } | null;
+  phase_ms: number;
+  idle_ms: number;
+}
+
+/**
+ * `sessions.activity`: one page of a session's recorded activity in order. A `thinking` body is the text; a
+ * `tool_started` body is `{id, name, summary}` or the cap marker `{truncated: true}`; a `tool_finished` body is
+ * `{id, ok, summary}`. `live` is null once the session is not running.
+ */
+export interface SessionActivityPage {
+  entries: Array<{ sequence: number; kind: string; body: string }>;
+  next_cursor: number;
+  truncated: boolean;
+  live: LiveActivityWire | null;
 }
 
 /** `Actor` serializes as `{kind, id}`. */
@@ -338,7 +372,8 @@ export interface AgentCapabilityEntry {
   } | null;
   /** DPES-1105: GitHub Copilot only. Its session sign-in record. */
   sign_in?: CopilotSignInRecord | null;
-  chat_compatibility?: Partial<Record<PermissionLevelWire, { retryable: boolean; reason: string }>>;
+  /** Keyed by mode option id: why a mode cannot run with this agent yet. Read from this row, as the other agent capabilities are. */
+  mode_compatibility?: Record<string, { retryable: boolean; reason: string }>;
 }
 
 export interface ProposalTaskSummary {
@@ -595,6 +630,8 @@ export interface TaskSubmission extends TaskPolicyChoice {
   autonomy: AutonomyPolicy;
   max_retries: number;
   max_repairs: number;
+  /** DPES-1126. Left out, the daemon picks Auto. Sent only when the daemon advertises `permission_levels`. */
+  permission?: PermissionLevelWire;
   /** Optional; check it with `agents.validate_selection` first. At least one of model and effort. */
   model_selection?: ModelSelectionWire;
   /**
@@ -723,6 +760,29 @@ export interface AgentCatalogEntry {
   detail: string;
   models: CatalogFacet<CatalogModelOption>;
   efforts: CatalogFacet<string>;
+  /** Chat modes (DPES-1105). Absent from a daemon without `chat_modes`; validated at the boundary, not trusted. */
+  modes?: unknown;
+}
+
+/** A turn's chat mode: each group id mapped to the option id that ran (DPES-1105). */
+export type ModeSelectionWire = Record<string, string>;
+
+/** One chat mode option as `agents.catalog` reports it (DPES-1105). The UI validates it at the boundary before use. */
+export interface ModeOptionWire {
+  id: string;
+  label: string;
+  description: string;
+  available: boolean;
+  unavailable_reason: string | null;
+  needs_confirmation: boolean;
+  default: boolean;
+  allows_actions: boolean;
+}
+
+export interface ModeGroupWire {
+  id: string;
+  label: string;
+  options: ModeOptionWire[];
 }
 
 export type SelectionReasonWire =
@@ -763,6 +823,8 @@ export type ConversationWireTarget =
 export type ConversationEntryKind =
   | "user_message"
   | "thinking_chunk"
+  | "tool_started"
+  | "tool_finished"
   | "reply_chunk"
   | "turn_completed"
   | "turn_failed"
@@ -800,6 +862,13 @@ export interface PullRequestLinkWire {
 /** The permission level a message runs at (DPES-1105). Absent from older daemons; null when no agent launched. */
 export type PermissionLevelWire = "restricted" | "extended" | "auto" | "full";
 
+/** DPES-1126. A task's record of tools its worker lacked. `reason` is the daemon's safe explanation. */
+export interface ToolsNoticeWire {
+  kind: "lacked_tools";
+  tools: string[];
+  reason: string;
+}
+
 export interface ConversationWireTurn {
   id: string;
   state: "running" | "completed" | "failed" | "cancelled";
@@ -813,6 +882,8 @@ export interface ConversationWireTurn {
   /** The level the daemon recorded the agent ran with. Null before launch and for turns from before levels. */
   permission_level?: PermissionLevelWire | null;
   permission_profile?: string | null;
+  /** The chat mode each group ran with (DPES-1105). Null for turns from before modes; absent from older daemons. */
+  mode?: ModeSelectionWire | null;
   /** The outcome of the action block in this turn's reply (DPES-1105). Absent from older daemons. */
   action_block?: ActionBlockWire | null;
   /** `wake` for an automatic turn, `user` otherwise. Absent from older daemons. */
@@ -1429,6 +1500,8 @@ export interface ConversationWirePage {
   /** Advances on every clear. A reader that sees a new value discards what it has read (DPES-1105). */
   clear_generation: number;
   turn: ConversationWireTurn | null;
+  /** Set only while the latest turn runs. Absent from older daemons. */
+  activity?: LiveActivityWire | null;
   epoch: string;
   /** The scope's proposals, newest first, on every page (DPES-1105). Absent from older daemons. */
   proposals?: ActionProposalWire[];

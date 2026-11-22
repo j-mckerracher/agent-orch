@@ -6,6 +6,9 @@ import type {
   ConversationWireEntry,
   ConversationWireTarget,
   ConversationWireTurn,
+  LiveActivityWire,
+  ModeGroupWire,
+  ModeOptionWire,
 } from "../daemon/types";
 import { StubRpcError, type FakeDaemon } from "./fakeDaemon";
 
@@ -28,9 +31,18 @@ export interface ConversationStub {
   proposals?: ActionProposalWire[];
   /** Set by a test to send a project coordinator's state on `conversations.get` (DPES-1108); left out by default. */
   coordinator?: ConversationCoordinatorWire;
+  /** Set by a test to send `clear_generation` on `conversations.get`; left out by default, like the older stubs. */
+  clearGeneration?: number;
+  /** Set by a test to send `activity` on `conversations.get` while the turn runs; left out by default, like an older daemon. */
+  activity?: LiveActivityWire;
   finishRunning(code?: string | null, reply?: string): void;
   /** Records one thinking chunk on the running turn. */
   think(body: string): void;
+  /** Records a tool start and a tool finish on the running turn, as the daemon stores them. */
+  toolStart(id: string, name: string, summary?: string): void;
+  toolFinish(id: string, ok: boolean, summary?: string): void;
+  /** Records a chunk of the reply on the running turn without ending it. */
+  reply(body: string): void;
 }
 
 /** A daemon-shaped live conversation: send records a turn, get pages the log, cancel ends a running turn. */
@@ -43,6 +55,15 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
     outcome,
     think(body) {
       if (this.turn) this.entries.push(entry(this.turn.id, "thinking_chunk", "orchestrator", body, null, `think:${seq}`));
+    },
+    toolStart(id, name, summary = "") {
+      if (this.turn) this.entries.push(entry(this.turn.id, "tool_started", "orchestrator", JSON.stringify({ id, name, summary }), null, `tool:${seq}`));
+    },
+    toolFinish(id, ok, summary = "") {
+      if (this.turn) this.entries.push(entry(this.turn.id, "tool_finished", "orchestrator", JSON.stringify({ id, ok, summary }), null, `tool:${seq}`));
+    },
+    reply(body) {
+      if (this.turn) this.entries.push(entry(this.turn.id, "reply_chunk", "orchestrator", body, null, `chunk:${seq}`));
     },
     finishRunning(code = null, reply) {
       if (!this.turn || this.turn.state !== "running") return;
@@ -106,6 +127,8 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
       next_after_sequence: seq,
       latest_sequence: seq,
       turn: state.turn,
+      ...(state.clearGeneration === undefined ? {} : { clear_generation: state.clearGeneration }),
+      ...(state.activity && state.turn?.state === "running" ? { activity: state.activity } : {}),
       epoch: "epoch-1",
       ...(state.proposals ? { proposals: state.proposals } : {}),
       ...(state.coordinator ? { coordinator: state.coordinator } : {}),
@@ -191,6 +214,40 @@ function conversationTarget(params: Record<string, unknown>): ConversationWireTa
   return GLOBAL;
 }
 
+/** One wire option of `agents.catalog` modes (DPES-1105). Unlisted fields take the common defaults. */
+const option = (id: string, label: string, overrides: Partial<ModeOptionWire> = {}): ModeOptionWire => ({
+  id,
+  label,
+  description: `${label} mode.`,
+  available: true,
+  unavailable_reason: null,
+  needs_confirmation: false,
+  default: false,
+  allows_actions: true,
+  ...overrides,
+});
+
+const CODEX_MODES: ModeGroupWire[] = [
+  {
+    id: "permission",
+    label: "Permission",
+    options: [
+      option("read-only", "Read only"),
+      option("auto", "Auto", { default: true }),
+      option("full-access", "Full access", { needs_confirmation: true, allows_actions: false }),
+    ],
+  },
+  {
+    id: "work",
+    label: "Work",
+    options: [
+      option("standard", "Standard", { default: true }),
+      option("plan", "Plan", { available: false, unavailable_reason: "Not available through codex exec." }),
+      option("goal", "Goal", { available: false, unavailable_reason: "Not available through codex exec." }),
+    ],
+  },
+];
+
 export const CODEX_CATALOG: AgentCatalogEntry = {
   agent: "codex",
   provider: "openai",
@@ -205,6 +262,7 @@ export const CODEX_CATALOG: AgentCatalogEntry = {
     ],
   },
   efforts: { state: "unsupported", detail: "efforts are per model", items: [] },
+  modes: CODEX_MODES,
 };
 
 export const CLAUDE_CATALOG: AgentCatalogEntry = {
@@ -223,6 +281,28 @@ export const CLAUDE_CATALOG: AgentCatalogEntry = {
     ],
   },
   efforts: { state: "available", detail: "", items: ["low", "medium", "high"] },
+  modes: [
+    {
+      id: "permission",
+      label: "Permission",
+      options: [
+        option("manual", "Manual"),
+        option("acceptEdits", "Accept edits"),
+        option("plan", "Plan"),
+        option("auto", "Auto", { default: true }),
+        option("dontAsk", "Don't ask"),
+        option("bypassPermissions", "Bypass permissions", { needs_confirmation: true, allows_actions: false }),
+      ],
+    },
+    {
+      id: "work",
+      label: "Work",
+      options: [
+        option("standard", "Standard", { default: true }),
+        option("goal", "Goal", { available: false, unavailable_reason: "Goal mode isn't supported for chat yet." }),
+      ],
+    },
+  ],
 };
 
 export const PI_CATALOG: AgentCatalogEntry = {
@@ -234,18 +314,51 @@ export const PI_CATALOG: AgentCatalogEntry = {
   efforts: { state: "unsupported", detail: "pi lists no efforts", items: [] },
 };
 
-/** GitHub Copilot before any sign-in check: installed and pinned, sign-in not yet confirmed (DPES-1105). */
+/** GitHub Copilot before any sign-in check: the daemon reports it available with the "not confirmed yet" detail. Its CLI lists the models, and levels per model (DPES-1105). */
 export const COPILOT_CATALOG: AgentCatalogEntry = {
   agent: "github-copilot",
   provider: "github",
-  state: "unknown",
+  state: "available",
   detail: "Not confirmed yet: sign-in is checked on your first Copilot use. If you have not signed in, run `copilot login`.",
   models: {
-    state: "unsupported",
-    detail: "The Copilot CLI cannot list models without a billable call. Runs use the default model from your Copilot settings.",
-    items: [],
+    state: "available",
+    detail: "Listed by the Copilot CLI (`copilot --acp`).",
+    items: [
+      { id: "gpt-a", display_name: "GPT A", efforts: ["low", "high"], default_effort: "high" },
+      { id: "mini", display_name: "Mini", efforts: [], default_effort: null },
+    ],
   },
-  efforts: { state: "unsupported", detail: "This provider exposes no effort setting.", items: [] },
+  efforts: { state: "unsupported", detail: "effort levels are reported per model", items: [] },
+  modes: [
+    {
+      id: "agent",
+      label: "Agent",
+      options: [
+        option("standard", "Standard", { default: true }),
+        option("plan", "Plan"),
+        option("autopilot", "Autopilot"),
+        option("plan-autopilot", "Plan then autopilot", {
+          available: false,
+          unavailable_reason: "Plan then autopilot did not finish in a headless turn.",
+        }),
+      ],
+    },
+    {
+      id: "permission",
+      label: "Permission",
+      options: [
+        option("default", "Default"),
+        option("assisted", "Assisted", { default: true }),
+        option("allow-all", "Allow all", { needs_confirmation: true, allows_actions: false }),
+      ],
+    },
+  ],
+};
+
+/** GitHub Copilot when its model list could not be read: the models are unknown, never empty (DPES-1105). */
+export const COPILOT_UNREAD_CATALOG: AgentCatalogEntry = {
+  ...COPILOT_CATALOG,
+  models: { state: "unknown", detail: "The Copilot model list could not be read. Retry shortly.", items: [] },
 };
 
 /** GitHub Copilot when its CLI is not installed: launch is unavailable (DPES-1105). */

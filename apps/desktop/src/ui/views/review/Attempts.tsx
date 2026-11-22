@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { ReviewAttemptWire } from "../../../daemon/types";
 
-export type AttemptsLoader = (taskId: string, approvalId: string) => Promise<ReviewAttemptWire[]>;
+export type AttemptsLoader = (taskId: string, approvalId: string) => Promise<ReviewAttemptWire[] | null>;
 
 const NOT_REPORTED = "not reported";
 
@@ -40,6 +40,7 @@ export function costText(attempt: ReviewAttemptWire): string {
 }
 
 export function AttemptsList({ attempts }: { attempts: readonly ReviewAttemptWire[] }) {
+  if (attempts.length === 0) return null;
   return (
     <section aria-labelledby="rd-attempts-title" className="rd-card rd-attempts" data-testid="review-attempts">
       <h3 id="rd-attempts-title">Attempts</h3>
@@ -47,29 +48,25 @@ export function AttemptsList({ attempts }: { attempts: readonly ReviewAttemptWir
         Requested values come from the task contract. Reported values come from usage receipts. Neither is a model
         the daemon resolved.
       </p>
-      {attempts.length === 0 ? (
-        <p className="rd-note">This task has no sessions.</p>
-      ) : (
-        <ol className="rd-attempt-list">
-          {attempts.map((attempt) => (
-            <li key={attempt.session_id} className="rd-attempt" data-session={attempt.session_id}>
-              <strong>
-                Session {attempt.session_id} ({attempt.agent})
-              </strong>{" "}
-              <span>{COVERAGE[attempt.coverage]}</span>
-              <div>{requestedText(attempt)}</div>
-              <div>{reportedText(attempt)}</div>
-              <div>{tokensText(attempt)}</div>
-              <div>{costText(attempt)}</div>
-            </li>
-          ))}
-        </ol>
-      )}
+      <ol className="rd-attempt-list">
+        {attempts.map((attempt) => (
+          <li key={attempt.session_id} className="rd-attempt" data-session={attempt.session_id}>
+            <strong>
+              Session {attempt.session_id} ({attempt.agent})
+            </strong>{" "}
+            <span>{COVERAGE[attempt.coverage]}</span>
+            <div>{requestedText(attempt)}</div>
+            <div>{reportedText(attempt)}</div>
+            <div>{tokensText(attempt)}</div>
+            <div>{costText(attempt)}</div>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }
 
-/** Loads the attempts once per approval; renders nothing while loading or when the daemon cannot answer. */
+/** Loads the attempts once per approval; renders nothing while loading, when the daemon cannot answer, or when there are no attempts (null or empty). */
 export function Attempts({ taskId, approvalId, load }: { taskId: string; approvalId: string; load: AttemptsLoader }) {
   const [attempts, setAttempts] = useState<ReviewAttemptWire[] | null>(null);
   useEffect(() => {

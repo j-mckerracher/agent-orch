@@ -6,9 +6,10 @@ import { ALL_CAPABILITIES } from "../../../daemon/types";
 import { createFixtureSources } from "../../../sources/fixtures";
 import { populate } from "../../../sources/surfaces/testkit";
 import { FakeDaemon } from "../../../test/fakeDaemon";
-import { stubActionsResolve, stubConversation } from "../../../test/m724Stubs";
+import { CODEX_CATALOG, stubActionsResolve, stubConversation } from "../../../test/m724Stubs";
 import { createServices } from "../../createServices";
 import { ServicesProvider, type Services } from "../../services";
+import { CHOICE_PREFERENCE_KEY } from "./modelChoice";
 import { WorkspaceView } from "./WorkspaceView";
 
 const at = "2026-11-10T21:00:00Z";
@@ -132,11 +133,15 @@ describe("orchestrator action cards over the daemon stub", () => {
 
     const card = cardNamed("Proposed: Create workstream");
     expect(screen.getAllByRole("article", { name: /^Proposed:/ })).toHaveLength(1);
-    const terms = Array.from(card.querySelectorAll("dt")).map((term) => [term.textContent, term.nextElementSibling?.textContent]);
-    expect(terms).toEqual([
+    // The compact card shows the first two facts; Details lists every field.
+    const factsOf = (root: Element) =>
+      Array.from(root.querySelectorAll("dt")).map((term) => [term.textContent, term.nextElementSibling?.textContent]);
+    const expected = [
       ["Title", "Post-MVP work"],
       ["Summary", "(none)"],
-    ]);
+    ];
+    expect(factsOf(card.querySelector(".ws-action-fields")!)).toEqual(expected);
+    expect(factsOf(card.querySelector(".ws-action-details")!)).toEqual(expected);
     expect(reply.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -152,7 +157,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     const release = gateResolve(services);
 
     await user.click(await screen.findByRole("button", { name: "Approve: create workstream Post-MVP work" }));
-    expect(screen.getByRole("button", { name: "Approve: create workstream Post-MVP work" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Approve: create workstream Post-MVP work" })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Reject: create workstream Post-MVP work" })).toBeDisabled();
     expect(screen.getByText("Sending your decision…")).toBeInTheDocument();
     expect(pillOf(cardNamed("Proposed: Create workstream"))).toHaveTextContent("Pending approval");
@@ -341,8 +346,8 @@ describe("orchestrator action cards over the daemon stub", () => {
     fake.failNext("actions.resolve", { code: -32022, message: "proposal is not pending" });
     const card = await screen.findByRole("article", { name: "Proposed: Create workstream" });
     await user.click(within(card).getByRole("button", { name: "Approve: create workstream Post-MVP work" }));
-    // The card shows the reason; the polite region announces it too.
-    expect(await within(card).findByText("This proposal was already decided. Showing the daemon's current state.")).toBeInTheDocument();
+    // The card shows the reason as an alert beside its buttons.
+    expect(await within(card).findByRole("alert")).toHaveTextContent("This proposal was already decided. Showing the daemon's current state.");
     await waitFor(() => expect(fake.callsTo("conversations.get").length).toBeGreaterThan(reads));
 
     fake.failNext("actions.resolve", { code: -32021, message: "proposal not found" });
@@ -409,25 +414,25 @@ describe("orchestrator action cards over the daemon stub", () => {
     expect(screen.getByText("Hello from the runtime.")).toBeInTheDocument();
   });
 
-  it("shows the actions note at Full only, not at Auto, Restricted or in fixture mode", async () => {
-    const note = "Action proposals work only at Restricted and Auto. At Full the orchestrator can answer but cannot propose changes.";
+  it("shows the actions note only in a mode that cannot propose actions, and not in fixture mode", async () => {
+    const note = "Action proposals are off in this mode. The orchestrator can answer, but it cannot propose changes.";
     window.localStorage.clear();
+    window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "codex" }));
     const fake = liveDaemon();
+    fake.stub("agents.catalog", [CODEX_CATALOG]);
     stubConversation(fake, "completed");
     const services = track(build({ fake }));
     const user = await mountLive(services);
     await pickGlobal(user);
     expect(screen.queryByText(note)).toBeNull();
 
-    const button = screen.getByRole("button", { name: /^Model settings/ });
-    if (button.getAttribute("aria-expanded") !== "true") await user.click(button);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Permission level" }), "Full");
+    await user.click(screen.getByRole("button", { name: /Chat mode:/ }));
+    await user.click(within(screen.getByRole("group", { name: "Permission" })).getByRole("radio", { name: /^Full access/ }));
     await user.click(await screen.findByRole("button", { name: "Use Full" }));
     expect(await screen.findByText(note)).toBeInTheDocument();
 
-    const reopened = screen.getByRole("button", { name: /^Model settings/ });
-    if (reopened.getAttribute("aria-expanded") !== "true") await user.click(reopened);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Permission level" }), "Restricted");
+    await user.click(screen.getByRole("button", { name: /Chat mode:/ }));
+    await user.click(within(screen.getByRole("group", { name: "Permission" })).getByRole("radio", { name: /^Read only/ }));
     expect(screen.queryByText(note)).toBeNull();
 
     cleanup();
@@ -470,9 +475,16 @@ describe("orchestrator action cards over the daemon stub", () => {
     const reply = await sendAndReply(user);
 
     const card = cardNamed("Proposed: Create task");
+    // The compact card shows two facts; the full field list is under Details.
+    expect(Array.from(card.querySelectorAll(".ws-action-fields")[0]!.querySelectorAll("dt")).map((term) => term.textContent)).toEqual([
+      "Project",
+      "Task",
+    ]);
+    const details = card.querySelector<HTMLElement>(".ws-action-details")!;
+    expect(within(card).getByText("Details")).toBeInTheDocument();
     const row = (label: string) =>
-      Array.from(card.querySelectorAll("dt")).find((term) => term.textContent === label)?.nextElementSibling?.textContent;
-    expect(Array.from(card.querySelectorAll("dt")).map((term) => term.textContent)).toEqual([
+      Array.from(details.querySelectorAll("dt")).find((term) => term.textContent === label)?.nextElementSibling?.textContent;
+    expect(Array.from(details.querySelectorAll("dt")).map((term) => term.textContent)).toEqual([
       "Project",
       "Task",
       "Agent",
@@ -486,7 +498,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     expect(row("Delivery")).toBe("LocalReview");
     expect(row("Autonomy")).toBe("Approval required, fixed by the app");
     expect(row("Verification")).toBe("None, fixed by the app");
-    expect(within(card).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    expect(within(details).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Add unit tests for the retry module.",
       "Run them locally.",
     ]);
@@ -509,7 +521,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     const approve = "Approve: create task Add unit tests for the retry module. Run them locally.";
 
     await user.click(await screen.findByRole("button", { name: approve }));
-    expect(screen.getByRole("button", { name: approve })).toBeDisabled();
+    expect(screen.getByRole("button", { name: approve })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: /^Reject: create task/ })).toBeDisabled();
     expect(screen.getByText("Sending your decision…")).toBeInTheDocument();
     expect(fake.callsTo("actions.resolve")).toHaveLength(0);

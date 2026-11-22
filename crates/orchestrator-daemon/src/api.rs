@@ -5,7 +5,7 @@
 //! Updated: 2026-11-08T12:21:37-07:00.
 
 use std::path::{Component, Path};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
@@ -35,17 +35,17 @@ use orchestrator_ipc::{CallContext, Capability, IpcEvent, RpcError, RpcHandler};
 use orchestrator_runtime::reconcile::observe_owner_process;
 use orchestrator_store::{
     ArchiveError, CancellationStatus, DeliveryOutcome as StoredDeliveryOutcome, DeliveryStepRecord,
-    MergeState, SqliteStore, Store, StoreError,
+    MergeState, MessageAuthor, SqliteStore, Store, StoreError, WaitError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use orchestrator_core::permission::PermissionLevel;
+use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 
 use crate::executor::{
-    agent_command, log_safe, placeholder_status_dir, submit_channel, ChannelSupport, Executor,
-    ExecutorConfig, COPILOT_RUNS_DIR,
+    agent_command, log_safe, placeholder_status_dir, serving, submit_channel, ChannelSupport,
+    Executor, ExecutorConfig, StopGate, COPILOT_RUNS_DIR,
 };
 use crate::idempotency;
 use orchestrator_diagnostics::Level;
@@ -92,6 +92,9 @@ pub(crate) struct DaemonApi {
     /// The pull request poller and merge worker: its thread, its signal and its in-memory
     /// schedule. Started by `main`; stopped by `shutdown`.
     landing: landing::LandingState,
+    /// Closed by an accepted idle shutdown. Requests, the scheduler and the background passes hold
+    /// a read guard while they work, so none can start after it closes.
+    stop_gate: StopGate,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -124,8 +127,8 @@ struct TaskSubmission {
     max_repairs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_selection: Option<ModelSelection>,
-    /// The permission level (DPES-1105). Absent means Restricted, and an absent
-    /// field is omitted from the request, so its idempotency key is unchanged.
+    /// The permission level (DPES-1105). Absent means [`TASK_DEFAULT_PERMISSION`], and an
+    /// absent field is omitted from the request, so its idempotency key is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission: Option<PermissionLevel>,
     /// A work class (DPES-677) whose settings fill in the agent, model and effort the
@@ -166,11 +169,20 @@ struct CancelParams {
     idempotency_key: String,
 }
 
-/// A task and an idempotency key: `tasks.discard`.
+/// A task and an idempotency key: `tasks.discard`, `tasks.force_start`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TaskKeyParams {
     task_id: String,
+    idempotency_key: String,
+}
+
+/// A task, the user's words for it and an idempotency key: `tasks.message`.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UserMessageParams {
+    task_id: String,
+    text: String,
     idempotency_key: String,
 }
 
@@ -310,6 +322,7 @@ impl DaemonApi {
             grant_try_state: Mutex::new(grant_matcher::TryState::default()),
             github,
             landing: landing::LandingState::default(),
+            stop_gate: StopGate::default(),
         };
         api.reconcile_actions();
         Ok(api)
@@ -325,17 +338,25 @@ impl DaemonApi {
         );
         let github: Arc<dyn GitHub> = Arc::new(orchestrator_git::github::GhCli::from_env());
         let mut api = Self::with_config(data_dir, config.clone(), github)?;
-        let executor = Executor::start(api.store.clone(), config)?;
+        let executor = Executor::start_gated(
+            api.store.clone(),
+            config,
+            api.stop_gate.clone(),
+            api.conversations.board(),
+        )?;
         // Recovery settles the batches a crash left running before the loop starts, so a
         // restart never makes a second turn for one record.
-        let wake = Arc::new(wake::WakeService::new(
-            api.store.clone(),
-            api.conversations.clone(),
-            executor.pulse(),
-            Arc::new(wake::SystemClock),
-            api.config.load.clone(),
-            api.config.diagnostics.clone(),
-        ));
+        let wake = Arc::new(
+            wake::WakeService::new(
+                api.store.clone(),
+                api.conversations.clone(),
+                executor.board(),
+                Arc::new(wake::SystemClock),
+                api.config.load.clone(),
+                api.config.diagnostics.clone(),
+            )
+            .with_stop_gate(api.stop_gate.clone()),
+        );
         // A transient store error is logged inside and does not stop startup.
         let _ = wake.recover();
         wake.start();
@@ -349,6 +370,7 @@ impl DaemonApi {
         self.stop_landing();
         self.stop_grant_matcher();
         self.conversations.shutdown();
+        self.local_usage.shutdown();
         if let Some(wake) = &self.wake {
             wake.stop();
         }
@@ -400,6 +422,7 @@ impl RpcHandler for DaemonApi {
             Capability::ConversationSelection,
             Capability::ProjectConversations,
             Capability::PermissionLevels,
+            Capability::ChatModes,
             Capability::OrchestratorActions,
             Capability::Settings,
             Capability::Monitoring,
@@ -423,6 +446,9 @@ impl RpcHandler for DaemonApi {
         params: Value,
         context: &CallContext<'_>,
     ) -> Result<Value, RpcError> {
+        let Some(_serving) = serving(&self.stop_gate) else {
+            return Err(RpcError::Conflict);
+        };
         let result = self.report_internal(|| match method {
             "projects.list" => self.projects_list(params),
             "projects.register" => self.register_project(params),
@@ -436,7 +462,9 @@ impl RpcHandler for DaemonApi {
             "tasks.cancel" => self.cancel_task(params),
             "tasks.archive" => self.archive_tasks(params),
             "tasks.discard" => self.discard_task(params),
+            "tasks.message" => self.message_task(params),
             "tasks.retry" => self.retry_task(params),
+            "tasks.force_start" => self.force_start_task(params),
             "agents.capabilities" => self.agent_capabilities(params),
             "agents.catalog" => self.agents_catalog(params),
             "agents.validate_selection" => self.agents_validate_selection(params),
@@ -446,6 +474,7 @@ impl RpcHandler for DaemonApi {
             "sessions.events" => self.session_events(params),
             "sessions.output_tail" => self.session_output_tail(params),
             "sessions.thinking" => self.session_thinking(params),
+            "sessions.activity" => self.session_activity(params),
             "sessions.attach" => self.session_attach(params, context),
             "sessions.detach" => self.session_detach(params, context),
             "sessions.steer" => self.session_steer(params, context),
@@ -565,6 +594,36 @@ impl RpcHandler for DaemonApi {
 
     fn journal_epoch(&self) -> Result<Option<String>, RpcError> {
         self.report_internal(|| self.store.store_epoch().map(Some).map_err(map_store_error))
+    }
+
+    /// Closes the admission gate when nothing runs or can start. `try_write` fails while any
+    /// request or acting background pass holds a read guard, which counts as busy; a poisoned
+    /// gate is recovered as `serving` does.
+    fn try_begin_idle_shutdown(&self) -> bool {
+        let mut closed = match self.stop_gate.try_write() {
+            Ok(closed) => closed,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
+        if *closed {
+            return true;
+        }
+        let Ok(tasks) = self.store.list() else {
+            return false;
+        };
+        let busy = tasks
+            .iter()
+            .any(|task| matches!(task.state, TaskState::Running | TaskState::Verifying))
+            || self.conversations.has_active_turns()
+            || self
+                .executor
+                .as_ref()
+                .is_some_and(|executor| executor.has_pending_pass() || executor.has_live_workers());
+        if busy {
+            return false;
+        }
+        *closed = true;
+        true
     }
 
     fn keep_alive(&self) -> bool {
@@ -742,7 +801,7 @@ impl DaemonApi {
         budget: Duration,
     ) -> Result<(), RpcError> {
         use orchestrator_agents::cli_compat::{CompatibilityError, Executable};
-        let permission = submission.permission.unwrap_or_default();
+        let permission = submission.permission.unwrap_or(TASK_DEFAULT_PERMISSION);
         // An agent without a daemon launcher has no CLI to check, so it is accepted before its
         // executable is looked up or read.
         let status_dir = placeholder_status_dir(&self.config);
@@ -918,10 +977,14 @@ impl DaemonApi {
         if matches!(request.contract.autonomy, AutonomyPolicy::ReadOnly) {
             return Err(RpcError::Forbidden);
         }
-        let permission = request.contract.permission.unwrap_or_default();
+        let permission = request
+            .contract
+            .permission
+            .unwrap_or(TASK_DEFAULT_PERMISSION);
         // A level the agent has no task mapping for is refused, so no task is
-        // created for it. Restricted always takes the existing path, so an
-        // agent with no launcher still fails at launch, as before.
+        // created for it. This includes the task default for an agent with no
+        // mapping at any level, such as Pi. Restricted always takes the existing
+        // path, so an explicit Restricted task for such an agent still fails at launch.
         if permission != PermissionLevel::Restricted
             && orchestrator_agents::permission::task_profile(&request.contract.agent, permission)
                 .is_none()
@@ -1005,8 +1068,8 @@ impl DaemonApi {
             .transition(&contract.id, TaskEvent::Admit)
             .map_err(map_store_error)?;
         self.wake_executor();
-        serde_json::to_value(self.store.get(&contract.id).map_err(map_store_error)?)
-            .map_err(|_| RpcError::Internal)
+        let record = self.store.get(&contract.id).map_err(map_store_error)?;
+        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
     }
 
     /// Queues a new attempt for a `Failed` or `VerificationFailed` task. The
@@ -1043,15 +1106,50 @@ impl DaemonApi {
             TaskState::VerificationFailed => task.contract.max_repairs,
             _ => return Err(RpcError::Conflict),
         };
-        if u32::try_from(task.attempts.len()).map_or(true, |attempts| attempts > bound) {
+        // A follow-up to a finished attempt is neither a retry nor a repair.
+        let follow_ups = self
+            .store
+            .follow_up_attempts(task_id)
+            .map_err(map_store_error)? as usize;
+        if u32::try_from(task.attempts.len() - follow_ups).map_or(true, |attempts| attempts > bound)
+        {
             return Err(RpcError::Conflict);
         }
         self.store
             .transition(task_id, TaskEvent::RetryRequested)
             .map_err(map_store_error)?;
         self.wake_executor();
-        serde_json::to_value(self.store.get(task_id).map_err(map_store_error)?)
-            .map_err(|_| RpcError::Internal)
+        let record = self.store.get(task_id).map_err(map_store_error)?;
+        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+    }
+
+    /// `tasks.force_start` (user-only): the user's word that a queued task starts now, past the
+    /// worker caps, the load gate and the admission check. The restart gate, dependencies,
+    /// open questions, project registration and worktree ownership still hold it back. A task
+    /// that is not queued, or that a pass would not start even when forced, is `Conflict`; an
+    /// unknown one is `NotFound`. The task leaves `Queued` when the executor launches it.
+    fn force_start_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: TaskKeyParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "tasks.force_start",
+            &key,
+            &request,
+            || {
+                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                let executor = self.executor.as_ref().ok_or(RpcError::Conflict)?;
+                if task.state != TaskState::Queued
+                    || executor.dispatch_state().1
+                    || !self.can_start_forced(&request.task_id)?
+                {
+                    return Err(RpcError::Conflict);
+                }
+                executor.force_start(&request.task_id);
+                Ok(json!({"task_id": request.task_id, "forced": true}))
+            },
+        )
     }
 
     /// Reports each known agent family: whether its executable is installed
@@ -1099,11 +1197,19 @@ impl DaemonApi {
             });
         let sign_in = self.config.copilot_sign_in.snapshot();
         Ok(json!([
-            with_chat_compatibility(agent_entry("codex", true, codex), codex_chat),
-            with_chat_compatibility(agent_entry("claude-code", true, claude), claude_chat),
+            with_chat_compatibility(agent_entry("codex", true, codex), "codex", codex_chat),
+            with_chat_compatibility(
+                agent_entry("claude-code", true, claude),
+                "claude-code",
+                claude_chat,
+            ),
             // The daemon has no stdin RPC launcher for Pi yet.
             agent_entry("pi", false, pi),
-            with_chat_compatibility(copilot_entry(copilot, &sign_in), copilot_chat),
+            with_chat_compatibility(
+                copilot_entry(copilot, &sign_in),
+                COPILOT_AGENT,
+                copilot_chat
+            ),
         ]))
     }
 
@@ -1221,14 +1327,16 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .into_iter()
             .filter(|task| !archived.contains(&task.contract.id))
-            .collect();
-        serde_json::to_value(tasks).map_err(|_| RpcError::Internal)
+            .map(|task| crate::task_view::task_view(&task))
+            .collect::<Result<_, _>>()
+            .map_err(|_| RpcError::Internal)?;
+        Ok(Value::Array(tasks))
     }
 
     fn get_task(&self, params: Value) -> Result<Value, RpcError> {
         let params: TaskIdParams = parse_params(params)?;
-        serde_json::to_value(self.store.get(&params.task_id).map_err(map_store_error)?)
-            .map_err(|_| RpcError::Internal)
+        let record = self.store.get(&params.task_id).map_err(map_store_error)?;
+        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
     }
 }
 
@@ -1304,6 +1412,95 @@ impl DaemonApi {
         )
     }
 
+    /// `tasks.message` (DPES-1106, user-only): the user's own words to a waiting task. They
+    /// queue as the user's, not the orchestrator's, and the scheduler resumes the worker with
+    /// them. An unknown task is `NotFound`. A task that does not wait, a task with an open
+    /// question, or a full queue of the user's messages, is `Conflict`. Text the reply rules
+    /// refuse is `InvalidParams`.
+    fn message_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: UserMessageParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "tasks.message",
+            &key,
+            &request,
+            || {
+                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                let finished = matches!(
+                    task.state,
+                    TaskState::Succeeded
+                        | TaskState::Failed
+                        | TaskState::VerificationFailed
+                        | TaskState::Cancelled
+                );
+                let mut slot_returned = false;
+                if finished {
+                    // Refused here, not at the resume: a resume that cannot run fails the task.
+                    if orchestrator_agents::resume_refusal(
+                        &task.contract.agent,
+                        task.contract.permission,
+                    )
+                    .is_some()
+                    {
+                        return Err(RpcError::Conflict);
+                    }
+                    slot_returned = self.slot_returned(&request.task_id)?;
+                    if slot_returned {
+                        let session = self
+                            .store
+                            .continuable_session(&request.task_id)
+                            .map_err(map_store_error)?;
+                        let workspace = self
+                            .store
+                            .list_workspaces()
+                            .map_err(map_store_error)?
+                            .into_iter()
+                            .rev()
+                            .find(|workspace| workspace.task_id == request.task_id);
+                        // A saved conversation that cannot follow the task to a new slot is
+                        // refused now, so the finished task stays as it is.
+                        let followable = match (session, workspace) {
+                            (Some(session), Some(workspace)) => {
+                                workspace.is_in_place()
+                                    || crate::executor::session_transcript::has_transcript(
+                                        &task.contract.agent,
+                                        Path::new(&workspace.path),
+                                        &session,
+                                    )
+                            }
+                            _ => false,
+                        };
+                        if !followable {
+                            return Err(RpcError::Conflict);
+                        }
+                    }
+                }
+                self.store
+                    .queue_message(
+                        &request.task_id,
+                        &request.idempotency_key,
+                        &request.text,
+                        MessageAuthor::User,
+                        slot_returned,
+                    )
+                    .map_err(|error| match WaitError::of(&error) {
+                        Some(
+                            WaitError::NotWaiting
+                            | WaitError::QueueFull
+                            | WaitError::QuestionOpen
+                            | WaitError::NoSession,
+                        ) => RpcError::Conflict,
+                        Some(WaitError::BadLine) => RpcError::InvalidParams,
+                        _ => map_store_error(error),
+                    })?;
+                self.wake_resumes();
+                Ok(json!({"task_id": request.task_id, "queued": true}))
+            },
+        )
+    }
+
     /// Returns the treehouse slots of finished tasks to the pool. Called after the
     /// write, outside the gate, since each return runs treehouse. A failure is logged
     /// and never fails the RPC that finished the task. A task whose committed work is not
@@ -1363,8 +1560,8 @@ impl DaemonApi {
     /// task is cancelled at once; its worktree stays as any cancelled task's does.
     pub(super) fn cancel_task_inner(&self, task_id: &str) -> Result<Value, RpcError> {
         self.cancel_task_record(task_id)?;
-        serde_json::to_value(self.store.get(task_id).map_err(map_store_error)?)
-            .map_err(|_| RpcError::Internal)
+        let record = self.store.get(task_id).map_err(map_store_error)?;
+        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
     }
 
     fn cancel_task_record(&self, task_id: &str) -> Result<(), RpcError> {
@@ -1953,24 +2150,27 @@ async fn probe<T>(
     }
 }
 
+/// Records the failed permission options: `mode_compatibility` by option id, and
+/// `chat_compatibility` by the level each option replaced, kept for one release.
 fn with_chat_compatibility(
     mut entry: Value,
+    agent: &str,
     result: Option<
         Vec<(
-            PermissionLevel,
+            &'static str,
             Result<(), orchestrator_agents::cli_compat::CompatibilityError>,
         )>,
     >,
 ) -> Value {
-    if let Some(levels) = result {
+    if let Some(options) = result {
         use orchestrator_agents::cli_compat::CompatibilityError;
         entry["installed"] = json!(true);
-        let failures: serde_json::Map<String, Value> = levels
+        let failures: serde_json::Map<String, Value> = options
             .into_iter()
-            .filter_map(|(level, answer)| {
+            .filter_map(|(id, answer)| {
                 let error = answer.err()?;
                 Some((
-                    level.as_str().to_owned(),
+                    id.to_owned(),
                     json!({
                         "retryable": error == CompatibilityError::Unconfirmed,
                         "reason": error.to_string(),
@@ -1978,8 +2178,22 @@ fn with_chat_compatibility(
                 ))
             })
             .collect();
+        let levels: serde_json::Map<String, Value> = [
+            PermissionLevel::Restricted,
+            PermissionLevel::Auto,
+            PermissionLevel::Full,
+        ]
+        .into_iter()
+        .filter_map(|level| {
+            let id = orchestrator_agents::modes::legacy_option(agent, level)?;
+            Some((level.as_str().to_owned(), failures.get(id)?.clone()))
+        })
+        .collect();
         if !failures.is_empty() {
-            entry["chat_compatibility"] = json!(failures);
+            entry["mode_compatibility"] = json!(failures);
+        }
+        if !levels.is_empty() {
+            entry["chat_compatibility"] = json!(levels);
         }
     }
     entry
@@ -2112,6 +2326,8 @@ thread_local! {
 #[path = "api_actions.rs"]
 mod actions;
 use actions::project_code;
+#[path = "api_activity.rs"]
+mod activity_rpc;
 #[path = "admission.rs"]
 pub(crate) mod admission;
 #[path = "api_authority.rs"]
@@ -2119,7 +2335,7 @@ mod authority;
 #[path = "api_brief.rs"]
 mod brief;
 #[path = "api_conversation_agent.rs"]
-mod conversation_agent;
+pub(crate) mod conversation_agent;
 #[path = "api_conversation_orphans.rs"]
 mod conversation_orphans;
 #[path = "api_conversation_runtime.rs"]

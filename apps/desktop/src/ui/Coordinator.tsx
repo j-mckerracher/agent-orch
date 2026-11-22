@@ -1,13 +1,13 @@
-/** S5: coordinator view. The conversation is D5 placeholder data; related tasks and approvals are real. */
+/** S5: the project's Coordinator tab. The conversation first; related tasks and decisions one click deeper. */
 import { useState } from "react";
-import { asDaemonError, type DaemonError } from "../daemon/errors";
+import { asDaemonError } from "../daemon/errors";
 import type { CoordinatorMessage, ProposedTask, SimulatedReceipt } from "../sources/types";
-import { Crumbs } from "./ConnectionStrip";
-import { basename, pendingApprovals } from "./format";
+import { pendingApprovals } from "./format";
+import { ActionStatus, useAction } from "./action";
 import { QueueWaitNote, useQueueWaits } from "./QueueWaitNote";
 import { useGate, useServices, useSource, useStore } from "./services";
-import { Button } from "./theme";
-import { ErrorNotice, LoadableRegion, Notice, SimulatedReceipts, SourceSection, StateText } from "./widgets";
+import { Button, Disclosure } from "./theme";
+import { LoadableRegion, Notice, SimulatedReceipts, SourceSection, StateText, failureText } from "./widgets";
 
 export function Coordinator({ projectId }: { projectId: string }) {
   const { data, router, drafts, sources } = useServices();
@@ -24,29 +24,27 @@ export function Coordinator({ projectId }: { projectId: string }) {
   const [replies, setReplies] = useState<CoordinatorMessage[]>([]);
   const [proposals, setProposals] = useState<ProposedTask[]>([]);
   const [receipts, setReceipts] = useState<SimulatedReceipt[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
-  const [failure, setFailure] = useState<DaemonError | null>(null);
+  // One action per button: each shows its own spinner and result, and the other button waits while one runs.
+  const message = useAction();
+  const proposal = useAction();
 
-  const submit = async (what: "message" | "proposal") => {
+  const submit = (what: "message" | "proposal") => {
     const call = what === "message" ? sources.coordinator.send : sources.coordinator.propose;
     if (!call) return;
-    setBusy(true);
-    setStatus(null);
-    setFailure(null);
-    try {
-      await call.call(sources.coordinator, projectId, draft);
-      setStatus(
-        what === "message"
-          ? "Message recorded. Nothing acts on it automatically."
-          : "Proposal validated and recorded. No task was created.",
-      );
+    const action = what === "message" ? message : proposal;
+    const label = what === "message" ? "Sending the message" : "Validating the proposal";
+    void action.run(`${label}…`, async () => {
+      try {
+        await call.call(sources.coordinator, projectId, draft);
+      } catch (error) {
+        return { kind: "failed", text: failureText(label, asDaemonError(error)) };
+      }
       setNonce((n) => n + 1);
-    } catch (error) {
-      setFailure(asDaemonError(error));
-    } finally {
-      setBusy(false);
-    }
+      return {
+        kind: "saved",
+        text: what === "message" ? "Message recorded. Nothing acts on it automatically." : "Proposal validated and recorded. No task was created.",
+      };
+    });
   };
 
   const own = (tasks.data ?? []).filter((task) => task.contract.project_id === projectId);
@@ -55,18 +53,10 @@ export function Coordinator({ projectId }: { projectId: string }) {
   const pending = pendingApprovals(approvals.data ?? []).filter((a) => ownIds.has(a.action.task_id));
 
   return (
-    <main className="ps-page">
-      <Crumbs
-        items={[
-          { label: "Projects", onClick: () => router.navigate({ name: "projects" }) },
-          { label: basename(projectId), onClick: () => router.navigate({ name: "project", projectId }) },
-          { label: "Coordinator" },
-        ]}
-      />
-      <h1>Coordinator</h1>
+    <div>
       {!real && (
         <Notice tone="warn" role="status">
-          The coordinator conversation service is unavailable (D5). Everything below it is a preview.
+          The coordinator conversation service is unavailable. This is a preview.
         </Notice>
       )}
       <SourceSection
@@ -84,17 +74,20 @@ export function Coordinator({ projectId }: { projectId: string }) {
                 </li>
               ))}
             </ul>
-            <h4>Structured proposals</h4>
-            <ul aria-label="Proposals" className="ps-list">
-              {[...convo.proposals, ...proposals].map((proposal, index) => (
-                <li key={`${index}:${proposal.id}`}>
-                  {proposal.objective} — validation {proposal.validation}
-                  {proposal.validationErrors.length > 0 && `: ${proposal.validationErrors.join("; ")}`}
-                  {proposal.dependencies.length > 0 && ` (depends on ${proposal.dependencies.join(", ")})`}; suggested
-                  delivery {proposal.suggestedDelivery}
-                </li>
-              ))}
-            </ul>
+            {[...convo.proposals, ...proposals].length > 0 && (
+              <Disclosure summary="Structured proposals" count={[...convo.proposals, ...proposals].length}>
+                <ul aria-label="Proposals" className="ps-list">
+                  {[...convo.proposals, ...proposals].map((proposal, index) => (
+                    <li key={`${index}:${proposal.id}`}>
+                      {proposal.objective} — validation {proposal.validation}
+                      {proposal.validationErrors.length > 0 && `: ${proposal.validationErrors.join("; ")}`}
+                      {proposal.dependencies.length > 0 && ` (depends on ${proposal.dependencies.join(", ")})`}; suggested
+                      delivery {proposal.suggestedDelivery}
+                    </li>
+                  ))}
+                </ul>
+              </Disclosure>
+            )}
             {convo.outstandingDecisions.length > 0 && (
               <ul aria-label="Outstanding decisions" className="ps-steps">
                 {convo.outstandingDecisions.map((text) => (
@@ -108,30 +101,34 @@ export function Coordinator({ projectId }: { projectId: string }) {
       <section aria-label="Objective composer" className="ps-section ps-composer">
         <label>
           {real ? "Message or proposal JSON" : "Draft objective"}
-          <textarea value={draft} onChange={(event) => drafts.setCoordinator(projectId, event.target.value)} />
+          <textarea
+            value={draft}
+            onChange={(event) => {
+              drafts.setCoordinator(projectId, event.target.value);
+              message.clear();
+              proposal.clear();
+            }}
+          />
         </label>
         {real ? (
           <div>
             <div className="ps-actions">
               <Button
                 variant="primary"
-                disabled={busy || !gate.can("coordinator") || draft.trim() === ""}
-                onClick={() => void submit("message")}
+                pending={message.pending}
+                disabled={proposal.pending || !gate.can("coordinator") || draft.trim() === ""}
+                onClick={() => submit("message")}
               >
                 Send message
               </Button>
               <Button
-                disabled={busy || !gate.can("coordinator") || draft.trim() === ""}
-                onClick={() => void submit("proposal")}
+                pending={proposal.pending}
+                disabled={message.pending || !gate.can("coordinator") || draft.trim() === ""}
+                onClick={() => submit("proposal")}
               >
                 Validate proposal
               </Button>
             </div>
-            {status && <p role="status">{status}</p>}
-            {failure && <ErrorNotice error={failure} action="Contacting the coordinator" />}
-            {failure?.indeterminate && (
-              <p role="status">The outcome is unknown. Submitting the same text again reuses the same request key.</p>
-            )}
           </div>
         ) : (
           <div>
@@ -160,10 +157,12 @@ export function Coordinator({ projectId }: { projectId: string }) {
             <SimulatedReceipts label="Simulated receipts" receipts={receipts} />
           </div>
         )}
+        {/* Outside the conditional: a live change of the service must not drop a submitted result. */}
+        <ActionStatus action={message} />
+        <ActionStatus action={proposal} />
       </section>
 
-      <section aria-label="Related live work" className="ps-section">
-        <h2>Related live tasks and decisions</h2>
+      <Disclosure summary="Related tasks and decisions" count={`${own.length} tasks, ${pending.length} pending`}>
         <LoadableRegion
           what="tasks"
           loadable={tasks}
@@ -177,7 +176,7 @@ export function Coordinator({ projectId }: { projectId: string }) {
               <ul aria-label="Related tasks" className="ps-list">
                 {own.map((task) => (
                   <li key={task.contract.id} className="ps-project-row ps-task-row">
-                    <code>{task.contract.id}</code> <span className="ps-row-main">{task.contract.objective}</span> <StateText state={task.state} />{" "}
+                    <span className="ps-row-main">{task.contract.objective}</span> <StateText state={task.state} />{" "}
                     <QueueWaitNote state={task.state} wait={waits.get(task.contract.id)} />
                     <Button onClick={() => router.navigate({ name: "task", projectId, taskId: task.contract.id })}>
                       Open task
@@ -190,7 +189,7 @@ export function Coordinator({ projectId }: { projectId: string }) {
                   <li key={approval.id} className="ps-project-row">
                     Approval <code>{approval.id}</code> for task <code>{approval.action.task_id}</code>{" "}
                     <Button
-                      onClick={() => router.navigate({ name: "review", projectId, taskId: approval.action.task_id })}
+                      onClick={() => router.navigate({ name: "global", view: "review", taskId: approval.action.task_id })}
                     >
                       Open review
                     </Button>
@@ -200,7 +199,7 @@ export function Coordinator({ projectId }: { projectId: string }) {
             </div>
           )}
         </LoadableRegion>
-      </section>
-    </main>
+      </Disclosure>
+    </div>
   );
 }

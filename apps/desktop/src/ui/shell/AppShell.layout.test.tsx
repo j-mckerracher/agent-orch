@@ -9,15 +9,12 @@ import { AppShell } from "./AppShell";
 import type { ShellSlots } from "./slots";
 
 const slots: ShellSlots = {
+  activity: null,
+  agentsCount: null,
   reviewCount: null,
-  workstreamsCount: null,
-  workstreamsTree: null,
-  themeToggle: null,
   topUsage: null,
   topSearch: null,
-  topCounts: null,
-  activity: null,
-  resources: null,
+  topNeedYou: null,
 };
 
 function memoryStorage(initial: Record<string, string> = {}): LayoutStorage & { data: Record<string, string> } {

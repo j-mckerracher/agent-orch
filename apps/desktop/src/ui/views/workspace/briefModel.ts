@@ -2,11 +2,11 @@
 import type { Brief, BriefGrant, BriefItem } from "../../../sources/surfaces/types";
 
 export const BRIEF_HEADING = "While you were away";
-export const BRIEF_ACK_TEXT = "Acknowledge";
+export const BRIEF_ACK_TEXT = "Dismiss";
 export const BRIEF_FIXTURE_TEXT = "Fixture data: nothing was saved";
 export const BRIEF_ACKED_TEXT = "Return brief acknowledged";
 export const BRIEF_READY_TEXT = "Return brief ready";
-export const BRIEF_ACK_FAILED_TEXT = "The return brief could not be acknowledged. Try again.";
+export const BRIEF_ACK_FAILED_TEXT = "The return brief could not be acknowledged.";
 export const BRIEF_WAITING_HEADING = "Decisions waiting for you";
 export const BRIEF_ATTENTION_HEADING = "Work that needs attention";
 export const BRIEF_GRANTS_HEADING = "Standing approvals";

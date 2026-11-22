@@ -35,6 +35,9 @@ pub struct AgentLaunchRequest {
     pub args: Vec<String>,
     /// Explicit working directory for the child.
     pub working_dir: PathBuf,
+    /// Set only for a task launch below Full, so the child gets the task git guard. See
+    /// `orchestrator_runtime::LaunchRequest::git_guard`.
+    pub git_guard: bool,
 }
 
 /// Actual feature support of a detected adapter. Unsupported capabilities
@@ -72,17 +75,29 @@ pub enum AgentEvent {
     ThinkingDelta {
         text: String,
     },
+    /// A tool call began. `summary` is the provider's raw one-line description of the input
+    /// (a file path, a command). Adapters send it unredacted and uncut; the daemon redacts and
+    /// bounds it before anything is stored or shown.
     ToolStarted {
         tool_id: String,
         name: String,
+        summary: String,
     },
+    /// A tool call ended. `summary` is the raw short result text, empty when the provider gives none.
     ToolFinished {
         tool_id: String,
         success: bool,
+        summary: String,
     },
     ApprovalRequested {
         approval_id: Uuid,
         description: String,
+    },
+    /// The agent proposed a plan that requires caller approval via `respond_approval`.
+    /// `plan` is the full plan text and is never empty (adapters emit nothing for an empty plan).
+    PlanProposed {
+        approval_id: Uuid,
+        plan: String,
     },
     TurnFinished {
         outcome: TurnOutcome,
@@ -109,6 +124,16 @@ impl std::fmt::Debug for StderrText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "StderrText(<redacted {} bytes>)", self.0.len())
     }
+}
+
+/// The caller's answer to an `ApprovalRequested` or `PlanProposed` event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Approve,
+    /// `reason` is passed to the agent as the denial message.
+    Deny {
+        reason: String,
+    },
 }
 
 /// Outcome of a completed turn.
@@ -223,4 +248,20 @@ mod tests {
         assert!(!debug.contains("top-secret-line"));
         assert!(debug.contains("<redacted 15 bytes>"));
     }
+}
+
+#[async_trait]
+pub trait InteractiveAgentHandle: AgentHandle {
+    /// Send one follow-up user prompt on the live session.
+    /// Returns `Err(AgentError::Protocol(_))` if the child already exited or a turn is still running.
+    async fn send_turn(&mut self, prompt: &str) -> Result<()>;
+
+    /// Answer the event whose id is `approval_id`.
+    /// Returns `Err(AgentError::Protocol(_))` if the id was never issued or was already answered.
+    /// An id is answerable exactly once.
+    async fn respond_approval(
+        &mut self,
+        approval_id: Uuid,
+        decision: ApprovalDecision,
+    ) -> Result<()>;
 }

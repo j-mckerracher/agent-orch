@@ -109,7 +109,7 @@ test("sidebar and connection controls stay separate and independent", async ({ p
     await expect(connectionToggle).toHaveAttribute("aria-expanded", "false");
     await expect(sidebarToggle).toHaveAttribute("aria-expanded", "true");
     await page.getByRole("navigation", { name: "Primary views" })
-      .getByRole("link", { name: /Agents & Sessions/ })
+      .getByRole("link", { name: /^Agents/ })
       .click();
     await expect(page).toHaveURL(/#\/agents$/);
     await expect(page.getByTestId("shell-sidebar")).toBeVisible();
@@ -118,7 +118,36 @@ test("sidebar and connection controls stay separate and independent", async ({ p
   }
 });
 
-test("System Usage stays reachable and unclipped in the activity popover at 960 CSS px", async ({ page }) => {
+test("System Usage and agent slots stay reachable and unclipped on the Settings page at 960 CSS px", async ({ page }) => {
+  await page.setViewportSize(viewport);
+  await page.goto("/?fixture=1#/settings?page=limits");
+  await expect(page.getByTestId("fixture-banner")).toBeVisible();
+
+  const section = page.getByTestId("limits-machine-load");
+  await expect(section.getByTestId("limits-slots")).toContainText("20 of 24 agent slots in use");
+  const usage = section.getByTestId("resource-strip");
+  await expect(usage).toHaveAttribute("open", "");
+  for (const name of resourceLabels) {
+    await expect(usage.getByText(name, { exact: true })).toBeVisible();
+  }
+
+  await usage.scrollIntoViewIfNeeded();
+  const geometry = await usage.evaluate((element) => ({
+    sectionRight: element.closest<HTMLElement>("section")!.getBoundingClientRect().right,
+    content: Array.from(element.querySelectorAll<HTMLElement>(".rs-item"), (item) => {
+      const rect = item.getBoundingClientRect();
+      return { left: rect.left, right: rect.right };
+    }),
+    width: innerWidth,
+  }));
+  expect(geometry.content).toHaveLength(resourceLabels.length);
+  for (const rect of geometry.content) {
+    expect(rect.left).toBeGreaterThanOrEqual(-1);
+    expect(rect.right).toBeLessThanOrEqual(Math.min(geometry.width, geometry.sectionRight) + 1);
+  }
+});
+
+test("System Usage stays reachable and unclipped in the activity card at 960 CSS px", async ({ page }) => {
   await openFixture(page, viewport.width);
 
   const activity = page.getByTestId("workspace-activity");
@@ -135,9 +164,9 @@ test("System Usage stays reachable and unclipped in the activity popover at 960 
 
   await usage.scrollIntoViewIfNeeded();
   const geometry = await usage.evaluate((element) => {
-    const popover = element.closest<HTMLElement>(".activity-popover");
-    if (!popover) throw new Error("System Usage is not inside the activity popover");
-    const bounds = popover.getBoundingClientRect();
+    const card = element.closest<HTMLElement>(".activity-card");
+    if (!card) throw new Error("System Usage is not inside the activity card");
+    const bounds = card.getBoundingClientRect();
     return {
       clip: {
         left: Math.max(0, bounds.left),
@@ -194,11 +223,13 @@ test("activity controls receive pointer input and activate at 760 CSS px", async
 });
 
 const censusRoutes = [
-  "#/workspace", "#/workstreams", "#/agents", "#/review", "#/projects", "#/settings",
-  "#/project/fixture%3Aproject-alpha", "#/project/fixture%3Aproject-alpha/tasks/all",
+  "#/workspace", "#/workstreams", "#/agents", "#/review", "#/projects",
+  "#/settings", "#/settings?page=limits", "#/settings?page=autonomy", "#/settings?page=repositories",
+  "#/settings?page=memory", "#/settings?page=notifications", "#/settings?page=appearance",
+  "#/project/fixture%3Aproject-alpha", "#/project/fixture%3Aproject-alpha/tasks/open",
   "#/project/fixture%3Aproject-alpha/task/fixture%3Atask-auth-1",
   "#/project/fixture%3Aproject-alpha/preview/fixture%3Atask-auth-1",
-  "#/project/fixture%3Aproject-alpha/coordinator",
+  "#/project/fixture%3Aproject-alpha/coordinator", "#/project/fixture%3Aproject-alpha/defaults",
   "#/project/fixture%3Aproject-alpha/review/fixture%3Atask-auth-1",
 ];
 
@@ -212,9 +243,7 @@ for (const width of [760, 761, 960, 961, 1150, 1151]) {
         await expect(page.getByTestId("shell-connection")).toBeVisible();
         await expect(page.locator("h1")).toHaveCount(1);
         await expect(page.locator('.shell-sidebar [aria-current="page"]').first()).toBeAttached();
-        if (route.includes("/review/")) {
-          await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Review");
-        }
+        if (route.includes("/review/")) await expect(page).toHaveURL(/#\/review\?task=/);
         await expect(page.locator(".shell")).toHaveAttribute("data-shell-tier",
           width <= 760 ? "narrow" : width <= 960 ? "stacked" : width <= 1150 ? "medium" : "full");
         const geometry = await page.evaluate(() => ({
@@ -227,10 +256,9 @@ for (const width of [760, 761, 960, 961, 1150, 1151]) {
           sidebarRight: document.querySelector(".shell-sidebar")!.getBoundingClientRect().right,
           sidebarBottom: document.querySelector(".shell-sidebar")!.getBoundingClientRect().bottom,
           slots: [document.documentElement, ...document.querySelectorAll<HTMLElement>(
-            ".shell-sidebar,.shell-topbar,.shell-main,main,.shell-activity,.shell-content")]
+            ".shell-sidebar,.shell-topbar,.shell-main,main,.shell-content")]
             .map(el => ({ slot: el.className || el.tagName, overflow: el.scrollWidth - el.clientWidth })),
           asides: [...document.querySelectorAll("aside")].map(el => el.getAttribute("aria-label")),
-          activityControls: document.querySelectorAll('[data-testid="shell-activity"]').length,
         }));
         console.log(JSON.stringify({ route, fixture, ...geometry }));
         expect(geometry.width).toBe(width);
@@ -249,6 +277,14 @@ for (const width of [760, 761, 960, 961, 1150, 1151]) {
   });
 }
 
+test("old task filter links land on the three filters", async ({ page }) => {
+  for (const [old, filter] of [["all", "open"], ["blocked", "open"], ["terminal", "done"], ["state%3ASucceeded", "done"], ["review", "review"]]) {
+    await page.goto(`/?fixture=1#/project/fixture%3Aproject-alpha/tasks/${old}`);
+    await expect(page).toHaveURL(new RegExp(`#/project/fixture%3Aproject-alpha/tasks/${filter}$`));
+    await expect(page.getByRole("group", { name: "Task filters" }).locator('[aria-pressed="true"]')).toHaveCount(1);
+  }
+});
+
 test("Back and Forward traverse canonical and non-canonical routes", async ({ page }) => {
   await page.goto("/?fixture=1#/agents");
   for (const [incoming, canonical] of [
@@ -261,20 +297,22 @@ test("Back and Forward traverse canonical and non-canonical routes", async ({ pa
     await expect(page).toHaveURL(/#\/agents$/);
     await page.goForward();
     await expect(page).toHaveURL(new RegExp(canonical + "$"));
-    await page.getByRole("link", { name: /Agents & Sessions/ }).click();
+    await page.getByRole("navigation", { name: "Primary views" }).getByRole("link", { name: /^Agents/ }).click();
     await expect(page).toHaveURL(/#\/agents$/);
   }
+  // The old project review hash redirects to the Review view, so it is read back as that route.
+  const landed = (route: string) => (route.includes("/review/") ? "#/review\\?task=fixture%3Atask-auth-1" : route.replaceAll("?", "\\?"));
   for (const route of censusRoutes) {
     await page.evaluate(hash => { location.hash = hash; }, route);
-    await expect(page).toHaveURL(new RegExp(route + "$"));
+    await expect(page).toHaveURL(new RegExp(landed(route) + "$"));
   }
   for (const route of [...censusRoutes].reverse().slice(1)) {
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(route + "$"));
+    await expect(page).toHaveURL(new RegExp(landed(route) + "$"));
   }
   for (const route of censusRoutes.slice(1)) {
     await page.goForward();
-    await expect(page).toHaveURL(new RegExp(route + "$"));
+    await expect(page).toHaveURL(new RegExp(landed(route) + "$"));
   }
 });
 
@@ -304,7 +342,7 @@ test("keyboard Tab census, reverse traversal and skip link", async ({ page }) =>
     await page.getByRole("link", { name: "Skip to main content" }).focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("#shell-main")).toBeFocused();
-    await page.getByRole("link", { name: /Agents & Sessions/ }).focus();
+    await page.getByRole("navigation", { name: "Primary views" }).getByRole("link", { name: /^Agents/ }).focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/#\/agents$/);
   }
@@ -346,7 +384,7 @@ const sidebarStates = ["min", "max", "collapsed"] as const;
 
 async function horizontalOverflow(page: Page) {
   return page.evaluate(() =>
-    [".shell", ".shell-body", ".shell-sidebar", ".shell-topbar", ".shell-main", ".shell-activity", ".shell-resources", ".shell-content"]
+    [".shell", ".shell-body", ".shell-sidebar", ".shell-topbar", ".shell-main", ".shell-content", ".shell-activity"]
       .map((selector) => document.querySelector<HTMLElement>(selector))
       .filter((element): element is HTMLElement => element !== null)
       // scrollWidth ignores clipping; a clipped box (the collapsed 0 px sidebar) cannot scroll or show overflow.
@@ -416,108 +454,81 @@ test("dragging the splitter resizes the sidebar and the toggle collapses it out 
   await expect(sidebar).toBeVisible();
 });
 
-test("agents and workstreams split columns follow the wireframe 1150 and 760 breakpoints", async ({ page }) => {
-  const trackCount = (selector: string) =>
-    page.locator(selector).evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
-
-  await page.setViewportSize({ width: 1150, height: viewport.height });
-  await page.goto("/?fixture=1#/agents");
-  await expect(page.locator(".agents-layout")).toBeVisible();
-  expect(await trackCount(".agents-layout"), "agents stacks at 1150 px").toBe(1);
-  await page.setViewportSize({ width: 1151, height: viewport.height });
-  expect(await trackCount(".agents-layout"), "agents splits above 1150 px").toBe(2);
-
-  await page.setViewportSize({ width: 1150, height: viewport.height });
+test("workstream rows stay inside the page and titles wrap at words, at 960 and 760 px", async ({ page }) => {
   await page.goto("/?fixture=1#/workstreams");
-  await expect(page.locator(".ws-layout")).toBeVisible();
-  const listColumn = await page
-    .locator(".ws-layout")
-    .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ")[0]);
-  expect(listColumn, "workstream list column is 145 px at 1150 px").toBe("145px");
-  expect(await trackCount(".ws-layout"), "workstreams keep two columns at 1150 px").toBe(2);
-  await page.setViewportSize({ width: 960, height: viewport.height });
-  expect(await trackCount(".ws-layout"), "workstreams keep two columns at 960 px").toBe(2);
-
-  await page.setViewportSize({ width: 760, height: viewport.height });
-  expect(await trackCount(".ws-layout"), "workstreams stack at 760 px").toBe(1);
-  expect(await trackCount(".ws-items"), "workstream list is two columns at 760 px").toBe(2);
-});
-
-test("the workstream list badge stays on one line and item titles do not wrap per letter at 960 px", async ({ page }) => {
-  await page.setViewportSize({ width: viewport.width, height: viewport.height });
-  await page.goto("/?fixture=1#/workstreams");
-  const badge = page.locator(".ws-list-marker .ui-badge");
-  await expect(badge).toBeVisible();
-
-  const lineHeight = parseFloat(await badge.evaluate((el) => getComputedStyle(el).lineHeight));
-  const box = await badge.boundingBox();
-  expect(box, "badge is laid out").toBeTruthy();
-  expect(box!.height, "badge is one line tall").toBeLessThanOrEqual(lineHeight * 1.5);
-  // The rendered text, not the box: a label wider than its box overflows visibly.
-  const textRight = await badge.evaluate((el) => {
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    return range.getBoundingClientRect().right;
-  });
-  const contentRight = await page.locator(".ws-list").evaluate((el) => {
-    const style = getComputedStyle(el);
-    return el.getBoundingClientRect().right - parseFloat(style.paddingRight);
-  });
-  expect(textRight, "badge text stays inside the list panel's content edge").toBeLessThanOrEqual(contentRight);
-  const itemRights = await page.locator(".ws-item").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
-  for (const right of itemRights) {
-    expect(right, "a list item stays inside the list panel").toBeLessThanOrEqual(contentRight + 1);
-  }
-
-  const titleLine = parseFloat(await page.locator(".ws-item-title").first().evaluate((el) => getComputedStyle(el).lineHeight));
-  const titles = await page.locator(".ws-item-title").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
-  for (const height of titles) {
-    expect(height, "an item title wraps at words, not per letter").toBeLessThanOrEqual(titleLine * 3);
+  for (const width of [960, 760]) {
+    await page.setViewportSize({ width, height: viewport.height });
+    await expect(page.getByTestId("ws-row").first()).toBeVisible();
+    const list = await page.locator(".ws-items").first().boundingBox();
+    expect(list, "the row list is laid out").toBeTruthy();
+    const rights = await page.getByTestId("ws-row").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
+    for (const right of rights) {
+      expect(right, `a row stays inside the list at ${width} px`).toBeLessThanOrEqual(list!.x + list!.width + 1);
+    }
+    const titleLine = parseFloat(await page.locator(".ws-row-name").first().evaluate((el) => getComputedStyle(el).lineHeight));
+    const titles = await page.locator(".ws-row-name").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+    for (const height of titles) {
+      expect(height, `a row title wraps at words, not per letter, at ${width} px`).toBeLessThanOrEqual(titleLine * 3);
+    }
+    expect(
+      await page.getByTestId("workstreams-view").evaluate((el) => el.scrollWidth <= el.clientWidth),
+      `the workstreams page does not scroll sideways at ${width} px`,
+    ).toBe(true);
   }
 });
 
-test("agents split is 1.1 to 1 at desktop width, with the first running task selected", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+test("agents rows stay inside the page at 960 and 760 px, and a task opens as its own view", async ({ page }) => {
   await page.goto("/?fixture=1#/agents");
-  const detail = page.getByRole("complementary", { name: "Selected task / session detail" });
-  await expect(detail).toContainText("fixture:task-running");
-  const work = await page.getByRole("region", { name: "Assigned work and sessions" }).boundingBox();
-  const selected = await detail.boundingBox();
-  expect(work).not.toBeNull();
-  expect(selected).not.toBeNull();
-  expect(selected!.width / work!.width).toBeCloseTo(1 / 1.1, 2);
+  for (const width of [960, 760]) {
+    await page.setViewportSize({ width, height: viewport.height });
+    await expect(page.getByTestId("agents-row").first()).toBeVisible();
+    const list = await page.getByTestId("agents-view").locator(".ws-items").first().boundingBox();
+    expect(list, "the row list is laid out").toBeTruthy();
+    const rights = await page.getByTestId("agents-row").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
+    for (const right of rights) {
+      expect(right, `a row stays inside the list at ${width} px`).toBeLessThanOrEqual(list!.x + list!.width + 1);
+    }
+    expect(
+      await page.getByTestId("agents-view").evaluate((el) => el.scrollWidth <= el.clientWidth),
+      `the agents page does not scroll sideways at ${width} px`,
+    ).toBe(true);
+  }
+  await page.getByTestId("agents-row").first().click();
+  await expect(page).toHaveURL(/#\/agents\?task=/);
+  await expect(page.getByTestId("agents-detail")).toBeVisible();
+  await expect(page.getByTestId("agents-row")).toHaveCount(0);
+  await page.locator(".ws-back").click();
+  await expect(page).toHaveURL(/#\/agents$/);
 });
 
-// DPES-1105 (RC-24): the wireframe reserves 324 px for the inspector column at 961 px and up, a 300 px card
-// and a 24 px gutter. The conversation must stop short of the open card, and the column stays when collapsed.
-const INSPECTOR_GAP = 24;
+// DPES-1105: the Workspace activity box has its own 324 px column beside the conversation (a 300 px card and a
+// 24 px gutter) at 961 px and up. The conversation must stop short of the card, and the column stays reserved
+// whether the card is open or collapsed, so the conversation width never changes.
+const ACTIVITY_GAP = 24;
 for (const [width, height] of [
   [1440, 900],
   [1920, 1080],
 ] as const) {
-  test(`workspace inspector has its own column at ${width} CSS px: the conversation stops short of the open card`, async ({ page }) => {
+  test(`workspace activity has its own column at ${width} CSS px: the conversation stops short of the open card`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto("/?fixture=1#/workspace");
     await expect(page.getByTestId("fixture-banner")).toBeVisible();
-    await expect(page.locator(".ws-head h2")).toBeVisible();
+    await expect(page.locator(".ws-head").getByRole("button", { name: /Choose conversation target/ })).toBeVisible();
 
     const conversation = page.locator(".ws-conversation");
-    const conversationRight = async () => {
-      const b = (await conversation.boundingBox())!;
-      return b.x + b.width;
-    };
+    const conversationBox = async () => (await conversation.boundingBox())!;
     const trigger = page.getByTestId("workspace-activity").getByRole("button", { name: /^Workspace activity/ });
-    await expect(trigger).toHaveAttribute("aria-expanded", "true");
-    await trigger.click();
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    const collapsedRight = await conversationRight();
+    const card = page.getByTestId("activity-card");
+    await expect(trigger, "open on load").toHaveAttribute("aria-expanded", "true");
+    await expect(card).toBeVisible();
+    const openBox = await conversationBox();
+    const cardBox = (await card.boundingBox())!;
+    expect(openBox.x + openBox.width, "conversation right edge vs activity card left edge").toBeLessThanOrEqual(cardBox.x - ACTIVITY_GAP);
 
     await trigger.click();
-    const card = page.getByTestId("activity-popover");
-    await expect(card).toBeVisible();
-    const cardBox = (await card.boundingBox())!;
-    expect(await conversationRight(), "conversation right edge vs inspector left edge").toBeLessThanOrEqual(cardBox.x - INSPECTOR_GAP);
-    expect(await conversationRight(), "column stays reserved while the card is open").toBeCloseTo(collapsedRight, 0);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    const collapsedBox = await conversationBox();
+    expect(collapsedBox.width, "column stays reserved: the conversation width is the same collapsed").toBeCloseTo(openBox.width, 0);
 
     const parts = await page.locator(".ws-conversation > *, .ws-log > *, .ws-composer-row > *").evaluateAll((els) =>
       els.map((el) => {
@@ -529,31 +540,93 @@ for (const [width, height] of [
     for (const part of parts) {
       const overlapsCard =
         part.left < cardBox.x + cardBox.width && part.right > cardBox.x && part.top < cardBox.y + cardBox.height && part.bottom > cardBox.y;
-      expect(overlapsCard, "a conversation part runs under the inspector card").toBe(false);
+      expect(overlapsCard, "a conversation part runs under the activity card").toBe(false);
     }
   });
 }
 
-test("the model chip's label, level and badge are whole and on one line beside the target, at 960 CSS px", async ({ page }) => {
+test("the activity box opens expanded, with System Usage expanded, on every load of the Workspace", async ({ page }) => {
+  await openFixture(page, 1440);
+  const trigger = page.getByTestId("workspace-activity").getByRole("button", { name: /^Workspace activity/ });
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId("resource-strip")).toHaveAttribute("open", "");
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await expect(page.getByTestId("fixture-banner")).toBeVisible();
+  await expect(trigger, "not remembered between loads").toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId("resource-strip")).toHaveAttribute("open", "");
+});
+
+for (const [width, side] of [
+  [1150, "beside"],
+  [961, "beside"],
+  [960, "above"],
+  [761, "above"],
+] as const) {
+  test(`the activity box sits ${side} the conversation at ${width} CSS px, without horizontal overflow`, async ({ page }) => {
+    await openFixture(page, width);
+    const activity = (await page.getByTestId("shell-activity").boundingBox())!;
+    const main = (await page.locator("#shell-main").boundingBox())!;
+    if (side === "beside") expect(activity.x, "activity starts where main ends").toBeGreaterThanOrEqual(main.x + main.width - 1);
+    else expect(activity.y + activity.height, "activity ends above main").toBeLessThanOrEqual(main.y + 1);
+    expect((await horizontalOverflow(page)).filter((row) => row.overflow > 0)).toEqual([]);
+  });
+}
+
+// The box grows with its content and shows no scrollbar until it needs more than 90% of the height the column has
+// (the visible height of main, which shares the column's grid row). Past that its card scrolls inside itself.
+test("the activity box has no scrollbar while it fits, and scrolls inside at 90% of the column when it does not", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fixture=1#/workspace");
+  await expect(page.getByTestId("fixture-banner")).toBeVisible();
+  const measure = () =>
+    page.evaluate(() => {
+      const card = document.querySelector<HTMLElement>('[data-testid="activity-card"]')!;
+      const box = document.querySelector<HTMLElement>('[data-testid="shell-activity"]')!.getBoundingClientRect();
+      const main = document.querySelector<HTMLElement>("#shell-main")!.getBoundingClientRect();
+      const conversation = document.querySelector<HTMLElement>(".ws-conversation")!.getBoundingClientRect();
+      return {
+        scrolls: card.scrollHeight > card.clientHeight + 1,
+        height: box.height,
+        available: main.height,
+        conversationWidth: conversation.width,
+        pageScrollsX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      };
+    });
+
+  const tall = await measure();
+  expect(tall.scrolls, "content fits in a tall window").toBe(false);
+  expect(tall.height).toBeLessThanOrEqual(0.9 * tall.available);
+
+  await page.setViewportSize({ width: 1440, height: 500 });
+  const short = await measure();
+  expect(short.scrolls, "content overflows in a short window").toBe(true);
+  expect(short.height, "capped at 90% of the available height").toBeLessThanOrEqual(0.9 * short.available + 1);
+  expect(short.height, "and uses all of that 90%").toBeGreaterThanOrEqual(0.9 * short.available - 2);
+  expect(short.conversationWidth, "no layout shift in the conversation column").toBeCloseTo(tall.conversationWidth, 0);
+  expect(short.pageScrollsX).toBe(false);
+
+  // Collapsing the card leaves the trigger alone, with no scrollbar.
+  await page.getByTestId("workspace-activity").getByRole("button", { name: /^Workspace activity/ }).click();
+  expect((await measure()).scrolls).toBe(false);
+});
+
+test("the model chip's label and badge are whole and on one line before the send button, at 960 CSS px", async ({ page }) => {
   await openFixture(page, 960);
   const chip = page.locator(".ws-model-root > .ws-chip-button");
-  const target = page.locator(".ws-composer-row > .ws-popover-root:not(.ws-model-root) > .ws-chip-button");
   const label = chip.locator(":scope > span").first();
-  const level = chip.locator(".ws-chip-level");
   const badge = chip.locator(".ui-badge");
-  await expect(chip).toContainText("Codex · default · medium · Auto");
+  await expect(chip).toContainText("Codex · default · medium");
   for (const [name, part] of [
     ["label", label],
-    ["level", level],
     ["badge", badge],
   ] as const) {
     expect(await part.evaluate((el) => el.scrollWidth <= el.clientWidth), `${name} is not clipped`).toBe(true);
     expect((await part.boundingBox())!.height, `${name} is one line`).toBeLessThan(24);
   }
   const chipBox = (await chip.boundingBox())!;
-  const targetBox = (await target.boundingBox())!;
   const sendBox = (await page.locator(".ws-composer .ws-send").boundingBox())!;
-  expect(Math.abs(chipBox.y - targetBox.y), "the chip sits on the target's row, not a new one").toBeLessThan(2);
   expect(chipBox.x + chipBox.width, "the chip ends before the send button").toBeLessThanOrEqual(sendBox.x);
 });
 
@@ -563,9 +636,6 @@ test.describe("connection strip collapse (DPES-1105)", () => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto("/?fixture=1#/workspace");
       await expect(page.getByTestId("fixture-banner")).toBeVisible();
-      const activityTrigger = page.getByTestId("workspace-activity").getByRole("button", { name: /^Workspace activity/ });
-      await activityTrigger.click();
-      await expect(activityTrigger).toHaveAttribute("aria-expanded", "false");
       const strip = page.getByTestId("shell-connection");
       const content = page.locator("#shell-main");
       const measure = async () => ({

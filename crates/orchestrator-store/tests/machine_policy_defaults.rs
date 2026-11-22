@@ -1,4 +1,4 @@
-//! The machine-wide task policy (DPES-692, migration 0073): a mode and its checks in the
+//! The machine-wide task policy (DPES-692, migration 0076): a mode and its checks in the
 //! settings row, the bottom layer under a project's row and a task's own choice.
 
 use std::fs;
@@ -20,8 +20,8 @@ fn commands() -> Vec<Vec<String>> {
     vec![vec!["cargo".to_owned(), "test".to_owned()]]
 }
 
-/// Builds the database as 0072 left it: the migrations up to 0072 applied, and no others.
-fn database_at_0072(directory: &Path) {
+/// Builds the database as 0075 left it: the migrations up to 0075 applied, and no others.
+fn database_at_0075(directory: &Path) {
     let legacy_dir = directory.join("legacy-migrations");
     fs::create_dir(&legacy_dir).unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
@@ -37,7 +37,7 @@ fn database_at_0072(directory: &Path) {
             .unwrap()
             .parse()
             .unwrap();
-        if version <= 72 {
+        if version <= 75 {
             fs::copy(&entry, legacy_dir.join(entry.file_name().unwrap())).unwrap();
         }
     }
@@ -63,15 +63,15 @@ fn database_at_0072(directory: &Path) {
                 .fetch_one(&mut connection)
                 .await
                 .unwrap();
-            assert_eq!(newest, 72);
+            assert_eq!(newest, 75);
             connection.close().await.unwrap();
         });
 }
 
 #[test]
-fn migration_0073_applies_to_a_0072_database_and_stores_local_only() {
+fn migration_0076_applies_to_a_0075_database_and_stores_local_only() {
     let directory = tempfile::tempdir().unwrap();
-    database_at_0072(directory.path());
+    database_at_0075(directory.path());
     let store = open(directory.path());
     assert_eq!(
         store.orchestrator_settings().unwrap().policy_defaults,

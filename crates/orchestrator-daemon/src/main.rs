@@ -8,6 +8,7 @@
 //! the approver secret to its stdin and closes the pipe. The daemon reads it
 //! before it creates anything, so a missing or malformed secret ends the start.
 //! Without the flag the daemon never reads stdin and no session can approve.
+mod activity;
 mod api;
 mod executor;
 mod idempotency;
@@ -17,12 +18,14 @@ mod mcp_relay;
 #[allow(dead_code)]
 mod mcp_server;
 mod steer;
+mod task_view;
 
 use api::DaemonApi;
 use executor::ExecutorConfig;
 use orchestrator_diagnostics::{install_panic_hook, Diagnostics};
 use orchestrator_ipc::{ApproverSecret, Server, ServerConfig};
-use orchestrator_store::{DataDirectoryLock, SqliteStore};
+use orchestrator_private_fs::DataDirectoryLock;
+use orchestrator_store::SqliteStore;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
@@ -144,7 +147,7 @@ fn default_data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{acquire_lock, parse_args, read_approver, APPROVER_REJECTED, USAGE};
-    use orchestrator_store::{DataDirectoryLock, DataDirectoryLockError};
+    use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError};
     use std::ffi::OsString;
     use std::path::PathBuf;
 

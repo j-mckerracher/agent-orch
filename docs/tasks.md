@@ -50,13 +50,19 @@ A task that Succeeded, Failed, VerificationFailed, or Canceled can be archived. 
 
 Open the task to see attempts, sessions, and the timeline. Click Review candidate when the task has a pending approval. A Failed or VerificationFailed task can be retried from its page.
 
-## Thinking
+## Conversation
 
-Open a task, pick a session, and open Thinking under Recent output to read that session's thinking. It refreshes about every 2 seconds while the session runs. Copy thinking copies the full text. Empty means nothing was recorded.
+Open a task in Agents and it lands on the Chat tab, the first of Chat, Output, Attempts and Event feed, every time. Chat shows the agent's conversation like the Orchestrator Workspace: the session's live activity, its retained output as plain text, and the messages and answers you send from the page. Type in the box at the bottom and press Enter to send, or Shift+Enter for a new line. A draft you have not sent is kept for the task. The box is on unless the agent is working or being verified; when it is off, the reason shows under it. A running task cannot be steered, but its thread stays readable. A finished task is reopened by a message and continues its earlier session, or refuses the message if it has no session the agent can resume. A task that has not started yet gets the message as its first instructions.
 
-The panel shows everything the provider exposes. Newer Claude and GitHub Copilot models return summarized thinking. Codex returns raw reasoning only on models that support it. Sessions from before this feature have no thinking.
+The thread shows activity first, then output, then what you said in this window, with the live status line last. The daemon gives activity and output no times, so the app cannot interleave them. When a task has more than one session, the Session picker above the tabs chooses which session's thread Chat shows. A message goes to the task, not to the session the picker shows, so the picker does not change who receives it.
 
-Thinking is capped at 8 MiB per task session. When the cap is reached, the text ends with "[thinking truncated: limit reached]" and the panel says the log hit its size limit.
+## Live activity
+
+Open a task and stay on Chat. While the session runs, the thread shows its thinking and a timeline of its tool calls, and a status line such as "Running Bash · 12 s" or "No activity for 30 s". It refreshes every second. Once the session ends the thread shows the recorded history and no status line. It is the same activity as in [the Orchestrator Workspace chat](chat.md#live-activity), including the tool call marks and the result preview. Jump to latest returns you to the newest line after you scroll up. Copy thinking copies the full text.
+
+Sessions from before this feature have thinking only. A task page connected to an older daemon shows thinking only.
+
+Limits. Thinking is capped at 8 MiB per task session. When the cap is reached, the text ends with "[thinking truncated: limit reached]" and the panel says the log hit its size limit. Thinking is not redacted. Tool summaries and result previews are redacted and cut to 160 and 400 characters, and a session keeps at most 400 tool calls.
 
 ## Workflow agent
 

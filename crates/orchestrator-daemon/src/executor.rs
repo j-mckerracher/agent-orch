@@ -25,15 +25,16 @@
 //! its task `Running` until the next daemon start reconciles it, and agent
 //! output is consumed but not persisted beyond the lifecycle events.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
 use crate::steer::{bounded_reason, SteerAnswer, SteerRequest, SteerRoutes, STEER_ANSWER_TIMEOUT};
 use orchestrator_agents::cli_compat::{
@@ -59,8 +60,8 @@ use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::verify::{pending_verifications, verify_attempt, Verified};
 use orchestrator_git::{
-    create_task_worktree, is_safe_branch_name, release_task_worktree, BranchPrefix,
-    Error as GitError, Released, Repository, Treehouse,
+    create_task_worktree, is_safe_branch_name, release_task_worktree, reopen_task_worktree,
+    slot_attached_to, BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
 };
 use orchestrator_runtime::reconcile::{capture_exact_process_identity, capture_process_identity};
 use orchestrator_store::{
@@ -343,31 +344,15 @@ pub(crate) fn test_treehouse_program() -> PathBuf {
         })
 }
 
-/// Last time each running session produced an agent event, in Unix ms. In memory only:
-/// agent output is not persisted (see the module note), so a restart empties it and every
-/// running attempt gets a fresh quiet period. The wake scheduler's stall check reads it
-/// (DPES-1105).
-#[derive(Default)]
-pub(crate) struct SessionPulse {
-    last: Mutex<HashMap<String, u64>>,
-}
+/// Admission gate for an idle shutdown: `false` while the daemon serves, `true` once an accepted
+/// shutdown closed it. Work holds a read guard while it runs, and the shutdown decision takes the
+/// write lock, so work either began before the decision (and vetoes it) or never begins.
+pub(crate) type StopGate = Arc<RwLock<bool>>;
 
-impl SessionPulse {
-    pub(crate) fn touch(&self, session_id: &str) {
-        self.touch_at(session_id, unix_now_ms());
-    }
-
-    pub(crate) fn touch_at(&self, session_id: &str, now_ms: u64) {
-        lock(&self.last).insert(session_id.to_owned(), now_ms);
-    }
-
-    pub(crate) fn last_event_ms(&self, session_id: &str) -> Option<u64> {
-        lock(&self.last).get(session_id).copied()
-    }
-
-    pub(crate) fn forget(&self, session_id: &str) {
-        lock(&self.last).remove(session_id);
-    }
+/// A read guard while the daemon still serves; `None` once the gate is closed.
+pub(crate) fn serving(gate: &RwLock<bool>) -> Option<RwLockReadGuard<'_, bool>> {
+    let guard = gate.read().unwrap_or_else(PoisonError::into_inner);
+    (!*guard).then_some(guard)
 }
 
 pub(crate) struct Executor {
@@ -389,16 +374,51 @@ struct Inner {
     /// Project that received the last start; mirrors the loop's fairness
     /// cursor so read models order the queue as the next pass would.
     cursor: Mutex<Option<String>>,
-    /// Liveness of running sessions, touched by `monitor_agent`.
-    pulse: Arc<SessionPulse>,
+    /// Tasks the user forced to start. One pass takes them all, so a force is a one-shot: the
+    /// task starts in that pass or stays queued for its real reason.
+    forced: Mutex<BTreeSet<String>>,
+    /// What running sessions are doing, updated by `monitor_agent`. Shared with the chat turns
+    /// and the wake scheduler's stall check.
+    board: Arc<ActivityBoard>,
     admission: AdmissionGate,
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    /// Supervisor and resumed-verification threads that have started and not ended.
+    workers: AtomicUsize,
+    stop_gate: StopGate,
+}
+
+/// Counts one supervisor or verification thread in `Inner::workers` from before it is spawned
+/// until it ends, so an idle shutdown never sees a gap between the hand-off and the thread.
+struct WorkerSlot(Arc<Inner>);
+
+impl WorkerSlot {
+    fn new(inner: &Arc<Inner>) -> Self {
+        inner.workers.fetch_add(1, Ordering::AcqRel);
+        Self(inner.clone())
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.workers.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Executor {
+    /// [`Self::start_gated`] with a gate nothing closes.
+    #[cfg(test)]
     pub(crate) fn start(store: Arc<SqliteStore>, config: ExecutorConfig) -> Result<Self, String> {
+        Self::start_gated(store, config, StopGate::default(), Arc::default())
+    }
+
+    pub(crate) fn start_gated(
+        store: Arc<SqliteStore>,
+        config: ExecutorConfig,
+        stop_gate: StopGate,
+        board: Arc<ActivityBoard>,
+    ) -> Result<Self, String> {
         let admission = AdmissionGate::new(config.admission.clone(), config.data_dir.clone());
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)
             .map_err(|error| format!("cannot prepare treehouse: {error}"))?;
@@ -412,9 +432,12 @@ impl Executor {
             stop: AtomicBool::new(false),
             blocked: Mutex::new(None),
             cursor: Mutex::new(None),
-            pulse: Arc::new(SessionPulse::default()),
+            forced: Mutex::default(),
+            board,
             output: Arc::default(),
             verifying: Mutex::default(),
+            workers: AtomicUsize::new(0),
+            stop_gate,
         });
         // A weak reference: the gate outlives the executor and must not keep it alive.
         let weak = Arc::downgrade(&inner);
@@ -435,12 +458,19 @@ impl Executor {
     }
 
     /// The registry the wake scheduler's stall check reads.
-    pub(crate) fn pulse(&self) -> Arc<SessionPulse> {
-        self.inner.pulse.clone()
+    pub(crate) fn board(&self) -> Arc<ActivityBoard> {
+        self.inner.board.clone()
     }
 
     /// Asks the scheduler to run a pass now (task admitted, retried, finished).
     pub(crate) fn wake(&self) {
+        self.inner.request_pass();
+    }
+
+    /// Starts `task_id` in the next pass past the worker caps, the load gate and the admission
+    /// check. The caller has checked that the task is queued and could start.
+    pub(crate) fn force_start(&self, task_id: &str) {
+        lock(&self.inner.forced).insert(task_id.to_owned());
         self.inner.request_pass();
     }
 
@@ -493,6 +523,11 @@ impl Executor {
     /// out between an admission and its launch.
     pub(crate) fn has_pending_pass(&self) -> bool {
         *lock(&self.inner.dirty)
+    }
+
+    /// True while a supervisor or verification thread is running.
+    pub(crate) fn has_live_workers(&self) -> bool {
+        self.inner.workers.load(Ordering::Acquire) != 0
     }
 
     /// The next scheduling pass's fairness cursor and whether the restart gate
@@ -667,11 +702,11 @@ impl Inner {
             }
         };
         for (task_id, attempt_id) in pending {
-            let inner = self.clone();
+            let slot = WorkerSlot::new(self);
             let name = format!("verify-{task_id}");
             let spawned = thread::Builder::new()
                 .name(name.clone())
-                .spawn(move || inner.verify_candidate(&task_id, &attempt_id));
+                .spawn(move || slot.0.verify_candidate(&task_id, &attempt_id));
             if let Err(error) = spawned {
                 self.config.diagnostics.error(
                     LOG,
@@ -764,7 +799,9 @@ impl Inner {
         let mut last_started_project = None;
         while !self.stop.load(Ordering::SeqCst) {
             *lock(&self.dirty) = false;
-            if !gate_open {
+            // Held for the whole pass but not for the wait below.
+            let pass_guard = serving(&self.stop_gate);
+            if pass_guard.is_some() && !gate_open {
                 terminate_orphaned_agents(&self.store, diag);
                 let running_before = running_task_ids(&self.store, diag, "before_recovery_gate");
                 match reconcile_before_scheduling_with(&self.store, diag) {
@@ -799,7 +836,7 @@ impl Inner {
                     }
                 }
             }
-            if gate_open {
+            if pass_guard.is_some() && gate_open {
                 self.schedule_pass(&mut last_started_project);
                 *lock(&self.cursor) = last_started_project.clone();
             }
@@ -808,6 +845,7 @@ impl Inner {
             } else {
                 BLOCKED_RETRY
             };
+            drop(pass_guard);
             let dirty = lock(&self.dirty);
             if !*dirty && !self.stop.load(Ordering::SeqCst) {
                 drop(
@@ -890,10 +928,12 @@ impl Inner {
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
         // A closed load gate leaves every task Queued; running tasks are not touched.
         let (open_questions, resumable) = open_questions;
+        let forced = std::mem::take(&mut *lock(&self.forced));
         let scheduler = scheduler
             .with_start_gate(self.config.load.start_gate(Instant::now()))
             .with_open_questions(&open_questions)
-            .with_resumable(&resumable);
+            .with_resumable(&resumable)
+            .with_forced(&forced);
         let plan = scheduler.schedule(Some(&authorization));
         let mut running = snapshots
             .iter()
@@ -907,16 +947,18 @@ impl Inner {
             let Some(task) = tasks.iter().find(|task| &task.contract.id == task_id) else {
                 continue;
             };
-            let decision = self.admission.check(running);
-            if !decision.admitted {
-                deferred.push(task_id.clone());
-                deferred_decision = Some(decision.clone());
+            if !forced.contains(task_id) {
+                let decision = self.admission.check(running);
+                if !decision.admitted {
+                    deferred.push(task_id.clone());
+                    deferred_decision = Some(decision.clone());
+                    last_decision = Some(decision);
+                    continue;
+                }
                 last_decision = Some(decision);
-                continue;
+                launched_project = Some(task.contract.project_id.clone());
             }
-            last_decision = Some(decision);
             running += 1;
-            launched_project = Some(task.contract.project_id.clone());
             if task.state == TaskState::Waiting {
                 self.resume(task);
             } else {
@@ -961,6 +1003,8 @@ impl Inner {
             model_selection: task.contract.model_selection.clone(),
             permission: task.contract.permission,
             worktree: PathBuf::new(),
+            base_commit: String::new(),
+            slot: None,
             in_place: false,
             status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
             session: JobSession::New(uuid::Uuid::new_v4().hyphenated().to_string()),
@@ -1070,16 +1114,23 @@ impl Inner {
                 (reason, format!("cannot create worktree: {error}"))
             })
             .and_then(|checkout| {
-                worker_status::prepare(&job.status_dir)
-                    .map(|file| (checkout, file))
-                    .map_err(|error| {
-                        (
-                            STATUS_FILE_FAILED,
-                            format!("cannot prepare the status file: {error}"),
-                        )
-                    })
+                let file = worker_status::prepare(&job.status_dir).map_err(|error| {
+                    (
+                        STATUS_FILE_FAILED,
+                        format!("cannot prepare the status file: {error}"),
+                    )
+                })?;
+                let launch = worker_environment::prepare_launch(
+                    &job,
+                    &checkout,
+                    task.contract.kind,
+                    (self.config.locate_workflow_agent)(),
+                    task.contract.work_item.as_ref(),
+                )
+                .map_err(|reason| (reason, format!("the launch was refused: {reason}")))?;
+                Ok((checkout, file, launch))
             });
-        let (checkout, status_file) = match prepared {
+        let (checkout, status_file, launch) = match prepared {
             Ok(prepared) => prepared,
             Err((reason, detail)) => {
                 // No process exists yet: take the attempt through Running so
@@ -1100,12 +1151,29 @@ impl Inner {
             }
         };
         job.worktree = checkout.path.clone();
+        job.base_commit = checkout.base_commit.clone();
+        job.slot = launch.slot;
+        let plugin_dir = job.status_dir.join(worker_environment::PLUGIN_DIR);
+        // What the user wrote before the task started goes with its first instructions.
+        let early = store
+            .pending_replies(&task_id)
+            .map_err(|error| format!("cannot read the user's messages: {error}"))?;
+        let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
+        let early: Vec<_> = early.iter().map(reply_for_worker).collect();
         // The agent launches with the brief, never the bare objective (DPES-1108).
         job.objective = orchestrator_core::brief::render(
             &task.contract,
-            (!in_place).then_some(checkout.path.as_path()),
+            &orchestrator_core::brief::Environment {
+                level: job.permission,
+                shell: worker_environment::shell_access(&job.agent, job.permission),
+                worktree: (!in_place).then_some(checkout.path.as_path()),
+                plugin_dir: Some(&plugin_dir),
+                inputs: &launch.inputs,
+            },
             &status_file,
         );
+        job.objective
+            .push_str(&orchestrator_core::brief::render_launch_messages(&early));
         let path = checkout.path.display().to_string();
         let workspace = if in_place {
             Workspace::in_place(workspace_id, task_id.clone(), path)
@@ -1138,18 +1206,21 @@ impl Inner {
                 },
             )
             .map_err(|error| format!("cannot record session: {error}"))?;
+        store
+            .mark_launch_replies_delivered(&task_id, &job.session_id, &early_ids)
+            .map_err(|error| format!("cannot mark the user's messages delivered: {error}"))?;
         self.start_supervisor(job)
     }
 
     /// Hands a recorded session to its own supervisor thread.
     fn start_supervisor(self: &Arc<Self>, job: Job) -> Result<(), String> {
-        let inner = self.clone();
+        let slot = WorkerSlot::new(self);
         let supervisor_job = job.clone();
         let spawned = thread::Builder::new()
             .name(format!("agent-{}", job.task_id))
             .spawn(move || {
-                supervise(&inner, supervisor_job);
-                inner.request_pass();
+                supervise(&slot.0, supervisor_job);
+                slot.0.request_pass();
             });
         if let Err(error) = spawned {
             fail_before_agent_exit(
@@ -1176,6 +1247,42 @@ impl Inner {
                 &[("task_id", task_id), ("error", &error)],
             );
         }
+    }
+
+    /// Leases a new slot for a finished task that is continuing after its own went back to the
+    /// pool, on the task's branch, and records it as the task's newest workspace.
+    fn reopen_workspace(
+        &self,
+        previous: &Workspace,
+        workspace_id: &str,
+        contract: &orchestrator_core::contract::TaskContract,
+    ) -> Result<Workspace, String> {
+        let repository = Repository::new(Path::new(&contract.project_id))
+            .map_err(|error| format!("its repository cannot be opened: {error}"))?;
+        std::fs::create_dir_all(&self.config.worktrees_root)
+            .map_err(|error| format!("the worktree folder cannot be made: {error}"))?;
+        let root = std::fs::canonicalize(&self.config.worktrees_root)
+            .map_err(|error| format!("the worktree folder cannot be read: {error}"))?;
+        let worktree = reopen_task_worktree(
+            &repository,
+            &previous.branch,
+            &previous.base_commit,
+            &root,
+            &self.treehouse,
+            workspace_id,
+        )
+        .map_err(|error| format!("a new worktree cannot be leased: {error}"))?;
+        let workspace = Workspace {
+            id: workspace_id.to_owned(),
+            task_id: previous.task_id.clone(),
+            path: worktree.path().display().to_string(),
+            branch: worktree.branch().to_owned(),
+            base_commit: worktree.base_sha().to_owned(),
+        };
+        self.store
+            .add_workspace(&workspace)
+            .map_err(|error| format!("the new worktree cannot be recorded: {error}"))?;
+        Ok(workspace)
     }
 
     fn prepare_resume(self: &Arc<Self>, task: &TaskRecord) -> Result<(), String> {
@@ -1205,12 +1312,18 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
         let rendered: Vec<_> = replies.iter().map(reply_for_worker).collect();
-        let Some(prompt) = orchestrator_core::brief::render_resume(&rendered) else {
+        let prompt = if target.follow_up {
+            orchestrator_core::brief::render_follow_up(&rendered)
+        } else {
+            orchestrator_core::brief::render_resume(&rendered)
+        };
+        let Some(prompt) = prompt else {
             return fail("the replies are too long to send in one turn");
         };
+        let number = target.attempt_number;
         // A missing worktree is permanent, so it fails the task instead of being planned again
         // on every pass. Only a store read that failed is retried.
-        let Some(workspace) = store
+        let Some(mut workspace) = store
             .list_workspaces()
             .map_err(|error| format!("cannot read the worktree: {error}"))?
             .into_iter()
@@ -1219,8 +1332,25 @@ impl Inner {
         else {
             return fail("its worktree is no longer recorded");
         };
-        let number = target.attempt_number;
-        let job = Job {
+        // The task's slot went back to the pool, so this attempt continues in a new one. A
+        // retried pass finds the workspace its first try recorded.
+        let new_workspace = format!("{task_id}-workspace-{number}");
+        if target.fresh_workspace && workspace.id != new_workspace && !workspace.is_in_place() {
+            let previous = workspace;
+            workspace = match self.reopen_workspace(&previous, &new_workspace, contract) {
+                Ok(workspace) => workspace,
+                Err(reason) => return fail(&reason),
+            };
+            if let Err(reason) = session_transcript::follow(
+                &contract.agent,
+                Path::new(&previous.path),
+                Path::new(&workspace.path),
+                &agent_session_id,
+            ) {
+                return fail(reason);
+            }
+        }
+        let mut job = Job {
             task_id: task_id.clone(),
             attempt_id: target.attempt_id.clone(),
             session_id: format!("{task_id}-session-{number}-{}", target.sessions + 1),
@@ -1229,12 +1359,33 @@ impl Inner {
             model_selection: contract.model_selection.clone(),
             permission: contract.permission,
             worktree: PathBuf::from(&workspace.path),
+            base_commit: workspace.base_commit.clone(),
+            slot: None,
             in_place: workspace.is_in_place(),
-            status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
+            // A follow-up reports to the status file it was first told about.
+            status_dir: worker_status::status_dir(
+                &self.config.data_dir,
+                &task_id,
+                target.status_attempt_number,
+            ),
             session: JobSession::Resume(agent_session_id.clone()),
             diag: self.config.diagnostics.clone(),
             output: self.output.clone(),
         };
+        // The same checks a first launch passed, against the status directory and slot it kept.
+        match worker_environment::check_resume(
+            &job,
+            contract.kind,
+            &workspace.branch,
+            &contract.project_id,
+        ) {
+            Ok(slot) => job.slot = slot,
+            Err(reason) => {
+                return store
+                    .fail_waiting_task(&task_id, reason)
+                    .map_err(|error| format!("cannot fail the waiting task: {error}"));
+            }
+        }
         let reply_ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
         store
             .begin_resume(
@@ -1266,6 +1417,7 @@ fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_co
             orchestrator_store::ReplyKind::Answer => ReplyKind::Answer,
             orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
             orchestrator_store::ReplyKind::Message => ReplyKind::Message,
+            orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
         },
         question: reply.question.clone(),
         text: reply.text.clone(),
@@ -1322,6 +1474,10 @@ struct Job {
     model_selection: Option<ModelSelection>,
     permission: PermissionLevel,
     worktree: PathBuf,
+    /// The commit the worktree was created from. Empty for an in-place task.
+    base_commit: String,
+    /// The slot's Git directories, from launch. `None` for an in-place task.
+    slot: Option<SlotDirs>,
     /// The task runs in its project's directory, not a worktree: nothing to commit.
     in_place: bool,
     /// The attempt's status directory, the one path outside the worktree the agent may write.
@@ -1345,9 +1501,16 @@ impl Job {
 /// Paths `git status` reports as changed or untracked in a worktree, or `None`
 /// when it cannot be inspected. Used only to say how much work a failed or
 /// interrupted run left behind; the worktree itself is never removed.
-fn uncommitted_paths(worktree: &Path) -> Option<usize> {
+fn uncommitted_paths(job: &Job) -> Option<usize> {
+    let worktree = job.worktree.as_path();
     if worktree.as_os_str().is_empty() {
         return None;
+    }
+    // A slot the agent re-attached is not inspected: a Git command there would run its filters.
+    if let Some(slot) = &job.slot {
+        if !slot_attached_to(worktree, &slot.common) {
+            return None;
+        }
     }
     git_checked(
         worktree,
@@ -1360,8 +1523,8 @@ fn uncommitted_paths(worktree: &Path) -> Option<usize> {
 /// The preserved-work facts every failure event carries.
 fn preserved_work(job: &Job) -> (String, String) {
     let worktree = job.worktree.display().to_string();
-    let uncommitted = uncommitted_paths(&job.worktree)
-        .map_or_else(|| "unknown".to_owned(), |count| count.to_string());
+    let uncommitted =
+        uncommitted_paths(job).map_or_else(|| "unknown".to_owned(), |count| count.to_string());
     (worktree, uncommitted)
 }
 
@@ -1481,6 +1644,7 @@ pub(crate) fn submit_channel(status_dir: &Path, support: ChannelSupport) -> RunC
             .session
             .then_some(TaskSession::New(SESSION_PLACEHOLDER)),
         in_place: false,
+        git_dirs: &[],
     }
 }
 
@@ -1535,6 +1699,20 @@ pub(crate) struct RunChannel<'a> {
     pub(crate) status_dir: Option<&'a Path>,
     pub(crate) session: Option<TaskSession<'a>>,
     pub(crate) in_place: bool,
+    /// The slot's git directories a commit writes: its gitdir, `objects`, and the branch refs.
+    /// Never the common `config`, `hooks` or `info`.
+    pub(crate) git_dirs: &'a [PathBuf],
+}
+
+impl RunChannel<'_> {
+    /// Every directory beyond the worktree the run may write: the status directory, then the
+    /// git directories.
+    fn write_dirs(&self) -> Vec<&Path> {
+        self.status_dir
+            .into_iter()
+            .chain(self.git_dirs.iter().map(PathBuf::as_path))
+            .collect()
+    }
 }
 
 /// The program and argument vector the daemon launches for `agent`, or `None`
@@ -1560,6 +1738,7 @@ pub(crate) fn agent_command(
                 .codex_program
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("codex"));
+            let write_dirs = channel.write_dirs();
             if let Some(TaskSession::Resume(id)) = channel.session {
                 let args = CodexAdapter::args_for_resume(
                     permission,
@@ -1568,16 +1747,19 @@ pub(crate) fn agent_command(
                     model,
                     effort,
                     workflow_agent,
-                    channel.status_dir,
+                    &write_dirs,
                     channel.in_place,
                 )?;
                 return Some((program, args));
             }
             let mut args =
                 CodexAdapter::args_for_task(permission, objective, model, effort, workflow_agent)?;
-            if let Some(dir) = channel.status_dir {
+            if !write_dirs.is_empty() {
                 let separator = args.iter().rposition(|arg| arg == "--")?;
-                args.splice(separator..separator, task_session::status_dir_args(dir));
+                args.splice(
+                    separator..separator,
+                    task_session::add_dir_args(&write_dirs),
+                );
             }
             // `codex exec` refuses a directory that is not a Git repository unless told otherwise.
             if channel.in_place {
@@ -1593,9 +1775,7 @@ pub(crate) fn agent_command(
                 effort,
                 workflow_agent,
             );
-            if let Some(dir) = channel.status_dir {
-                args.extend(task_session::status_dir_args(dir));
-            }
+            args.extend(task_session::add_dir_args(&channel.write_dirs()));
             if let Some(session) = channel.session {
                 args.extend(task_session::claude_session_args(session));
             }
@@ -1619,6 +1799,7 @@ pub(crate) fn agent_command(
                 config.copilot_credit_cap,
                 workflow_agent,
             );
+            args.extend(CopilotAdapter::selection_args(model, effort));
             extend_copilot_channel(&mut args, permission, channel);
             Some((
                 config
@@ -1638,21 +1819,32 @@ fn extend_copilot_channel(
     permission: PermissionLevel,
     channel: RunChannel<'_>,
 ) {
-    if let Some(dir) = channel.status_dir {
-        args.extend(task_session::copilot_status_args(dir, permission));
-    }
+    args.extend(task_session::copilot_dir_args(
+        &channel.write_dirs(),
+        permission,
+    ));
     if let Some(session) = channel.session {
         args.push(task_session::copilot_session_arg(session));
     }
 }
 
 impl Job {
+    /// Whether the child gets the task git guard. Only a task below Full: Full is unrestricted by
+    /// definition, and chat never comes through here.
+    fn git_guard(&self) -> bool {
+        self.permission != PermissionLevel::Full
+    }
+
     /// The run's channel, limited to what the CLI offers.
     fn channel(&self, support: ChannelSupport) -> RunChannel<'_> {
         RunChannel {
             status_dir: support.status_dir.then_some(self.status_dir.as_path()),
             session: support.session.then(|| self.session.as_task_session()),
             in_place: self.in_place,
+            git_dirs: self
+                .slot
+                .as_ref()
+                .map_or(&[], |slot| slot.grants.as_slice()),
         }
     }
 }
@@ -1695,18 +1887,12 @@ async fn launch_channel(
 }
 
 /// Launches a Copilot task. The run directory lives in the handle, so it is
-/// removed when the run ends. A model selection is refused, because Copilot
-/// offers none.
+/// removed when the run ends. A model or effort choice goes on the command line.
 async fn spawn_copilot(
     inner: &Inner,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
-    if job.model_selection.is_some() {
-        return Err(
-            "model selection refused: GitHub Copilot offers no model or effort selection".into(),
-        );
-    }
     let mut adapter = CopilotAdapter::new();
     if let Some(program) = &inner.config.copilot_program {
         adapter = adapter.with_program(program);
@@ -1733,12 +1919,18 @@ async fn spawn_copilot(
         inner.config.copilot_credit_cap,
         workflow_agent.as_ref(),
     );
+    let selection = job.model_selection.as_ref();
+    args.extend(CopilotAdapter::selection_args(
+        selection.and_then(|s| s.model.as_deref()),
+        selection.and_then(|s| s.effort.as_deref()),
+    ));
     extend_copilot_channel(&mut args, job.permission, job.channel(support));
     inner
         .config
         .check_launch(&job.agent, &program, &executable, &args)
         .await?;
     let request = AgentLaunchRequest {
+        git_guard: job.git_guard(),
         program,
         args,
         working_dir: job.worktree.clone(),
@@ -1774,21 +1966,10 @@ impl From<&str> for LaunchFailure {
     }
 }
 
-/// The workflow agent for one launch. A missing agent only warns on the attempt;
-/// the attempt still launches, without it.
-fn launch_workflow_agent(inner: &Inner, job: &Job) -> Option<WorkflowAgent> {
-    let agent = (inner.config.locate_workflow_agent)();
-    if agent.is_none() {
-        job.diag.warn(
-            LOG,
-            "workflow_agent_missing",
-            &job.event_fields(&[(
-                "reason",
-                "pstack workflow agent not found; launching without it",
-            )]),
-        );
-    }
-    agent
+/// The workflow agent a run launches with: the copy the preflight staged in the status
+/// directory, never the shared plugin cache.
+fn launch_workflow_agent(job: &Job) -> Option<WorkflowAgent> {
+    workflow_agent::plugin_at(&job.status_dir.join(worker_environment::PLUGIN_DIR))
 }
 
 /// Says the installed CLI cannot take the workflow agent, so the attempt launches plain.
@@ -1872,6 +2053,7 @@ async fn spawn_agent(
         .check_launch(&job.agent, &program, &executable, &args)
         .await?;
     let request = AgentLaunchRequest {
+        git_guard: job.git_guard(),
         program,
         args,
         working_dir: job.worktree.clone(),
@@ -1892,9 +2074,11 @@ enum AdapterChoice {
 
 async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let store = &*inner.store;
-    let (mut handle, support) = match spawn_agent(inner, job, launch_workflow_agent(inner, job))
-        .await
-    {
+    let Some(workflow) = launch_workflow_agent(job) else {
+        fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
+        return Ok(());
+    };
+    let (mut handle, support) = match spawn_agent(inner, job, Some(workflow)).await {
         Ok(spawned) => spawned,
         Err(error) => {
             let (reason, detail) = match error {
@@ -2032,7 +2216,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         after,
         known_session,
     );
-    let pulse = Some(inner.pulse.as_ref());
+    let board = Some(inner.board.as_ref());
     let steers = inner
         .config
         .steer
@@ -2042,13 +2226,13 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         store,
         &owner,
         job,
-        pulse,
+        board,
         Some(&mut tail),
         Some(steers),
     )
     .await;
     inner.config.steer.forget(&job.session_id);
-    inner.pulse.forget(&job.session_id);
+    inner.board.forget(&job.session_id);
     tail.drain(store, job);
     if let (COPILOT_AGENT, Ok(outcome)) = (job.agent.as_str(), &monitored) {
         inner.config.copilot_sign_in.record_run(&outcome.exit);
@@ -2163,7 +2347,7 @@ async fn monitor_agent(
     monitor_agent_with(handle, store, owner, job, None, None, None).await
 }
 
-/// `pulse`, when given, is touched at the start and on every agent event. `tail`, when given,
+/// `board`, when given, is touched at the start and updated on every agent event. `tail`, when given,
 /// reads the worker's status file about once a second and learns the agent's session id.
 /// `steers`, when given, receives operator steers and answers each one.
 async fn monitor_agent_with(
@@ -2171,7 +2355,7 @@ async fn monitor_agent_with(
     store: &SqliteStore,
     owner: &CancellationOwner,
     job: &Job,
-    pulse: Option<&SessionPulse>,
+    board: Option<&ActivityBoard>,
     mut tail: Option<&mut StatusTail>,
     steers: Option<Receiver<SteerRequest>>,
 ) -> Result<MonitorOutcome, String> {
@@ -2184,9 +2368,10 @@ async fn monitor_agent_with(
     let mut supervision_error = None;
     let mut request_unreadable_logged = false;
     let started_ms = unix_now_ms();
-    if let Some(pulse) = pulse {
-        pulse.touch_at(&job.session_id, started_ms);
+    if let Some(board) = board {
+        board.begin(&job.session_id);
     }
+    let mut thinking = Coalescer::default();
 
     loop {
         if !attempted {
@@ -2196,6 +2381,7 @@ async fn monitor_agent_with(
                     attempted = true;
                     job.diag
                         .info(LOG, "cancellation_requested", &job.event_fields(&[]));
+                    flush_thinking(store, job, &mut thinking);
                     match handle.cancel().await {
                         Ok(()) => {
                             let exit = handle.wait().await;
@@ -2307,6 +2493,15 @@ async fn monitor_agent_with(
             }
             tail.poll(store, job);
         }
+        if thinking.due() {
+            flush_thinking(store, job, &mut thinking);
+        }
+        if !matches!(
+            event,
+            None | Some(Ok(Some(AgentEvent::ThinkingDelta { .. })))
+        ) {
+            flush_thinking(store, job, &mut thinking);
+        }
         match event {
             None => continue,
             Some(Ok(Some(AgentEvent::SessionExited { .. }))) => {
@@ -2330,18 +2525,7 @@ async fn monitor_agent_with(
             }
             Some(Ok(Some(event))) => {
                 record_output(job, &event);
-                if let AgentEvent::ThinkingDelta { text } = &event {
-                    // Best effort: lost thinking never fails the run.
-                    if let Err(error) = store.append_session_thinking(&job.session_id, text) {
-                        eprintln!(
-                            "orchestrator-daemon: cannot record thinking for session {}: {error}",
-                            job.session_id
-                        );
-                    }
-                }
-                if let Some(pulse) = pulse {
-                    pulse.touch(&job.session_id);
-                }
+                record_activity(store, board, job, &event, &mut thinking);
                 record_usage(&mut *handle, store, owner, started_ms, requested_model)
             }
             Some(Ok(None)) => {
@@ -2358,6 +2542,7 @@ async fn monitor_agent_with(
         }
     }
 
+    flush_thinking(store, job, &mut thinking);
     if !requested
         && matches!(
             store.cancellation_request(owner),
@@ -2388,6 +2573,85 @@ async fn monitor_agent_with(
         cancellation_error: cancel_error,
         supervision_error,
     })
+}
+
+/// Writes the buffered thinking as one row. Best effort: lost thinking never fails the run.
+fn flush_thinking(store: &SqliteStore, job: &Job, thinking: &mut Coalescer) {
+    if let Some(text) = thinking.take() {
+        if let Err(error) = store.append_session_thinking(&job.session_id, &text) {
+            eprintln!(
+                "orchestrator-daemon: cannot record thinking for session {}: {error}",
+                job.session_id
+            );
+        }
+    }
+}
+
+/// Updates the board for one agent event and stores what it adds to the session's activity:
+/// tool rows at once, thinking through `thinking`. Everything is best effort.
+fn record_activity(
+    store: &SqliteStore,
+    board: Option<&ActivityBoard>,
+    job: &Job,
+    event: &AgentEvent,
+    thinking: &mut Coalescer,
+) {
+    let session = job.session_id.as_str();
+    let on_board = |update: &dyn Fn(&ActivityBoard)| {
+        if let Some(board) = board {
+            update(board);
+        }
+    };
+    match event {
+        AgentEvent::ThinkingDelta { text } => {
+            on_board(&|board| board.set_phase(session, Phase::Thinking));
+            if let Some(joined) = thinking.push(text) {
+                if let Err(error) = store.append_session_thinking(session, &joined) {
+                    eprintln!(
+                        "orchestrator-daemon: cannot record thinking for session {session}: {error}"
+                    );
+                }
+            }
+        }
+        AgentEvent::MessageDelta { .. } => {
+            on_board(&|board| board.set_phase(session, Phase::Replying))
+        }
+        AgentEvent::ToolStarted {
+            tool_id,
+            name,
+            summary,
+        } => match ToolStart::bounded(tool_id, name, summary) {
+            Some(tool) => {
+                if let Err(error) =
+                    store.append_session_tool_started(session, &tool.id, &tool.name, &tool.summary)
+                {
+                    eprintln!(
+                        "orchestrator-daemon: cannot record tool for session {session}: {error}"
+                    );
+                }
+                on_board(&|board| board.tool_started(session, tool.clone()));
+            }
+            None => on_board(&|board| board.touch(session)),
+        },
+        AgentEvent::ToolFinished {
+            tool_id,
+            success,
+            summary,
+        } => match ToolEnd::bounded(tool_id, *success, summary) {
+            Some(end) => {
+                if let Err(error) =
+                    store.append_session_tool_finished(session, &end.id, end.ok, &end.summary)
+                {
+                    eprintln!(
+                        "orchestrator-daemon: cannot record tool result for session {session}: {error}"
+                    );
+                }
+                on_board(&|board| board.tool_finished(session, &end.id));
+            }
+            None => on_board(&|board| board.touch(session)),
+        },
+        _ => on_board(&|board| board.touch(session)),
+    }
 }
 
 /// Records the session id the agent reported. Codex names its own session this way. Claude was
@@ -2539,7 +2803,15 @@ fn finish(
             let committed = if job.in_place {
                 Ok(None)
             } else {
-                commit_candidate(&job.worktree, &job.task_id)
+                match &job.slot {
+                    Some(slot) => commit_candidate(
+                        &job.worktree,
+                        &job.task_id,
+                        &job.base_commit,
+                        &slot.common,
+                    ),
+                    None => Err("the worktree's Git directories were never read".to_owned()),
+                }
             };
             let changed = match committed {
                 Ok(changed) => changed,
@@ -2915,11 +3187,10 @@ fn fail_records(
     );
 }
 
+/// Runs Git in an agent's slot with the slot guard, so no hook or fsmonitor the agent wrote runs.
 fn git(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new("git")
-        .args(["-c", "core.longpaths=true"])
+    orchestrator_git::slot_git_command(cwd)
         .args(args)
-        .current_dir(cwd)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("cannot run git {}: {error}", args.join(" ")))
@@ -2938,45 +3209,57 @@ fn git_checked(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String
     }
 }
 
-/// Commits whatever the agent left in the worktree so the candidate is a
-/// stable commit on the task branch. Never touches the primary checkout.
-/// Returns how many files the commit holds, or `None` when the agent changed nothing.
-fn commit_candidate(worktree: &Path, task_id: &str) -> Result<Option<usize>, String> {
+/// Makes the candidate a stable commit on the task branch, never touching the primary checkout.
+/// The agent may have committed on the branch already: those commits are the candidate, and any
+/// files it left uncommitted are committed on top. Returns how many files the candidate changes
+/// from `base`, or `None` when it changes none.
+fn commit_candidate(
+    worktree: &Path,
+    task_id: &str,
+    base: &str,
+    common: &Path,
+) -> Result<Option<usize>, String> {
+    if !slot_attached_to(worktree, common) {
+        return Err("worktree is attached to a different Git repository".to_owned());
+    }
     let status = git_checked(
         worktree,
         &["status", "--porcelain", "--untracked-files=all"],
     )?;
-    if status.stdout.is_empty() {
-        return Ok(None);
-    }
-    git_checked(worktree, &["add", "--all", "--"])?;
-    if git(worktree, &["diff", "--cached", "--quiet"])?
-        .status
-        .success()
-    {
-        return Ok(None);
+    if !status.stdout.is_empty() {
+        git_checked(worktree, &["add", "--all", "--"])?;
+        if !git(worktree, &["diff", "--cached", "--quiet"])?
+            .status
+            .success()
+        {
+            let message = format!("agent-orch candidate {task_id}");
+            let name = format!("user.name={}", orchestrator_git::AGENT_NAME);
+            let email = format!("user.email={}", orchestrator_git::AGENT_EMAIL);
+            git_checked(
+                worktree,
+                &["-c", &name, "-c", &email, "commit", "-m", &message],
+            )?;
+        }
     }
     // NUL-terminated names, so a file name that contains a newline still counts as one file.
-    let staged = git_checked(worktree, &["diff", "--cached", "--name-only", "-z"])?;
-    let files = staged
+    let changed = git_checked(
+        worktree,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            base,
+            "HEAD",
+            "--",
+        ],
+    )?;
+    let files = changed
         .stdout
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty())
         .count();
-    let message = format!("agent-orch candidate {task_id}");
-    git_checked(
-        worktree,
-        &[
-            "-c",
-            "user.name=Agent Orchestrator",
-            "-c",
-            "user.email=agent-orch@localhost",
-            "commit",
-            "-m",
-            &message,
-        ],
-    )?;
-    Ok(Some(files))
+    Ok((files > 0).then_some(files))
 }
 
 /// Terminates agents whose owner daemon is gone, using only an exact identity
@@ -3103,6 +3386,12 @@ pub(crate) mod output_ring;
 
 #[path = "worker_status.rs"]
 pub(crate) mod worker_status;
+
+#[path = "worker_environment.rs"]
+pub(crate) mod worker_environment;
+
+#[path = "session_transcript.rs"]
+pub(crate) mod session_transcript;
 
 #[cfg(all(test, unix))]
 #[path = "executor_tests.rs"]

@@ -93,7 +93,7 @@ describe("fixture mode", () => {
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("—");
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent(/sample data is not counted/);
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("—");
-    expect(screen.getByTestId("top-counts")).toHaveTextContent("— require attention");
+    expect(screen.getByTestId("top-need-you")).toHaveTextContent("— need you");
     const queue = within(panel).getByTestId("activity-queue");
     expect(within(queue).getByText("Add refresh-token expiry")).toBeInTheDocument();
     expect(within(queue).getByText("First in queue")).toBeInTheDocument();
@@ -144,7 +144,7 @@ describe("live mode", () => {
     const { panel } = await mountPanel(liveDaemon());
     await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("1"));
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("1");
-    expect(screen.getByTestId("top-counts")).toHaveTextContent("1 require attention");
+    expect(screen.getByTestId("top-need-you")).toHaveTextContent("1 need you");
     expect(within(panel).getByTestId("activity-attention-a1")).toBeInTheDocument();
     expect(within(panel).getByText("Priority not reported")).toBeInTheDocument();
   });
@@ -255,7 +255,7 @@ describe("live mode", () => {
       expect(within(panel).getByTestId("activity-task-t4")).toBeInTheDocument();
       expect(within(panel).getByTestId("activity-attention-a3")).toBeInTheDocument();
       expect(screen.getByTestId("nav-review-count")).toHaveTextContent("2");
-      expect(screen.getByTestId("top-counts")).toHaveTextContent("2 require attention");
+      expect(screen.getByTestId("top-need-you")).toHaveTextContent("2 need you");
     });
   });
 
@@ -269,7 +269,9 @@ describe("live mode", () => {
     expect(fake.callsTo("tasks.cancel")).toHaveLength(0);
     expect(within(panel).getByRole("button", { name: /Stop objective of t1/ })).toHaveFocus();
     await user.click(within(panel).getByRole("button", { name: /Stop objective of t1/ }));
+    fake.delayNext("tasks.cancel", 150);
     await user.click(within(panel).getByRole("button", { name: "Confirm stop" }));
+    expect(within(panel).getByRole("button", { name: "Confirm stop" })).toHaveAttribute("aria-busy", "true");
     await waitFor(() => expect(fake.callsTo("tasks.cancel")).toHaveLength(1));
     expect(fake.callsTo("tasks.cancel")[0].params).toMatchObject({ task_id: "t1" });
     expect(await within(panel).findByTestId("activity-notice")).toHaveTextContent("not proof");
@@ -337,7 +339,7 @@ describe("accessibility", () => {
   });
 });
 
-describe("workspace activity popover", () => {
+describe("workspace activity column", () => {
   it("starts expanded: a labeled trigger with aria-expanded=true and a visible card it controls", async () => {
     const { panel } = await mountPanel(null);
     const trigger = within(panel).getByRole("button", { name: /^Workspace activity/ });
@@ -375,7 +377,7 @@ describe("workspace activity popover", () => {
     const trigger = within(panel).getByRole("button", { name: /^Workspace activity/ });
     await waitFor(() => expect(within(trigger).getByTestId("activity-badge")).toHaveTextContent("1"));
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("1");
-    expect(screen.getByTestId("top-counts")).toHaveTextContent("1 require attention");
+    expect(screen.getByTestId("top-need-you")).toHaveTextContent("1 need you");
   });
 
   it("the_nav_the_top_bar_and_the_badge_agree_when_something_is_held", async () => {
@@ -389,10 +391,10 @@ describe("workspace activity popover", () => {
     await waitFor(() => expect(within(trigger).getByTestId("activity-badge")).toHaveTextContent("1"));
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("1");
     expect(screen.getByTestId("nav-review-count")).toHaveAccessibleName("1 pending decisions: 1 approvals, 0 proposed actions");
-    expect(screen.getByTestId("top-counts")).toHaveTextContent("1 require attention");
+    expect(screen.getByTestId("top-need-you")).toHaveTextContent("1 need you");
   });
 
-  it("closes on Escape and returns focus to the trigger", async () => {
+  it("collapses on Escape inside the panel and returns focus to the trigger", async () => {
     const { panel, user } = await mountPanel(null);
     const trigger = within(panel).getByRole("button", { name: /^Workspace activity/ });
     const summary = detailsFor(panel, "Agent slots").querySelector("summary") as HTMLElement;
@@ -402,13 +404,23 @@ describe("workspace activity popover", () => {
     expect(trigger).toHaveFocus();
   });
 
-  it("closes on a pointer press outside the card and stays open for presses inside it", async () => {
+  it("ignores Escape pressed outside the panel", async () => {
+    const { panel, user } = await mountPanel(null);
+    const trigger = within(panel).getByRole("button", { name: /^Workspace activity/ });
+    // Focus in the rest of the shell, e.g. the top-bar search or the composer, must not collapse the column.
+    (document.querySelector(".shell-topbar input") as HTMLElement).focus();
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("stays open when the pointer or focus leaves it: the column never covers the conversation", async () => {
     const { panel, user } = await mountPanel(null);
     const trigger = within(panel).getByRole("button", { name: /^Workspace activity/ });
     await user.click(detailsFor(panel, "Agent slots").querySelector("summary") as HTMLElement);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
     await user.click(document.body);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    (document.querySelector(".shell-topbar input") as HTMLElement).focus();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(trigger.getAttribute("aria-controls") ?? "")).toBeVisible();
   });
 
   it("starts queue, attention, slots and every queue row collapsed", async () => {
@@ -424,13 +436,13 @@ describe("workspace activity popover", () => {
     expect(within(runningRow).getByRole("button", { name: /^Stop Add refresh-token expiry/ })).toBeInTheDocument();
   });
 
-  it("places the resources slot last inside the popover", async () => {
+  it("shows System Usage expanded as the last section", async () => {
     const { panel } = await mountPanel(null);
     const sections = panel.querySelector(".activity-sections") as HTMLElement;
-    // The shell's resources slot is reserved as the last child; here it holds the default placeholder.
     const last = sections.lastElementChild as HTMLElement;
-    expect(last).toBe(within(panel).getByTestId("slot-resources"));
-    expect(panel.querySelector('[data-testid="activity-popover"]')).toContainElement(last);
+    expect(last).toBe(within(panel).getByTestId("resource-strip"));
+    expect(last).toHaveAttribute("open");
+    expect(panel.querySelector('[data-testid="activity-card"]')).toContainElement(last);
   });
 
   it("keeps the honest empty states inside the expanded sections", async () => {
@@ -478,7 +490,7 @@ describe("pending decision count", () => {
     const { panel } = await mountPanel(fake);
     await waitFor(() => expect(screen.getByTestId("nav-review-count")).toHaveTextContent("3"));
     expect(screen.getByTestId("nav-review-count")).toHaveAccessibleName("3 pending decisions: 1 approvals, 2 proposed actions");
-    expect(screen.getByTestId("top-counts")).toHaveTextContent("3 require attention");
+    expect(screen.getByTestId("top-need-you")).toHaveTextContent("3 need you");
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("3");
     expect(within(panel).getByRole("button", { name: /^Workspace activity/ })).toHaveAccessibleName(/3 require attention/);
     await waitFor(() => expect(within(panel).getByTestId("activity-status")).toHaveTextContent("3 require attention"));
@@ -492,7 +504,7 @@ describe("pending decision count", () => {
     await act(async () => services.data.refreshProposals());
     await waitFor(() => {
       expect(screen.getByTestId("nav-review-count")).toHaveTextContent("2");
-      expect(screen.getByTestId("top-counts")).toHaveTextContent("2 require attention");
+      expect(screen.getByTestId("top-need-you")).toHaveTextContent("2 need you");
       expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("2");
     });
   });
@@ -512,7 +524,7 @@ describe("pending decision count", () => {
     expect(within(panel).getByRole("button", { name: /^Workspace activity/ })).toHaveAccessibleName(/2\+ require attention/);
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("2+");
     expect(screen.getByTestId("nav-review-count")).toHaveAccessibleName("2+ pending decisions: 0 approvals, 2+ proposed actions");
-    expect(screen.getByTestId("top-counts")).toHaveTextContent("2+ require attention");
+    expect(screen.getByTestId("top-need-you")).toHaveTextContent("2+ need you");
   });
 
   it("all_three_places_show_a_dash_while_the_proposals_list_has_not_loaded_though_approvals_have", async () => {
@@ -525,7 +537,7 @@ describe("pending decision count", () => {
     });
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("—");
     expect(screen.getByTestId("nav-review-count")).toHaveAccessibleName("pending decisions: not available");
-    expect(screen.getByTestId("top-counts")).toHaveTextContent("— require attention");
+    expect(screen.getByTestId("top-need-you")).toHaveTextContent("— need you");
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("—");
   });
 

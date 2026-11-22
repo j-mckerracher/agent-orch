@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +13,10 @@ import { createServices } from "../src/ui/createServices";
 import { ServicesProvider } from "../src/ui/services";
 import { WorkspaceView } from "../src/ui/views/workspace/WorkspaceView";
 import { CHOICE_PREFERENCE_KEY } from "../src/ui/views/workspace/modelChoice";
-import { RESTRICTED_PREFERENCE_KEY } from "../src/ui/views/workspace/permissionLevel";
 import { projectLabel } from "../src/ui/views/workspace/targets";
 import { NodeConnector, fakeAgentEnv, noAgentsEnv, startDaemon } from "./harness";
+
+const CODEX_MODE_KEY = "agent-orch.chat.mode.codex";
 
 // A saved model choice (DPES-1105) lives in browser storage, which outlives a test.
 afterEach(() => {
@@ -29,6 +31,16 @@ async function until<T>(read: () => T | undefined | false | Promise<T | undefine
     if (v) return v as T;
     if (Date.now() > deadline) throw new Error(`timeout ${label}`);
     await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** Whether a process whose command line holds `needle` runs. `pgrep` exits 1 when none does. */
+function agentRunning(needle: string): boolean {
+  try {
+    execFileSync("pgrep", ["-f", needle]);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -60,6 +72,10 @@ async function prepare(env: Record<string, string> = noAgentsEnv(), reconnect: R
 // With no installed agent the daemon's runtime fails closed with `runtime_unavailable`. These
 // tests prove the UI reports exactly that and never produces a reply of its own. The tests after
 // them use the deterministic fake agent (`examples/fake_agent`) as the only installed agent.
+/** An activity entry's text is its thinking; every other entry has its own text. */
+const shownText = (entry: { kind: string; text: string; items?: readonly { kind: string; text?: string }[] }) =>
+  entry.kind === "activity" ? (entry.items ?? []).map((item) => item.text ?? "").join("") : entry.text;
+
 describe("Workspace conversation and model selector over the real daemon", () => {
   it("sends to Global, records it, and shows the runtime-unavailable state with no reply", async () => {
     const t = await prepare();
@@ -71,6 +87,10 @@ describe("Workspace conversation and model selector over the real daemon", () =>
       );
       const heading = await screen.findByRole("heading", { name: "Talking to: Global orchestrator" }, { timeout: 15000 });
       expect(heading.parentElement?.textContent).not.toContain("PLACEHOLDER");
+      // The target picker is the title; the "⋯" menu holds the conversation actions, and the activity column belongs to the shell, not this view.
+      expect(screen.getByRole("button", { name: "Choose conversation target · Global orchestrator" }).closest(".ws-head")).toBe(heading.parentElement);
+      expect(screen.getByRole("button", { name: "Conversation actions for Global orchestrator" })).toBeTruthy();
+      expect(screen.queryByText(/Workspace activity/)).toBeNull();
       const box = screen.getByRole("textbox", { name: "Message Global orchestrator" });
       await userEvent.type(box, "hello real daemon");
       const sendButton = () => screen.getByRole("button", { name: "Send message to Global orchestrator" });
@@ -268,6 +288,41 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
     }
   }, 90000);
 
+  it("shows tool calls and the running phase live, hides planted secrets, and stops open tools on cancel", async () => {
+    const t = await prepare(fakeAgentEnv());
+    try {
+      t.services.drafts.setWorkspaceTarget("global");
+      await until(async () => (await t.direct((api) => api.agentsCatalog())).some((c) => c.agent === "codex" && c.state === "available"), "catalog warm");
+      render(
+        <ServicesProvider services={t.services}>
+          <WorkspaceView />
+        </ServicesProvider>,
+      );
+      await screen.findByRole("heading", { name: "Talking to: Global orchestrator" }, { timeout: 15000 });
+      await userEvent.type(screen.getByRole("textbox", { name: "Message Global orchestrator" }), "[[fake:tool-hang] read the sources");
+      const send = () => screen.getByRole("button", { name: "Send message to Global orchestrator" });
+      await waitFor(() => expect((send() as HTMLButtonElement).disabled).toBe(false), { timeout: 15000 });
+      await userEvent.click(send());
+
+      expect(await screen.findByText("ls src", undefined, { timeout: 20000 })).toBeTruthy();
+      expect(await screen.findByText(/deploy --token \[REDACTED\]/, undefined, { timeout: 20000 })).toBeTruthy();
+      expect(await screen.findByText("Running shell", undefined, { timeout: 20000 })).toBeTruthy();
+      expect(document.body.textContent).not.toContain("ghp_PLANTED");
+      expect(document.body.textContent).not.toContain("hunter2");
+
+      await userEvent.click(screen.getByRole("button", { name: "Cancel reply" }));
+      expect(await screen.findByText(/Stopped:/, undefined, { timeout: 20000 })).toBeTruthy();
+      expect(document.body.textContent).not.toContain("hunter2");
+      // The gate fails on a leftover agent process, and the daemon ends it just after the turn shows canceled.
+      await until(() => !agentRunning("fake:tool-hang"), "agent process gone");
+    } finally {
+      // The agent sleeps until canceled; a failed assertion must not leave it running past the test.
+      const cancel = screen.queryByRole("button", { name: "Cancel reply" });
+      if (cancel) await userEvent.click(cancel);
+      await t.stop();
+    }
+  }, 90000);
+
   it("sends the model and effort the picker chose to the agent for that message", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mc-model-choice-"));
     const log = join(dir, "agent.log");
@@ -305,7 +360,9 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
     }
   }, 90000);
 
-  it("sends the chat's permission level to the agent: Auto by default, Restricted after the switch", async () => {
+  it("sends the chat's mode to the agent: Auto by default, Read only after the switch", async () => {
+    // A mode is chosen for an agent, so the chat starts with Codex chosen.
+    window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "codex" }));
     const dir = mkdtempSync(join(tmpdir(), "mc-permission-level-"));
     const log = join(dir, "agent.log");
     const t = await prepare({ ...fakeAgentEnv(), FAKE_AGENT_LOG: log, AGENT_ORCH_ENV_PASSTHROUGH: "FAKE_AGENT_LOG" });
@@ -318,9 +375,7 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
         </ServicesProvider>,
       );
       await screen.findByRole("heading", { name: "Talking to: Global orchestrator" }, { timeout: 15000 });
-      await userEvent.click(screen.getByRole("button", { name: /^Model settings/ }));
-      const level = screen.getByRole("combobox", { name: "Permission level" });
-      expect((level as HTMLSelectElement).value).toBe("auto");
+      const modes = await screen.findByRole("button", { name: "Chat mode: Auto · Standard" }, { timeout: 15000 });
       const box = screen.getByRole("textbox", { name: "Message Global orchestrator" });
       const sendButton = () => screen.getByRole("button", { name: "Send message to Global orchestrator" });
 
@@ -328,16 +383,19 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
       await waitFor(() => expect((sendButton() as HTMLButtonElement).disabled).toBe(false), { timeout: 15000 });
       await userEvent.click(sendButton());
       expect(await screen.findByText("fake reply to: at auto", undefined, { timeout: 20000 })).toBeTruthy();
-      expect(readFileSync(log, "utf8")).toContain('"--sandbox", "workspace-write", "--approve-for-me"');
+      // Codex rejects --sandbox together with --approve-for-me, so Auto passes only the latter.
+      expect(readFileSync(log, "utf8")).toContain('"--approve-for-me"');
+      expect(readFileSync(log, "utf8")).not.toContain('"--sandbox"');
 
-      await userEvent.selectOptions(level, "Restricted");
+      await userEvent.click(modes);
+      await userEvent.click(within(screen.getByRole("group", { name: "Permission" })).getByRole("radio", { name: /^Read only/ }));
       await userEvent.type(box, "at restricted");
       await waitFor(() => expect((sendButton() as HTMLButtonElement).disabled).toBe(false), { timeout: 15000 });
       await userEvent.click(sendButton());
       expect(await screen.findByText("fake reply to: at restricted", undefined, { timeout: 20000 })).toBeTruthy();
       expect(readFileSync(log, "utf8")).toContain('"--sandbox", "read-only"');
     } finally {
-      window.localStorage.removeItem(RESTRICTED_PREFERENCE_KEY);
+      window.localStorage.removeItem(CODEX_MODE_KEY);
       await t.stop();
       rmSync(dir, { recursive: true, force: true });
     }
@@ -352,7 +410,7 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
       await settled(t, global);
       await conversation.send(global, "two");
       const before = await settled(t, global);
-      expect(before.data.entries.map((e) => [e.role, e.text])).toEqual([
+      expect(before.data.entries.map((e) => [e.role, shownText(e)])).toEqual([
         ["user", "one"],
         ["coordinator", "fake thinking about: one"],
         ["coordinator", "fake reply to: one"],
@@ -366,7 +424,7 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
         const r = await conversation.transcript(global);
         return r.status === "ok" ? r : undefined;
       }, "transcript after restart");
-      expect(after.data.entries.map((e) => [e.role, e.text])).toEqual(before.data.entries.map((e) => [e.role, e.text]));
+      expect(after.data.entries.map((e) => [e.role, shownText(e)])).toEqual(before.data.entries.map((e) => [e.role, shownText(e)]));
       expect(after.data.turn).toMatchObject({ state: "completed" });
 
       const workstream = await t.direct((api) => api.workstreamsCreate("Auth rewrite", "Replace session cookies", "e2e-ws-1"));
@@ -403,6 +461,7 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
     const replyFile = join(dir, "reply.txt");
     const block = { mcao_actions: 1, actions: [{ kind: "workstream.create", ref: "a", title: "Post-MVP work", summary: "" }] };
     writeFileSync(replyFile, ["Post-MVP work can be its own workstream.", "```mcao-actions", JSON.stringify(block), "```"].join("\n"));
+    window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "codex" }));
     const t = await prepare({
       ...fakeAgentEnv(),
       FAKE_AGENT_REPLY: replyFile,
@@ -416,9 +475,9 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
         </ServicesProvider>,
       );
       await screen.findByRole("heading", { name: "Talking to: Global orchestrator" }, { timeout: 15000 });
-      // Action proposals are carried only by Restricted turns (DPES-1105); the chat defaults to Auto.
-      await userEvent.click(screen.getByRole("button", { name: /^Model settings/ }));
-      await userEvent.selectOptions(screen.getByRole("combobox", { name: "Permission level" }), "Restricted");
+      // Action proposals ride on the reply of a mode that allows them. Read only does, as Restricted did (DPES-1105).
+      await userEvent.click(await screen.findByRole("button", { name: "Chat mode: Auto · Standard" }, { timeout: 15000 }));
+      await userEvent.click(within(screen.getByRole("group", { name: "Permission" })).getByRole("radio", { name: /^Read only/ }));
       // user-event reads "[[" as a literal "[".
       await userEvent.type(screen.getByRole("textbox", { name: "Message Global orchestrator" }), "[[fake:script] plan the post-MVP work");
       const sendButton = () => screen.getByRole("button", { name: "Send message to Global orchestrator" });
@@ -443,7 +502,7 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
       const titled = (await t.direct((api) => api.workstreamsList())).filter((ws) => ws.title === "Post-MVP work");
       expect(titled).toHaveLength(1);
     } finally {
-      window.localStorage.removeItem(RESTRICTED_PREFERENCE_KEY);
+      window.localStorage.removeItem(CODEX_MODE_KEY);
       await t.stop();
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1,8 +1,6 @@
 /**
  * Workspace activity panel (M7-12): the content of the shell's `activity` slot.
  *
- * Plan: /Users/mckerracher.joshua/Code/agent-orch-worktrees/mckerracher-joshua-mclm-friendly-guide/docs/technical-implementation-plan.md
- *
  * Data and contracts:
  * - Queue and attention come from D11 `surfaces.activity` (derived from `tasks.list` and
  *   `approvals.list` when a daemon is bound; PLACEHOLDER fixtures in `?fixture=1` mode).
@@ -14,22 +12,22 @@
  *   stay PLACEHOLDER-labeled.
  * - Queued tasks are grouped honestly: "Up next" only for capacity-waiting or source-named next
  *   tasks, "Waiting" for known blockers, "Unclassified" when the daemon reports no reason.
- * - Slots, dispatch order, pause, stop-all and queue settings have no daemon data yet
- *   (D11 live: M7-05/M7-20; budget D12: M7-06). Fixture mode labels them PLACEHOLDER; live
- *   mode shows "not available" for slots, omits the budget line until the daemon reports one, and
- *   disables the controls with a visible note.
+ * - Slots come from the live `queue.snapshot` (`limits.max_concurrent_workers`) and read "not available"
+ *   only when the daemon sends none. Dispatch order, pause, stop-all and queue settings have no daemon
+ *   support: fixture mode labels them PLACEHOLDER; live mode omits the budget line until the daemon
+ *   reports one and disables the controls with a visible note.
  * - The only real mutation is per-task Stop = `AppData.cancelTask` (`tasks.cancel`). It needs a
  *   live connection with the `tasks` capability, refuses `fixture:` ids, and asks for
  *   confirmation. Fixture rows use the source's simulated stop and never reach the daemon.
  *
- * Layout: a compact trigger button ("Workspace activity", attention count) sits in the shell's
- * activity column at the top-right, beside main. Its disclosure is a card anchored under the trigger
- * (`aria-expanded`/`aria-controls`), open on load and not remembered; the column is reserved whether
- * or not the card is open, so the card never covers the conversation. Escape closes it and returns
- * focus to the trigger; a pointer press outside or focus leaving it also closes it (`usePopover`). The
- * sections are direct children of `.activity-sections`: Execution queue, Attention, Agent slots,
- * then System Usage (the shell's `resources` slot, reserved as the last child). System Usage starts
- * expanded; the other sections and every queue row start collapsed. This component renders no landmark.
+ * Layout: the shell's activity column sits beside main on the Workspace route (stacked above main at 960 px and
+ * below). A "Workspace activity" disclosure button (attention count, `aria-expanded`/`aria-controls`) controls the
+ * card under it. The card is open on every load and not remembered. The column is reserved whether or not the card
+ * is open, so it never covers the conversation; for that reason a press or focus outside does not close it (no
+ * `usePopover`). Escape inside the panel collapses it and returns focus to the trigger. The card grows with its
+ * content and scrolls inside itself past 90% of the column height (`ActivityPanel.css`). The sections are direct
+ * children of `.activity-sections`: Execution queue, Attention, Agent slots, then System Usage (`ResourceStrip`,
+ * expanded). The other sections and every queue row start collapsed. This component renders no landmark.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
@@ -49,12 +47,10 @@ import { heldSets } from "../../sources/surfaces/holds";
 import { basename, canCancel, decisionCountText, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
 import { useGate, useServices, useStore } from "../services";
 import { Badge, Button, Disclosure, EmptyState, Pill, type Tone } from "../theme";
-import { usePopover } from "../usePopover";
 import { ErrorNotice, SimulatedReceipts } from "../widgets";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
-import { ResourcesSlot } from "./ResourcesSlot";
-import { formatAge } from "./ResourceStrip";
+import { formatAge, ResourceStrip } from "./ResourceStrip";
 import "./ActivityPanel.css";
 
 type Loaded<T> = { status: "loading" } | SurfaceResult<T>;
@@ -171,7 +167,7 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
               <Button
                 id={confirmId}
                 variant="danger"
-                disabled={busy}
+                pending={busy}
                 onClick={async () => {
                   setBusy(true);
                   const noticeTookFocus = await stop.onStop(entry.taskId);
@@ -303,11 +299,13 @@ export function ActivityPanel() {
   const stopNoteId = useId();
   const [receipts, setReceipts] = useState<SurfaceReceipt[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeFailed, setNoticeFailed] = useState(false);
   const [error, setError] = useState<DaemonError | null>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const [noticeFocus, setNoticeFocus] = useState(0);
-  const announce = (text: string) => {
+  const announce = (text: string, failed = false) => {
     setNotice(text);
+    setNoticeFailed(failed);
     setNoticeFocus((n) => n + 1);
   };
   useEffect(() => {
@@ -323,8 +321,10 @@ export function ActivityPanel() {
     appData.approvals.data,
   ]);
   const usage = useRefreshing(() => surfaces.usage.usage(), surfaces.usage.provenance, [surfaces.usage, ...connectionDeps]);
-  const popover = usePopover(undefined, true);
-  const popoverId = useId();
+  // Open on every load, not remembered; nothing outside the panel closes it (see the header comment).
+  const [open, setOpen] = useState(true);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const cardId = useId();
 
   const snapshot: ActivitySnapshot | null = activity.status === "ok" ? activity.data : null;
   const running = snapshot?.running ?? [];
@@ -355,7 +355,7 @@ export function ActivityPanel() {
         return false;
       }
       if (isFixtureId(taskId)) {
-        announce("Sample tasks cannot be stopped.");
+        announce("Sample tasks cannot be stopped.", true);
         return true;
       }
       const result = await data.cancelTask(taskId);
@@ -419,22 +419,25 @@ export function ActivityPanel() {
       className="activity-panel"
       data-testid="workspace-activity"
       data-source={source.provenance.kind}
-      ref={popover.rootRef}
-      onKeyDown={popover.onKeyDown}
-      onBlur={popover.onBlur}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }}
     >
       <button
-        ref={popover.buttonRef}
+        ref={triggerRef}
         type="button"
         className="activity-trigger"
-        aria-expanded={popover.open}
-        aria-controls={popoverId}
-        onClick={() => popover.setOpen((open) => !open)}
+        aria-expanded={open}
+        aria-controls={cardId}
+        onClick={() => setOpen((value) => !value)}
       >
         <span className="activity-trigger-label">Workspace activity</span>
         {count}
       </button>
-      <div id={popoverId} className="activity-popover" data-testid="activity-popover" hidden={!popover.open}>
+      <div id={cardId} className="activity-card" data-testid="activity-card" hidden={!open}>
         {fixture && <Placeholder id="D11" />}
         <p className="activity-visually-hidden" role="status" data-testid="activity-status">
           {statusLine}
@@ -451,7 +454,7 @@ export function ActivityPanel() {
           </p>
         )}
         {notice && (
-          <p ref={noticeRef} tabIndex={-1} role="status" className="activity-note" data-testid="activity-notice">
+          <p key={noticeFailed ? "alert" : "status"} ref={noticeRef} tabIndex={-1} role={noticeFailed ? "alert" : "status"} className="activity-note" data-testid="activity-notice">
             {notice}
           </p>
         )}
@@ -566,8 +569,7 @@ export function ActivityPanel() {
               />
             </div>
           </Disclosure>
-          {/* System Usage: the shell's resources slot is always the last section of .activity-sections. */}
-          <ResourcesSlot />
+          <ResourceStrip defaultOpen />
         </div>
       </div>
     </div>

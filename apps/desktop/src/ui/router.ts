@@ -2,19 +2,24 @@
  * Minimal in-house router. Route state is local UI state; navigation never
  * issues a daemon request. The hash form lets a reload return to a screen.
  *
- * `review` (S6) is owned by M5-04; this route carries the identifiers and an
- * optional query (`fixture=1&evidence=…&changes=…`) that selects explicit demo mode.
+ * The review view (`#/review`) opens one candidate with `?task=<id>` and can start filtered to one project with
+ * `?project=<id>`. The old project-scoped form `#/project/<id>/review/<task>` is read as that route.
  */
 import { Store } from "../daemon/store";
 
-export type TaskFilter =
-  | "all"
-  | "queued"
-  | "running"
-  | "blocked"
-  | "review"
-  | "terminal"
-  | `state:${string}`;
+/** The project task list's three filters. */
+export type TaskFilter = "open" | "review" | "done";
+
+/**
+ * Hash values from before the three-filter list: queued, running, blocked and a non-final state are Open,
+ * `terminal` and a final state are Done. Anything unknown opens the default.
+ */
+export function normalizeFilter(value: string): TaskFilter {
+  if (value === "review" || value === "done") return value;
+  if (value === "terminal") return "done";
+  const state = value.startsWith("state:") ? value.slice("state:".length) : "";
+  return ["Succeeded", "Failed", "VerificationFailed", "Cancelled"].includes(state) ? "done" : "open";
+}
 
 /** Global (not project-scoped) views of the app shell, in navigation order. Hash form: `#/<view>`. */
 export const GLOBAL_VIEWS = ["workspace", "workstreams", "agents", "review", "settings"] as const;
@@ -24,14 +29,14 @@ const isGlobalView = (segment: string | undefined): segment is GlobalView =>
   GLOBAL_VIEWS.includes(segment as GlobalView);
 
 export type Route =
-  | { name: "global"; view: GlobalView; workstreamId?: string }
+  | { name: "global"; view: GlobalView; workstreamId?: string; taskId?: string; projectId?: string; settingsPage?: string }
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "tasks"; projectId: string; filter: TaskFilter }
   | { name: "task"; projectId: string; taskId: string }
   | { name: "fixture-task"; projectId: string; id: string }
   | { name: "coordinator"; projectId: string }
-  | { name: "review"; projectId: string; taskId: string | null; query?: string };
+  | { name: "defaults"; projectId: string };
 
 const enc = encodeURIComponent;
 
@@ -41,10 +46,12 @@ export const DEFAULT_ROUTE: Route = { name: "global", view: "workspace" };
 export function formatRoute(route: Route): string {
   switch (route.name) {
     case "global":
-      // The selected workstream is only meaningful on the workstreams view (DPES-1105).
-      return route.workstreamId !== undefined && route.view === "workstreams"
-        ? `#/workstreams?workstream=${enc(route.workstreamId)}`
-        : `#/${route.view}`;
+      // The selected workstream, task and settings page are only meaningful on their own views (DPES-1105, DPES-1044).
+      if (route.workstreamId !== undefined && route.view === "workstreams") return `#/workstreams?workstream=${enc(route.workstreamId)}`;
+      if (route.taskId !== undefined && (route.view === "agents" || route.view === "review")) return `#/${route.view}?task=${enc(route.taskId)}`;
+      if (route.view === "review" && route.projectId !== undefined) return `#/review?project=${enc(route.projectId)}`;
+      if (route.settingsPage !== undefined && route.view === "settings") return `#/settings?page=${enc(route.settingsPage)}`;
+      return `#/${route.view}`;
     case "projects":
       return "#/projects";
     case "project":
@@ -57,8 +64,8 @@ export function formatRoute(route: Route): string {
       return `#/project/${enc(route.projectId)}/preview/${enc(route.id)}`;
     case "coordinator":
       return `#/project/${enc(route.projectId)}/coordinator`;
-    case "review":
-      return `#/project/${enc(route.projectId)}/review/${enc(route.taskId ?? "")}${route.query ? `?${route.query}` : ""}`;
+    case "defaults":
+      return `#/project/${enc(route.projectId)}/defaults`;
   }
 }
 
@@ -73,25 +80,38 @@ export function parseRoute(hash: string): Route {
   }
   if (parts[0] === "projects") return { name: "projects" };
   if (isGlobalView(parts[0])) {
-    const workstreamId = parts[0] === "workstreams" ? new URLSearchParams(query).get("workstream") : null;
-    return workstreamId ? { name: "global", view: parts[0], workstreamId } : { name: "global", view: parts[0] };
+    const params = new URLSearchParams(query);
+    if (parts[0] === "review") {
+      const taskId = params.get("task");
+      const projectId = params.get("project");
+      if (taskId) return { name: "global", view: "review", taskId };
+      return projectId ? { name: "global", view: "review", projectId } : { name: "global", view: "review" };
+    }
+    const workstreamId = parts[0] === "workstreams" ? params.get("workstream") : null;
+    if (workstreamId) return { name: "global", view: parts[0], workstreamId };
+    const taskId = parts[0] === "agents" ? params.get("task") : null;
+    if (taskId) return { name: "global", view: parts[0], taskId };
+    // A bare `#/settings` (an old link) opens the first page.
+    const settingsPage = parts[0] === "settings" ? params.get("page") : null;
+    return settingsPage ? { name: "global", view: parts[0], settingsPage } : { name: "global", view: parts[0] };
   }
   if (parts[0] !== "project") return DEFAULT_ROUTE;
   if (!parts[1]) return { name: "projects" };
   const projectId = parts[1];
   switch (parts[2]) {
     case "tasks":
-      return { name: "tasks", projectId, filter: (parts[3] || "all") as TaskFilter };
+      return { name: "tasks", projectId, filter: normalizeFilter(parts[3] ?? "") };
     case "task":
       return parts[3] ? { name: "task", projectId, taskId: parts[3] } : { name: "project", projectId };
     case "preview":
       return parts[3] ? { name: "fixture-task", projectId, id: parts[3] } : { name: "project", projectId };
     case "coordinator":
       return { name: "coordinator", projectId };
+    case "defaults":
+      return { name: "defaults", projectId };
     case "review":
-      return query
-        ? { name: "review", projectId, taskId: parts[3] || null, query }
-        : { name: "review", projectId, taskId: parts[3] || null };
+      // The project-scoped review page moved into the Review view.
+      return parts[3] ? { name: "global", view: "review", taskId: parts[3] } : { name: "global", view: "review", projectId };
     default:
       return { name: "project", projectId };
   }

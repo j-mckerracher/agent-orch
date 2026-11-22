@@ -1,18 +1,8 @@
-/** Small shared pieces of the Agents & Sessions view. Tokens only; no color is the sole cue. */
+/** Small shared pieces of the Agents view and Settings > Agents. Tokens only; no color is the sole cue. */
 import { useId, type ReactNode } from "react";
-import type { SourceId } from "../../../sources/types";
-import { Badge, Button, EmptyState, Pill, type Tone } from "../../theme";
-import type { Flag } from "./inventoryModel";
+import { stateLabel } from "../../format";
+import { Button, EmptyState, Pill, type Tone } from "../../theme";
 import type { Load } from "./useAgentsData";
-
-/** Same wording and test id as the shared PlaceholderBadge, drawn with the theme primitive. */
-export function PlaceholderMark({ id }: { id: SourceId }) {
-  return (
-    <Badge tone="placeholder" data-testid={`badge-${id}`}>
-      PLACEHOLDER DATA ({id})
-    </Badge>
-  );
-}
 
 const STATE_TONE: Record<string, Tone> = {
   Created: "neutral",
@@ -31,27 +21,13 @@ const STATE_TONE: Record<string, Tone> = {
   VerificationFailed: "bad",
 };
 
+export const stateTone = (state: string): Tone => STATE_TONE[state] ?? "neutral";
+
+const SPACED: Record<string, string> = { VerificationFailed: "Verification failed", CandidateReady: "Candidate ready" };
+
 export function StatePill({ state }: { state: string }) {
-  return <Pill tone={STATE_TONE[state] ?? "neutral"}>{state}</Pill>;
+  return <Pill tone={stateTone(state)}>{SPACED[state] ?? stateLabel(state)}</Pill>;
 }
-
-const FLAG_TEXT: Record<Flag, { tone: Tone; text: string }> = {
-  yes: { tone: "ok", text: "Yes" },
-  no: { tone: "neutral", text: "No" },
-  unknown: { tone: "warn", text: "Unknown" },
-};
-
-export function FlagPill({ flag }: { flag: Flag }) {
-  const { tone, text } = FLAG_TEXT[flag];
-  return (
-    <Pill tone={tone} className="agents-flag">
-      {text}
-    </Pill>
-  );
-}
-
-/** Shown when a live control needs the daemon's tasks capability and this link does not have it. */
-export const NOT_LINKED_REASON = "Not connected, or the tasks capability was not negotiated.";
 
 /** A live or simulated action. Its reason sits beside it whenever it explains something: always when disabled. */
 export function Control({

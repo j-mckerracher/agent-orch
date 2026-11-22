@@ -20,12 +20,14 @@
 //! store. A push stream is not provided; the global event journal requires a
 //! task id and is not extended here.
 
+use orchestrator_agents::modes::{self, ModeRequest};
 use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_store::{
     ActionBlockOutcome, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    TurnTrigger, MAX_CONVERSATION_MESSAGE_BYTES,
+    TurnState, TurnTrigger, MAX_CONVERSATION_MESSAGE_BYTES,
 };
+use std::collections::BTreeMap;
 
 use super::conversation_runtime::{Choice, RuntimeIdentity};
 use super::conversation_snapshot::{state_tag, task_title};
@@ -106,6 +108,10 @@ struct ConversationSendParams {
     /// idempotency fingerprint is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission: Option<PermissionLevel>,
+    /// The chosen option per mode group (DPES-1105). Sent with no `permission`. An empty map
+    /// takes the routed agent's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -148,7 +154,13 @@ impl DaemonApi {
             .as_ref()
             .map(SelectionParam::to_choice)
             .transpose()?;
-        let level = request.permission.unwrap_or_default();
+        let mode = match (request.permission, request.mode.as_ref()) {
+            (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
+            (Some(level), None) => ModeRequest::Legacy(level),
+            (None, Some(chosen)) => ModeRequest::Chosen(chosen.clone()),
+            // No field runs Restricted, as before modes.
+            (None, None) => ModeRequest::Legacy(PermissionLevel::Restricted),
+        };
         let key = request.idempotency_key.clone();
         self.conversations.prepare(choice.as_ref())?;
         // The idempotency record keeps references only, never the message text
@@ -171,7 +183,7 @@ impl DaemonApi {
                         &turn_id,
                         &request.text,
                         choice.as_ref(),
-                        level,
+                        mode,
                         actions,
                     )
                     .map_err(map_clear_error)?;
@@ -279,7 +291,7 @@ impl DaemonApi {
             .map_err(map_conversation_error)?;
         let (proposals, proposals_more) = self.proposals_page(&target)?;
         let (records, wake_records_more) = self.wake_records(&target)?;
-        // A quiet wake turn replied with the quiet token alone: its reply entries stay out of
+        // A quiet wake turn replied with the quiet token alone: its reply and activity entries stay out of
         // the wire and the record carries the collapsed line instead.
         let quiet_turns = quiet_turn_ids(&records);
         let wake_records: Vec<Value> = records.iter().map(wake_record_wire).collect();
@@ -293,7 +305,10 @@ impl DaemonApi {
             .entries
             .iter()
             .filter(|entry| {
-                entry.kind != "reply_chunk" || !quiet_turns.contains(entry.turn_id.as_str())
+                !(matches!(
+                    entry.kind.as_str(),
+                    "reply_chunk" | "thinking_chunk" | "tool_started" | "tool_finished"
+                ) && quiet_turns.contains(entry.turn_id.as_str()))
             })
             .map(|entry| entry_wire(&self.store, entry))
             .collect::<Result<Vec<_>, _>>()?;
@@ -312,6 +327,16 @@ impl DaemonApi {
             "wake_records_more": wake_records_more,
             "epoch": epoch
         });
+        // The live snapshot of a running latest turn (DPES-1044). Absent otherwise.
+        if let Some(turn) = page
+            .latest_turn
+            .as_ref()
+            .filter(|turn| turn.state == TurnState::Running)
+        {
+            if let Some(activity) = self.conversations.board().snapshot(&turn.id) {
+                result["activity"] = activity;
+            }
+        }
         if let (true, ConversationTarget::Workstream(workstream_id)) = (actions, &target) {
             let routed = self.routed_in_wire(workstream_id)?;
             if !routed.is_empty() {
@@ -398,9 +423,18 @@ pub(super) fn cleared_reference_json(reference: &Value) -> Result<Value, RpcErro
     Ok(json!({
         "id": reference_str(reference, "entry_id")?,
         "sequence": reference.get("entry_sequence").cloned().unwrap_or(Value::Null),
-        "created_at": reference.get("entry_created_at").cloned().unwrap_or(Value::Null),
+        "created_at": reference_instant(reference),
         "cleared": true
     }))
+}
+
+/// The creation time a cached reference kept. A reference cached before times left the
+/// store as RFC 3339 holds SQLite's zone-less UTC text.
+pub(super) fn reference_instant(reference: &Value) -> Value {
+    match reference.get("entry_created_at").and_then(Value::as_str) {
+        Some(at) => Value::String(orchestrator_store::utc_instant(at.to_owned())),
+        None => Value::Null,
+    }
 }
 
 /// Reads a reference the daemon wrote itself. A missing field is an internal fault.
@@ -505,6 +539,12 @@ fn turn_json(turn: &ConversationTurn) -> Value {
         // levels, and for a turn the agent refused before it ran.
         "permission_level": turn.permission_level.map(PermissionLevel::as_str),
         "permission_profile": turn.permission_profile,
+        // The chosen option per group, decoded from the profile. Null when the
+        // profile names no mode this daemon offers.
+        "mode": turn
+            .permission_profile
+            .as_deref()
+            .and_then(modes::choices_of_profile),
         // What became of the turn's action block (DPES-1105). Null when it had none.
         "action_block": turn.action_block.map(ActionBlockOutcome::as_str),
         "trigger": turn.trigger.as_str(),

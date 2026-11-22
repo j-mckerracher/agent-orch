@@ -19,6 +19,7 @@ import type {
   PermissionLevelWire,
   ConversationWireTarget,
   IntakeNormalizeResult,
+  ModeSelectionWire,
   ModelSelectionWire,
   SelectionCheck,
   WorkClassInput,
@@ -42,7 +43,9 @@ import type {
   SessionEntry,
   SessionEventsPage,
   SessionOutputTail,
+  SessionActivityPage,
   SessionThinkingPage,
+  TaskMessageWire,
   TaskRecord,
   TaskSubmission,
   WorkspaceDiff,
@@ -255,6 +258,29 @@ export class DaemonApi {
     });
   }
 
+  /**
+   * Starts a Queued task now, past the worker caps and the load gate. User-only. Conflict when the task is not queued,
+   * the restart gate is closed, or something other than capacity (a dependency, an open question) holds it back.
+   */
+  async tasksForceStart(taskId: string, idempotencyKey: string): Promise<{ task_id: string; forced: boolean }> {
+    return this.session.request("tasks.force_start", {
+      task_id: realId(taskId),
+      idempotency_key: idempotencyKey,
+    });
+  }
+
+  /**
+   * DPES-1106. Queues the user's message for the task's next run; a finished task is reopened and resumes its session. User-only.
+   * Conflict when the task is running or being verified, a question is open, the task cannot be resumed, or it already holds the most messages.
+   */
+  async tasksMessage(taskId: string, text: string, idempotencyKey: string): Promise<TaskMessageWire> {
+    return this.session.request("tasks.message", {
+      task_id: realId(taskId),
+      text,
+      idempotency_key: idempotencyKey,
+    });
+  }
+
   async sessionsList(taskId: string | null): Promise<SessionEntry[]> {
     return this.session.request("sessions.list", { task_id: taskId === null ? null : realId(taskId) });
   }
@@ -295,6 +321,15 @@ export class DaemonApi {
   /** Read-only; `after` is the previous page's `next_cursor`. */
   async sessionsThinking(sessionId: string, options: { after?: number; limit?: number } = {}): Promise<SessionThinkingPage> {
     return this.session.request("sessions.thinking", {
+      session_id: realId(sessionId),
+      ...(options.after === undefined ? {} : { after: options.after }),
+      ...(options.limit === undefined ? {} : { limit: options.limit }),
+    });
+  }
+
+  /** Read-only; `after` is the previous page's `next_cursor`. */
+  async sessionsActivity(sessionId: string, options: { after?: number; limit?: number } = {}): Promise<SessionActivityPage> {
+    return this.session.request("sessions.activity", {
       session_id: realId(sessionId),
       ...(options.after === undefined ? {} : { after: options.after }),
       ...(options.limit === undefined ? {} : { limit: options.limit }),
@@ -689,6 +724,7 @@ export class DaemonApi {
     idempotencyKey: string,
     selection?: ConversationSelectionWire,
     permission?: PermissionLevelWire,
+    mode?: ModeSelectionWire,
   ): Promise<ConversationSendResult> {
     return this.session.request("conversations.send", {
       target: realTarget(target),
@@ -697,6 +733,8 @@ export class DaemonApi {
       ...(selection === undefined ? {} : { selection }),
       // Sent only when the daemon advertises `permission_levels`: an older daemon rejects unknown fields.
       ...(permission === undefined ? {} : { permission }),
+      // Sent only when the daemon advertises `chat_modes`. The daemon refuses both `permission` and `mode` together.
+      ...(mode === undefined ? {} : { mode }),
     });
   }
 

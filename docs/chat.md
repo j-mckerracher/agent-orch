@@ -34,7 +34,7 @@ The permission level control is in the model picker's panel. Auto is the default
 
 The picker offers Copilot when the daemon can launch the `copilot` CLI, and shows why when it cannot. A Copilot message uses premium requests or AI credits on your Copilot seat. The picker has a sign-in check that makes one billable Copilot call, so use it only when needed.
 
-Copilot does not expose a free model or effort inventory to the picker. Choose Copilot as the provider to use the model configured in Copilot.
+The picker lists the models your Copilot account can use, and the effort levels each model supports. The daemon reads them from the Copilot CLI's `--acp` server, which does not make a billable call. The daemon keeps the list for 30 minutes. A model you choose is sent to Copilot with your message. If the daemon cannot read the list, the model picker stays empty and shows why, and Copilot uses the model configured in Copilot.
 
 After an update to Copilot, Claude Code, or Codex, an unfamiliar version can still run. The daemon checks the installed CLI's help for the command options and permission controls the operation needs. When it cannot confirm those options, it does not start the agent. Retry the check or change your selection. MCAO does not silently replace a saved provider or weaken the requested permissions.
 
@@ -44,13 +44,21 @@ Every reply, including automatic updates, follows the same rules. It states outc
 
 When a reply acted on or reported tasks that have a pull request MCAO recorded, the links are listed under the reply as `Pull request 12: https://github.com/<owner>/<repo>/pull/12`. The app builds each link from its own records, not from the reply text. The app does not open links, so use the copy button next to each one.
 
-## Thinking
+## Live activity
 
-When the agent exposes its reasoning, a "Thinking" block appears above that turn's reply. It is open while the agent works and collapses when the reply starts. Click it to open it again. Copy thinking copies the full text.
+While the agent works on a turn, an activity block appears above the reply. It shows the agent's thinking and a timeline of its tool calls in the order they happened. The status line under it says what the agent is doing, for example "Thinking · 4 s" or "Running Read · 12 s". When the agent has sent nothing for 20 seconds the line reads "No activity for 20 s", so a hung agent looks different from a busy one. Cancel reply stays available the whole time.
 
-The block shows everything the provider exposes. Newer Claude and GitHub Copilot models return summarized thinking. Codex returns raw reasoning only on models that support it. Turns from before this feature have no thinking.
+Each tool call shows its name and a one-line summary, such as the file path or the command. A spinner means the call is running, a check means it finished, a cross means it failed, and a stop mark means the turn ended before the call did (canceled, timed out, failed or interrupted by a restart). Select a call, or focus it and press Enter or Space, to open a short preview of its result. When you scroll up in a long log the view stops following new lines, and Jump to latest takes you back.
 
-Thinking is capped at 1 MiB per chat turn. When the cap is reached, the text ends with "[thinking truncated: limit reached]".
+The thinking text is open while the agent works and collapses when the reply starts. Click it to open it again. Copy thinking copies the full text. It shows everything the provider exposes. Newer Claude and GitHub Copilot models return summarized thinking. Codex returns raw reasoning only on models that support it. Turns from before this feature have no activity.
+
+Limits and redaction. Thinking is capped at 1 MiB per chat turn. When the cap is reached, the text ends with "[thinking truncated: limit reached]". Thinking is stored as the provider sent it and is not redacted. Tool input and results can hold secrets, so the daemon redacts credentials in them before it stores anything. A tool summary keeps 160 characters and a result preview keeps 400, and a longer text ends with "...[truncated N chars]". The full file contents and the full command output are never stored. A turn keeps at most 400 tool calls, then one line says later calls are not shown.
+
+An older daemon does not record tool calls. The block then shows thinking only, with the time since you sent the message.
+
+## Message times
+
+Each message shows the time it was recorded, in your device's timezone with its short name, such as 11:41 PM MST. The name follows daylight saving, so it reads MDT in summer. The daemon stores and sends every time as UTC with a Z. An older daemon sent some times with no zone mark, and the app reads those as UTC too, so old and new messages show the same clock. A time the app cannot read shows as "Unrecognized time" instead of a guess.
 
 ## Clear history or remove a coordinator
 

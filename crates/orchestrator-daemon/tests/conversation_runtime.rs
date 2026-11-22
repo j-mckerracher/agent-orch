@@ -1383,7 +1383,17 @@ fn fake_copilot(layout: &Layout, stream: &str, code: i32) -> (PathBuf, PathBuf) 
     let body = format!(
         "#!/bin/sh\n\
          if [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'GitHub Copilot CLI 1.0.113.'\n  exit 0\nfi\n\
-         if [ \"$1\" = \"--help\" ]; then\n  printf '%s\\n' --prompt --output-format --log-level --no-auto-update --no-ask-user --no-custom-instructions --disable-builtin-mcps --disallow-temp-dir --usage-output-file -C --allow-tool --deny-tool --allow-all --assisted-approval --model --max-ai-credits\n  exit 0\nfi\n\
+         if [ \"$1\" = \"--help\" ]; then\n  printf '%s\\n' --prompt --output-format --log-level --no-auto-update --no-ask-user --no-custom-instructions --disable-builtin-mcps --disallow-temp-dir --usage-output-file -C --allow-tool --deny-tool --allow-all --assisted-approval --model --reasoning-effort --max-ai-credits\n  exit 0\nfi\n\
+         if [ \"$1\" = \"--acp\" ]; then\n\
+         while IFS= read -r line; do\n\
+         id=$(printf '%s' \"$line\" | /usr/bin/sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
+         case \"$line\" in\n\
+         *'\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$id\" ;;\n\
+         *'\"session/new\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"sessionId\":\"s1\",\"models\":{{\"availableModels\":[{{\"modelId\":\"claude-haiku-4.5\",\"name\":\"Haiku\"}}]}}}}}}\\n' \"$id\" ;;\n\
+         *'\"session/set_config_option\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"configOptions\":[{{\"id\":\"reasoning_effort\",\"currentValue\":\"high\",\"options\":[{{\"value\":\"low\"}},{{\"value\":\"high\"}}]}}]}}}}\\n' \"$id\" ;;\n\
+         *'\"session/close\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$id\"; exit 0 ;;\n\
+         esac\n\
+         done\n  exit 0\nfi\n\
          printf 'cwd=%s args=%s\\n' \"$PWD\" \"$(printf '%s ' \"$@\" | /usr/bin/tr '\\n' ' ')\" >> '{log}'\n\
          /bin/cat '{stream}'\n\
          exit {code}\n",
@@ -1405,9 +1415,9 @@ fn each_copilot_level_launches_with_its_flags_and_records_it() {
     let choice = json!({"agent": "github-copilot"});
 
     for (level, key, profile) in [
-        ("restricted", "m-1", "github-copilot:restricted:v1"),
-        ("auto", "m-2", "github-copilot:auto:v1"),
-        ("full", "m-3", "github-copilot:full:v1"),
+        ("restricted", "m-1", "github-copilot:default:v1"),
+        ("auto", "m-2", "github-copilot:assisted:v1"),
+        ("full", "m-3", "github-copilot:allow-all:v1"),
     ] {
         let sent = chat.send_params(json!({
             "target": global(),
@@ -1485,33 +1495,40 @@ fn a_copilot_that_is_not_signed_in_fails_the_turn_with_its_reason() {
 
 #[cfg(unix)]
 #[test]
-fn a_model_or_effort_for_copilot_is_refused_before_anything_launches() {
+fn a_listed_model_and_effort_for_copilot_reach_the_cli_and_an_unlisted_one_never_launches() {
     let layout = Layout::new();
     let (copilot, log) = fake_copilot(&layout, COPILOT_COMPLETED, 0);
     let daemon = start(&layout, &[("AGENT_ORCH_COPILOT_PROGRAM", &text(&copilot))]);
     let mut chat = Chat::open(&layout);
-    // The Copilot CLI cannot list models or efforts, so the catalog offers neither.
+    // The model is listed by the CLI's `--acp` server, so the run carries it on its command line.
     let sent = chat.send_choice(
         &global(),
         "hi",
         "m-1",
-        json!({"agent": "github-copilot", "model": "claude-haiku-4.5"}),
+        json!({"agent": "github-copilot", "model": "claude-haiku-4.5", "effort": "low"}),
     );
-    assert_eq!(
-        sent["turn"]["error_code"], "selection_models_unsupported",
-        "{sent}"
+    let page = chat.settled(&global());
+    assert_eq!(reply(&page), "OK", "{sent} {page}");
+    let lines = launch_lines(&log);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("--model claude-haiku-4.5")
+            && lines[0].contains("--reasoning-effort low"),
+        "{}",
+        lines[0]
     );
+    // A model the CLI does not list is refused before anything launches.
     let sent = chat.send_choice(
         &global(),
         "hi",
         "m-2",
-        json!({"agent": "github-copilot", "effort": "high"}),
+        json!({"agent": "github-copilot", "model": "not-listed"}),
     );
     assert_eq!(
-        sent["turn"]["error_code"], "selection_effort_unsupported",
+        sent["turn"]["error_code"], "selection_unknown_model",
         "{sent}"
     );
-    assert!(launch_lines(&log).is_empty(), "the agent was launched");
+    assert_eq!(launch_lines(&log).len(), 1, "the agent was launched again");
     stop(&layout, daemon, chat);
 }
 
@@ -1605,7 +1622,7 @@ fn each_codex_level_launches_with_its_exact_flags_and_records_it() {
     let page = chat.settled(&global());
     assert_eq!(page["turn"]["permission_level"], "restricted", "{page}");
     assert_eq!(
-        page["turn"]["permission_profile"], "codex:restricted:v1",
+        page["turn"]["permission_profile"], "codex:read-only:v1",
         "{page}"
     );
 
@@ -1630,13 +1647,15 @@ fn each_codex_level_launches_with_its_exact_flags_and_records_it() {
         lines[0]
     );
     assert!(
-        lines[1].contains(r#""exec", "--json", "--sandbox", "workspace-write", "--approve-for-me", "--skip-git-repo-check", "--ephemeral", "-c", "show_raw_agent_reasoning=true", "-c", "model_reasoning_summary=\"detailed\"", "--""#),
+        lines[1].contains(r#""exec", "--json", "--approve-for-me", "--skip-git-repo-check", "--ephemeral", "-c", "show_raw_agent_reasoning=true", "-c", "model_reasoning_summary=\"detailed\"", "--""#),
         "{}",
         lines[1]
     );
-    // Full adds no sandbox or approval flag, and keeps the two flags that loosen nothing.
+    // Auto sends no `--sandbox`: codex-cli refuses it alongside `--approve-for-me`.
+    assert!(!lines[1].contains("--sandbox"), "{}", lines[1]);
+    // Full pins the sandbox off, and keeps the two flags that loosen nothing.
     assert!(
-        lines[2].contains(r#""exec", "--json", "--skip-git-repo-check", "--ephemeral", "-c", "show_raw_agent_reasoning=true", "-c", "model_reasoning_summary=\"detailed\"", "--""#),
+        lines[2].contains(r#""exec", "--json", "--sandbox", "danger-full-access", "--skip-git-repo-check", "--ephemeral", "-c", "show_raw_agent_reasoning=true", "-c", "model_reasoning_summary=\"detailed\"", "--""#),
         "{}",
         lines[2]
     );
@@ -1651,7 +1670,76 @@ fn each_codex_level_launches_with_its_exact_flags_and_records_it() {
             assert!(!line.contains(flag), "{flag} in {line}");
         }
     }
-    assert!(!lines[2].contains("--sandbox") && !lines[2].contains("--approve-for-me"));
+    assert!(!lines[2].contains("--approve-for-me"));
+    stop(&layout, daemon, chat);
+}
+
+#[test]
+fn a_routed_mode_takes_the_agents_defaults_and_a_chosen_option_its_flags() {
+    let layout = Layout::new();
+    let log = layout.data.join("agent.log");
+    let daemon = start(&layout, &[("FAKE_AGENT_LOG", log.to_str().unwrap())]);
+    let mut chat = Chat::open(&layout);
+
+    // No selection and an empty mode: the routed agent's defaults, which for Codex is Auto.
+    let sent = chat.send_params(json!({
+        "target": global(),
+        "text": "first",
+        "idempotency_key": "m-1",
+        "mode": {},
+    }));
+    assert_eq!(sent["turn"]["permission_level"], "auto", "{sent}");
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(
+        page["turn"]["permission_profile"], "codex:auto:v2",
+        "{page}"
+    );
+    assert_eq!(
+        page["turn"]["mode"],
+        json!({"permission": "auto", "work": "standard"}),
+        "{page}"
+    );
+
+    let sent = chat.send_params(json!({
+        "target": global(),
+        "text": "next",
+        "idempotency_key": "m-2",
+        "mode": {"permission": "read-only"},
+    }));
+    assert_eq!(sent["turn"]["permission_level"], "restricted", "{sent}");
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(
+        page["turn"]["permission_profile"], "codex:read-only:v1",
+        "{page}"
+    );
+
+    // Codex plan is not available through `codex exec`, so the turn fails before anything launches.
+    let sent = chat.send_params(json!({
+        "target": global(),
+        "text": "refused",
+        "idempotency_key": "m-3",
+        "mode": {"work": "plan"},
+    }));
+    assert_eq!(sent["turn"]["state"], "failed", "{sent}");
+    assert_eq!(
+        sent["turn"]["error_code"], "permission_level_unsupported",
+        "{sent}"
+    );
+
+    let lines = launch_lines(&log);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].contains(r#""exec", "--json", "--approve-for-me", "--skip-git-repo-check""#),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains(r#""exec", "--json", "--sandbox", "read-only""#),
+        "{}",
+        lines[1]
+    );
     stop(&layout, daemon, chat);
 }
 
@@ -4394,4 +4482,161 @@ fn thinking_is_stored_before_the_reply_and_never_enters_history() {
     let page = chat.settled(&global());
     assert!(!reply(&page).contains("fake thinking"), "{}", reply(&page));
     stop(&layout, daemon, chat);
+}
+
+/// What `fake_agent` plants in a tool command and a tool result (DPES-1044).
+const PLANTED: [&str; 2] = ["ghp_PLANTED0123456789abcdefghij", "hunter2-planted"];
+
+fn assert_no_planted_secret(label: &str, value: &Value) {
+    let text = value.to_string();
+    for secret in PLANTED {
+        assert!(!text.contains(secret), "{label} carries {secret}: {text}");
+    }
+}
+
+/// Every entry body of the global conversation as the store kept it.
+fn stored_bodies(layout: &Layout) -> Value {
+    let page = store_after_stop(layout)
+        .conversation_page(&ConversationTarget::Global, 0, 1000)
+        .unwrap();
+    json!(page
+        .entries
+        .iter()
+        .map(|entry| entry.body.clone())
+        .collect::<Vec<_>>())
+}
+
+fn tool_kinds(page: &Value) -> Vec<String> {
+    kinds(page)
+        .into_iter()
+        .filter(|kind| kind.starts_with("tool_"))
+        .collect()
+}
+
+#[test]
+fn tool_rows_and_the_live_snapshot_show_while_a_turn_runs_and_cancel_stays_prompt() {
+    let layout = Layout::new();
+    let daemon = start(&layout, &[("AGENT_ORCH_CONVERSATION_TIMEOUT_MS", "600000")]);
+    let mut chat = Chat::open(&layout);
+    let sent = chat.send(&global(), "[fake:tool-hang]", "tool-1");
+    let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + WAIT;
+    let page = loop {
+        let page = chat.get(&global(), 0);
+        if tool_kinds(&page).len() == 3 && page["activity"]["phase"] == "tool" {
+            break page;
+        }
+        assert!(Instant::now() < deadline, "no live tool row: {page}");
+        thread::sleep(Duration::from_millis(30));
+    };
+    // Thinking is flushed before each tool row, so the order is the order the agent worked.
+    assert_eq!(
+        kinds(&page),
+        [
+            "user_message",
+            "thinking_chunk",
+            "tool_started",
+            "tool_finished",
+            "thinking_chunk",
+            "tool_started"
+        ],
+        "{page}"
+    );
+    let entries = page["entries"].as_array().unwrap();
+    let body = |at: usize| -> Value {
+        serde_json::from_str(entries[at]["body"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(body(2)["name"], "shell");
+    assert_eq!(body(2)["summary"], "ls src");
+    assert_eq!(body(3)["ok"], true);
+    assert_eq!(body(5)["id"], "tool_2");
+    assert_eq!(page["activity"]["tool"]["id"], "tool_2");
+    assert_eq!(page["activity"]["tool"]["name"], "shell");
+    assert!(page["activity"]["phase_ms"].is_u64() && page["activity"]["idle_ms"].is_u64());
+    assert_no_planted_secret("conversations.get", &page);
+
+    let began = Instant::now();
+    let cancelled = chat.call(
+        "conversations.cancel",
+        json!({"target": global(), "turn_id": turn_id, "idempotency_key": "c-tool"}),
+    );
+    assert!(began.elapsed() < Duration::from_secs(5), "cancel was slow");
+    assert_eq!(
+        cancelled["result"]["turn"]["state"], "cancelled",
+        "{cancelled}"
+    );
+    let after = chat.get(&global(), 0);
+    assert_eq!(after["turn"]["state"], "cancelled");
+    assert!(after.get("activity").is_none(), "{after}");
+    // The unfinished tool has a start and no end.
+    assert_eq!(
+        tool_kinds(&after),
+        ["tool_started", "tool_finished", "tool_started"]
+    );
+    assert_no_planted_secret("conversations.get", &after);
+    stop(&layout, daemon, chat);
+    assert_no_planted_secret("store", &stored_bodies(&layout));
+}
+
+#[test]
+fn a_timeout_mid_tool_fails_the_turn_and_leaves_the_tool_unfinished() {
+    let layout = Layout::new();
+    let daemon = start(&layout, &[("AGENT_ORCH_CONVERSATION_TIMEOUT_MS", "12000")]);
+    let mut chat = Chat::open(&layout);
+    chat.send(&global(), "[fake:tool-hang]", "tool-2");
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "failed", "{page}");
+    assert_eq!(page["turn"]["error_code"], "runtime_timeout");
+    assert_eq!(
+        tool_kinds(&page),
+        ["tool_started", "tool_finished", "tool_started"]
+    );
+    assert!(page.get("activity").is_none(), "{page}");
+    assert_no_planted_secret("conversations.get", &page);
+    stop(&layout, daemon, chat);
+    assert_no_planted_secret("store", &stored_bodies(&layout));
+}
+
+#[test]
+fn a_finished_tool_turn_keeps_redacted_tool_rows_and_no_snapshot() {
+    let layout = Layout::new();
+    let daemon = start(&layout, &[]);
+    let mut chat = Chat::open(&layout);
+    chat.send(&global(), "[fake:tools]", "tool-3");
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(
+        tool_kinds(&page),
+        [
+            "tool_started",
+            "tool_finished",
+            "tool_started",
+            "tool_finished"
+        ]
+    );
+    assert_eq!(reply(&page), "fake reply after tools");
+    assert!(page.get("activity").is_none(), "{page}");
+    let started: Value = serde_json::from_str(
+        page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["kind"] == "tool_started")
+            .nth(1)
+            .unwrap()["body"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(started["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("deploy --token"));
+    assert_no_planted_secret("conversations.get", &page);
+    // The turn's tool rows never reach the next turn's history.
+    chat.send(&global(), "[fake:echo]", "tool-4");
+    let page = chat.settled(&global());
+    assert!(!reply(&page).contains("deploy"), "{}", reply(&page));
+    stop(&layout, daemon, chat);
+    assert_no_planted_secret("store", &stored_bodies(&layout));
 }

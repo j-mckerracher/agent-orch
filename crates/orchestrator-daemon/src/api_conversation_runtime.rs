@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
 use orchestrator_agents::{SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
     parse_block, Action, ActionBlock, BlockScope, HeldBlock, ReplyFilter,
@@ -42,6 +43,7 @@ use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
 use super::projects_defaults::{denial_of, revise_denial};
 use super::wake_events::redact_snapshot;
+use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
 use crate::executor::unix_now_ms;
 use crate::mcp_server::McpView;
 
@@ -49,9 +51,11 @@ use crate::mcp_server::McpView;
 pub(crate) const QUIET_TOKEN: &str = "MCAO_QUIET";
 /// Marks a wake exchange in the history the next turn is shown.
 const WAKE_HISTORY_PREFIX: &str = "[automatic update] ";
-/// Most event lines, and bytes per line, in the opening text of a wake turn.
+/// Most event lines, and bytes per line, in the opening text of a wake turn. The line cap is the
+/// store's 512-byte notice limit: a worker-wait notice (64-byte id, 80-byte objective, 160-byte
+/// note) runs to about 400 bytes, and a smaller cap cut the worker's note off.
 const WAKE_BRIEF_LINES: usize = 20;
-const WAKE_BRIEF_LINE_BYTES: usize = 200;
+pub(crate) const WAKE_BRIEF_LINE_BYTES: usize = 512;
 
 /// Name reported while no agent is selected.
 pub(crate) const UNAVAILABLE_RUNTIME_NAME: &str = "unavailable";
@@ -99,7 +103,7 @@ pub(crate) struct Evidence {
 }
 
 impl WakeBrief {
-    /// The opening entry of the turn: the lines, at most 20 of at most 200 bytes.
+    /// The opening entry of the turn: the lines, at most 20 of at most 512 bytes.
     fn opening_text(&self) -> String {
         self.events
             .iter()
@@ -119,8 +123,9 @@ pub(crate) struct TurnRequest {
     pub identity: RuntimeIdentity,
     /// The choice the message was sent with, or `None` for the configured default.
     pub choice: Option<Choice>,
-    /// The permission level the message was sent with (DPES-1105).
-    pub level: PermissionLevel,
+    /// The work mode the turn runs in (DPES-1105), resolved for the agent that runs it.
+    /// `None` when no agent is selected: the turn then fails with the selection's own code.
+    pub mode: Option<ResolvedMode>,
     /// Recent completed exchanges, oldest first, bounded in count and size.
     /// Failed and canceled turns are not included.
     pub history: Vec<HistoryTurn>,
@@ -167,8 +172,8 @@ pub(crate) enum RuntimeFailure {
     Busy,
     /// The catalog refused the message's choice; the reason sets the code.
     Refused(SelectionReason),
-    /// The agent has no mapping for the message's permission level.
-    LevelUnsupported,
+    /// The agent has no mapping for the message's mode.
+    ModeUnsupported,
 }
 
 impl RuntimeFailure {
@@ -186,7 +191,7 @@ impl RuntimeFailure {
             Self::Timeout => "runtime_timeout",
             Self::Busy => "runtime_busy",
             Self::Refused(reason) => refusal_code(*reason),
-            Self::LevelUnsupported => PERMISSION_LEVEL_UNSUPPORTED,
+            Self::ModeUnsupported => PERMISSION_LEVEL_UNSUPPORTED,
         }
     }
 
@@ -230,14 +235,14 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// The identity that would answer a message sent with `choice`.
     fn identity(&self, choice: Option<&Choice>) -> RuntimeIdentity;
 
-    /// The permission a turn at `level` runs with, recorded on the turn before it
-    /// launches. `Err` refuses the level: the turn fails with that code and no
-    /// agent runs. The default records nothing.
+    /// The mode a turn with `mode` runs in, resolved for the agent `choice` selects, and
+    /// recorded on the turn before it launches. `Err` refuses the mode: the turn fails with
+    /// that code and no agent runs. The default resolves nothing.
     fn permission(
         &self,
         _choice: Option<&Choice>,
-        _level: PermissionLevel,
-    ) -> Result<Option<TurnPermission>, RuntimeFailure> {
+        _mode: &ModeRequest,
+    ) -> Result<Option<ResolvedMode>, RuntimeFailure> {
         Ok(None)
     }
 
@@ -268,6 +273,11 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// The daemon is stopping. A runtime ends the child processes it started in
     /// the background, so none outlives the daemon.
     fn shutdown(&self) {}
+
+    /// True while a started turn has not finished.
+    fn has_active_turns(&self) -> bool {
+        false
+    }
 
     fn start_turn(
         &self,
@@ -304,6 +314,8 @@ struct Shared {
     completed: Mutex<Vec<CompletedTurn>>,
     /// Called after a turn is queued in `completed`, so the pass runs at once. Set once.
     on_completed: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// What each running turn is doing, keyed by turn id.
+    board: Arc<ActivityBoard>,
 }
 
 /// Most turns the autonomy queue holds. A turn past it is not queued and its cards stay pending.
@@ -458,6 +470,45 @@ impl ReplySink {
                 .append_thinking_chunk(&self.turn_id, piece)
                 .is_ok()
         })
+    }
+
+    /// Opens the turn's slot on the activity board.
+    pub(crate) fn activity_begin(&self) {
+        self.shared.board.begin(&self.turn_id);
+    }
+
+    /// Removes the turn's slot. The turn is over, whatever way it ended.
+    pub(crate) fn activity_end(&self) {
+        self.shared.board.forget(&self.turn_id);
+    }
+
+    /// Notes the agent produced an event, and what it is doing now.
+    pub(crate) fn phase(&self, phase: Phase) {
+        self.shared.board.set_phase(&self.turn_id, phase);
+    }
+
+    pub(crate) fn touch(&self) {
+        self.shared.board.touch(&self.turn_id);
+    }
+
+    /// Stores a tool call that began and shows it as the running tool. Best effort.
+    pub(crate) fn tool_started(&self, tool: ToolStart) {
+        let _ = self.shared.store.append_tool_started(
+            &self.turn_id,
+            &tool.id,
+            &tool.name,
+            &tool.summary,
+        );
+        self.shared.board.tool_started(&self.turn_id, tool);
+    }
+
+    /// Stores a tool result when its start was stored. Best effort.
+    pub(crate) fn tool_finished(&self, end: ToolEnd) {
+        let _ =
+            self.shared
+                .store
+                .append_tool_finished(&self.turn_id, &end.id, end.ok, &end.summary);
+        self.shared.board.tool_finished(&self.turn_id, &end.id);
     }
 
     /// Stores already shown text as reply chunks. Held text never reaches here.
@@ -690,7 +741,7 @@ const MAX_HISTORY_REPLY_BYTES: usize = 4 * 1024;
 /// Kept well under the Windows 32,767-character command line, with room for
 /// an 8 KiB message and the frame.
 const MAX_HISTORY_BYTES: usize = 12 * 1024;
-/// How many of the newest transcript entries are scanned for history.
+/// How many of the newest user, reply and completion entries are scanned for history.
 const HISTORY_SCAN_ENTRIES: i64 = 400;
 
 /// Starts, tracks and cancels turns for both conversation scopes. Cloning shares the
@@ -720,11 +771,17 @@ impl ConversationService {
                 controls: Mutex::new(HashMap::new()),
                 completed: Mutex::new(Vec::new()),
                 on_completed: OnceLock::new(),
+                board: Arc::default(),
             }),
             runtime,
             workstreams,
             pinned,
         }
+    }
+
+    /// The live activity of running turns; the executor's sessions share it.
+    pub(crate) fn board(&self) -> Arc<ActivityBoard> {
+        self.shared.board.clone()
     }
 
     /// Fail turns a previous process left running. Call once at startup,
@@ -764,6 +821,11 @@ impl ConversationService {
     /// See [`ConversationRuntime::shutdown`].
     pub(crate) fn shutdown(&self) {
         self.runtime.shutdown();
+    }
+
+    /// See [`ConversationRuntime::has_active_turns`].
+    pub(crate) fn has_active_turns(&self) -> bool {
+        self.runtime.has_active_turns()
     }
 
     /// See [`ConversationRuntime::settings_changed`]. Called after the daemon's settings are
@@ -809,8 +871,8 @@ impl ConversationService {
 
     /// Persist a message and hand it to the runtime. A runtime that cannot
     /// answer fails the turn, not the call: the message stays in the transcript.
-    /// A level the agent refuses fails the turn with its code and no agent runs.
-    /// The level is recorded on the turn only once the agent has started, so a
+    /// A mode the agent refuses fails the turn with its code and no agent runs.
+    /// The mode is recorded on the turn only once the agent has started, so a
     /// turn that never launched records none. `actions` is the session's
     /// negotiated `orchestrator_actions`; it counts only at `Restricted`
     /// (`turn_actions`).
@@ -823,10 +885,10 @@ impl ConversationService {
         turn_id: &str,
         text: &str,
         choice: Option<&Choice>,
-        level: PermissionLevel,
+        mode: ModeRequest,
         negotiated: bool,
     ) -> Result<BegunTurn, ConversationError> {
-        self.start_as(target, turn_id, text, choice, level, negotiated, None, None)
+        self.start_as(target, turn_id, text, choice, mode, negotiated, None, None)
     }
 
     /// Starts a wake turn: Restricted always, the daemon's default model choice, actions
@@ -848,7 +910,7 @@ impl ConversationService {
             turn_id,
             &text,
             None,
-            PermissionLevel::Restricted,
+            ModeRequest::Legacy(PermissionLevel::Restricted),
             true,
             Some(brief),
             evidence,
@@ -879,7 +941,7 @@ impl ConversationService {
             turn_id,
             text,
             None,
-            PermissionLevel::Restricted,
+            ModeRequest::Legacy(PermissionLevel::Restricted),
             negotiated,
             None,
             Some(&evidence),
@@ -897,24 +959,35 @@ impl ConversationService {
         turn_id: &str,
         text: &str,
         choice: Option<&Choice>,
-        level: PermissionLevel,
+        mode: ModeRequest,
         negotiated: bool,
         wake: Option<&WakeBrief>,
         evidence: Option<&Evidence>,
     ) -> Result<BegunTurn, ConversationError> {
-        let level = if wake.is_some() || evidence.is_some() {
-            PermissionLevel::Restricted
+        let mode = if wake.is_some() || evidence.is_some() {
+            ModeRequest::Legacy(PermissionLevel::Restricted)
         } else {
-            level
+            mode
         };
         let choice = if evidence.is_some() { None } else { choice };
         let trigger = wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake);
         // A project coordinator acts like any orchestrator conversation (DPES-1108 phase 7); its
         // block is held to its own project when the turn completes.
-        let actions = turn_actions(negotiated, level);
         let identity = self.runtime.identity(choice);
         let store = &self.shared.store;
-        let permission = self.runtime.permission(choice, level);
+        let resolved = self.runtime.permission(choice, &mode);
+        // Only a turn that launches can carry actions, and only a resolved mode launches.
+        let actions = match &resolved {
+            Ok(Some(resolved)) => turn_actions(negotiated, resolved.tier),
+            _ => false,
+        };
+        let record = match &resolved {
+            Ok(Some(resolved)) => Some(TurnPermission {
+                level: resolved.tier,
+                profile: resolved.profile.clone(),
+            }),
+            _ => None,
+        };
         let begin = || {
             store.begin_conversation_turn_as(
                 target,
@@ -945,16 +1018,15 @@ impl ConversationService {
         let reads_report = evidence.is_some_and(|evidence| evidence.is_report);
         let unmarked = reads_report && store.mark_turn_read_report(turn_id).is_err();
         let block = evidence.map(|evidence| evidence.block.as_str());
-        let failure = match permission {
+        let failure = match resolved {
             _ if unmarked => Some(RuntimeFailure::Failed),
             Err(failure) => Some(failure),
-            Ok(permission) => self
-                .launch(
-                    &identity, choice, level, target, turn_id, text, actions, wake, block,
+            Ok(launched) => {
+                self.launch(
+                    &identity, choice, launched, target, turn_id, text, actions, wake, block,
                 )
-                .or_else(|| {
-                    permission.and_then(|permission| self.record_launched(turn_id, permission))
-                }),
+                .or_else(|| record.and_then(|permission| self.record_launched(turn_id, permission)))
+            }
         };
         if let Some(failure) = failure {
             store.finish_conversation_turn_with_detail(
@@ -996,7 +1068,7 @@ impl ConversationService {
         &self,
         identity: &RuntimeIdentity,
         choice: Option<&Choice>,
-        level: PermissionLevel,
+        mode: Option<ResolvedMode>,
         target: &ConversationTarget,
         turn_id: &str,
         text: &str,
@@ -1007,12 +1079,16 @@ impl ConversationService {
         if let Some(failure) = self.pin_failure(choice) {
             return Some(failure);
         }
+        // Without a mode no agent runs, so the tier below only shapes the turn's record.
+        let tier = mode
+            .as_ref()
+            .map_or(PermissionLevel::Restricted, |mode| mode.tier);
         let request = TurnRequest {
             target: target.clone(),
             text: text.to_owned(),
             identity: identity.clone(),
             choice: choice.cloned(),
-            level,
+            mode,
             history: self.history(target, turn_id),
             context: Some({
                 let snapshot = build_snapshot_from(
@@ -1037,7 +1113,7 @@ impl ConversationService {
             }),
             actions,
             wake: wake.cloned(),
-            mcp: self.mcp_view(level, wake.is_some(), relay.is_some()),
+            mcp: self.mcp_view(tier, wake.is_some(), relay.is_some()),
             charter: match target {
                 ConversationTarget::Project(id) => {
                     Some(coordinator_charter(&self.shared.store, id))
@@ -1050,7 +1126,7 @@ impl ConversationService {
             turn_id: turn_id.to_owned(),
             target: target.clone(),
             actions,
-            level,
+            level: tier,
             trigger: wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake),
             filter: Arc::new(Mutex::new(ReplyFilter::default())),
         };
@@ -1092,16 +1168,12 @@ impl ConversationService {
     /// Best effort: an unreadable transcript yields no history, not a failure.
     fn history(&self, target: &ConversationTarget, current_turn: &str) -> Vec<HistoryTurn> {
         let store = &self.shared.store;
-        let Ok(latest) = store.conversation_page(target, 0, 1) else {
-            return Vec::new();
-        };
-        let after = (latest.latest_sequence - HISTORY_SCAN_ENTRIES).max(0);
-        let limit = usize::try_from(HISTORY_SCAN_ENTRIES).map_or(400, |n| n + 1);
-        let Ok(page) = store.conversation_page(target, after, limit) else {
+        let limit = usize::try_from(HISTORY_SCAN_ENTRIES).unwrap_or(400);
+        let Ok(entries) = store.conversation_history_entries(target, limit) else {
             return Vec::new();
         };
         let mut turns: Vec<(String, Option<String>, String, bool)> = Vec::new();
-        for entry in &page.entries {
+        for entry in &entries {
             if turns.last().map(|turn| &turn.0) != Some(&entry.turn_id) {
                 turns.push((entry.turn_id.clone(), None, String::new(), false));
             }

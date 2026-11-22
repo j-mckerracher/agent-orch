@@ -1,5 +1,5 @@
 import type { SubmitDraft } from "./drafts";
-import type { TaskPolicyChoice, TaskSubmission, WorkItemWire } from "../daemon/types";
+import type { PermissionLevelWire, TaskPolicyChoice, TaskSubmission, WorkItemWire } from "../daemon/types";
 import { isFixtureId } from "../daemon/api";
 import { intakeBlock } from "./intake";
 
@@ -52,7 +52,7 @@ export function policyChoiceOf(draft: SubmitDraft): { choice: TaskPolicyChoice; 
 }
 
 /** Validates the form locally; the daemon remains the authority on the contract. */
-export function buildSubmission(projectId: string, draft: SubmitDraft, workItem: WorkItemWire | null = null): SubmissionResult {
+export function buildSubmission(projectId: string, draft: SubmitDraft, workItem: WorkItemWire | null = null, permission?: PermissionLevelWire): SubmissionResult {
   const errors: string[] = [];
   if (draft.objective.trim() === "") errors.push("Objective is required.");
   const block = intakeBlock(workItem);
@@ -84,6 +84,7 @@ export function buildSubmission(projectId: string, draft: SubmitDraft, workItem:
       max_retries: maxRetries,
       max_repairs: maxRepairs,
       ...(workItem === null ? {} : { work_item: workItem }),
+      ...(permission === undefined ? {} : { permission }),
     },
   };
 }

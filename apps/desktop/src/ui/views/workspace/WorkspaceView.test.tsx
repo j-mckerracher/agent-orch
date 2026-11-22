@@ -21,7 +21,6 @@ import {
 import type { DraftStorage } from "../../drafts";
 import { ServicesProvider, type Services } from "../../services";
 import { CHOICE_PREFERENCE_KEY } from "./modelChoice";
-import { RESTRICTED_PREFERENCE_KEY } from "./permissionLevel";
 import { workspaceRegistration } from "./register";
 import { COORDINATOR_HEADING, REMOVE_OPEN_WORK_TEXT } from "./coordinatorModel";
 import { formatAt } from "./time";
@@ -448,6 +447,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const block = body.closest("details") as HTMLDetailsElement;
     expect(block).toHaveTextContent("Thinking");
     expect(block).toHaveTextContent("Streaming");
+    expect(block.querySelector("time")).toHaveAttribute("datetime", expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/));
     expect(block.open).toBe(true);
     expect(block.closest("article")).toBeNull();
 
@@ -527,7 +527,10 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(screen.getByText(/Sending is disabled\./)).toHaveTextContent(/still working/);
     const reads = fake.callsTo("conversations.get").length;
     await waitFor(() => expect(fake.callsTo("conversations.get").length).toBeGreaterThan(reads), { timeout: 3000 });
-    await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+    // Two presses before the first answers: the second is ignored, so one cancel is sent.
+    const cancelButton = screen.getByRole("button", { name: "Cancel reply" });
+    fireEvent.click(cancelButton);
+    fireEvent.click(cancelButton);
     await waitFor(() => expect(fake.callsTo("conversations.cancel")).toHaveLength(1));
     const cancelParams = fake.callsTo("conversations.cancel")[0]!.params as Record<string, unknown>;
     expect(cancelParams.turn_id).toBe(convo.turn?.id);
@@ -670,9 +673,8 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(screen.getByRole("button", { name: /^Model settings: Codex · GPT A/ })).toBeInTheDocument();
   });
 
-  it("sends a project coordinator message with the saved model, effort and permission level", async () => {
+  it("sends a project coordinator message with the saved model, effort and the agent's default modes", async () => {
     window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "codex", model: "gpt-a", effort: "high" }));
-    window.localStorage.setItem(RESTRICTED_PREFERENCE_KEY, "restricted");
     const fake = liveDaemon();
     const catalog = [CODEX_CATALOG];
     fake.stub("agents.catalog", catalog);
@@ -690,12 +692,12 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const params = fake.callsTo("conversations.send")[0]!.params as Record<string, unknown>;
     expect(params).toMatchObject({
       target: { kind: "project", project_id: ALPHA }, text: "a note",
-      selection: { agent: "codex", model: "gpt-a", effort: "high" }, permission: "restricted",
+      selection: { agent: "codex", model: "gpt-a", effort: "high" }, mode: { permission: "auto", work: "standard" },
     });
+    expect(params).not.toHaveProperty("permission");
     expect(window.localStorage.getItem(CHOICE_PREFERENCE_KEY)).toBe(
       JSON.stringify({ agent: "codex", model: "gpt-a", effort: "high" }),
     );
-    expect(window.localStorage.getItem(RESTRICTED_PREFERENCE_KEY)).toBe("restricted");
   });
 
   it("keeps Enter on the model selector from submitting the unsent draft in either direction", async () => {
@@ -1023,15 +1025,16 @@ describe("workspace view, fixture mode", () => {
     expect(screen.getByText(/never sent anywhere/)).toBeInTheDocument();
   });
 
-  it("shows chips for project targets: Escalate is disabled with a reason, the dependency plan chip navigates", async () => {
+  it("shows chips for project targets without a disabled Escalate control, and the dependency plan chip navigates", async () => {
     const services = build();
     const { user } = await mountView(services);
     await screen.findByRole("heading", { name: /Global orchestrator/ });
     expect(screen.queryByRole("link", { name: "Show dependency plan" })).toBeNull();
     await pickTarget(user, /Docs refresh coordinator/);
-    expect(await screen.findByRole("button", { name: "Escalate to Global" })).toBeDisabled();
-    expect(screen.getByText("Escalate to Global is not available: the daemon has no operation for it.")).toBeInTheDocument();
-    await user.click(screen.getByRole("link", { name: "Show dependency plan" }));
+    const plan = await screen.findByRole("link", { name: "Show dependency plan" });
+    expect(screen.queryByRole("button", { name: "Escalate to Global" })).toBeNull();
+    expect(screen.queryByText(/Escalate to Global is not available/)).toBeNull();
+    await user.click(plan);
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams" });
   });
 
@@ -1463,6 +1466,7 @@ describe("workspace view, history actions", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
+    await user.click(await screen.findByRole("button", { name: /Conversation actions for/ }));
     const region = await screen.findByRole("region", { name: COORDINATOR_HEADING });
     expect(region.textContent).toContain("Scope: No scope set");
     expect(region.textContent).toContain("r-0123456789abcdef: Write the troubleshooting page.");
@@ -1484,8 +1488,9 @@ describe("workspace view, history actions", () => {
     const conversation = stubConversation(fake, "completed");
     conversation.coordinator = { scope_sentence: "Owns docs.", open_tasks: 0, open_requests: 0, routed_requests: [], reports: [] };
     const services = track(build({ fake }));
-    await mountView(services, false);
+    const { user } = await mountView(services, false);
     await waitLive(services);
+    await user.click(await screen.findByRole("button", { name: /Conversation actions for/ }));
     const region = await screen.findByRole("region", { name: COORDINATOR_HEADING });
     expect(within(region).getByRole("textbox", { name: "Scope sentence" })).toBeDisabled();
     expect(within(region).getByRole("button", { name: "Save scope" })).toBeDisabled();
@@ -1534,6 +1539,91 @@ describe("workspace view, history actions", () => {
     expect(await screen.findByText("Coordinator history cleared. The deleted messages and replies cannot be recovered.")).toBeInTheDocument();
     await waitFor(() => expect(within(log).queryByText("hello")).toBeNull());
     expect(box).toHaveValue("still here");
+  });
+
+  it("a failed clear says so in an alert, and Retry clears again", async () => {
+    const fake = liveDaemon();
+    let cleared = false;
+    const note = {
+      sequence: 1,
+      id: "c-1",
+      project_id: ALPHA,
+      kind: "message",
+      author: "user",
+      body: "hello",
+      validation: null,
+      created_at: "2026-11-01T10:00:00Z",
+    };
+    fake.stub("coordinator.get", () => ({
+      project_id: ALPHA,
+      entries: cleared ? [] : [note],
+      more: false,
+      next_after_sequence: cleared ? 0 : 1,
+      clear_generation: cleared ? 1 : 0,
+    }));
+    fake.stub("coordinator.clear", () => {
+      cleared = true;
+      return { project_id: ALPHA, cleared: true, entries_deleted: 1, clear_generation: 1 };
+    });
+    fake.failNext("coordinator.clear", { code: -32000, message: "the daemon is busy" });
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    const log = await screen.findByRole("log", { name: "Conversation with alpha coordinator" });
+    expect(await within(log).findByText("hello")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Conversation actions for alpha coordinator" }));
+    await user.click(screen.getByRole("menuitem", { name: "Clear history…" }));
+    await user.click(screen.getByRole("button", { name: "Clear history permanently" }));
+    const failure = await screen.findByText(/Clearing the history failed\./);
+    expect(failure.closest('[role="alert"]')).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Coordinator history cleared. The deleted messages and replies cannot be recovered.")).toBeInTheDocument();
+    expect(fake.callsTo("coordinator.clear")).toHaveLength(2);
+  });
+
+  it("a refused remove says so in an alert, and Retry removes the coordinator", async () => {
+    const fake = liveDaemon();
+    fake.projects = [
+      { id: ALPHA, coordinator_active: true },
+      { id: BETA, coordinator_active: true },
+    ];
+    fake.stub("coordinator.remove", () => {
+      fake.projects = fake.projects.map((p) => (p.id === ALPHA ? { ...p, coordinator_active: false } : p));
+      return { project_id: ALPHA, changed: true, removed: true, entries_deleted: 1, clear_generation: 1 };
+    });
+    fake.failNext("coordinator.remove", { code: -32000, message: "the daemon is busy" });
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 });
+    await user.click(screen.getByRole("button", { name: "Conversation actions for alpha coordinator" }));
+    await user.click(screen.getByRole("menuitem", { name: "Remove coordinator…" }));
+    await user.click(screen.getByRole("button", { name: "Remove coordinator permanently" }));
+    const failure = await screen.findByText(/Removing the coordinator failed\./);
+    expect(failure.closest('[role="alert"]')).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/Coordinator removed\. Its conversation was deleted/)).toBeInTheDocument();
+    expect(fake.callsTo("coordinator.remove")).toHaveLength(2);
+  });
+
+  it("a refused cancel says so in an alert, and Retry cancels the reply", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "running");
+    fake.failNext("conversations.cancel", { code: -32000, message: "the daemon is busy" });
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "slow");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await screen.findByText(/Waiting for the orchestrator.s reply…/);
+    await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+    const failure = await screen.findByText(/Canceling the reply failed\./);
+    expect(failure.closest('[role="alert"]')).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/Canceled the reply/)).toBeInTheDocument();
+    expect(fake.callsTo("conversations.cancel")).toHaveLength(2);
   });
 
   it("in fixture mode, clearing is simulated, labeled as placeholder data, and reaches no daemon", async () => {
@@ -1585,5 +1675,62 @@ describe("Global tasks workstream is not a target (DPES-1106)", () => {
 
   it("pins the id to the daemon's seed: workstream- plus sha256 of default:global-tasks", () => {
     expect(GLOBAL_TASKS_WORKSTREAM_ID).toBe(`workstream-${createHash("sha256").update("default:global-tasks").digest("hex")}`);
+  });
+});
+
+describe("workspace header and composer, redesigned", () => {
+  it("opens on the conversation: the target picker is the title and nothing else competes with it", async () => {
+    const services = build();
+    await mountView(services);
+    const title = await screen.findByRole("button", { name: "Choose conversation target · Global orchestrator" });
+    expect(title).toHaveTextContent("Global orchestrator");
+    expect(title.closest("header")).toHaveClass("ws-head");
+    // Scope and conversation actions are one click deeper, in the "⋯" menu.
+    expect(screen.queryByRole("menu", { name: /Actions for/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Conversation actions for Global orchestrator" })).toHaveAttribute("aria-expanded", "false");
+    // The composer holds the text box, the mode and model pickers and the send button; the target picker is not in it.
+    const composer = screen.getByRole("form", { name: /Message Global orchestrator/ });
+    expect(within(composer).queryByRole("button", { name: /Choose conversation target/ })).toBeNull();
+    expect(within(composer).getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
+      expect.stringMatching(/^Chat mode:/),
+      expect.stringMatching(/^Model settings:/),
+      "Send message to Global orchestrator",
+    ]);
+  });
+
+  it("puts scope, monitoring and the conversation actions in the ⋯ menu", async () => {
+    const services = build();
+    const { user } = await mountView(services);
+    await user.click(await screen.findByRole("button", { name: "Conversation actions for Global orchestrator" }));
+    const menu = screen.getByRole("menu", { name: "Actions for Global orchestrator" });
+    expect(within(menu).getByRole("menuitem", { name: "Clear history…" })).toBeInTheDocument();
+    expect(screen.getByText("All workstreams · Cross-workstream coordination")).toBeVisible();
+  });
+
+  it("holds the live monitoring mode in the ⋯ menu, not the header", async () => {
+    const fake = liveDaemon();
+    fake.stub("monitoring.get", { authority: "none", mode: "on", paused: [], unseen: [], epoch: "e1" });
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await pickTarget(user, /Global orchestrator/);
+    const trigger = await screen.findByRole("button", { name: "Conversation actions for Global orchestrator" });
+    expect(screen.queryByRole("button", { name: "Monitoring: on" })).toBeNull();
+    await user.click(trigger);
+    expect(await screen.findByRole("button", { name: "Monitoring: on" })).toBeVisible();
+  });
+
+  it("keeps provider, model and effort in the model chip, and the chat mode in its own dropdown beside it", async () => {
+    const services = build();
+    const { user } = await mountView(services);
+    const chip = await screen.findByRole("button", { name: /^Model settings:/ });
+    expect(chip).not.toHaveAccessibleName(/Auto/);
+    await user.click(chip);
+    const panel = chip.closest(".ws-model-root")!.querySelector<HTMLElement>(".ws-model-panel")!;
+    for (const name of ["Provider", "Model", "Effort"]) {
+      expect(within(panel).getByRole("combobox", { name })).toBeInTheDocument();
+    }
+    expect(within(panel).queryByRole("combobox", { name: "Permission level" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Chat mode:/ })).toBeInTheDocument();
   });
 });

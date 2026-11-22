@@ -4,6 +4,7 @@ import { APPROVER_REQUIRED_NOTICE, asDaemonError, type DaemonError } from "../..
 import { FIXTURE_HOLD_NOTICE } from "../../../sources/surfaces/holds";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type { QuestionItem, QuestionReceipt } from "../../../sources/surfaces/types";
+import { type Action, type Outcome, useAction } from "../../action";
 import { useGate, useServices, useSurface } from "../../services";
 import { useRetained } from "../workspace/useRetained";
 import { formatHoldDay, holdErrorText } from "./holdDates";
@@ -26,7 +27,9 @@ export interface QuestionsModel {
   blocked: string | null;
   /** The question being changed now; null when idle. */
   busy: string | null;
-  /** The last result, or why it failed. Empty before the first change. */
+  /** The last answer or deferral: pending, then what happened. Render it with ActionStatus beside the controls. */
+  action: Action;
+  /** The last result's words, or "" before the first change. Read by TaskConversation (no failure role there yet). */
   announcement: string;
   /** Sends `text` exactly as given. Resolves true when the daemon confirmed it. */
   answer: (question: QuestionItem, text: string) => Promise<boolean>;
@@ -49,24 +52,28 @@ function questionErrorText(error: DaemonError, operation: "answer" | "defer"): s
   }
 }
 
-export function useQuestions(): QuestionsModel {
+export function useQuestions(enabled = true): QuestionsModel {
   const { surfaces } = useServices();
   const gate = useGate();
   const source = surfaces.questions;
   const live = source.provenance.kind === "daemon";
   const supported = !live || gate.connection.capabilities.includes("holds");
+  // A caller that cannot yet use the list (the task window, before its reply box is on) reads nothing.
+  const active = enabled && supported;
   const [nonce, setNonce] = useState(0);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState("");
+  const [key, setKey] = useState<string | null>(null);
+  const action = useAction();
+  // Busy lasts as long as the action is pending, which includes its minimum visible time, so a fast answer still shows a spinner.
+  const busy = action.pending ? key : null;
 
   const loaded = useSurface(
     () =>
-      supported
+      active
         ? source.list()
         : Promise.resolve(notOk<QuestionItem[]>(source.provenance, "unsupported", "This daemon has no questions.", observation(Date.now()))),
-    `questions#${nonce}`,
+    `questions${active ? "" : "-off"}#${nonce}`,
     source.provenance,
-    supported ? { pollMs: HOLDS_POLL_MS, onFocus: true } : undefined,
+    active ? { pollMs: HOLDS_POLL_MS, onFocus: true } : undefined,
   );
   const result = useRetained(loaded, "questions");
 
@@ -81,20 +88,21 @@ export function useQuestions(): QuestionsModel {
   const change = useCallback(
     async (id: string, operation: "answer" | "defer", send: () => Promise<QuestionReceipt>, done: string): Promise<boolean> => {
       if (busy !== null) return false;
-      setBusy(id);
-      try {
-        const receipt = await send();
-        setAnnouncement(receipt.simulated ? `${done} ${FIXTURE_HOLD_NOTICE}` : done);
-        setNonce((value) => value + 1);
-        return true;
-      } catch (error) {
-        setAnnouncement(questionErrorText(asDaemonError(error), operation));
-        return false;
-      } finally {
-        setBusy(null);
-      }
+      let confirmed = false;
+      await action.run(operation === "answer" ? "Sending answer…" : "Deferring…", async (): Promise<Outcome> => {
+        setKey(id);
+        try {
+          const receipt = await send();
+          setNonce((value) => value + 1);
+          confirmed = true;
+          return receipt.simulated ? { kind: "fixture", text: `${done} ${FIXTURE_HOLD_NOTICE}` } : { kind: "saved", text: done };
+        } catch (error) {
+          throw new Error(questionErrorText(asDaemonError(error), operation));
+        }
+      });
+      return confirmed;
     },
-    [busy],
+    [action.run, busy],
   );
 
   const answer = useCallback(
@@ -118,13 +126,14 @@ export function useQuestions(): QuestionsModel {
 
   return {
     supported,
-    loading: supported && result.status === "loading",
-    unavailable: supported && (result.status === "unavailable" || result.status === "unknown") ? result.reason : null,
-    items: supported && result.status === "ok" ? result.data : NO_QUESTIONS,
+    loading: active && result.status === "loading",
+    unavailable: active && (result.status === "unavailable" || result.status === "unknown") ? result.reason : null,
+    items: active && result.status === "ok" ? result.data : NO_QUESTIONS,
     fixture: !live,
     blocked,
     busy,
-    announcement,
+    action,
+    announcement: action.state.phase === "done" ? action.state.outcome.text : "",
     answer,
     defer,
   };

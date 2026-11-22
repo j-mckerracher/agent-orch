@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeDaemon } from "../../test/fakeDaemon";
-import { CLAUDE_CATALOG, CODEX_CATALOG, COLD_CATALOG, COPILOT_CATALOG, PI_CATALOG, stubValidate } from "../../test/m724Stubs";
+import { CLAUDE_CATALOG, CODEX_CATALOG, COLD_CATALOG, COPILOT_CATALOG, COPILOT_UNREAD_CATALOG, PI_CATALOG, stubValidate } from "../../test/m724Stubs";
 import { connect, populate } from "./testkit";
 
 const stops: Array<() => void> = [];
@@ -49,34 +49,96 @@ describe("live model catalog", () => {
     }
   });
 
-  it("labels GitHub Copilot with its display name, offers no model list, and shows the reason as text", async () => {
+  const copilotCapabilities = {
+    agent: "github-copilot",
+    installed: true,
+    launchable: true,
+    capabilities: {
+      streaming: true,
+      interactive_input: false,
+      structured_output: true,
+      cancellation: true,
+      session_resumption: false,
+      approvals: false,
+      model_selection: true,
+    },
+  };
+
+  it("labels GitHub Copilot with its display name, lists the models its CLI reports, and keeps levels per model", async () => {
     const fake = populate(new FakeDaemon());
-    fake.stub("agents.capabilities", [
-      {
-        agent: "github-copilot",
-        installed: true,
-        launchable: true,
-        capabilities: {
-          streaming: true,
-          interactive_input: false,
-          structured_output: false,
-          cancellation: true,
-          session_resumption: false,
-          approvals: false,
-          model_selection: false,
-        },
-      },
-    ]);
+    fake.stub("agents.capabilities", [copilotCapabilities]);
     fake.stub("agents.catalog", [COPILOT_CATALOG]);
     const result = await (await live(fake)).models.catalog();
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     const copilot = result.data.providers.find((item) => item.id === "github-copilot");
-    expect(copilot).toBeDefined();
     expect(copilot?.name).toBe("GitHub Copilot");
-    expect(copilot?.modelSelection).toBe("unsupported");
-    expect(copilot?.models.status).not.toBe("ok");
-    expect(copilot?.models).toMatchObject({ reason: expect.stringContaining("billable call") });
+    expect(copilot?.modelSelection).toBe("supported");
+    expect(copilot?.models.status).toBe("ok");
+    if (copilot?.models.status !== "ok") return;
+    expect(copilot.models.value.map((item) => [item.id, item.efforts, item.defaultEffort])).toEqual([
+      ["gpt-a", ["low", "high"], "high"],
+      ["mini", [], null],
+    ]);
+    expect(copilot.efforts.status).toBe("unsupported");
+  });
+
+  it("reads each group's options, drops a malformed group, and reads mode compatibility from the capabilities row", async () => {
+    const fake = populate(new FakeDaemon());
+    const option = { id: "auto", label: "Auto", description: "Runs most actions.", available: true, unavailable_reason: null, needs_confirmation: false, default: true, allows_actions: true };
+    fake.stub("agents.capabilities", [
+      {
+        agent: "codex",
+        installed: true,
+        launchable: true,
+        capabilities: { streaming: true, interactive_input: false, structured_output: true, cancellation: true, session_resumption: false, approvals: false, model_selection: true },
+        mode_compatibility: { plan: { retryable: false, reason: "Not in codex exec." } },
+      },
+    ]);
+    fake.stub("agents.catalog", [
+      {
+        ...CODEX_CATALOG,
+        modes: [
+          { id: "permission", label: "Permission", options: [option] },
+          { id: "work", label: "Work", options: [{ ...option, id: "plan", label: 3 }] },
+        ],
+      },
+    ]);
+    const result = await (await live(fake)).models.catalog();
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    const codex = result.data.providers.find((item) => item.id === "codex");
+    expect(codex?.modes.status).toBe("ok");
+    if (codex?.modes.status !== "ok") return;
+    expect(codex.modes.value).toEqual([
+      {
+        id: "permission",
+        label: "Permission",
+        options: [
+          { id: "auto", label: "Auto", description: "Runs most actions.", available: true, unavailableReason: null, needsConfirmation: false, isDefault: true, allowsActions: true },
+        ],
+      },
+    ]);
+    expect(codex.modeCompatibility).toEqual({ plan: { retryable: false, reason: "Not in codex exec." } });
+  });
+
+  it("treats a catalog row without modes as an unsupported mode list, from a daemon that predates chat modes", async () => {
+    const fake = withAgents(populate(new FakeDaemon()));
+    fake.stub("agents.catalog", [{ ...CODEX_CATALOG, modes: undefined }]);
+    const result = await (await live(fake)).models.catalog();
+    if (result.status !== "ok") return;
+    expect(result.data.providers.find((item) => item.id === "codex")?.modes.status).toBe("unsupported");
+  });
+
+  it("keeps Copilot's models unknown, with the reason as text, when its list could not be read", async () => {
+    const fake = populate(new FakeDaemon());
+    fake.stub("agents.capabilities", [copilotCapabilities]);
+    fake.stub("agents.catalog", [COPILOT_UNREAD_CATALOG]);
+    const result = await (await live(fake)).models.catalog();
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    const copilot = result.data.providers.find((item) => item.id === "github-copilot");
+    expect(copilot?.models).toMatchObject({ status: "unknown", reason: "The Copilot model list could not be read. Retry shortly." });
   });
 
   it("binds per-model efforts for Codex, adapter-wide efforts for Claude, and Pi as unsupported", async () => {

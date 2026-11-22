@@ -14,15 +14,18 @@ pub mod codex_adapter;
 pub mod codex_parser;
 pub mod contract;
 pub mod copilot_adapter;
+mod copilot_models;
 pub mod copilot_parser;
 pub mod copilot_sign_in;
 pub mod copilot_usage;
 mod locate;
 pub mod mcp_wiring;
+pub mod modes;
 pub mod permission;
 pub mod pi_rpc_adapter;
 pub mod routing;
 pub mod task_session;
+mod tool_summary;
 pub mod usage;
 pub mod workflow_agent;
 
@@ -35,7 +38,8 @@ pub use codex_adapter::CodexAdapter;
 pub use codex_parser::{Parser, ProtocolViolation};
 pub use contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, Result, SteerDisposition, TurnOutcome,
+    AgentLaunchRequest, ApprovalDecision, InteractiveAgentHandle, Result, SteerDisposition,
+    TurnOutcome,
 };
 pub use copilot_adapter::{
     CopilotAdapter, CopilotRun, COPILOT_AGENT, PINNED_VERSION as COPILOT_PINNED_VERSION,

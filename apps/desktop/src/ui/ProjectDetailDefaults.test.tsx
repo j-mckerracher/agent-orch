@@ -1,5 +1,5 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../daemon/errors";
 import type { EffectivePolicyResult } from "../daemon/types";
@@ -55,7 +55,7 @@ async function page(projectDefaults: ProjectDefaultsSource, approver: boolean | 
   await until(() => services.connection.getSnapshot().status === "connected", "connected");
   render(
     <ServicesProvider services={services}>
-      <ProjectDetail projectId={PROJECT} />
+      <ProjectDetail projectId={PROJECT} tab="defaults" />
     </ServicesProvider>,
   );
   return userEvent.setup();
@@ -67,7 +67,8 @@ describe("project defaults section", () => {
   it("project_detail_defaults_shows_the_modes_with_consequences_and_the_hints", async () => {
     await page(source(answering(SAVED), vi.fn()));
     const region = await screen.findByRole("region", { name: SECTION });
-    expect(within(region).getByRole("heading", { level: 2, name: SECTION })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Defaults" })).toHaveAttribute("aria-selected", "true");
+    expect(within(region).queryByRole("heading", { level: 2 })).not.toBeInTheDocument();
     const radios = within(region).getAllByRole("radio");
     expect(radios.map((radio) => radio.getAttribute("value"))).toEqual(["local-only", "direct-pr", "no-mistakes"]);
     expect(within(region).getByRole("radio", { name: "Review only (local-only)" })).toBeChecked();
@@ -79,7 +80,8 @@ describe("project defaults section", () => {
 
   it("project_detail_defaults_hides_the_section_quietly_for_a_daemon_without_the_method", async () => {
     await page(source(() => Promise.resolve(notOk(DAEMON, "unsupported", "no such method")), vi.fn()));
-    await screen.findByRole("heading", { level: 2, name: "New task" });
+    await screen.findByRole("tab", { name: "Tasks" });
+    expect(screen.queryByRole("tab", { name: "Defaults" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: SECTION })).not.toBeInTheDocument();
     expect(screen.queryByText(/could not be read/)).not.toBeInTheDocument();
   });
@@ -134,8 +136,27 @@ describe("project defaults section", () => {
     const user = await page(source(answering(SAVED), set));
     await user.type(await screen.findByRole("textbox", { name: "Base branch" }), "nope");
     await user.click(saveButton());
-    expect(await screen.findByText(/The daemon refused these values/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/The daemon refused these values/);
     expect(screen.getByRole("textbox", { name: "Base branch" })).toHaveValue("nope");
+  });
+
+  it("project_detail_defaults_save_shows_pending_on_the_button_until_the_daemon_answers", async () => {
+    type SetResult = Awaited<ReturnType<ProjectDefaultsSource["set"]>>;
+    let finish: (() => void) | undefined;
+    const set = vi.fn(
+      (_id: string, defaults: ProjectDefaults) =>
+        new Promise<SetResult>((resolve) => {
+          finish = () => resolve({ simulated: false, provenance: DAEMON, defaults });
+        }),
+    );
+    const user = await page(source(answering(SAVED), set));
+    await user.type(await screen.findByRole("textbox", { name: "Base branch" }), "main");
+    await user.click(saveButton());
+    expect(saveButton()).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Saving…")).toBeInTheDocument();
+    await act(async () => finish?.());
+    await waitFor(() => expect(screen.getByRole("status", { name: "Project defaults save result" })).toHaveTextContent("Saved."));
+    expect(saveButton()).not.toHaveAttribute("aria-busy");
   });
 
   it("project_detail_defaults_locks_every_control_with_the_approver_notice_for_a_non_approver", async () => {
@@ -160,7 +181,7 @@ describe("project defaults section", () => {
     const services = createServices({ surfaces: createFixtureSurfaces() });
     render(
       <ServicesProvider services={services}>
-        <ProjectDetail projectId="fixture:project-beta" />
+        <ProjectDetail projectId="fixture:project-beta" tab="defaults" />
       </ServicesProvider>,
     );
     await user.selectOptions(await screen.findByRole("combobox", { name: "Merge method" }), "rebase");
@@ -176,7 +197,10 @@ describe("project defaults section", () => {
 });
 
 describe("effective policy in the New task form", () => {
-  const newTask = () => within(screen.getByRole("region", { name: "New task" }));
+  const openNewTask = async (user: UserEvent) => {
+    await user.click(await screen.findByRole("button", { name: "New task" }));
+    return within(await screen.findByRole("dialog", { name: "New task" }));
+  };
 
   const RESOLVED: EffectivePolicyResult = {
     delivery: { value: "PullRequest", layer: "project" },
@@ -187,7 +211,8 @@ describe("effective policy in the New task form", () => {
 
   it("policy_form_shows_what_a_task_inherits_and_which_layer_decides_it", async () => {
     const effective = resolving();
-    await page(source(answering(SAVED), vi.fn(), effective));
+    const user = await page(source(answering(SAVED), vi.fn(), effective));
+    await openNewTask(user);
     expect(
       await screen.findByText("Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default)."),
     ).toBeInTheDocument();
@@ -197,14 +222,16 @@ describe("effective policy in the New task form", () => {
   it("policy_form_asks_for_only_the_delivery_the_user_picked", async () => {
     const effective = resolving();
     const user = await page(source(answering(SAVED), vi.fn(), effective));
+    const newTask = await openNewTask(user);
     await screen.findByText(/Delivery: PullRequest/);
-    await user.selectOptions(newTask().getByRole("combobox", { name: /^Delivery/ }), "ReportOnly");
+    await user.selectOptions(newTask.getByRole("combobox", { name: /^Delivery/ }), "ReportOnly");
     await waitFor(() => expect(effective).toHaveBeenLastCalledWith(PROJECT, { delivery: "ReportOnly" }));
   });
 
   it("policy_form_names_a_verification_pick_with_no_command_instead_of_resolving_it", async () => {
     const user = await page(source(answering(SAVED), vi.fn(), resolving()));
-    await user.selectOptions(await newTask().findByRole("combobox", { name: /^Verification/ }), "Commands");
+    const newTask = await openNewTask(user);
+    await user.selectOptions(await newTask.findByRole("combobox", { name: /^Verification/ }), "Commands");
     expect(await screen.findByText("Add at least one verification command, or choose None.")).toBeInTheDocument();
   });
 
@@ -213,11 +240,13 @@ describe("effective policy in the New task form", () => {
       delivery: { value: "ReportOnly", layer: "project" },
       verification: { value: "None", layer: "project" },
     });
-    await page(source(answering(SAVED), vi.fn(), effective), true, true);
+    const user = await page(source(answering(SAVED), vi.fn(), effective), true, true);
+    const newTask = await openNewTask(user);
     expect(
       await screen.findByText("Delivery: ReportOnly (from this project's defaults). Verification: None (from this project's defaults)."),
     ).toBeInTheDocument();
-    expect(newTask().getByRole("combobox", { name: /^Delivery/ })).toBeDisabled();
-    expect(effective).toHaveBeenCalledWith(PROJECT, {});
+    expect(newTask.queryByLabelText("Delivery")).not.toBeInTheDocument();
+    expect(newTask.getByText(/This folder is the home directory/)).toBeInTheDocument();
+    expect(effective).toHaveBeenCalledWith(PROJECT, { delivery: "ReportOnly" });
   });
 });

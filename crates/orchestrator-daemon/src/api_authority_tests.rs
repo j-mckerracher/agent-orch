@@ -4,12 +4,17 @@
 //! does after a turn completes. No agent CLI is launched: the project roots do not exist.
 
 use orchestrator_core::orchestrator_action::{parse_block, BlockScope, MAX_AUTONOMOUS_PER_TURN};
+use orchestrator_core::question::MAX_REPLY_BYTES;
+use orchestrator_core::task::{Session, SessionState, WaitReason};
 use orchestrator_store::{
-    ConversationTarget, ProposalState, TurnBlock, TurnPermission, TurnTrigger,
+    ConversationTarget, ProposalState, QuestionRaiser, ReplyKind, TurnBlock, TurnPermission,
+    TurnTrigger,
 };
 
 use super::actions::project_code;
-use super::actions_task_tests::{proposed_task_id, register_project, submit_queued, ALPHA};
+use super::actions_task_tests::{
+    proposed_task_id, register_project, running_task, submit_queued, ALPHA,
+};
 use super::actions_tests::{call, new_api, proposal};
 use super::authority::AUTONOMOUS_ACTOR;
 use super::*;
@@ -49,7 +54,7 @@ fn turn(api: &DaemonApi, id: &str, opened: Opened, actions: &str) -> Vec<String>
             id,
             TurnPermission {
                 level: PermissionLevel::Restricted,
-                profile: "test-profile",
+                profile: "test-profile".into(),
             },
         )
         .unwrap();
@@ -350,6 +355,127 @@ fn tasks_discard_takes_a_finished_task_only() {
         ),
         Err(RpcError::NotFound)
     );
+}
+
+/// A task whose worker reported a wait, as the executor leaves it.
+fn waiting_task(api: &DaemonApi, key: &str) -> String {
+    let id = running_task(api, key);
+    api.store
+        .add_session(
+            &id,
+            &Session {
+                id: "session-1".into(),
+                attempt_id: "attempt-1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    api.store
+        .update_session_state(&id, "session-1", SessionState::Running)
+        .unwrap();
+    api.store
+        .enter_waiting(&id, "attempt-1", "session-1", WaitReason::Blocker, &[])
+        .unwrap();
+    id
+}
+
+/// `tasks.message` queues the user's words for any task that is not busy, and the same key
+/// queues once. A running task is refused.
+#[test]
+fn tasks_message_takes_a_waiting_task_and_refuses_the_rest() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let queued = submit_queued(&api, "queued-1", "Queued work.");
+    assert_eq!(
+        call(
+            &api,
+            "tasks.message",
+            json!({"task_id": queued, "text": "Hello.", "idempotency_key": "m-1"})
+        )
+        .unwrap(),
+        json!({"task_id": queued, "queued": true}),
+        "a task that has not started keeps the message for its launch"
+    );
+    let running = running_task(&api, "running-1");
+    assert_eq!(
+        call(
+            &api,
+            "tasks.message",
+            json!({"task_id": running, "text": "Hello.", "idempotency_key": "m-0"})
+        ),
+        Err(RpcError::Conflict)
+    );
+    assert_eq!(
+        call(
+            &api,
+            "tasks.message",
+            json!({"task_id": "no-such-task", "text": "Hello.", "idempotency_key": "m-2"})
+        ),
+        Err(RpcError::NotFound)
+    );
+
+    let task = waiting_task(&api, "waiting-1");
+    let long = "x".repeat(MAX_REPLY_BYTES + 1);
+    for (key, text) in [("m-3", " \n"), ("m-4", "ok\u{7}"), ("m-5", long.as_str())] {
+        assert_eq!(
+            call(
+                &api,
+                "tasks.message",
+                json!({"task_id": task, "text": text, "idempotency_key": key})
+            ),
+            Err(RpcError::InvalidParams),
+            "{key}"
+        );
+    }
+
+    // A worker that waits on an open question takes no user message until it closes.
+    let asked = waiting_task(&api, "waiting-2");
+    api.store
+        .raise_question(
+            "q-asked",
+            &asked,
+            "Which?",
+            &[],
+            None,
+            QuestionRaiser::Worker,
+        )
+        .unwrap();
+    assert_eq!(
+        call(
+            &api,
+            "tasks.message",
+            json!({"task_id": asked, "text": "Hello.", "idempotency_key": "m-7"})
+        ),
+        Err(RpcError::Conflict)
+    );
+
+    let sent = json!({"task_id": task, "text": "Use the other branch.", "idempotency_key": "m-6"});
+    let reply = call(&api, "tasks.message", sent.clone()).unwrap();
+    assert_eq!(reply, json!({"task_id": task, "queued": true}));
+    assert_eq!(call(&api, "tasks.message", sent).unwrap(), reply);
+    let replies = api.store.pending_replies(&task).unwrap();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0].kind, ReplyKind::UserMessage);
+    assert_eq!(replies[0].text, "Use the other branch.");
+}
+
+/// A finished task takes the user's message: it goes back to waiting under a new attempt. The
+/// agent's own refusal (Codex at Auto) is checked first, so the task stays as it was.
+#[test]
+fn tasks_message_reopens_a_finished_task_unless_its_agent_cannot_resume() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let task = waiting_task(&api, "finished-1");
+    api.store
+        .record_agent_session_id(&task, "session-1", "abc-123")
+        .unwrap();
+    api.store.fail_waiting_task(&task, "gone").unwrap();
+    let sent = |key: &str| json!({"task_id": task, "text": "Add a test.", "idempotency_key": key});
+    // The fixture task is Codex at the default level, which cannot resume.
+    let refused = call(&api, "tasks.message", sent("f-1"));
+    assert_eq!(refused, Err(RpcError::Conflict), "{refused:?}");
+    assert_eq!(api.store.get(&task).unwrap().state, TaskState::Failed);
 }
 
 /// The switch is on by default, read by `settings.get`, and turned off by `settings.set`.

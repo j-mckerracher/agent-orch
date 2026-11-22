@@ -501,6 +501,15 @@ fn the_daemon_advertises_the_permission_levels_capability() {
 }
 
 #[test]
+fn the_daemon_advertises_the_chat_modes_capability() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = without_agents(directory.path());
+    assert!(api
+        .capabilities()
+        .contains(&orchestrator_ipc::Capability::ChatModes));
+}
+
+#[test]
 fn an_unknown_permission_is_a_bad_request_and_records_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let api = without_agents(directory.path());
@@ -515,6 +524,18 @@ fn an_unknown_permission_is_a_bad_request_and_records_nothing() {
 }
 
 #[test]
+fn a_mode_and_a_permission_together_are_a_bad_request_and_record_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = without_agents(directory.path());
+    let result = api.dispatch(
+        "conversations.send",
+        json!({"target": global(), "text": "hi", "idempotency_key": "k", "permission": "auto", "mode": {}}),
+    );
+    assert!(matches!(result, Err(RpcError::InvalidParams)), "{result:?}");
+    assert_eq!(kinds(&get(&api, global(), 0)), Vec::<String>::new());
+}
+
+#[test]
 fn a_send_without_a_choice_serializes_as_it_did_before_selection_existed() {
     let request = ConversationSendParams {
         target: TargetParam::Global {},
@@ -522,6 +543,7 @@ fn a_send_without_a_choice_serializes_as_it_did_before_selection_existed() {
         idempotency_key: "k".to_owned(),
         selection: None,
         permission: None,
+        mode: None,
     };
     // The idempotency fingerprint hashes this encoding, so an absent choice or level must add no key.
     assert_eq!(
@@ -538,6 +560,7 @@ fn a_chosen_permission_is_part_of_the_encoding_the_idempotency_fingerprint_hashe
         idempotency_key: "k".to_owned(),
         selection: None,
         permission: Some(PermissionLevel::Auto),
+        mode: None,
     };
     // The same key with another level is a different request, so it conflicts.
     assert_eq!(
@@ -635,6 +658,38 @@ fn without_an_installed_agent_the_shipped_runtime_fails_closed_as_unavailable() 
     assert_eq!(sent["turn"]["state"], "failed");
     assert_eq!(sent["turn"]["error_code"], "runtime_unavailable");
     assert_eq!(sent["turn"]["runtime"]["name"], "unavailable");
+}
+
+#[test]
+fn a_tool_heavy_turn_does_not_push_earlier_exchanges_out_of_the_history() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, api) = api_with(runtime.clone(), true, Arc::new(Directory(&[])));
+    send(&api, global(), "first", "k1").unwrap();
+    let sink = runtime.sink();
+    sink.delta("one").unwrap();
+    sink.complete();
+
+    send(&api, global(), "second", "k2").unwrap();
+    let sink = runtime.sink();
+    for n in 0..450 {
+        let id = format!("tool-{n}");
+        sink.tool_started(crate::activity::ToolStart::bounded(&id, "shell", "ls").unwrap());
+        sink.tool_finished(crate::activity::ToolEnd::bounded(&id, true, "ok").unwrap());
+    }
+    sink.delta("two").unwrap();
+    sink.complete();
+    let page = get(&api, global(), 0);
+    assert!(kinds(&page).len() < 500, "the page is not the transcript");
+
+    send(&api, global(), "third", "k3").unwrap();
+    let seen = runtime.requests.lock().unwrap();
+    assert_eq!(
+        seen[2].0,
+        [
+            ("first".to_owned(), "one".to_owned()),
+            ("second".to_owned(), "two".to_owned())
+        ]
+    );
 }
 
 #[test]

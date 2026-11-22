@@ -43,15 +43,16 @@ async function direct<T>(fn: (api: DaemonApi) => Promise<T>): Promise<T> {
   }
 }
 
-const submit = () => screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement;
+const submit = () => screen.getByRole("button", { name: "Create task" }) as HTMLButtonElement;
 
 async function open() {
   render(
     <ServicesProvider services={services}>
-      <ProjectDetail projectId={projectId} />
+      <ProjectDetail projectId={projectId} tab="tasks" />
     </ServicesProvider>,
   );
   const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "New task" }));
   await waitFor(() => expect((screen.getByRole("button", { name: "Read work item" }) as HTMLButtonElement).tagName).toBe("BUTTON"));
   return user;
 }

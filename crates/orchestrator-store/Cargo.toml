@@ -23,9 +23,6 @@ jiff = "=0.2.39"
 ed25519-dalek = "=3.0.0"
 base64 = "=0.22.1"
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
-
 [dev-dependencies]
 # tempfile isolates SQLite test databases and removes them on drop.
 tempfile = "=3.27.0"

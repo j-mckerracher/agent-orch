@@ -4,14 +4,13 @@ import { DEFAULT_ROUTE, GLOBAL_VIEWS, RouterStore, formatRoute, parseRoute, sync
 const legacy: Route[] = [
   { name: "projects" },
   { name: "project", projectId: "/a b/repo" },
-  { name: "tasks", projectId: "/repo", filter: "all" },
-  { name: "tasks", projectId: "/repo", filter: "state:Queued" },
+  { name: "tasks", projectId: "/repo", filter: "open" },
+  { name: "tasks", projectId: "/repo", filter: "review" },
+  { name: "tasks", projectId: "/repo", filter: "done" },
   { name: "task", projectId: "/repo", taskId: "task-1" },
   { name: "fixture-task", projectId: "/repo", id: "fixture:task-queued" },
   { name: "coordinator", projectId: "/repo" },
-  { name: "review", projectId: "/repo", taskId: "task-1" },
-  { name: "review", projectId: "/repo", taskId: null },
-  { name: "review", projectId: "/repo", taskId: "fixture-task-1", query: "fixture=1&evidence=missing" },
+  { name: "defaults", projectId: "/repo" },
 ];
 
 describe("global routes", () => {
@@ -37,10 +36,22 @@ describe("global routes", () => {
     expect(DEFAULT_ROUTE).toEqual({ name: "global", view: "workspace" });
   });
 
-  it("keeps the global review view distinct from the project-scoped review route", () => {
+  it("opens one candidate or one project on the review view", () => {
+    const task: Route = { name: "global", view: "review", taskId: "t 1" };
+    expect(formatRoute(task)).toBe("#/review?task=t%201");
+    expect(parseRoute(formatRoute(task))).toEqual(task);
+    const project: Route = { name: "global", view: "review", projectId: "/repo" };
+    expect(formatRoute(project)).toBe("#/review?project=%2Frepo");
+    expect(parseRoute(formatRoute(project))).toEqual(project);
     expect(parseRoute("#/review")).toEqual({ name: "global", view: "review" });
-    expect(parseRoute("#/project/p/review/t1")).toEqual({ name: "review", projectId: "p", taskId: "t1" });
-    expect(parseRoute("#/project/p/review")).toEqual({ name: "review", projectId: "p", taskId: null });
+    expect(formatRoute({ name: "global", view: "workspace", taskId: "t" })).toBe("#/workspace");
+  });
+
+  it("redirects the old project-scoped review hashes to the review view", () => {
+    expect(parseRoute("#/project/p/review/t1")).toEqual({ name: "global", view: "review", taskId: "t1" });
+    expect(parseRoute("#/project/p/review/t1?fixture=1&evidence=missing")).toEqual({ name: "global", view: "review", taskId: "t1" });
+    expect(parseRoute("#/project/p/review")).toEqual({ name: "global", view: "review", projectId: "p" });
+    expect(parseRoute("#/project/p/review/")).toEqual({ name: "global", view: "review", projectId: "p" });
   });
 
   it("formats and parses a selected workstream on the workstreams view", () => {
@@ -49,6 +60,23 @@ describe("global routes", () => {
     expect(parseRoute(formatRoute(route))).toEqual(route);
     expect(parseRoute("#/workstreams")).toEqual({ name: "global", view: "workstreams" });
     expect(formatRoute({ name: "global", view: "workspace", workstreamId: "ws-1" })).toBe("#/workspace");
+  });
+
+  it("formats and parses a settings page, and keeps the old bare link opening the first page", () => {
+    const route: Route = { name: "global", view: "settings", settingsPage: "limits" };
+    expect(formatRoute(route)).toBe("#/settings?page=limits");
+    expect(parseRoute(formatRoute(route))).toEqual(route);
+    expect(parseRoute("#/settings")).toEqual({ name: "global", view: "settings" });
+    expect(parseRoute("#/settings?page=")).toEqual({ name: "global", view: "settings" });
+    expect(formatRoute({ name: "global", view: "agents", settingsPage: "limits" })).toBe("#/agents");
+  });
+
+  it("formats and parses a selected task on the agents view, and keeps the old bare link", () => {
+    const route: Route = { name: "global", view: "agents", taskId: "t 1" };
+    expect(formatRoute(route)).toBe("#/agents?task=t%201");
+    expect(parseRoute(formatRoute(route))).toEqual(route);
+    expect(parseRoute("#/agents")).toEqual({ name: "global", view: "agents" });
+    expect(formatRoute({ name: "global", view: "workspace", taskId: "t" })).toBe("#/workspace");
   });
 });
 
@@ -60,17 +88,12 @@ describe("legacy routes are unchanged", () => {
   it("keeps the exact legacy hash formats", () => {
     expect(formatRoute({ name: "projects" })).toBe("#/projects");
     expect(formatRoute({ name: "project", projectId: "/a b/repo" })).toBe("#/project/%2Fa%20b%2Frepo");
-    expect(formatRoute({ name: "tasks", projectId: "/repo", filter: "state:Queued" })).toBe(
-      "#/project/%2Frepo/tasks/state%3AQueued",
-    );
+    expect(formatRoute({ name: "tasks", projectId: "/repo", filter: "done" })).toBe("#/project/%2Frepo/tasks/done");
     expect(formatRoute({ name: "task", projectId: "/repo", taskId: "t" })).toBe("#/project/%2Frepo/task/t");
     expect(formatRoute({ name: "fixture-task", projectId: "/repo", id: "fixture:x" })).toBe(
       "#/project/%2Frepo/preview/fixture%3Ax",
     );
     expect(formatRoute({ name: "coordinator", projectId: "/repo" })).toBe("#/project/%2Frepo/coordinator");
-    expect(formatRoute({ name: "review", projectId: "/repo", taskId: "t", query: "fixture=1" })).toBe(
-      "#/project/%2Frepo/review/t?fixture=1",
-    );
   });
 
   it("still resolves the project list, incomplete project hashes and malformed escapes", () => {
@@ -98,9 +121,9 @@ describe("hash synchronization", () => {
     router.navigate({ name: "global", view: "review" });
     expect(target.location.hash).toBe("#/review");
 
-    target.location.hash = "#/project/%2Frepo/tasks/running";
+    target.location.hash = "#/project/%2Frepo/tasks/done";
     target.dispatchEvent(new Event("hashchange"));
-    expect(router.getSnapshot()).toEqual({ name: "tasks", projectId: "/repo", filter: "running" });
+    expect(router.getSnapshot()).toEqual({ name: "tasks", projectId: "/repo", filter: "done" });
 
     target.location.hash = "#/workstreams";
     target.dispatchEvent(new Event("hashchange"));

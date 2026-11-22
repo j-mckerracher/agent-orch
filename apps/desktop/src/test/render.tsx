@@ -32,7 +32,6 @@ export async function mount(
     connection: { backoffMs: [5], requestTimeoutMs: 250, ...rest.connection },
     data: { coalesceMs: 10, ...rest.data },
     sources: rest.sources ?? (daemonSources ? undefined : createFixtureSources()),
-    renderReview: rest.renderReview,
   });
   const user = userEvent.setup();
   const view = render(<App services={services} />);
@@ -42,4 +41,5 @@ export async function mount(
 
 export const connectionStatus = () => screen.getByTestId("connection-status");
 
-export const connected = () => waitFor(() => expect(connectionStatus()).toHaveTextContent("Connected"));
+/** The connection strip renders only while the connection is not healthy, so a connected app has no status pill. */
+export const connected = () => waitFor(() => expect(screen.queryByTestId("connection-status")).toBeNull());

@@ -34,10 +34,12 @@ use crate::codex_adapter::CodexAdapter;
 use crate::copilot_adapter::{
     probe_version as probe_copilot_version, CopilotAdapter, COPILOT_AGENT,
 };
+use crate::copilot_models::models as copilot_models;
 use crate::copilot_sign_in::{
     SignInRecord, SignInState, NOT_CHECKED_DETAIL, NOT_SIGNED_IN_DETAIL, NO_SEAT_DETAIL,
 };
 use crate::mcp_wiring::McpWiring;
+use crate::modes::{self, ModeGroup, ResolvedMode};
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
 
 const CODEX_AGENT: &str = "codex";
@@ -46,10 +48,11 @@ const PI_AGENT: &str = "pi";
 const CODEX_PROVIDER: &str = "openai";
 const CLAUDE_PROVIDER: &str = "anthropic";
 const COPILOT_PROVIDER: &str = "github";
-/// Copilot's CLI cannot list models without a billable call, so no list is
-/// offered; a run uses the default model from the user's Copilot settings.
-const COPILOT_MODELS_DETAIL: &str = "The Copilot CLI cannot list models without a billable call. Runs use the default model from your Copilot settings.";
-const COPILOT_EFFORTS_DETAIL: &str = "Reasoning effort is not offered for GitHub Copilot; the CLI reports its levels only per model.";
+/// Copilot's models come from its `--acp` server (see `copilot_models`). When that read fails,
+/// the facet is `unknown` with this text, and a run cannot name a model.
+const COPILOT_MODELS_UNREAD: &str = "The Copilot model list could not be read. Retry shortly.";
+const COPILOT_MODELS_LISTED: &str = "Listed by the Copilot CLI (`copilot --acp`).";
+const COPILOT_EFFORTS_DETAIL: &str = "effort levels are reported per model";
 /// Claude Code's stable model aliases, as its model documentation lists them
 /// (`--model <alias>`). `fable` is left out: on some plans it bills to usage
 /// credits, which a headless run cannot confirm with the user. The account's
@@ -142,6 +145,9 @@ pub struct AgentCatalog {
     /// Adapter-wide effort levels, for adapters whose levels do not depend
     /// on the model. Codex reports levels per model instead.
     pub efforts: Facet<String>,
+    /// The native work modes this agent offers, in display order. Static per agent,
+    /// so a catalog that is not yet available still lists them.
+    pub modes: Vec<ModeGroup>,
 }
 
 /// Why a selection was refused.
@@ -202,6 +208,7 @@ impl AgentCatalog {
             detail: detail.to_owned(),
             models: Facet::without_items(state, detail),
             efforts: Facet::without_items(state, detail),
+            modes: modes::groups(agent),
         }
     }
 
@@ -442,14 +449,14 @@ fn log_probe(agent: &str, probe: &str, program: &Path, result: &Result<Captured,
 /// supervisor in `orchestrator-runtime` does for agent launches, but that
 /// needs a suspended spawn and handle plumbing that is out of scope for a
 /// read-only probe. Tracked as a Windows follow-up.
-struct ProcessGroup {
+pub(crate) struct ProcessGroup {
     #[cfg(unix)]
     leader: Option<u32>,
     armed: AtomicBool,
 }
 
 impl ProcessGroup {
-    fn of(child: &tokio::process::Child) -> Self {
+    pub(crate) fn of(child: &tokio::process::Child) -> Self {
         #[cfg(not(unix))]
         let _ = child;
         Self {
@@ -460,7 +467,7 @@ impl ProcessGroup {
     }
 
     /// Kill every member. Harmless when the group is already empty.
-    fn kill(&self) {
+    pub(crate) fn kill(&self) {
         #[cfg(unix)]
         if let Some(leader) = self.leader.and_then(|pid| i32::try_from(pid).ok()) {
             // SAFETY: `kill` with a negative pid only signals the group this
@@ -471,7 +478,7 @@ impl ProcessGroup {
 
     /// The group has been dealt with; dropping must not signal a pid the
     /// system may have reused.
-    fn disarm(&self) {
+    pub(crate) fn disarm(&self) {
         self.armed.store(false, Ordering::Release);
     }
 }
@@ -566,15 +573,15 @@ fn safe_token(value: &str, max: usize, extra: &[char]) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
 }
 
-fn safe_model_id(value: &str) -> bool {
+pub(crate) fn safe_model_id(value: &str) -> bool {
     safe_token(value, MAX_ID_LEN, &['.', '_', ':', '/', '@', '+', '-'])
 }
 
-fn safe_effort(value: &str) -> bool {
+pub(crate) fn safe_effort(value: &str) -> bool {
     value.chars().all(|c| !c.is_ascii_uppercase()) && safe_token(value, MAX_TOKEN_LEN, &['-', '_'])
 }
 
-fn display_name(raw: Option<&str>, fallback: &str) -> String {
+pub(crate) fn display_name(raw: Option<&str>, fallback: &str) -> String {
     let cleaned: String = raw
         .unwrap_or("")
         .chars()
@@ -763,6 +770,7 @@ fn codex_catalog(
             CatalogState::Unsupported,
             "effort levels are reported per model",
         ),
+        modes: modes::groups(CODEX_AGENT),
     }
 }
 
@@ -809,6 +817,7 @@ fn claude_catalog(
                 .collect(),
         },
         efforts,
+        modes: modes::groups(CLAUDE_AGENT),
     }
 }
 
@@ -862,27 +871,29 @@ impl CodexAdapter {
     /// this agent has no mapping for it (Extended, in PR A). The prompt is one
     /// argument after `--`; no shell is involved.
     ///
-    /// Restricted is a read-only sandbox. Auto runs in the workspace-write
-    /// sandbox and sends approval requests to automatic review. Full adds no
-    /// sandbox or approval flag, so `~/.codex/config.toml` decides. Every level
-    /// keeps `--skip-git-repo-check --ephemeral`: the turn directory is not a
-    /// repository, and neither flag loosens anything.
+    /// Restricted is a read-only sandbox. Auto sends approval requests to
+    /// automatic review, which selects the workspace-write sandbox by itself;
+    /// codex-cli 0.171.0 refuses `--sandbox` alongside it. Full pins
+    /// `danger-full-access`. Every level keeps `--skip-git-repo-check
+    /// --ephemeral`: the turn directory is not a repository, and neither flag
+    /// loosens anything.
     pub fn args_for_conversation(
-        level: PermissionLevel,
+        mode: &ResolvedMode,
         prompt: &str,
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Option<Vec<String>> {
-        let sandbox: &[&str] = match level {
+        let sandbox: &[&str] = match mode.tier {
             PermissionLevel::Restricted => &["--sandbox", "read-only"],
-            PermissionLevel::Auto => &["--sandbox", "workspace-write", "--approve-for-me"],
-            PermissionLevel::Full => &[],
+            PermissionLevel::Auto => &["--approve-for-me"],
+            PermissionLevel::Full => &["--sandbox", "danger-full-access"],
             PermissionLevel::Extended => return None,
         };
         let mut args: Vec<String> = ["exec", "--json"]
             .into_iter()
             .chain(sandbox.iter().copied())
             .chain(["--skip-git-repo-check", "--ephemeral"])
+            .chain(mode.flags.iter().copied())
             .map(str::to_owned)
             .collect();
         args.extend(Self::selection_args(model, effort));
@@ -897,9 +908,9 @@ impl CodexAdapter {
     ///
     /// Restricted writes only inside the workspace sandbox, and an approval
     /// request has no reviewer. Auto adds `--approve-for-me`, so approval
-    /// requests go to automatic review. Both pin the sandbox and ignore the
-    /// user's config. Full adds no sandbox or approval flag, so the user's
-    /// `~/.codex/config.toml` decides.
+    /// requests go to automatic review, and turns the network on. Both pin the
+    /// sandbox and ignore the user's config. Full adds no sandbox or approval
+    /// flag, so the user's `~/.codex/config.toml` decides.
     ///
     /// `agent`, when given, sends its instructions as `developer_instructions`
     /// at every level. A `-c` override still applies under `--ignore-user-config`.
@@ -914,11 +925,12 @@ impl CodexAdapter {
             PermissionLevel::Restricted => {
                 &["--sandbox", "workspace-write", "--ignore-user-config"]
             }
+            // Codex rejects `--sandbox` together with `--approve-for-me`, which already selects workspace-write.
             PermissionLevel::Auto => &[
-                "--sandbox",
-                "workspace-write",
                 "--approve-for-me",
                 "--ignore-user-config",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
             ],
             PermissionLevel::Full => &[],
             PermissionLevel::Extended => return None,
@@ -939,17 +951,21 @@ impl CodexAdapter {
 
     /// Arguments that continue task session `session_id` with `prompt` at `level`, or `None`
     /// when Codex cannot resume at that level (DPES-1108 phase 4). `codex exec resume` offers
-    /// none of `--sandbox`, `--add-dir`, `-C` and `--approve-for-me`, so:
+    /// none of `--sandbox`, `--add-dir`, `-C` and `--approve-for-me`, so each one is repeated as
+    /// a `-c` override, under `--ignore-user-config` as at launch:
     ///
-    /// - Restricted pins the same `workspace-write` sandbox through `-c sandbox_mode` and
-    ///   grants the status directory, when given, through
-    ///   `-c sandbox_workspace_write.writable_roots`, under `--ignore-user-config` as at launch. Whether `exec resume` applies these over the
-    ///   sandbox the session was started with is not shown by `--help`. Either way the run is
-    ///   never wider than workspace-write; at worst the status file is not writable.
-    /// - Full adds no sandbox flag, as at launch, so the user's config decides. The status
-    ///   directory is not granted: a `-c` root list would replace the user's own.
-    /// - Auto has no way to route approvals to automatic review, and Extended has no Codex
-    ///   mapping: both return `None`, and the daemon fails the task instead of resuming.
+    /// - Restricted pins `workspace-write` through `-c sandbox_mode`.
+    /// - Full adds no sandbox flag, as at launch, so the user's config decides.
+    /// - Restricted and Full grant `write_dirs` (the status and git directories) through
+    ///   `-c sandbox_workspace_write.writable_roots`. That key replaces the user's own roots, so
+    ///   at Full it narrows them to these directories.
+    /// - Auto returns `None`. Its `-c` equivalent of `--approve-for-me` (`approvals_reviewer`
+    ///   `auto_review`, `approval_policy`, `sandbox_mode`) is shown only by the Codex 0.171.0
+    ///   binary and offline rendering, so the daemon fails the task instead of resuming until a
+    ///   live `exec resume` run confirms it. Extended has no Codex mapping and also returns `None`.
+    ///
+    /// Whether `exec resume` applies these over the sandbox the session started with is not
+    /// shown by `--help`. The launch's policy is the worst case, and it is no wider than these.
     ///
     /// The process must run in the task's worktree: `exec resume` has no `-C`.
     #[allow(clippy::too_many_arguments)]
@@ -960,27 +976,32 @@ impl CodexAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         agent: Option<&WorkflowAgent>,
-        status_dir: Option<&Path>,
+        write_dirs: &[&Path],
         in_place: bool,
     ) -> Option<Vec<String>> {
         let mut args: Vec<String> = ["exec", "resume", "--json"].map(str::to_owned).into();
-        match level {
-            PermissionLevel::Restricted => {
-                args.extend([
-                    "--ignore-user-config".to_owned(),
-                    "-c".to_owned(),
-                    "sandbox_mode=\"workspace-write\"".to_owned(),
-                ]);
-                if let Some(dir) = status_dir {
-                    let root = toml_basic_string(&dir.to_string_lossy());
-                    args.extend([
-                        "-c".to_owned(),
-                        format!("sandbox_workspace_write.writable_roots=[{root}]"),
-                    ]);
-                }
-            }
-            PermissionLevel::Full => {}
+        let flags: &[&str] = match level {
+            PermissionLevel::Restricted => &[
+                "--ignore-user-config",
+                "-c",
+                "sandbox_mode=\"workspace-write\"",
+            ],
+            PermissionLevel::Full => &[],
             PermissionLevel::Auto | PermissionLevel::Extended => return None,
+        };
+        args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+        if !write_dirs.is_empty() {
+            let roots: Vec<String> = write_dirs
+                .iter()
+                .map(|dir| toml_basic_string(&dir.to_string_lossy()))
+                .collect();
+            args.extend([
+                "-c".to_owned(),
+                format!(
+                    "sandbox_workspace_write.writable_roots=[{}]",
+                    roots.join(",")
+                ),
+            ]);
         }
         if in_place {
             args.push("--skip-git-repo-check".to_owned());
@@ -1038,7 +1059,8 @@ impl ClaudeCodeAdapter {
     /// Arguments for a task run at `level` in its worktree. Restricted is the
     /// [`Self::args_for_prompt`] vector, unchanged. Extended adds Bash, allowed
     /// only for read-only git commands. Auto lets the classifier judge each Bash
-    /// call, and denies `git push` and `gh`. Full drops every restriction. Tasks
+    /// call, and denies `git push`, `git remote`, `git credential`, `git config` and `gh`.
+    /// Full drops every restriction. Tasks
     /// keep no session-persistence flag, because a task is not a chat turn. No
     /// spend cap is passed.
     ///
@@ -1097,6 +1119,10 @@ impl ClaudeCodeAdapter {
                 "Read,Edit,Write",
                 "--disallowedTools",
                 "Bash(git push *)",
+                "Bash(git * push *)",
+                "Bash(git remote *)",
+                "Bash(git credential *)",
+                "Bash(git config *)",
                 "Bash(gh *)",
             ]
             .into_iter()
@@ -1167,13 +1193,13 @@ impl ClaudeCodeAdapter {
     /// `instructions`, when given, go to `--append-system-prompt`, so they stay
     /// apart from the prompt and Claude keeps its own system prompt.
     pub fn args_for_conversation(
-        level: PermissionLevel,
+        mode: &ResolvedMode,
         prompt: &str,
         instructions: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(level, prompt, instructions, model, effort, None)
+        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None)
     }
 
     /// [`Self::args_for_conversation`] plus, at Restricted only and only when `mcp` is
@@ -1181,14 +1207,15 @@ impl ClaudeCodeAdapter {
     /// and `--tools ""` stay, so that server is the only one loaded; `--allowedTools` is
     /// the allow list `dontAsk` needs for its three tools. Auto and Full ignore `mcp`.
     pub fn args_for_conversation_mcp(
-        level: PermissionLevel,
+        mode: &ResolvedMode,
         prompt: &str,
         instructions: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
         mcp: Option<&McpWiring>,
     ) -> Option<Vec<String>> {
-        let mut args: Vec<String> = match level {
+        let permission = mode.permission;
+        let mut args: Vec<String> = match mode.tier {
             PermissionLevel::Restricted => [
                 "-p",
                 prompt,
@@ -1197,7 +1224,7 @@ impl ClaudeCodeAdapter {
                 "stream-json",
                 "--include-partial-messages",
                 "--permission-mode",
-                "dontAsk",
+                permission,
                 "--permission-prompts",
                 "none",
                 "--restricted",
@@ -1217,7 +1244,7 @@ impl ClaudeCodeAdapter {
                 "stream-json",
                 "--include-partial-messages",
                 "--permission-mode",
-                "auto",
+                permission,
                 "--permission-prompts",
                 "none",
                 "--restricted",
@@ -1225,8 +1252,6 @@ impl ClaudeCodeAdapter {
                 "--no-session-persistence",
                 "--tools",
                 "Read,Edit,Write,Bash",
-                "--allowedTools",
-                "Read,Edit,Write",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -1239,7 +1264,7 @@ impl ClaudeCodeAdapter {
                 "stream-json",
                 "--include-partial-messages",
                 "--permission-mode",
-                "bypassPermissions",
+                permission,
                 "--permission-prompts",
                 "none",
                 "--allow-dangerously-skip-permissions",
@@ -1250,7 +1275,8 @@ impl ClaudeCodeAdapter {
             .collect(),
             PermissionLevel::Extended => return None,
         };
-        if let (PermissionLevel::Restricted, Some(mcp)) = (level, mcp) {
+        args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
+        if let (PermissionLevel::Restricted, Some(mcp)) = (mode.tier, mcp) {
             args.push("--mcp-config".into());
             args.push(mcp.claude_config_json());
             args.push("--allowedTools".into());
@@ -1274,7 +1300,7 @@ impl ClaudeCodeAdapter {
 
 /// The Copilot catalog from the session's sign-in record. Its CLI version was
 /// probed by the caller.
-fn copilot_catalog(sign_in: &SignInRecord) -> AgentCatalog {
+fn copilot_catalog(sign_in: &SignInRecord, models: Facet<ModelOption>) -> AgentCatalog {
     let (state, detail) = match sign_in.state {
         SignInState::NotChecked => (CatalogState::Available, NOT_CHECKED_DETAIL.to_owned()),
         SignInState::Ready => (CatalogState::Available, "ready".to_owned()),
@@ -1302,14 +1328,16 @@ fn copilot_catalog(sign_in: &SignInRecord) -> AgentCatalog {
         provider: Some(COPILOT_PROVIDER.to_owned()),
         state,
         detail,
-        models: Facet::without_items(CatalogState::Unsupported, COPILOT_MODELS_DETAIL),
+        models,
         efforts: Facet::without_items(CatalogState::Unsupported, COPILOT_EFFORTS_DETAIL),
+        modes: modes::groups(COPILOT_AGENT),
     }
 }
 
 impl CopilotAdapter {
-    /// Read this adapter's catalog. Only `copilot --version` runs, which is not
-    /// a billable call. Sign-in comes from `sign_in`.
+    /// Read this adapter's catalog. `copilot --version` and the `--acp` model read run, and
+    /// neither is a billable call. Sign-in comes from `sign_in`. A signed-out account or one
+    /// with no seat is not asked for models.
     pub async fn catalog(&self, limit: Duration, sign_in: &SignInRecord) -> AgentCatalog {
         let Some(program) = self.locate() else {
             return AgentCatalog::uniform(
@@ -1320,7 +1348,25 @@ impl CopilotAdapter {
             );
         };
         match probe_copilot_version(&program, limit).await {
-            Ok(_) => copilot_catalog(sign_in),
+            Ok(_) => {
+                let blocked = matches!(
+                    sign_in.state,
+                    SignInState::NotSignedIn | SignInState::NoSeat
+                );
+                let models = if blocked {
+                    Facet::without_items(CatalogState::Unknown, COPILOT_MODELS_UNREAD)
+                } else {
+                    match copilot_models(&program, limit).await {
+                        Some(items) => Facet {
+                            state: CatalogState::Available,
+                            detail: COPILOT_MODELS_LISTED.to_owned(),
+                            items,
+                        },
+                        None => Facet::without_items(CatalogState::Unknown, COPILOT_MODELS_UNREAD),
+                    }
+                };
+                copilot_catalog(sign_in, models)
+            }
             Err(error) => {
                 eprintln!("orchestrator-agents: {COPILOT_AGENT} catalog version probe: {error}");
                 AgentCatalog::uniform(
@@ -1346,6 +1392,21 @@ pub fn pi_catalog() -> AgentCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The option a chat turn at `level` runs with for `agent`, legacy-mapped.
+    fn chat(agent: &str, level: PermissionLevel) -> ResolvedMode {
+        modes::resolve(agent, &modes::ModeRequest::Legacy(level)).unwrap()
+    }
+
+    /// A mode with the Extended tier, which no chat option has. Builders return `None`.
+    fn extended() -> ResolvedMode {
+        ResolvedMode {
+            tier: PermissionLevel::Extended,
+            profile: String::new(),
+            permission: "",
+            flags: Vec::new(),
+        }
+    }
 
     #[test]
     fn a_probe_summary_names_the_probe_path_and_outcome_and_masks_tokens() {
@@ -1628,8 +1689,12 @@ mod tests {
     }
 
     #[test]
-    fn codex_resume_repeats_the_level_through_config_and_refuses_what_it_cannot_repeat() {
-        let dir = Path::new("/data/tasks/t-1/1");
+    fn codex_resume_repeats_the_level_through_config_and_grants_its_directories() {
+        let status = Path::new("/data/tasks/t-1/1");
+        let objects = Path::new("/repo/.git/objects");
+        let dirs = [status, objects];
+        let roots =
+            "sandbox_workspace_write.writable_roots=[\"/data/tasks/t-1/1\",\"/repo/.git/objects\"]";
         let restricted = CodexAdapter::args_for_resume(
             PermissionLevel::Restricted,
             "01a1b721-1f91-7393-ae1d-6aace8e4646a",
@@ -1637,7 +1702,7 @@ mod tests {
             Some("m"),
             None,
             None,
-            Some(dir),
+            &dirs,
             true,
         )
         .unwrap();
@@ -1651,7 +1716,7 @@ mod tests {
                 "-c",
                 "sandbox_mode=\"workspace-write\"",
                 "-c",
-                "sandbox_workspace_write.writable_roots=[\"/data/tasks/t-1/1\"]",
+                roots,
                 "--skip-git-repo-check",
                 "-m",
                 "m",
@@ -1664,7 +1729,8 @@ mod tests {
                 "--answer",
             ]
         );
-        // `exec resume` offers none of these; Full adds nothing, as at launch.
+        // Full adds no sandbox flag, but keeps the status and git grants (the user's roots are
+        // replaced by these, as the doc on `args_for_resume` says).
         let full = CodexAdapter::args_for_resume(
             PermissionLevel::Full,
             "id",
@@ -1672,7 +1738,7 @@ mod tests {
             None,
             None,
             None,
-            Some(dir),
+            &dirs,
             false,
         )
         .unwrap();
@@ -1683,6 +1749,8 @@ mod tests {
                 "resume",
                 "--json",
                 "-c",
+                roots,
+                "-c",
                 "show_raw_agent_reasoning=true",
                 "-c",
                 "model_reasoning_summary=\"detailed\"",
@@ -1691,6 +1759,19 @@ mod tests {
                 "p"
             ]
         );
+        let no_dirs = CodexAdapter::args_for_resume(
+            PermissionLevel::Full,
+            "id",
+            "p",
+            None,
+            None,
+            None,
+            &[],
+            false,
+        )
+        .unwrap();
+        assert!(!no_dirs.iter().any(|arg| arg.contains("writable_roots")));
+        // `exec resume` has no `--approve-for-me`, `--sandbox` or `--add-dir`; the keys stand in.
         for flag in [
             "--sandbox",
             "--add-dir",
@@ -1700,10 +1781,12 @@ mod tests {
         ] {
             assert!(!restricted.iter().any(|arg| arg == flag), "{flag}");
         }
+        // Auto stays refused until a live resume confirms the `-c` equivalent of --approve-for-me.
         for level in [PermissionLevel::Auto, PermissionLevel::Extended] {
             assert_eq!(
-                CodexAdapter::args_for_resume(level, "id", "p", None, None, None, Some(dir), false),
-                None
+                CodexAdapter::args_for_resume(level, "id", "p", None, None, None, &dirs, false),
+                None,
+                "{level:?}"
             );
         }
     }
@@ -1727,7 +1810,7 @@ mod tests {
     fn conversation_args_are_read_only_and_keep_the_prompt_whole() {
         let prompt = "line one\n--dangerously; $(rm -rf /)";
         let codex = CodexAdapter::args_for_conversation(
-            PermissionLevel::Restricted,
+            &chat("codex", PermissionLevel::Restricted),
             prompt,
             Some("m"),
             Some("low"),
@@ -1743,7 +1826,7 @@ mod tests {
         assert!(codex.iter().any(|arg| arg == "-m"));
 
         let claude = ClaudeCodeAdapter::args_for_conversation(
-            PermissionLevel::Restricted,
+            &chat("claude-code", PermissionLevel::Restricted),
             prompt,
             Some("rules"),
             None,
@@ -1768,7 +1851,7 @@ mod tests {
     #[test]
     fn codex_argv_per_level_is_exact() {
         let argv = |level| {
-            CodexAdapter::args_for_conversation(level, "hi", None, None)
+            CodexAdapter::args_for_conversation(&chat("codex", level), "hi", None, None)
                 .unwrap()
                 .into_iter()
                 .take_while(|arg| arg != "hi")
@@ -1795,8 +1878,6 @@ mod tests {
             [
                 "exec",
                 "--json",
-                "--sandbox",
-                "workspace-write",
                 "--approve-for-me",
                 "--skip-git-repo-check",
                 "--ephemeral",
@@ -1812,6 +1893,8 @@ mod tests {
             [
                 "exec",
                 "--json",
+                "--sandbox",
+                "danger-full-access",
                 "--skip-git-repo-check",
                 "--ephemeral",
                 "-c",
@@ -1822,7 +1905,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            CodexAdapter::args_for_conversation(PermissionLevel::Extended, "hi", None, None),
+            CodexAdapter::args_for_conversation(&extended(), "hi", None, None),
             None
         );
     }
@@ -1832,8 +1915,35 @@ mod tests {
     #[test]
     fn claude_argv_per_level_is_exact() {
         let argv = |level| {
-            ClaudeCodeAdapter::args_for_conversation(level, "hi", None, None, None).unwrap()
+            ClaudeCodeAdapter::args_for_conversation(
+                &chat("claude-code", level),
+                "hi",
+                None,
+                None,
+                None,
+            )
+            .unwrap()
         };
+        assert_eq!(
+            argv(PermissionLevel::Restricted)[..],
+            [
+                "-p",
+                "hi",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--include-partial-messages",
+                "--permission-mode",
+                "dontAsk",
+                "--permission-prompts",
+                "none",
+                "--restricted",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--tools",
+                "",
+            ]
+        );
         for level in [
             PermissionLevel::Restricted,
             PermissionLevel::Auto,
@@ -1842,7 +1952,7 @@ mod tests {
             let plain = argv(level);
             assert!(!plain.iter().any(|arg| arg == "--append-system-prompt"));
             let with = ClaudeCodeAdapter::args_for_conversation(
-                level,
+                &chat("claude-code", level),
                 "hi",
                 Some("rules"),
                 Some("m"),
@@ -1907,13 +2017,7 @@ mod tests {
             assert!(!full.iter().any(|arg| arg == flag), "{flag}");
         }
         assert_eq!(
-            ClaudeCodeAdapter::args_for_conversation(
-                PermissionLevel::Extended,
-                "hi",
-                None,
-                None,
-                None
-            ),
+            ClaudeCodeAdapter::args_for_conversation(&extended(), "hi", None, None, None),
             None
         );
     }
@@ -1994,9 +2098,53 @@ mod tests {
                 "do it",
             ]
         );
+        // Auto turns the network on, and nothing else in this argv changes.
+        assert_eq!(
+            task(PermissionLevel::Auto, None),
+            [
+                "exec",
+                "--json",
+                "--approve-for-me",
+                "--ignore-user-config",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+                "-m",
+                "m",
+                "-c",
+                "model_reasoning_effort=\"low\"",
+                "-c",
+                "show_raw_agent_reasoning=true",
+                "-c",
+                "model_reasoning_summary=\"detailed\"",
+                "--",
+                "do it",
+            ]
+        );
         assert_eq!(
             CodexAdapter::args_for_task(PermissionLevel::Extended, "x", None, None, Some(&agent)),
             None
+        );
+    }
+
+    /// Auto's deny list names every path by which a worker could publish or re-point git, and `gh`.
+    #[test]
+    fn claude_task_auto_denies_push_remote_credential_config_and_gh() {
+        let argv =
+            ClaudeCodeAdapter::args_for_task(PermissionLevel::Auto, "do it", None, None, None);
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--disallowedTools")
+            .unwrap();
+        assert_eq!(
+            argv[at + 1..],
+            [
+                "Bash(git push *)",
+                "Bash(git * push *)",
+                "Bash(git remote *)",
+                "Bash(git credential *)",
+                "Bash(git config *)",
+                "Bash(gh *)",
+            ]
         );
     }
 
@@ -2066,7 +2214,7 @@ mod tests {
         ] {
             assert_eq!(
                 ClaudeCodeAdapter::args_for_conversation_mcp(
-                    level,
+                    &chat("claude-code", level),
                     "hi",
                     Some("rules"),
                     Some("m"),
@@ -2074,7 +2222,7 @@ mod tests {
                     None
                 ),
                 ClaudeCodeAdapter::args_for_conversation(
-                    level,
+                    &chat("claude-code", level),
                     "hi",
                     Some("rules"),
                     Some("m"),
@@ -2093,7 +2241,7 @@ mod tests {
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
         };
         let plain = ClaudeCodeAdapter::args_for_conversation(
-            PermissionLevel::Restricted,
+            &chat("claude-code", PermissionLevel::Restricted),
             "hi",
             Some("rules"),
             None,
@@ -2101,7 +2249,7 @@ mod tests {
         )
         .unwrap();
         let with = ClaudeCodeAdapter::args_for_conversation_mcp(
-            PermissionLevel::Restricted,
+            &chat("claude-code", PermissionLevel::Restricted),
             "hi",
             Some("rules"),
             None,
@@ -2133,14 +2281,20 @@ mod tests {
         for level in [PermissionLevel::Auto, PermissionLevel::Full] {
             assert_eq!(
                 ClaudeCodeAdapter::args_for_conversation_mcp(
-                    level,
+                    &chat("claude-code", level),
                     "hi",
                     None,
                     None,
                     None,
                     Some(&wiring)
                 ),
-                ClaudeCodeAdapter::args_for_conversation(level, "hi", None, None, None),
+                ClaudeCodeAdapter::args_for_conversation(
+                    &chat("claude-code", level),
+                    "hi",
+                    None,
+                    None,
+                    None
+                ),
                 "{level:?}"
             );
         }
