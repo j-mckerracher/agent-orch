@@ -13,7 +13,7 @@
 //! - the kind is [`ActionAuthority::Autonomous`] and [`autonomy_check`] passes: a turn without
 //!   user words (a wake, or a turn that read an agent's report) may only retry, message or ask
 //!   about existing work, no pull-request task, at most `MAX_AUTONOMOUS_PER_TURN` per turn;
-//! - the turn completed at a level that may carry actions;
+//! - the turn completed at a level that may act unattended;
 //! - a task's project is registered and not removed, and a named task exists in such a project;
 //!   work is routed only to such a project whose coordinator is active, and one routed request
 //!   starts at most `MAX_AUTONOMOUS_TASKS_PER_REQUEST` tasks on its own;

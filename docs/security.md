@@ -175,8 +175,10 @@ credential, permission-level and approval write (user-only methods, never action
   So at Full the origin and bound checks constrain only the orchestrator's own action path, not
   that shell. A wake turn is always Restricted.
 - Origin. A task the orchestrator starts on its own must cite a user turn: a turn the user's
-  own message opened that read no agent report. Reading report text over the MCP server (`task_report`) counts as reading a report, and the turn is marked before the text is returned. The daemon writes the origin before it admits
-  the task, and the store refuses any origin that is not such a turn (`record_task_origin`).
+  own message opened that read no agent report. Reading report text over the MCP server
+  (`task_report`) counts as reading a report, and the turn is marked before the text is
+  returned. The daemon writes the origin before it admits the task, and the store refuses any
+  origin that is not such a turn (`record_task_origin`).
   A wake turn, or a relay of a scout report, may only retry, message, ask or (a coordinator)
   report about existing work (`autonomy_check`); a task, workstream, objective, route or
   learning it proposes stays a card. The one exception is a coordinator's task for an open
