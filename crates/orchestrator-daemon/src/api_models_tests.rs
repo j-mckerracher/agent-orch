@@ -358,9 +358,11 @@ fn catalog_lists_only_what_the_installed_clis_report() {
     assert_eq!(claude["efforts"]["state"], "available");
     assert_eq!(claude["efforts"]["items"], json!(["low", "medium", "high"]));
 
-    let pi = entry(&catalog, "pi");
-    assert_eq!(pi["state"], "unsupported");
-    assert_eq!(pi["models"]["items"], json!([]));
+    assert!(catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["agent"] != "pi"));
 
     let text = catalog.to_string();
     assert!(!text.contains(&fixture.root.path().display().to_string()));

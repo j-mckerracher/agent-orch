@@ -1473,7 +1473,7 @@ fn agents_capabilities_reports_installed_state_without_paths() {
     assert_eq!(codex["capabilities"]["streaming"], true);
     assert_eq!(codex["capabilities"]["cancellation"], true);
     assert_eq!(codex["capabilities"]["interactive_input"], false);
-    assert_eq!(find("pi")["launchable"], false);
+    assert!(report.iter().all(|entry| entry["agent"] != "pi"));
     let text = serde_json::to_string(report).unwrap();
     assert!(
         !text.contains(&fixture.root.path().display().to_string()),
@@ -3101,17 +3101,15 @@ fn restart_never_signals_a_process_whose_identity_differs_from_the_recorded_one(
 fn capabilities_probe_is_bounded_and_kills_a_wedged_agent_by_pid() {
     let fixture = Fixture::new();
     let pid_file = fixture.marker("wedged.pids");
-    // Wedges on the first probe command and leaves a grandchild behind.
-    let pi = fixture.script(
-        "wedged-pi",
+    let wedged = fixture.script(
+        "wedged-copilot",
         &format!(
             "echo $$ > '{0}'\nsleep 300 &\necho $! >> '{0}'\nwait\n",
             pid_file.display()
         ),
     );
     let api = fixture.api_with(&succeeding_agent(&fixture), |config| {
-        config.pi_program = Some(pi.clone());
-        // Generous enough that the script has started even on a loaded host.
+        config.copilot_program = Some(wedged.clone());
         config.probe_timeout = Duration::from_secs(2);
     });
 
@@ -3131,14 +3129,14 @@ fn capabilities_probe_is_bounded_and_kills_a_wedged_agent_by_pid() {
     };
 
     assert!(elapsed < Duration::from_secs(10), "probe took {elapsed:?}");
-    let pi_entry = agents
+    let copilot_entry = agents
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["agent"] == "pi")
+        .find(|entry| entry["agent"] == COPILOT_AGENT)
         .unwrap();
-    assert_eq!(pi_entry["installed"], false);
-    assert_eq!(pi_entry["launchable"], false);
+    assert_eq!(copilot_entry["launchable"], false);
+    assert_eq!(copilot_entry["capabilities"], Value::Null);
     let pids = fs::read_to_string(&pid_file).unwrap();
     for pid in pids.split_whitespace() {
         let pid: i32 = pid.parse().unwrap();
