@@ -76,28 +76,7 @@ impl PiRpcAdapter {
     }
 
     fn locate(&self) -> Option<PathBuf> {
-        let program = self.program();
-        if program.is_file() {
-            return Some(program);
-        }
-        if let Some(pathvar) = std::env::var_os("PATH") {
-            for directory in std::env::split_paths(&pathvar) {
-                let candidate = directory.join(&program);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-                #[cfg(windows)]
-                if !program.extension().is_some_and(|extension| {
-                    extension.to_string_lossy().eq_ignore_ascii_case("exe")
-                }) {
-                    let candidate = directory.join(format!("{}.exe", program.to_string_lossy()));
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
-            }
-        }
-        None
+        crate::locate::locate_program(&self.program())
     }
 
     /// Verify the CLI version and `get_state` command without sending a prompt.
