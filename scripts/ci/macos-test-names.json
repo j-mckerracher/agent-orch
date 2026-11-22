@@ -1691,7 +1691,20 @@
    "audit_sanitize::tests::nested_objects_and_arrays_follow_the_same_allowlist",
    "audit_sanitize::tests::prompt_and_tool_payloads_are_dropped_and_only_their_size_is_kept",
    "audit_sanitize::tests::url_userinfo_in_kept_text_is_masked",
-   "stored_release_row_masks_credentials_in_operator_reason"
+   "stored_release_row_masks_credentials_in_operator_reason",
+   "audit_chain::tests::record_hash_matches_the_pinned_canonical_form",
+   "audit_chain::tests::appended_payload_is_sanitized_before_it_is_hashed",
+   "backdated_created_at_is_detected",
+   "edited_payload_is_detected_at_the_edited_record",
+   "deleted_tail_record_is_caught_by_the_pinned_head",
+   "deleted_middle_record_is_a_sequence_gap",
+   "archived_records_form_a_verifiable_chain",
+   "empty_journal_verifies_with_nothing_chained",
+   "records_written_before_the_chain_stay_outside_it",
+   "removing_records_after_rotation_without_rotating_is_a_gap_at_the_anchor",
+   "rotation_moves_the_anchor_and_the_retained_chain_still_verifies",
+   "rotation_refuses_a_broken_chain_and_removes_nothing",
+   "rotation_rejects_boundaries_outside_the_chain"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

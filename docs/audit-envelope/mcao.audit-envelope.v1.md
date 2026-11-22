@@ -79,7 +79,23 @@ not copied into audit output.
 The recorded-stream integration test drives actual `SqliteStore` task admission, attempt creation,
 session lifecycle, approval request/approval, and delivery recording. It then checks the single-query
 correlation, pagination, task isolation, and session-to-fixture projection. Trusted and writer inputs
-are explicitly synthetic test inputs. This is store integration evidence, not a deployed audit chain.
+are explicitly synthetic test inputs. This is store integration evidence. It does not exercise the journal chain below.
+
+## Journal hash chain
+
+DPES-738. Migration `0077_audit_hash_chain.sql` chains every `durable_events` row appended
+through `append_durable_event`. Each row stores `prev_hash` and `record_hash`, and the
+single-row `audit_chain_anchor` table records the boundary and the pinned head. The hash covers
+the stored sanitized payload text, never the raw input. These are store-local journal hashes. They
+are not the writer-supplied source `prev_hash` above, and the mapper does not read them.
+
+`SqliteStore::verify_audit_chain` detects sequence gaps, broken links, hash mismatches, and a
+removed tail. `SqliteStore::rotate_audit_chain` verifies the whole chain, then deletes rows
+through the given sequence and moves the anchor there. Rows written before the migration stay
+outside the chain, behind the anchor. The chain is tamper evidence, not tamper proofing: a writer
+who can rewrite the database can rewrite the head pin. Signing the head is DPES-884. The canonical
+hash form, anchor semantics, and limits are documented in
+`crates/orchestrator-store/src/audit_chain.rs`.
 
 ## Kind mapping and refusals
 
@@ -96,8 +112,8 @@ are explicitly synthetic test inputs. This is store integration evidence, not a 
 A task can have multiple attempts and sessions. The mapper must not attach the latest session to a
 task-only fact or mint a session ID to make that fact fit the released activity schema. Missing
 session provenance requires a producer change or an authoritative contract decision. This task
-publishes that boundary; instrumentation, the durable chain writer, and shipping are subsequent
-board scope. No daemon producer or delivery authority changes in this revision.
+publishes that boundary; instrumentation and shipping are subsequent board scope. No daemon
+producer or delivery authority changes in this revision.
 
 ## Compatibility and privacy
 

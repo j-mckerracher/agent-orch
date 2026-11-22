@@ -7,6 +7,7 @@
 use serde_json::Value;
 use sqlx::Row;
 
+use crate::audit_chain::{link_record, ChainedRecord};
 use crate::audit_sanitize::durable_payload;
 use crate::{SqliteStore, StoreError};
 
@@ -249,16 +250,29 @@ pub(crate) async fn append_durable_event(
     kind: &str,
     payload: &Value,
 ) -> Result<(), StoreError> {
-    sqlx::query(
-        "INSERT INTO durable_events (task_id, session_id, kind, payload) VALUES (?, ?, ?, ?)",
+    let stored = serde_json::to_string(&durable_payload(payload))?;
+    let (sequence, created_at): (i64, String) = sqlx::query_as(
+        "INSERT INTO durable_events (task_id, session_id, kind, payload) VALUES (?, ?, ?, ?) \
+         RETURNING sequence, created_at",
     )
     .bind(task_id)
     .bind(session_id)
     .bind(kind)
-    .bind(serde_json::to_string(&durable_payload(payload))?)
-    .execute(&mut **transaction)
+    .bind(stored.as_str())
+    .fetch_one(&mut **transaction)
     .await?;
-    Ok(())
+    link_record(
+        transaction,
+        &ChainedRecord {
+            sequence,
+            task_id,
+            session_id,
+            kind,
+            payload: stored.as_str(),
+            created_at: created_at.as_str(),
+        },
+    )
+    .await
 }
 
 fn validate_page(cursor: i64, limit: usize) -> Result<(), StoreError> {

@@ -136,6 +136,8 @@ pub use sqlite_worker_status::{
 pub use sqlite_workstreams::{
     WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
 };
+mod audit_chain;
+pub use audit_chain::{AuditChainBreak, AuditChainReport};
 pub mod audit_envelope;
 mod audit_sanitize;
 mod sqlite_events;
@@ -329,6 +331,18 @@ pub enum StoreError {
     /// The SQLite worker stopped before responding to a request.
     #[error("SQLite worker stopped unexpectedly")]
     WorkerStopped,
+    /// The audit chain failed verification at the first broken record.
+    #[error(transparent)]
+    AuditChain(#[from] AuditChainBreak),
+    /// Rotation boundary must lie after the anchor and at or before the head.
+    #[error(
+        "audit rotation through {through} is outside the chain (anchor {anchor}, head {head})"
+    )]
+    InvalidAuditRotation {
+        through: i64,
+        anchor: i64,
+        head: i64,
+    },
 }
 
 /// Durable store for task records. `FileStore` and `SqliteStore` implement this

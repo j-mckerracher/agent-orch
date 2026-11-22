@@ -118,10 +118,10 @@ export const WINDOWS = {
   // DPES-1108 phase 6 replaces the 5 orchestrator_notes tests with the 7 memory_documents tests (CI run 44507155149): 405.
   // DPES-1108 phase 7 adds the coordinators binary (8 tests): 413.
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 418.
-  store: { passed: 443, ignored: 1, sequence: [122, 6, 7, 31, 5, 9, 3, 8, 9, 13, 1, 15, 11, 9, 9, 8, 11, 3, 7, 14, 3, 3, 2, 7, 18, 7, 20, 3, 11, 2, 4, 14, 3, 7, 5, 2, 5, 1, 11, 15, 0] },
+  store: { passed: 456, ignored: 1, sequence: [124, 6, 7, 31, 5, 9, 3, 8, 11, 9, 13, 1, 15, 11, 9, 9, 8, 11, 3, 7, 14, 3, 3, 2, 7, 18, 7, 20, 3, 11, 2, 4, 14, 3, 7, 5, 2, 5, 1, 11, 15, 0] },
   // Windows lib: 68 tests compile (the 2 cfg(unix) tests are excluded), so 68 - 1 = 67 are filtered out.
   // PR #108 (CI run 43974417288): the Windows store lib has 69 tests, so 68 are filtered out.
-  lockTakeover: { passed: 1, sequence: [1], filteredOut: 121 },
+  lockTakeover: { passed: 1, sequence: [1], filteredOut: 123 },
   // No cfg gate in the crate: the same 28 as the Priority 12r3 Windows run (6 + 7 + 15).
   diagnostics: { passed: 28, sequence: [0, 6, 7, 15, 0] },
 };
@@ -213,10 +213,10 @@ export const MACOS = {
   // DPES-1108 phase 6 replaces the 5 orchestrator_notes tests with the 7 memory_documents tests (CI run 44507155149): 409.
   // DPES-1108 phase 7 adds the coordinators binary (8 tests): 417.
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 422.
-  store: { passed: 447, ignored: 1, sequence: [124, 6, 7, 31, 5, 9, 3, 8, 9, 13, 1, 15, 11, 9, 9, 8, 11, 3, 7, 14, 4, 3, 2, 7, 18, 7, 20, 3, 11, 2, 5, 14, 3, 7, 5, 2, 5, 1, 11, 15, 0] },
+  store: { passed: 460, ignored: 1, sequence: [126, 6, 7, 31, 5, 9, 3, 8, 11, 9, 13, 1, 15, 11, 9, 9, 8, 11, 3, 7, 14, 4, 3, 2, 7, 18, 7, 20, 3, 11, 2, 5, 14, 3, 7, 5, 2, 5, 1, 11, 15, 0] },
   // Measured on the same run: the store lib has 70 tests, so 69 are filtered out.
   // PR #108 (CI run 43974417288): the macOS store lib has 71 tests, so 70 are filtered out.
-  lockTakeover: { passed: 1, sequence: [1], filteredOut: 123 },
+  lockTakeover: { passed: 1, sequence: [1], filteredOut: 125 },
   diagnostics: { passed: 28, sequence: [0, 6, 7, 15, 0] },
   // DPES-1105 usage controls (PR #97) adds two real-daemon e2e files (3 and 1 tests): 8 files and 46 tests become 10 and 50,
   // as the macOS desktop-e2e gate measured them in CI run 43945842537.
