@@ -164,6 +164,12 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
   usePageSave(reason, async (): Promise<Outcome> => {
     try {
       if (model.live && surfaces.models.validate) {
+        if (value.defaultAgent && !value.providers[value.defaultAgent]) {
+          const provider = providers.find((item) => item.id === value.defaultAgent);
+          if (provider && (!provider.installed || provider.detail)) {
+            return { kind: "failed", text: `${provider.name}: ${provider.detail ?? "This provider is unavailable."}` };
+          }
+        }
         for (const [agent, selection] of Object.entries(value.providers)) {
           const checked = await surfaces.models.validate(agent, selection);
           if (checked.status !== "ok") return { kind: "failed", text: `${agent}: ${checked.reason}` };
@@ -203,12 +209,15 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
           {value.defaultAgent && !providers.some((p) => p.id === value.defaultAgent) && (
             <option value={value.defaultAgent}>{value.defaultAgent} (unavailable)</option>
           )}
-          {providers.map((provider) => (
-            <option key={provider.id} value={provider.id} disabled={!provider.launchable}>
-              {provider.name}
-              {provider.launchable ? "" : " (unavailable)"}
-            </option>
-          ))}
+          {providers.map((provider) => {
+            const selectable = provider.launchable && provider.installed;
+            return (
+              <option key={provider.id} value={provider.id} disabled={!selectable}>
+                {provider.name}
+                {selectable ? "" : " (unavailable)"}
+              </option>
+            );
+          })}
         </select>
       </div>
       {defaultProvider && (
