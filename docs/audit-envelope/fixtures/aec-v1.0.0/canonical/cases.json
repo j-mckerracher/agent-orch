@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "name": "nested-sorted-keys",
+      "input": " { \"z\": [ {\"b\":2,\"a\":1}], \"a\":true } ",
+      "canonical": "{\"a\":true,\"z\":[{\"a\":1,\"b\":2}]}"
+    },
+    {
+      "name": "number-literals",
+      "input": "{\"n\":1e+09,\"negative_zero\":-0,\"decimal\":1.00,\"large\":9007199254740993}",
+      "canonical": "{\"decimal\":1.00,\"large\":9007199254740993,\"n\":1e+09,\"negative_zero\":-0}"
+    },
+    {
+      "name": "unicode-and-escaping",
+      "input": "{\"text\":\"<>&é😀\\u2028\\u2029\\n\\t\\u0000/\",\"a\":\"\\\"\\\\\"}",
+      "canonical": "{\"a\":\"\\\"\\\\\",\"text\":\"<>&é😀\\u2028\\u2029\\n\\t\\u0000/\"}"
+    },
+    {
+      "name": "unicode-key-order",
+      "input": "{\"😀\":1,\"é\":2,\"a\":3}",
+      "canonical": "{\"a\":3,\"é\":2,\"😀\":1}"
+    }
+  ]
+}

@@ -12,7 +12,8 @@
 //! anchor are never read, so a writer who inserts old sequence numbers is not caught.
 //!
 //! This is tamper evidence, not tamper proofing. A writer who can rewrite the database can rewrite
-//! the head pin and every hash after an edit. Signing the head (DPES-884) would make that detectable.
+//! the head pin and every hash after an edit. Nothing signs the head; signed batches (`audit_batch`)
+//! cover projected events, not this chain.
 
 use serde_json::json;
 use sha2::{Digest, Sha256};

@@ -136,6 +136,8 @@ pub use sqlite_worker_status::{
 pub use sqlite_workstreams::{
     WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
 };
+pub mod audit_batch;
+mod audit_canonical;
 mod audit_chain;
 pub use audit_chain::{AuditChainBreak, AuditChainReport};
 pub mod audit_envelope;

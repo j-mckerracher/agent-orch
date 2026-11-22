@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::Path;
 
+use ed25519_dalek::SigningKey;
 use orchestrator_core::approval::{
     Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
 };
@@ -16,6 +17,9 @@ use orchestrator_core::contract::{
 };
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
+use orchestrator_store::audit_batch::{
+    build_signed_batch, verify_signed_batch, BatchError, BatchHeader,
+};
 use orchestrator_store::audit_envelope::{
     project_session_activity, ActorType, AgentRole, AuditActivity, IdentitySource, ProjectionError,
     ResolvedIdentity, TrustedContext, WriterFields,
@@ -162,6 +166,30 @@ fn record_task_stream(store: &SqliteStore) -> Vec<TaskDurableEvent> {
     store
         .task_events_after(TASK, 0, 100)
         .expect("query task lineage")
+}
+
+/// Records task-1's stream, then releases its cancellation owner with `reason`.
+fn record_released_cancellation(store: &SqliteStore, reason: &str) {
+    record_task_stream(store);
+    let owner = CancellationOwner::new(
+        TASK.into(),
+        "attempt-1".into(),
+        SESSION.into(),
+        "0123456789abcdef0123456789abcdef".into(),
+    )
+    .expect("valid cancellation owner");
+    store
+        .register_cancellation_owner(&owner)
+        .expect("register cancellation owner");
+    store
+        .update_session_state(TASK, SESSION, SessionState::Aborted)
+        .expect("abort session");
+    store
+        .update_attempt_state(TASK, "attempt-1", AttemptState::Cancelled)
+        .expect("cancel attempt");
+    store
+        .manually_resolve_cancellation_owner(&owner, true, None, reason)
+        .expect("manually release cancellation owner");
 }
 
 fn trusted_context() -> TrustedContext {
@@ -444,26 +472,7 @@ fn unknown_payload_keys_do_not_change_the_projection() {
 #[test]
 fn released_cancellation_row_matches_golden_fixture() {
     let (_directory, store) = new_store();
-    record_task_stream(&store);
-    let owner = CancellationOwner::new(
-        TASK.into(),
-        "attempt-1".into(),
-        SESSION.into(),
-        "0123456789abcdef0123456789abcdef".into(),
-    )
-    .expect("valid cancellation owner");
-    store
-        .register_cancellation_owner(&owner)
-        .expect("register cancellation owner");
-    store
-        .update_session_state(TASK, SESSION, SessionState::Aborted)
-        .expect("abort session");
-    store
-        .update_attempt_state(TASK, "attempt-1", AttemptState::Cancelled)
-        .expect("cancel attempt");
-    store
-        .manually_resolve_cancellation_owner(&owner, true, None, "operator confirmed exit")
-        .expect("manually release cancellation owner");
+    record_released_cancellation(&store, "operator confirmed exit");
     let rows = store
         .task_events_after(TASK, 0, 100)
         .expect("query task lineage");
@@ -522,27 +531,8 @@ const CREDENTIAL: &str = "ghp_0123456789abcdefghijABCDEFGHIJ";
 #[test]
 fn stored_release_row_masks_credentials_in_operator_reason() {
     let (_directory, store) = new_store();
-    record_task_stream(&store);
-    let owner = CancellationOwner::new(
-        TASK.into(),
-        "attempt-1".into(),
-        SESSION.into(),
-        "0123456789abcdef0123456789abcdef".into(),
-    )
-    .expect("valid cancellation owner");
-    store
-        .register_cancellation_owner(&owner)
-        .expect("register cancellation owner");
-    store
-        .update_session_state(TASK, SESSION, SessionState::Aborted)
-        .expect("abort session");
-    store
-        .update_attempt_state(TASK, "attempt-1", AttemptState::Cancelled)
-        .expect("cancel attempt");
     let reason = format!("operator confirmed exit, pasted {CREDENTIAL} by mistake");
-    store
-        .manually_resolve_cancellation_owner(&owner, true, None, &reason)
-        .expect("manually release cancellation owner");
+    record_released_cancellation(&store, &reason);
     let rows = store
         .task_events_after(TASK, 0, 100)
         .expect("query task lineage");
@@ -556,4 +546,68 @@ fn stored_release_row_masks_credentials_in_operator_reason() {
     assert_eq!(row.payload["attempt_id"], "attempt-1");
     assert_eq!(row.payload["session_id"], SESSION);
     assert_eq!(row.payload["process_exit_confirmed_by_operator"], true);
+}
+
+#[test]
+fn signed_batch_of_released_rows_verifies_and_carries_no_credentials() {
+    let (_directory, store) = new_store();
+    let reason = format!("operator confirmed exit, pasted {CREDENTIAL} by mistake");
+    record_released_cancellation(&store, &reason);
+    let rows = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task lineage");
+    let created = rows
+        .iter()
+        .find(|row| row.kind == "session.created")
+        .expect("session.created row");
+    let released = rows.last().expect("release is the last journal row");
+    assert!(
+        !released.payload.to_string().contains(CREDENTIAL),
+        "credential reached the stored audit row"
+    );
+    let created_writer = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    let released_writer = WriterFields {
+        actor_type: ActorType::User,
+        actor_id: USER_ID.into(),
+        ..writer_fields(
+            CANCELLATION_EVENT_ID,
+            "2026-01-03T04:05:08.000Z",
+            2,
+            Some(PREV_HASH_FEDCBA),
+        )
+    };
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let header = BatchHeader {
+        batch_id: "01J00000000000000000000001",
+        created_at_utc: "2026-01-03T04:06:00Z",
+        signing_principal_id: "service:synthetic-recorder-v2",
+        signing_key_id: "synthetic-ed25519-v1",
+    };
+    let batch = build_signed_batch(
+        &task_contract(TASK),
+        &trusted_context(),
+        &header,
+        &[(created, &created_writer), (released, &released_writer)],
+        &key,
+    )
+    .expect("build signed batch");
+    let verifying_key = key.verifying_key();
+    verify_signed_batch(&batch, &verifying_key).expect("signed batch verifies");
+    let text = String::from_utf8(batch.clone()).expect("canonical JSON is UTF-8");
+    assert!(
+        !text.contains(CREDENTIAL),
+        "credential reached the signed batch"
+    );
+    let mut tampered: Value = serde_json::from_slice(&batch).expect("parse signed batch");
+    tampered["events"][1]["data"]["outcome"] = json!("failed");
+    let tampered = serde_json::to_vec(&tampered).expect("serialize tampered batch");
+    assert!(matches!(
+        verify_signed_batch(&tampered, &verifying_key),
+        Err(BatchError::SignatureInvalid)
+    ));
 }

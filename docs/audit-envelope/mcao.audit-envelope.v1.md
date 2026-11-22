@@ -93,9 +93,23 @@ are not the writer-supplied source `prev_hash` above, and the mapper does not re
 removed tail. `SqliteStore::rotate_audit_chain` verifies the whole chain, then deletes rows
 through the given sequence and moves the anchor there. Rows written before the migration stay
 outside the chain, behind the anchor. The chain is tamper evidence, not tamper proofing: a writer
-who can rewrite the database can rewrite the head pin. Signing the head is DPES-884. The canonical
+who can rewrite the database can rewrite the head pin. The head is not signed; signed batches below
+sign projected events, not the chain. The canonical
 hash form, anchor semantics, and limits are documented in
 `crates/orchestrator-store/src/audit_chain.rs`.
+
+## Signed batches
+
+DPES-884. `orchestrator_store::audit_batch` builds and verifies the released AEC
+`motif.audit.signed-batch/v2` frame. `build_signed_batch` projects each supplied row with
+`project_session_activity`, signs the canonical unsigned frame with Ed25519 (no prehash), and
+returns the signed frame as CanonicalJSON. A row the projection refuses fails the whole batch.
+`verify_signed_batch` strictly decodes received bytes and checks the closed frame and the
+signature with `verify_strict` against one registered key. A pass accepts no event: profile,
+producer, and authorization checks stay with the receiver. Key storage, the receiver's key
+registry, and delivery are not implemented here. The strict decoder and encoder in
+`audit_canonical.rs` match the released reference's CanonicalJSON, which is not RFC 8785.
+The frame limits and signing input are owned by the AEC release.
 
 ## Kind mapping and refusals
 
@@ -120,8 +134,8 @@ producer or delivery authority changes in this revision.
 Version 1 source readers ignore unknown extension members. Known fields still require their
 declared type and semantic validity. The released SIEM projection is a strict allowlist and drops
 source-only material. It carries chain values but cannot verify or reconstruct the original source
-hash input. Source serialization, signing, source-chain verification, batching and transport remain
-owned by their existing contracts.
+hash input. Source serialization, source-chain verification and transport remain owned by their
+existing contracts; batching and batch signing are described under Signed batches.
 
 The schema accepts nullable repo, PR and commit references for future trusted producers; this
 mapper emits null because the selected session facts lack those sources. It never forwards the
@@ -153,5 +167,7 @@ SIEM fixtures with both the released JSON Schema and the release's semantic vali
 fixture must also equal the allowlisted projection of its same-named source fixture. The native
 `repo-pr-commit-present` fixture exercises the source schema for future trusted producers; the
 current Rust journal mapper intentionally emits null for those references. The Rust test
-compares projections of recorded session rows with those SIEM fixtures. Midnight fixtures cross the
+compares projections of recorded session rows with those SIEM fixtures. The `batches/v2` and
+`canonical` fixtures are vendored byte-for-byte from the same AEC release; the store's
+`audit_batch` and `audit_canonical` tests check signatures and CanonicalJSON against them. Midnight fixtures cross the
 local day boundary in America/Chicago; UTC batch-day behavior remains independent.

@@ -1579,7 +1579,18 @@
    "rotation_rejects_boundaries_outside_the_chain",
    "sqlite_usage::tests::a_cost_only_receipt_leaves_every_metric_uncovered_for_its_session",
    "sqlite_usage::tests::a_metric_counts_for_a_session_only_when_every_token_receipt_reports_it",
-   "sqlite_usage::tests::reported_sessions_count_each_metric_from_provider_receipts_only"
+   "sqlite_usage::tests::reported_sessions_count_each_metric_from_provider_receipts_only",
+   "audit_canonical::tests::decodes_one_object_and_rejects_the_v2_boundary_violations",
+   "audit_canonical::tests::matches_the_released_canonical_fixtures",
+   "audit_canonical::tests::nesting_limit_counts_the_root_object",
+   "changed_event_content_breaks_the_released_signature",
+   "flipped_signature_bit_breaks_verification",
+   "frame_violations_are_refused_before_the_signature_is_checked",
+   "released_batch_verifies_and_its_unsigned_bytes_match_the_reference",
+   "changed_signed_fields_break_the_signature",
+   "reordered_events_break_the_signature",
+   "wrong_public_key_is_rejected",
+   "signed_batch_of_released_rows_verifies_and_carries_no_credentials"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

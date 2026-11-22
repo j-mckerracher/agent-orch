@@ -1,0 +1,27 @@
+{
+  "vectors": [
+    {
+      "name": "mixed-profile-positive-signature",
+      "batch": "positive.json",
+      "payload": "positive.payload.json",
+      "payload_sha256": "53efc3833ff16043a7e254b3924788a5627e2cad62b7c24694cff6085aa080d9",
+      "public_key_base64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "signature_base64": "CQc5K7C7sdSpI/ksS7alLcHoZackD9dgRpncV6OxodJG4gxDrhVzeTl9+ROohYump4NIyVF5p/himHV+dN5YBw==",
+      "signature_valid": true
+    },
+    {
+      "name": "changed-event-content-rejects-original-signature",
+      "batch": "positive.json",
+      "payload": "negative.payload.json",
+      "payload_sha256": "e8627ab3eb9a8a5492c86548ad2a8765185abc4f83df8133e5ce1092e85e5e6d",
+      "public_key_base64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "signature_base64": "CQc5K7C7sdSpI/ksS7alLcHoZackD9dgRpncV6OxodJG4gxDrhVzeTl9+ROohYump4NIyVF5p/himHV+dN5YBw==",
+      "signature_valid": false,
+      "mutation": {
+        "event_id": "audit.finding:a1",
+        "field": "finding_summary",
+        "value": "synthetic changed summary"
+      }
+    }
+  ]
+}
