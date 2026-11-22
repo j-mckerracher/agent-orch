@@ -570,7 +570,9 @@ policy is applied; history is kept until someone clears it.
 ## Action approval and execution (DPES-1105, PR 1c)
 
 **Who may propose.** Superseded in part by DPES-1105 part 2 (`orchestrator-actions.md`,
-N13): actions exist at every chat level, and a merge card only at `restricted`. The
+N13): every chat level may propose, and a merge card only at `restricted`. Only a
+`restricted` or `auto` turn runs its proposals on its own; a `full` turn's proposals wait for
+the user. The
 original rule was that actions existed only for turns at `restricted`. At `auto` and
 `full` the agent has a shell, so it could read the daemon's local token and call
 `actions.resolve` itself. The approver credential refuses that call from a session
@@ -704,7 +706,7 @@ that did not negotiate the capability still gets `-32004` first. Later phases ad
 `decisions.answer`, `decisions.defer` and `decisions.reconcile` (DPES-1108 phase 3),
 each in the same change that routes the method.
 
-The credential does not enable actions at Full. Actions run at Restricted and Auto.
+The credential does not decide what a level may propose. A proposal runs on its own only at Restricted and Auto (`level_may_act_unattended`); at Full it waits for the user.
 
 What it does not stop. A process of the same user can still:
 
@@ -869,7 +871,7 @@ Tests: core (`orchestrator_action.rs`, `task_envelope.rs`), store
 (`tests/action_proposals.rs`), the daemon unit tests of `api_actions_tests.rs`, and
 the process tests of `tests/conversation_runtime.rs`. The process tests run a
 scripted `task.propose` to a pending card, a pull-request delivery to a denied card
-that cannot be approved, an Auto or Full turn that gets no card, a double approval
+that cannot be approved, a Full turn whose autonomous cards wait for the user, a double approval
 that creates one task, a restart between approve and execute, a repeated request,
 a cancel of a foreign task in a workstream conversation, and `actions.pending` for a
 session that holds only the token.
