@@ -120,14 +120,24 @@ A later start in the same pass can be admitted after an earlier one was held bac
 for example when a new sample lands between the two checks. `decision` then reads
 `admitted`, and `deferred_decision` is the only place the reason remains.
 
-Limits come from the daemon environment. An unset, unparsable or out-of-range
-value leaves that limit off; with none set, the gate reads no host meter.
+Limits come from the daemon environment and are validated at startup. An unset name leaves
+that limit off; with none set, the gate reads no host meter. A value that is not a valid limit
+refuses the daemon start: it exits with `daemon_failed` naming the variable, before it creates
+anything in the data directory.
 
 - `AGENT_ORCH_ADMISSION_MAX_CPU_PERCENT`, `AGENT_ORCH_ADMISSION_MAX_MEMORY_PERCENT`, `AGENT_ORCH_ADMISSION_MAX_DISK_PERCENT`: 0 to 100.
 - `AGENT_ORCH_ADMISSION_MAX_RUNNING_AGENTS`: 0 or more.
 
-The gate has its own sampler, so its readings can differ slightly from `meters`
-taken at the same moment. A check never waits on a probe: it reads that sampler's cache.
+The gate has its own sampler, started by its first check that needs a metric, so its
+readings can differ slightly from `meters` taken at the same moment. That first check
+waits up to two sample intervals (4 s at the default interval) for the first sample, so
+a start is judged on data rather than an empty cache. If no sample arrives in that time,
+the daemon logs `first_sample_missing` (`warn`) and the check fails open as usual. Later
+checks never wait; they read the sampler's cache.
+
+The first sample has no CPU baseline, so `cpu` is `unavailable` until the second sample
+(one interval later). A first start with a CPU limit therefore still fails open on CPU;
+memory and disk are judged on the first sample.
 
 ## Sampling
 

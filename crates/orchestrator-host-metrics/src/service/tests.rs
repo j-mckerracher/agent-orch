@@ -428,3 +428,19 @@ fn a_sample_that_finishes_after_the_handle_is_dropped_is_not_delivered() {
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
 }
+
+#[test]
+fn wait_for_first_sample_returns_once_a_sample_is_cached() {
+    let metrics = HostMetrics::start(fixed(full_sample()), DEFAULT_INTERVAL);
+    assert!(metrics.wait_for_first_sample(WAIT));
+    assert_eq!(metrics.snapshot().meters[0].state, MeterState::Ok);
+}
+
+#[test]
+fn wait_for_first_sample_gives_up_at_its_timeout_while_the_probe_is_blocked() {
+    let (release, gate): (Sender<()>, Receiver<()>) = mpsc::channel();
+    let metrics = HostMetrics::start(Gated { release: gate }, DEFAULT_INTERVAL);
+    assert!(!metrics.wait_for_first_sample(Duration::from_millis(50)));
+    release.send(()).unwrap();
+    assert!(metrics.wait_for_first_sample(WAIT));
+}

@@ -3,12 +3,15 @@
 //! hello first, copy lines both ways, hold no data directory and print nothing but one fixed
 //! word. The listener side of the protocol is covered in `src/mcp_server_tests.rs`.
 
+mod support;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use support::process::clear_admission_env;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(20);
@@ -34,6 +37,7 @@ fn spawn(args: &[&str], secret: Option<&str>) -> Relay {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    clear_admission_env(&mut command);
     if let Some(secret) = secret {
         command.env("MCAO_MCP_SECRET", secret);
     }

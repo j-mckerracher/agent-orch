@@ -289,7 +289,8 @@ impl ExecutorConfig {
                 == Ok("1"),
             copilot_sign_in: Arc::default(),
             limits: SchedulerLimits::default(),
-            admission: AdmissionConfig::from_env(),
+            // The daemon sets this from the validated environment at startup (main.rs).
+            admission: AdmissionConfig::default(),
             poll: Duration::from_millis(500),
             compatibility: Arc::default(),
             #[cfg(test)]
@@ -419,7 +420,11 @@ impl Executor {
         stop_gate: StopGate,
         board: Arc<ActivityBoard>,
     ) -> Result<Self, String> {
-        let admission = AdmissionGate::new(config.admission.clone(), config.data_dir.clone());
+        let admission = AdmissionGate::new(
+            config.admission.clone(),
+            config.data_dir.clone(),
+            config.diagnostics.clone(),
+        );
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)
             .map_err(|error| format!("cannot prepare treehouse: {error}"))?;
         let inner = Arc::new(Inner {

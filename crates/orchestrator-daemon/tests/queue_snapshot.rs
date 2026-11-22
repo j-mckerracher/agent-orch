@@ -15,6 +15,7 @@
 
 #[path = "support/seed.rs"]
 mod seed;
+mod support;
 
 use orchestrator_ipc::{Capability, Client, IpcError};
 use serde_json::{json, Value};
@@ -24,6 +25,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
+use support::process::clear_admission_env;
 
 /// The default worker limit, global and per project.
 const WORKERS: usize = 10;
@@ -261,24 +263,23 @@ fn scenario(base: &Path) {
         daemon_log: daemon_log.clone(),
     });
     seed::install_pstack_plugin(&base.join("no-home"));
-    let mut daemon = Daemon(
-        Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"))
-            .arg("--data-dir")
-            .arg(&data)
-            // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
-            .env("AGENT_ORCH_LOAD_GATE", "off")
-            .env("HOME", base.join("no-home"))
-            .env("USERPROFILE", base.join("no-home"))
-            .env("AGENT_ORCH_CODEX_PROGRAM", &agent)
-            .env("AGENT_ORCH_CLAUDE_PROGRAM", &nonexistent)
-            .env("AGENT_ORCH_PI_PROGRAM", &nonexistent)
-            .env(AGENT_ROLE, &agents)
-            .env("AGENT_ORCH_ENV_PASSTHROUGH", AGENT_ROLE)
-            .stdout(Stdio::from(log.try_clone().unwrap()))
-            .stderr(Stdio::from(log))
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
+    command
+        .arg("--data-dir")
+        .arg(&data)
+        // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
+        .env("AGENT_ORCH_LOAD_GATE", "off")
+        .env("HOME", base.join("no-home"))
+        .env("USERPROFILE", base.join("no-home"))
+        .env("AGENT_ORCH_CODEX_PROGRAM", &agent)
+        .env("AGENT_ORCH_CLAUDE_PROGRAM", &nonexistent)
+        .env("AGENT_ORCH_PI_PROGRAM", &nonexistent)
+        .env(AGENT_ROLE, &agents)
+        .env("AGENT_ORCH_ENV_PASSTHROUGH", AGENT_ROLE)
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log));
+    clear_admission_env(&mut command);
+    let mut daemon = Daemon(command.spawn().unwrap());
     let project = call(&data, "projects.register", |client| {
         client.projects_register(&repo.display().to_string()).ok()
     });

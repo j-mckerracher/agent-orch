@@ -3664,6 +3664,15 @@ fn cpu_snapshot(percent: f64) -> Snapshot {
     }
 }
 
+/// A capacity meter reading `used` of `total`.
+fn meter_snapshot(meter: MeterId, used: f64, total: f64) -> Snapshot {
+    Snapshot {
+        schema_version: 1,
+        sample_interval_ms: 1000,
+        meters: vec![metric(meter, used, Some(total))],
+    }
+}
+
 fn admission(api: &DaemonApi) -> Value {
     api.dispatch("host.metrics", Value::Null).unwrap()["admission"].clone()
 }
@@ -3703,6 +3712,76 @@ fn a_start_over_the_cpu_threshold_is_deferred_with_a_reason_then_admitted_when_i
     assert_eq!(state["deferred_task_ids"], json!([]));
     assert!(state["deferred_decision"].is_null());
     api.shutdown();
+}
+
+/// Starts one task while `meter` reads `high` of `total` over `thresholds`, then drops the reading
+/// to `low` and expects the deferred start to be admitted.
+fn a_start_over_the_threshold_is_deferred_then_admitted_when_it_drops(
+    meter: MeterId,
+    total: f64,
+    high: u32,
+    low: u32,
+    thresholds: Thresholds,
+    reason_code: &str,
+) {
+    let fixture = Fixture::new();
+    let used = Arc::new(AtomicU32::new(high));
+    let reading = used.clone();
+    let api = fixture.api_with(&succeeding_agent(&fixture), |config| {
+        config.admission = AdmissionConfig {
+            thresholds,
+            source: Some(Arc::new(move || {
+                meter_snapshot(meter, f64::from(reading.load(Ordering::SeqCst)), total)
+            })),
+        };
+    });
+    let task_id = fixture.submit(&api, "admit-over-threshold", 0);
+
+    wait_until("the start to be deferred", || {
+        admission(&api)["decision"]["reason_code"] == reason_code
+    });
+    let state = admission(&api);
+    assert_eq!(state["deferred_task_ids"], json!([task_id]));
+    assert_eq!(state["decision"]["breaches"][0]["threshold"], 50.0);
+    assert_eq!(task(&api, &task_id)["state"], "Queued");
+
+    used.store(low, Ordering::SeqCst);
+    wait_state(&api, &task_id, "Succeeded");
+    let state = admission(&api);
+    assert_eq!(state["decision"]["reason_code"], "admitted");
+    assert_eq!(state["deferred_task_ids"], json!([]));
+    assert!(state["deferred_decision"].is_null());
+    api.shutdown();
+}
+
+#[test]
+fn a_start_over_the_memory_threshold_is_deferred_then_admitted_when_it_drops() {
+    a_start_over_the_threshold_is_deferred_then_admitted_when_it_drops(
+        MeterId::Memory,
+        200.0,
+        180,
+        100,
+        Thresholds {
+            max_memory_percent: Some(50.0),
+            ..Thresholds::default()
+        },
+        "memory_over_threshold",
+    );
+}
+
+#[test]
+fn a_start_over_the_disk_threshold_is_deferred_then_admitted_when_it_drops() {
+    a_start_over_the_threshold_is_deferred_then_admitted_when_it_drops(
+        MeterId::Disk,
+        100.0,
+        90,
+        10,
+        Thresholds {
+            max_disk_percent: Some(50.0),
+            ..Thresholds::default()
+        },
+        "disk_over_threshold",
+    );
 }
 
 #[test]

@@ -20,7 +20,7 @@ mod mcp_server;
 mod steer;
 mod task_view;
 
-use api::DaemonApi;
+use api::{admission::AdmissionConfig, DaemonApi};
 use executor::ExecutorConfig;
 use orchestrator_diagnostics::{install_panic_hook, Diagnostics};
 use orchestrator_ipc::{ApproverSecret, Server, ServerConfig};
@@ -63,6 +63,8 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let (configured, approver_stdin) = parse_args(std::env::args_os().skip(1))?;
+    // Validated before anything is read or created: a bad limit ends the start.
+    let admission = AdmissionConfig::from_env()?;
     // Read before the lock, the token or the socket exist: a missing or malformed
     // secret ends the start with nothing left behind.
     let approver = if approver_stdin {
@@ -81,7 +83,8 @@ fn run() -> Result<(), String> {
     // opens it. The daemon's own open in `with_executor` seeds nothing.
     SqliteStore::open_with_first_run_defaults(&data_dir.join("store.sqlite"))
         .map_err(|error| format!("cannot open daemon store: {error}"))?;
-    let config = ExecutorConfig::for_data_dir(&data_dir);
+    let mut config = ExecutorConfig::for_data_dir(&data_dir);
+    config.admission = admission;
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);
     handler.start_grant_matcher();
     handler.start_landing();

@@ -2,6 +2,7 @@
 
 #[path = "support/seed.rs"]
 mod seed;
+mod support;
 
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -19,6 +20,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+use support::process::clear_admission_env;
 use tempfile::TempDir;
 
 const LOG_TAIL_LINES: usize = 60;
@@ -39,6 +41,7 @@ impl Daemon {
             .env("HOME", data_dir.join("no-home"))
             .env("USERPROFILE", data_dir.join("no-home"))
             .stdout(Stdio::piped());
+        clear_admission_env(&mut command);
         Self::spawn(&mut command, data_dir)
     }
 
@@ -56,6 +59,7 @@ impl Daemon {
             .env("USERPROFILE", data_dir.join("no-home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
+        clear_admission_env(&mut command);
         let mut daemon = Self::spawn(&mut command, data_dir);
         let mut stdin = daemon.child().stdin.take().unwrap();
         stdin.write_all(approver.to_wire().as_bytes()).unwrap();
@@ -176,7 +180,8 @@ fn rejected_authentication_does_not_log_either_token() {
 #[test]
 fn the_approver_flag_without_a_secret_fails_startup() {
     let dir = TempDir::new().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
+    command
         .arg("--data-dir")
         .arg(dir.path())
         .arg("--approver-stdin")
@@ -184,9 +189,9 @@ fn the_approver_flag_without_a_secret_fails_startup() {
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", dir.path().join("no-home"))
         .env("USERPROFILE", dir.path().join("no-home"))
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .stdin(Stdio::null());
+    clear_admission_env(&mut command);
+    let output = command.output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("daemon_failed"), "{stderr}");
@@ -243,15 +248,16 @@ fn second_daemon_reports_holder_and_shutdown_removes_resources() {
     wait_for_ipc(dir.path(), &mut daemon);
     let holder = daemon.pid();
 
-    let second = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
+    command
         .arg("--data-dir")
         .arg(dir.path())
         // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", dir.path().join("no-home"))
-        .env("USERPROFILE", dir.path().join("no-home"))
-        .output()
-        .unwrap();
+        .env("USERPROFILE", dir.path().join("no-home"));
+    clear_admission_env(&mut command);
+    let second = command.output().unwrap();
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains(&holder.to_string()));
 
@@ -285,6 +291,7 @@ fn daemon_survives_accept_descriptor_exhaustion() {
         .env("HOME", dir.path().join("no-home"))
         .env("USERPROFILE", dir.path().join("no-home"))
         .stdout(Stdio::piped());
+    clear_admission_env(&mut command);
     let mut daemon = Daemon::spawn(&mut command, dir.path());
     wait_for_ipc(dir.path(), &mut daemon);
 
@@ -740,6 +747,7 @@ impl RunningAgentFixture {
         if let Some(list) = passthrough {
             command.env("AGENT_ORCH_ENV_PASSTHROUGH", list);
         }
+        clear_admission_env(&mut command);
         Daemon::spawn(&mut command, &self.data)
     }
 

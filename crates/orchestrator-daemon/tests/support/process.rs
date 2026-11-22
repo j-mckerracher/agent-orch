@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -167,25 +167,7 @@ impl Daemon {
         approver: Option<&ApproverSecret>,
     ) -> Self {
         TIMINGS.with(|timings| timings.borrow_mut().clear());
-        let log = File::options()
-            .create(true)
-            .append(true)
-            .open(&layout.log)
-            .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
-        command.arg("--data-dir").arg(&layout.data);
-        if approver.is_some() {
-            command.arg("--approver-stdin");
-        }
-        let mut child = command
-            // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
-            .env("AGENT_ORCH_LOAD_GATE", "off")
-            .env("HOME", &layout.home)
-            .env("USERPROFILE", &layout.home)
-            .envs(env.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
+        let mut child = daemon_command(layout, env, approver.is_some())
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take();
@@ -240,6 +222,69 @@ impl Daemon {
             self.child.try_wait().unwrap().unwrap().success(),
             "daemon exited unsuccessfully"
         );
+    }
+}
+
+fn daemon_command<V: AsRef<std::ffi::OsStr> + Copy>(
+    layout: &Layout,
+    env: &[(&str, V)],
+    approver_stdin: bool,
+) -> Command {
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(&layout.log)
+        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
+    command.arg("--data-dir").arg(&layout.data);
+    if approver_stdin {
+        command.arg("--approver-stdin");
+    }
+    // Limits come only from `env`, so a shell's exported limits cannot leak into a test daemon.
+    clear_admission_env(&mut command);
+    command
+        // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
+        .env("AGENT_ORCH_LOAD_GATE", "off")
+        .env("HOME", &layout.home)
+        .env("USERPROFILE", &layout.home)
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    command
+}
+
+/// Removes the four admission limit variables, so only a test's own `env` can set them.
+pub fn clear_admission_env(command: &mut Command) {
+    for name in [
+        "AGENT_ORCH_ADMISSION_MAX_CPU_PERCENT",
+        "AGENT_ORCH_ADMISSION_MAX_MEMORY_PERCENT",
+        "AGENT_ORCH_ADMISSION_MAX_DISK_PERCENT",
+        "AGENT_ORCH_ADMISSION_MAX_RUNNING_AGENTS",
+    ] {
+        command.env_remove(name);
+    }
+}
+
+/// Starts the daemon as [`Daemon::start_with_env`] does, for a start it must refuse. Returns
+/// its exit status; kills it and panics if it is still running after `READY`.
+pub fn refused_start<V: AsRef<std::ffi::OsStr> + Copy>(
+    layout: &Layout,
+    env: &[(&str, V)],
+) -> ExitStatus {
+    let mut child = daemon_command(layout, env, true).spawn().unwrap();
+    // A daemon that refuses may exit before reading its secret: a broken pipe is that outcome.
+    let _ = write_secret(child.stdin.take().unwrap(), &layout.approver());
+    let deadline = Instant::now() + READY;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            kill_tree(&mut child);
+            panic!("daemon still running after {READY:?}: a refused start must exit");
+        }
+        thread::sleep(Duration::from_millis(20));
     }
 }
 

@@ -971,7 +971,16 @@
    "steer::tests::one_connection_holds_the_writer_claim_and_others_observe",
    "steer::tests::steer_needs_the_claim_and_reaches_the_monitor",
    "steer::tests::unknown_or_finished_sessions_are_not_running",
-   "task_stderr_reaches_output_tail_and_limit_applies"
+   "task_stderr_reaches_output_tail_and_limit_applies",
+   "api::admission::tests::a_count_must_be_a_whole_number_of_zero_or_more",
+   "api::admission::tests::a_percentage_outside_0_to_100_is_refused_naming_the_variable",
+   "api::admission::tests::a_value_that_is_not_unicode_is_refused_naming_the_variable",
+   "api::admission::tests::one_invalid_limit_refuses_the_whole_config",
+   "api::admission::tests::the_first_start_is_judged_on_the_first_sample_not_an_empty_cache",
+   "api::admission::tests::unset_limits_stay_off",
+   "api::admission::tests::valid_limits_are_parsed_at_their_boundaries",
+   "api::admission::tests::a_sample_still_missing_after_two_intervals_fails_open_and_is_logged",
+   "an_invalid_limit_refuses_to_start_and_names_the_variable"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",

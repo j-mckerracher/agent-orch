@@ -1127,7 +1127,18 @@
    "task_wins_over_project_wins_over_machine_through_the_real_daemon",
    "the_machine_layer_is_not_settable_without_the_approver",
    "task_stderr_reaches_output_tail_and_limit_applies",
-   "a_refused_submission_override_does_not_name_the_valid_class"
+   "a_refused_submission_override_does_not_name_the_valid_class",
+   "api::admission::tests::a_count_must_be_a_whole_number_of_zero_or_more",
+   "api::admission::tests::a_percentage_outside_0_to_100_is_refused_naming_the_variable",
+   "api::admission::tests::a_value_that_is_not_unicode_is_refused_naming_the_variable",
+   "api::admission::tests::one_invalid_limit_refuses_the_whole_config",
+   "api::admission::tests::unset_limits_stay_off",
+   "api::admission::tests::valid_limits_are_parsed_at_their_boundaries",
+   "api::admission::tests::the_first_start_is_judged_on_the_first_sample_not_an_empty_cache",
+   "api::admission::tests::a_sample_still_missing_after_two_intervals_fails_open_and_is_logged",
+   "executor::tests::a_start_over_the_disk_threshold_is_deferred_then_admitted_when_it_drops",
+   "executor::tests::a_start_over_the_memory_threshold_is_deferred_then_admitted_when_it_drops",
+   "an_invalid_limit_refuses_to_start_and_names_the_variable"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
