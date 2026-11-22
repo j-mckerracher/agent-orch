@@ -153,6 +153,15 @@ impl UsageFigures {
     }
 }
 
+/// Sessions whose every provider receipt reports each token metric.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetricSessions {
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub output_tokens: u64,
+}
+
 /// One provider's (or the grand) usage over a window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageBucket {
@@ -160,6 +169,8 @@ pub struct UsageBucket {
     pub sessions: u64,
     /// Of those, sessions with at least one receipt carrying a token count.
     pub sessions_with_tokens: u64,
+    /// Of those, sessions whose every provider receipt reports the metric.
+    pub reported_sessions: MetricSessions,
     /// Of those, sessions with at least one receipt carrying a cost.
     pub sessions_with_cost: u64,
     /// Sessions with a cost-less token receipt, the ones an estimate can fill.
@@ -224,10 +235,37 @@ impl ReceiptRow {
     }
 }
 
+/// Per session: whether every provider receipt in the window reports each
+/// metric. One receipt without a count, a cost-only receipt included, makes
+/// the summed count a lower bound, so the session is not covered for that metric.
+struct MetricCoverage {
+    input: bool,
+    cache_read: bool,
+    cache_write: bool,
+    output: bool,
+}
+
+impl MetricCoverage {
+    const ALL: Self = Self {
+        input: true,
+        cache_read: true,
+        cache_write: true,
+        output: true,
+    };
+
+    fn observe(&mut self, row: &ReceiptRow) {
+        self.input &= row.input_tokens.is_some();
+        self.cache_read &= row.cache_read_tokens.is_some();
+        self.cache_write &= row.cache_write_tokens.is_some();
+        self.output &= row.output_tokens.is_some();
+    }
+}
+
 #[derive(Default)]
 struct ProviderAccumulator {
     sessions: BTreeSet<(String, String)>,
     with_tokens: BTreeSet<(String, String)>,
+    coverage: BTreeMap<(String, String), MetricCoverage>,
     with_cost: BTreeSet<(String, String)>,
     /// Sessions with a stored estimate; they are not estimated again.
     with_stored_estimate: BTreeSet<(String, String)>,
@@ -239,6 +277,14 @@ struct ProviderAccumulator {
 }
 
 impl ProviderAccumulator {
+    /// Sessions whose every provider receipt reports the metric.
+    fn covered(&self, metric: impl Fn(&MetricCoverage) -> bool) -> u64 {
+        self.coverage
+            .values()
+            .filter(|coverage| metric(coverage))
+            .count() as u64
+    }
+
     /// Fold the native estimates into the estimated figures.
     fn settle_native_estimates(&mut self) -> BTreeSet<(String, String)> {
         let mut estimated_sessions = self.with_stored_estimate.clone();
@@ -517,6 +563,11 @@ impl SqliteStore {
                 match parsed.source {
                     UsageSource::ProviderReported => {
                         provider.reported.add(&parsed);
+                        provider
+                            .coverage
+                            .entry(key.clone())
+                            .or_insert(MetricCoverage::ALL)
+                            .observe(&parsed);
                         if parsed.cost.is_none() && parsed.has_tokens() {
                             let nanos =
                                 estimate_cost_nanos(parsed.model.as_deref(), &parsed.token_counts())
@@ -545,6 +596,12 @@ impl SqliteStore {
                 let bucket = UsageBucket {
                     sessions: accumulator.sessions.len() as u64,
                     sessions_with_tokens: accumulator.with_tokens.len() as u64,
+                    reported_sessions: MetricSessions {
+                        input_tokens: accumulator.covered(|coverage| coverage.input),
+                        cache_read_tokens: accumulator.covered(|coverage| coverage.cache_read),
+                        cache_write_tokens: accumulator.covered(|coverage| coverage.cache_write),
+                        output_tokens: accumulator.covered(|coverage| coverage.output),
+                    },
                     sessions_with_cost: accumulator.with_cost.len() as u64,
                     sessions_needing_estimate: needing,
                     sessions_with_estimated_cost: estimated_sessions.len() as u64,
@@ -785,6 +842,118 @@ mod tests {
             .usage_window_summary(DAY_START - 86_400_000, DAY_START)
             .unwrap();
         assert_eq!(provider(&yesterday, "pi").reported.input_tokens, Some(10));
+    }
+
+    #[test]
+    fn reported_sessions_count_each_metric_from_provider_receipts_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store_with_sessions(&directory.path().join("s.sqlite"));
+        let mut input_only = receipt("s-codex", "turn.completed:1", NOON, 1);
+        input_only.output_tokens = None;
+        store.record_usage_receipt(&input_only).unwrap();
+        store
+            .record_usage_receipt(&receipt("s-claude", "result", NOON, 1))
+            .unwrap();
+        let mut estimate = receipt("s-pi", "response:r1", NOON, 1);
+        estimate.source = UsageSource::Estimated;
+        store.record_usage_receipt(&estimate).unwrap();
+
+        let summary = store.usage_window_summary(DAY_START, DAY_END).unwrap();
+        let codex = provider(&summary, "codex");
+        assert_eq!(codex.sessions_with_tokens, 1);
+        assert_eq!(codex.reported_sessions.input_tokens, 1);
+        assert_eq!(codex.reported_sessions.output_tokens, 0);
+        assert_eq!(
+            provider(&summary, "claude-code")
+                .reported_sessions
+                .output_tokens,
+            1
+        );
+        let pi = provider(&summary, "pi");
+        assert_eq!(pi.sessions_with_tokens, 1);
+        assert_eq!(pi.reported_sessions, MetricSessions::default());
+    }
+
+    #[test]
+    fn a_metric_counts_for_a_session_only_when_every_token_receipt_reports_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store_with_sessions(&directory.path().join("s.sqlite"));
+        let mut codex_partial = receipt("s-codex", "turn.completed:2", NOON, 2);
+        codex_partial.output_tokens = None;
+        store
+            .record_usage_receipt(&receipt("s-codex", "turn.completed:1", NOON, 1))
+            .unwrap();
+        store.record_usage_receipt(&codex_partial).unwrap();
+        let mut claude_partial = receipt("s-claude", "result:1", NOON, 1);
+        claude_partial.output_tokens = None;
+        store.record_usage_receipt(&claude_partial).unwrap();
+        store
+            .record_usage_receipt(&receipt("s-claude", "result:2", NOON, 2))
+            .unwrap();
+        store
+            .record_usage_receipt(&receipt("s-pi", "response:1", NOON, 1))
+            .unwrap();
+        store
+            .record_usage_receipt(&receipt("s-pi", "response:2", NOON, 2))
+            .unwrap();
+
+        let summary = store.usage_window_summary(DAY_START, DAY_END).unwrap();
+        // One receipt without output leaves the session unknown for output, in either order.
+        for name in ["codex", "claude-code"] {
+            let bucket = provider(&summary, name);
+            assert_eq!(bucket.reported_sessions.input_tokens, 1, "{name}");
+            assert_eq!(bucket.reported_sessions.output_tokens, 0, "{name}");
+        }
+        let codex = provider(&summary, "codex");
+        assert_eq!(
+            codex.reported.output_tokens,
+            Some(5),
+            "known counts still sum"
+        );
+        // Complete receipts still cover a session that has several of them.
+        let pi = provider(&summary, "pi");
+        assert_eq!(pi.reported_sessions.output_tokens, 1);
+        assert_eq!(pi.reported.output_tokens, Some(10));
+    }
+
+    #[test]
+    fn a_cost_only_receipt_leaves_every_metric_uncovered_for_its_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store_with_sessions(&directory.path().join("s.sqlite"));
+        let mut complete = receipt("s-codex", "turn.completed:1", NOON, 1);
+        complete.cache_read_tokens = Some(1);
+        complete.cache_write_tokens = Some(1);
+        store.record_usage_receipt(&complete).unwrap();
+        let mut cost_only = receipt("s-codex", "cost:2", NOON, 2);
+        cost_only.input_tokens = None;
+        cost_only.cache_read_tokens = None;
+        cost_only.cache_write_tokens = None;
+        cost_only.output_tokens = None;
+        cost_only.reasoning_tokens = None;
+        cost_only.cost = Some((1_000, "USD".into()));
+        store.record_usage_receipt(&cost_only).unwrap();
+
+        let summary = store.usage_window_summary(DAY_START, DAY_END).unwrap();
+        let codex = provider(&summary, "codex");
+        assert_eq!(codex.sessions, 1);
+        assert_eq!(codex.reported_sessions, MetricSessions::default());
+        assert_eq!(codex.reported.input_tokens, Some(10));
+
+        let mut only_complete = receipt("s-claude", "result", NOON, 1);
+        only_complete.cache_read_tokens = Some(1);
+        only_complete.cache_write_tokens = Some(1);
+        store.record_usage_receipt(&only_complete).unwrap();
+        let summary = store.usage_window_summary(DAY_START, DAY_END).unwrap();
+        let claude = provider(&summary, "claude-code");
+        assert_eq!(
+            claude.reported_sessions,
+            MetricSessions {
+                input_tokens: 1,
+                cache_read_tokens: 1,
+                cache_write_tokens: 1,
+                output_tokens: 1,
+            }
+        );
     }
 
     #[test]

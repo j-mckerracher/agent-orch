@@ -1061,7 +1061,10 @@
    "executor::output_ring::tests::a_credential_split_by_the_cap_is_dropped_with_its_prefix",
    "executor::output_ring::tests::a_line_that_redaction_lengthens_past_the_cap_is_cut_and_flagged",
    "executor::output_redact::tests::very_long_lines_are_redacted_in_linear_time",
-   "executor::tests::output_tail_returns_redacted_lines_for_both_streams"
+   "executor::tests::output_tail_returns_redacted_lines_for_both_streams",
+   "api::usage::warnings::tests::a_session_reporting_only_other_metrics_leaves_the_rule_unknown",
+   "api::usage::warnings::tests::exceeded_is_null_unless_the_provider_has_full_token_coverage",
+   "api::usage_tests::a_receipt_without_the_metric_keeps_its_provider_unknown_below_the_limit"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1719,7 +1722,10 @@
    "removing_records_after_rotation_without_rotating_is_a_gap_at_the_anchor",
    "rotation_moves_the_anchor_and_the_retained_chain_still_verifies",
    "rotation_refuses_a_broken_chain_and_removes_nothing",
-   "rotation_rejects_boundaries_outside_the_chain"
+   "rotation_rejects_boundaries_outside_the_chain",
+   "sqlite_usage::tests::a_cost_only_receipt_leaves_every_metric_uncovered_for_its_session",
+   "sqlite_usage::tests::a_metric_counts_for_a_session_only_when_every_token_receipt_reports_it",
+   "sqlite_usage::tests::reported_sessions_count_each_metric_from_provider_receipts_only"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

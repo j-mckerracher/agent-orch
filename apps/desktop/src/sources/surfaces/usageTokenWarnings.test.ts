@@ -14,6 +14,8 @@ describe("token warning boundary", () => {
   it.each([
     { ...rule, observed: null, exceeded: false },
     { ...rule, observed: "20", exceeded: true },
+    { ...rule, observed: "19", exceeded: true },
+    { ...rule, observed: "21", exceeded: null },
     { ...rule, observed: "18446744073709551616" },
     { ...rule, limit: "0" },
     { ...rule, metric: "reasoning_tokens" },
@@ -25,6 +27,8 @@ describe("token warning boundary", () => {
   it("keeps unavailable counts unknown and refuses duplicate or excessive rules", () => {
     const missing = { ...rule, observed: null, exceeded: null };
     expect(parseTokenWarnings(payload([missing]))?.rules).toEqual([missing]);
+    const partial = { ...rule, observed: "19", exceeded: null };
+    expect(parseTokenWarnings(payload([partial]))?.rules).toEqual([partial]);
     expect(parseTokenWarnings(payload([rule, rule]))?.state).toBe("unavailable");
     expect(parseTokenWarnings(payload(Array.from({ length: 33 }, () => rule)))?.state).toBe("unavailable");
   });

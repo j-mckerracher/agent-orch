@@ -46,7 +46,8 @@ far; otherwise the cost stays unknown, never zero). Model text is stored cut to
 
 A failure to record is only logged to stderr and never fails the run. The
 receipt is then lost with no durable signal and no counter; the summary shows
-that session's figures as unknown or partial, not as zero.
+that session as unknown, not as zero, when none of its token receipts is left.
+Losing only some of them is a known gap (see Known gaps).
 
 ## `usage.summary`
 
@@ -113,6 +114,9 @@ its meaning, reported only.
 * Claude cost is a client-side list price and may differ from the bill.
 * Estimated cost is a standard-tier list price; Codex runs without a model
   selection have no model and stay unknown.
+* A receipt that failed to record (see Persistence) is missing from the sums
+  while its session keeps other receipts. If those all report a metric,
+  `exceeded` can read `false` while the true count is higher.
 
 ## Daily token warnings (DPES-747)
 
@@ -147,12 +151,14 @@ the complete counter range. Unknown counts produce nulls. The desktop shows
 configuration/read failures without hiding the usage figures.
 
 A warning appears only when a recorded count is strictly greater than its
-limit. Equality does not exceed. Counts are lower bounds over actual stored
-receipts in the same reporting window as the usage summary. Missing receipts
-or token categories can make the actual use higher; an unexceeded known count
-does not establish that all usage was under the limit. The existing client
-supplies the local-day window, including DST boundaries. No separate billing
-day is inferred.
+limit. Equality does not exceed. `exceeded` is `false` only when the count is
+at or below the limit and, for every session of that provider in the window,
+every provider-reported receipt, a cost-only one included, reports the rule's
+own metric; otherwise it is `null`. A partial count is a lower bound over
+actual stored receipts in the same reporting window as the usage summary, so an
+unexceeded partial count does not establish that usage stayed under the limit.
+The existing client supplies the local-day window, including DST boundaries. No
+separate billing day is inferred.
 
 Each refresh recomputes current deduplicated receipts. Replays do not add
 tokens; later receipt revisions replace earlier values in their original day.

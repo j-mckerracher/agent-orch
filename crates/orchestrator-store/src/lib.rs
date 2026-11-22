@@ -153,8 +153,8 @@ pub use sqlite_thinking::{
     SessionThinkingPage, ThinkingChunk, MAX_THINKING_BYTES_PER_SESSION, MAX_THINKING_CHUNK_BYTES,
 };
 pub use sqlite_usage::{
-    ProviderUsage, ReceiptOutcome, UsageBucket, UsageFigures, UsageReceipt, UsageSource,
-    UsageWindowSummary,
+    MetricSessions, ProviderUsage, ReceiptOutcome, UsageBucket, UsageFigures, UsageReceipt,
+    UsageSource, UsageWindowSummary,
 };
 pub use sqlite_verification::Settlement;
 
