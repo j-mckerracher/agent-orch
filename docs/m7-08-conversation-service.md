@@ -70,7 +70,7 @@ Names are proposals so concurrent daemon work does not collide; no new
   is `approve` or `reject`. `digest` is the lowercase hex digest the proposal shows;
   a value that does not match the stored digest is `proposal_invalid` and changes
   nothing, so an approval binds the parameters the user saw. A proposal from a
-  turn that did not run at `restricted` is also `proposal_invalid`. Needs the
+  turn that did not run at a chat level that carries actions is also `proposal_invalid`. Needs the
   `orchestrator_actions` capability; a session without it gets `-32004`, the
   capability-not-negotiated error. It also needs the approver credential: a
   session that did not prove it gets `-32012` (`Forbidden`) before any lookup
@@ -569,12 +569,12 @@ policy is applied; history is kept until someone clears it.
 
 ## Action approval and execution (DPES-1105, PR 1c)
 
-**Who may propose.** Actions exist only for turns at `restricted`, whatever the
-chat level is set to: the chat level does not widen authority. At `auto` and
+**Who may propose.** Superseded in part by DPES-1105 part 2 (`orchestrator-actions.md`,
+N13): actions exist at every chat level, and a merge card only at `restricted`. The
+original rule was that actions existed only for turns at `restricted`. At `auto` and
 `full` the agent has a shell, so it could read the daemon's local token and call
-`actions.resolve` itself. The approver credential refuses that call from a
-session that does not hold the secret, but it is not a sandbox, so those turns
-still get no actions. See "Approver credential" below.
+`actions.resolve` itself. The approver credential refuses that call from a session
+that does not hold the secret, but it is not a sandbox. See "Approver credential" below.
 
 **States.** A proposal moves `pending` to `approved` (approve) or `rejected`
 (reject), then `approved` to `executed` or `failed`. A pending proposal can
@@ -719,7 +719,7 @@ What it does not stop. A process of the same user can still:
 
 The token also still opens `tasks.submit`, `tasks.cancel`, `tasks.retry` and
 `workstreams.*`, including gate changes. So the proposal approval gates only
-Restricted chat proposals. No wire path lets a process that holds only the token
+chat proposals. No wire path lets a process that holds only the token
 approve or decide for the user.
 
 A host that did not spawn the running daemon is not an approver. This happens,

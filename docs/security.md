@@ -167,6 +167,10 @@ credential, permission-level and approval write (user-only methods, never action
 - The user's switch `autonomous_actions` (Settings, on by default). Off makes every action a
   card again, which a standing approval the user made may still cover. A read error counts
   as off.
+- Chat level. Since DPES-1105 part 2 a user turn at Full runs the same class as one at
+  Restricted or Auto (`api_authority::turn_authority` checks only that the turn is a completed
+  user turn). A Full turn has a shell, so this is the bound that matters most there: the
+  origin and bound checks above hold at every level, and a wake turn is always Restricted.
 - Origin. A task the orchestrator starts on its own must cite a user turn: a turn the user's
   own message opened that read no agent report. The daemon writes the origin before it admits
   the task, and the store refuses any origin that is not such a turn (`record_task_origin`).

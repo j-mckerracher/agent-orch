@@ -143,7 +143,7 @@ Phases are the ones in the main document: 1 context and workstream proposals, 2 
 | I2 | Watch pull request checks and merge | HAVE | `pull_requests` and `pull_request_repos`; the landing thread (`orchestrator-daemon/src/landing.rs`) polls PR state and required checks; `delivery.merge` is bound to the head commit. The user opens the PR by hand. |
 | I3 | External process-event sources | GAP | Phase 6: a daemon-owned source with a fixed adapter contract. |
 | I5 | Many harness adapters | HAVE | Codex, Claude Code, GitHub Copilot and Pi adapters (`orchestrator-agents`). |
-| I6 | Read-only tool server for a chat turn | PARTIAL | `mcp_server.rs`, off by default: three read tools over ids, Restricted non-wake turns only. Not an external event source. |
+| I6 | Read-only tool server for a chat turn | PARTIAL | `mcp_server.rs`, off by default (user-switchable): three read tools over ids, user turns at every level, never wake turns or report relays. Not an external event source. |
 
 ## Self-maintenance
 
