@@ -5,6 +5,56 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.44](https://github.com/mc-innersource/motif-mcao/compare/v0.1.43...v0.1.44) (2026-11-23)
+
+
+### Features
+
+* **agents:** DPES-1133 - Add mid-turn interrupt and steer to interactive agent handles ([207c135](https://github.com/mc-innersource/motif-mcao/commit/207c135dc1e21f2a41d35769639f3b7b3d096387))
+* **daemon:** DPES-1105 - Accept the valid actions of a partly refused block ([56d33f0](https://github.com/mc-innersource/motif-mcao/commit/56d33f0c58100e075641bbabeb116742e691a910))
+* **daemon:** DPES-1105 - Add list tools for tasks, projects, workstreams and reports ([feba5b5](https://github.com/mc-innersource/motif-mcao/commit/feba5b5e8db085267322b66cfd094eee9bb1c1f8))
+* **daemon:** DPES-1105 - Allow orchestrator actions and report tools at every permission tier ([a8d1c33](https://github.com/mc-innersource/motif-mcao/commit/a8d1c3389c20030d1c1c49a4b0494268eb087d0c))
+* **daemon:** DPES-1105 - Allow web fetch at Auto ([e0e2ca8](https://github.com/mc-innersource/motif-mcao/commit/e0e2ca88bfeed9b3dd5211790bf71e0d364f755b))
+* **daemon:** DPES-1105 - Let a chat turn at Auto fetch and search the web ([2f2b665](https://github.com/mc-innersource/motif-mcao/commit/2f2b665fbb75ad63be1d3fd8b9392fb498f85287))
+* **daemon:** DPES-1105 - Let a chat turn at Auto fetch the web, and keep a web read from acting on its own ([c765aac](https://github.com/mc-innersource/motif-mcao/commit/c765aac944cbcee601a667b32e70827facdc221c))
+* **daemon:** DPES-1105 - Let memory entries hold file paths ([0d8f8e0](https://github.com/mc-innersource/motif-mcao/commit/0d8f8e0ab0a390e4c66e6c76d596b485f1436cb3))
+* **daemon:** DPES-1105 - Let orchestrator memory hold paths, accept partial action blocks and read more tools ([8ee0e64](https://github.com/mc-innersource/motif-mcao/commit/8ee0e64ae863f259bbbd8a5fc83267466b5bcbeb))
+* **daemon:** DPES-1105 - Let the orchestrator dispatch any agent with a model and effort ([b357663](https://github.com/mc-innersource/motif-mcao/commit/b357663444859508e6e051a134166d01fe85cef1))
+* **daemon:** DPES-1105 - Let the orchestrator dispatch any agent with a model and effort ([832c81b](https://github.com/mc-innersource/motif-mcao/commit/832c81bda9ecc4b56aa7563548a101970923b70b))
+* **daemon:** DPES-1105 - Pin the memory token guard with characterization tests ([f5ac904](https://github.com/mc-innersource/motif-mcao/commit/f5ac9049e7b9c0c2da51ca8fae3ad4022ca62b2c))
+* **daemon:** DPES-1105 - Re-sync CI test pins for the list tools and memory paths ([09215eb](https://github.com/mc-innersource/motif-mcao/commit/09215eb791568f68ef8fda85b1b3dc96b3677f93))
+* **daemon:** DPES-1105 - Re-sync CI test pins for the web-fetch tests ([fd178f9](https://github.com/mc-innersource/motif-mcao/commit/fd178f9ad0fbd0b71f5d2b42028d85bacdf93b4e))
+* **daemon:** DPES-1105 - Show a remembered path to the model on user turns ([92a2890](https://github.com/mc-innersource/motif-mcao/commit/92a2890ee868878794397eb58a75ba508408daf8))
+* **daemon:** DPES-1133 - Support mid-turn interrupt, steer, and busy-turn queuing ([dcc4585](https://github.com/mc-innersource/motif-mcao/commit/dcc4585b90118567234b70ab1eb10373d99c2a3a))
+* **desktop:** DPES-1133 - Add composer history, queue-until-free, mid-turn steer, and interrupt UI ([819bd6f](https://github.com/mc-innersource/motif-mcao/commit/819bd6f724b285199af3bddeb29e7f13955e68a2))
+* DPES-1133 - Add mid-turn interrupt, steer, busy-turn queueing, and 100-message composer history ([95f3dee](https://github.com/mc-innersource/motif-mcao/commit/95f3deefef9428026a2e762e258d194c6ea685e6))
+* **store:** DPES-1133 - Add conversation message queue and running-task interrupt support ([8f9c8fe](https://github.com/mc-innersource/motif-mcao/commit/8f9c8fe0b324d1124ba90bdcf3566b1a66c27ef1))
+
+
+### Bug Fixes
+
+* **catalog:** DPES-1106 - Apply owner-only permissions to persisted catalog cache file ([52e76ee](https://github.com/mc-innersource/motif-mcao/commit/52e76ee8f4e17fe279232951faef3433647f3ba5))
+* **catalog:** DPES-1106 - Cache agent catalogs on disk, warm at startup, and auto-retry pending lists ([47860c7](https://github.com/mc-innersource/motif-mcao/commit/47860c77e81717d874d066c249de9d033b75e8a9))
+* **catalog:** DPES-1106 - Cache agent catalogs on disk, warm at startup, and auto-retry pending lists ([6227b42](https://github.com/mc-innersource/motif-mcao/commit/6227b420f864721a2d955b24115bfb067a9a6e5b))
+* **catalog:** DPES-1106 - Warm catalog only for desktop-hosted daemon sessions ([4d46105](https://github.com/mc-innersource/motif-mcao/commit/4d46105bb0b6022d62c925ce4168472ee1c44bf0))
+* **ci:** DPES-1133 - Drop unknown turn_control capability and update running-send tests ([9dac904](https://github.com/mc-innersource/motif-mcao/commit/9dac90424667f7ff48e636ed71774a6526d67274))
+* **desktop:** DPES-1105 - Contain positioned chat log descendants inside .ws-log ([528702b](https://github.com/mc-innersource/motif-mcao/commit/528702beb5fdd479458419b4c18430b6f047a5ba))
+* **desktop:** DPES-1105 - Contain positioned chat log descendants inside .ws-log ([e5f68fa](https://github.com/mc-innersource/motif-mcao/commit/e5f68faf14e27e0d7013e5e3501be697e3d27fed))
+
+
+### Tests
+
+* **catalog:** DPES-1106 - Add catalog warm-up, stale-while-revalidate, disk cache, and Settings retry tests ([af0a753](https://github.com/mc-innersource/motif-mcao/commit/af0a7534c91c01fc24762e6247517843fbd7e776))
+* **ci:** DPES-1105 - Re-sync CI test pins for the Part 1 tests ([dc9a93f](https://github.com/mc-innersource/motif-mcao/commit/dc9a93fdd099f74077efdc237bb2afa447b37f5d))
+* **daemon:** DPES-1106 - Add failing repro tests for catalog caching and cold retry ([5708d2d](https://github.com/mc-innersource/motif-mcao/commit/5708d2d57691d0cdea760ab030a97ac689babf66))
+* **desktop:** DPES-1105 - Reproduce shell-main overflow from offscreen chat log activity rows ([66f32db](https://github.com/mc-innersource/motif-mcao/commit/66f32db18a0d677f8647d8531a658ed20237eef4))
+
+
+### CI
+
+* DPES-1133 - Regenerate gate pins from clean CI evidence ([01498f2](https://github.com/mc-innersource/motif-mcao/commit/01498f268d2051c09d4c52af13d6f4684364a82d))
+* DPES-1133 - Sync store and workspace gate pins from CI evidence ([6036870](https://github.com/mc-innersource/motif-mcao/commit/6036870331b79310a4da6ee078fa3f1b51732aa7))
+
 ## [0.1.43](https://github.com/mc-innersource/motif-mcao/compare/v0.1.42...v0.1.43) (2026-11-23)
 
 
