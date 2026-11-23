@@ -327,6 +327,68 @@ describe("Agent dispatch defaults", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(fake.callsTo("settings.set")).toHaveLength(0);
   });
+
+  it("marks an uninstalled provider unavailable in Default provider and explains why Save refuses it", async () => {
+    const missingClaude: ModelCatalog = {
+      providers: [
+        ...DISPATCH_CATALOG.providers.filter((p) => p.id !== "claude-code"),
+        {
+          id: "claude-code",
+          name: "Claude Code",
+          installed: false,
+          launchable: true,
+          modelSelection: "unknown",
+          detail: "the claude executable was not found",
+          models: { status: "unavailable", reason: "the claude executable was not found" },
+          efforts: { status: "unavailable", reason: "the claude executable was not found" },
+          modes: { status: "unsupported", reason: "Chat modes are not used here." },
+        },
+      ],
+    };
+    const { fake, services } = await dispatchPage(
+      { ...OPEN, dispatch_defaults: { default_agent: "claude-code", providers: {} } },
+      missingClaude,
+    );
+    const user = userEvent.setup();
+    page(services, "agents");
+    const select = await screen.findByLabelText("Default provider");
+    const option = within(select).getByRole("option", { name: "Claude Code (unavailable)" });
+    expect(option).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Claude Code: the claude executable was not found");
+    expect(fake.callsTo("settings.set")).toHaveLength(0);
+  });
+
+  it("explains why Save refuses a signed-out default provider instead of a generic conflict error", async () => {
+    const signedOutClaude: ModelCatalog = {
+      providers: [
+        ...DISPATCH_CATALOG.providers.filter((p) => p.id !== "claude-code"),
+        {
+          id: "claude-code",
+          name: "Claude Code",
+          installed: true,
+          launchable: true,
+          modelSelection: "supported",
+          detail: "the CLI reports that no credentials are configured",
+          models: { status: "unavailable", reason: "the CLI reports that no credentials are configured" },
+          efforts: { status: "unavailable", reason: "the CLI reports that no credentials are configured" },
+          modes: { status: "unsupported", reason: "Chat modes are not used here." },
+        },
+      ],
+    };
+    const { fake, services } = await dispatchPage(
+      { ...OPEN, dispatch_defaults: { default_agent: "claude-code", providers: {} } },
+      signedOutClaude,
+    );
+    const user = userEvent.setup();
+    page(services, "agents");
+    await screen.findByLabelText("Default provider");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Claude Code: the CLI reports that no credentials are configured",
+    );
+    expect(fake.callsTo("settings.set")).toHaveLength(0);
+  });
 });
 
 describe("Settings page, live", () => {
