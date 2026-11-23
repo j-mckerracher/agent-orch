@@ -291,7 +291,7 @@ impl DaemonApi {
         let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
             return Ok(false);
         };
-        if !delivery_stays_in_the_envelope(&action) {
+        if !delivery_stays_in_the_envelope(&action) || needs_the_user_card(&action) {
             return Ok(false);
         }
         let Some(touched) = self.touched(&action)? else {
@@ -325,7 +325,7 @@ impl DaemonApi {
         // would for a user: `failed` with `action_denied`, and no grant approved it.
         let denial = match self.recheck_task_denial(proposal).map_err(|_| ())? {
             Some(denial) => Some(denial),
-            None => self.recheck_promotion(proposal).map_err(|_| ())?,
+            None => self.recheck_proposal_contract(proposal).map_err(|_| ())?,
         };
         if let Some(denial) = denial {
             let actor = format!("grant:{}", first.id);
@@ -491,4 +491,10 @@ fn delivery_stays_in_the_envelope(action: &Action) -> bool {
         ),
         _ => true,
     }
+}
+
+/// A task that needs the user's click whatever grant covers it: a pull request, a level above
+/// Auto, or a work item. The autonomous pass refuses the same proposals.
+fn needs_the_user_card(action: &Action) -> bool {
+    matches!(action, Action::TaskPropose(propose) if propose.card_only_refusal().is_some())
 }

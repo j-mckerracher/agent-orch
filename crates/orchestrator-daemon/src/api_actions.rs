@@ -780,14 +780,25 @@ impl ReviseTaskExec {
     }
 }
 
-/// The refusal a promotion meets, as the sink and the approval check it: a `task.propose`
-/// with `promote_from` whose source is not a finished scout of the same project with a
-/// relayed report is a contract denial. Any other proposal, and a promotion that passes, is
-/// not refused. An unreadable store refuses, so nothing passes on a guess.
-pub(super) fn promotion_denial(
+/// The contract refusal a `task.propose` meets, as the sink and the approval check it. A
+/// dependency that names no task is refused: the scheduler would wait on it forever. A
+/// `promote_from` whose source is not a finished scout of the same project with a relayed report
+/// is refused too. Any other proposal is not refused. An unreadable store refuses, so nothing
+/// passes on a guess.
+pub(super) fn task_denial(
     store: &SqliteStore,
     propose: &ProposeTask,
 ) -> Option<orchestrator_core::task_envelope::Denial> {
+    if dependency_missing(store, &propose.dependencies) {
+        return Some(orchestrator_core::task_envelope::Denial::Contract);
+    }
+    // A level the agent has no task mapping for is refused now, so the orchestrator hears of it in
+    // its next snapshot rather than when the user approves a card that cannot run.
+    if let Some(level) = propose.permission {
+        if orchestrator_agents::permission::task_profile(&propose.agent, level).is_none() {
+            return Some(orchestrator_core::task_envelope::Denial::Contract);
+        }
+    }
     let source = propose.promote_from.as_deref()?;
     let scout_project = promotable_scout(store, source).ok().flatten();
     let same_project = scout_project
@@ -798,6 +809,23 @@ pub(super) fn promotion_denial(
         .is_some_and(|(scout, own)| scout == own);
     (!same_project || propose.task_kind != TaskKind::Implement)
         .then_some(orchestrator_core::task_envelope::Denial::Contract)
+}
+
+/// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task
+/// proposal can meet one. A grant never starts what the matcher would not have approved.
+fn card_only_code(proposal: &ActionProposal) -> Option<&'static str> {
+    match serde_json::from_str::<Action>(&proposal.params_json) {
+        Ok(Action::TaskPropose(propose)) => propose.card_only_refusal().map(AutonomyRefusal::code),
+        _ => None,
+    }
+}
+
+/// Whether some dependency names no stored task. An unreadable store counts as missing, so a
+/// proposal is refused on a guess rather than admitted.
+fn dependency_missing(store: &SqliteStore, dependencies: &[String]) -> bool {
+    dependencies
+        .iter()
+        .any(|dependency| store.get(dependency).is_err())
 }
 
 /// The project of `task_id` when it is a scout that succeeded and whose report the user has
@@ -945,15 +973,15 @@ fn link_effect(api: &DaemonApi, request: &LinkTaskParams) -> Result<Option<Strin
 }
 
 impl DaemonApi {
-    /// The refusal a pending promotion meets on approve, against the scout as it is now.
-    /// `None` for any other proposal. Local reads only.
-    pub(super) fn recheck_promotion(
+    /// The contract refusal a pending `task.propose` meets on approve: a promotion whose scout moved on, or a dependency that is gone. Local reads only.
+    /// `None` for any other proposal.
+    pub(super) fn recheck_proposal_contract(
         &self,
         proposal: &ActionProposal,
     ) -> Result<Option<orchestrator_core::task_envelope::Denial>, RpcError> {
         Ok(
             match serde_json::from_str::<Action>(&proposal.params_json) {
-                Ok(Action::TaskPropose(propose)) => promotion_denial(&self.store, &propose),
+                Ok(Action::TaskPropose(propose)) => task_denial(&self.store, &propose),
                 _ => None,
             },
         )
@@ -1013,7 +1041,7 @@ impl DaemonApi {
                 if matches!(request.decision, Decision::Approve) {
                     let denial = match self.recheck_task_denial(&current)? {
                         Some(denial) => Some(denial),
-                        None => match self.recheck_promotion(&current)? {
+                        None => match self.recheck_proposal_contract(&current)? {
                             Some(denial) => Some(denial),
                             // A merge card re-reads the stored pull request: a head that moved, a
                             // check that went red or a project that went local-only denies it.
@@ -1190,7 +1218,10 @@ impl DaemonApi {
             .unwrap_or_else(|| APPROVER.to_owned());
         let grant_id = approver.strip_prefix("grant:");
         let stop = match grant_id {
-            Some(id) => self.grant_stop_code(id, now_ms)?,
+            Some(id) => match self.grant_stop_code(id, now_ms)? {
+                Some(code) => Some(code),
+                None => card_only_code(proposal),
+            },
             None => None,
         };
         if let Some(code) = stop {
@@ -1529,7 +1560,7 @@ impl DaemonApi {
                 if request_id.is_some() && coordinator.is_none() {
                     return Err(INVALID);
                 }
-                let mut exec = self.propose_execution(propose, parent, key)?;
+                let mut exec = self.propose_execution(*propose, parent, key)?;
                 // A coordinator's task is its own, never a member of "Global tasks".
                 exec.default_link = exec.link.is_none()
                     && proposal.scope_workstream().is_none()
@@ -1690,7 +1721,7 @@ impl DaemonApi {
                     idempotency_key: key,
                     contract: TaskSubmission {
                         project_id: old.contract.project_id,
-                        parent_id: None,
+                        parent_id: old.contract.parent_id,
                         objective,
                         kind: old.contract.kind,
                         agent: old.contract.agent,
@@ -1698,8 +1729,8 @@ impl DaemonApi {
                         verification: envelope.verification,
                         delivery: old.contract.delivery,
                         autonomy: envelope.autonomy,
-                        max_retries: CHAT_TASK_MAX_RETRIES,
-                        max_repairs: CHAT_TASK_MAX_REPAIRS,
+                        max_retries: old.contract.max_retries,
+                        max_repairs: old.contract.max_repairs,
                         model_selection: old.contract.model_selection,
                         permission: Some(old.contract.permission),
                         work_item: None,
@@ -1803,20 +1834,20 @@ impl DaemonApi {
                 idempotency_key: key,
                 contract: TaskSubmission {
                     project_id,
-                    parent_id: None,
+                    parent_id: propose.parent_id,
                     objective: propose.objective,
                     kind: propose.task_kind,
                     agent,
-                    dependencies: Vec::new(),
+                    dependencies: propose.dependencies,
                     verification: envelope.verification,
                     delivery: propose.delivery,
                     autonomy: envelope.autonomy,
-                    max_retries: CHAT_TASK_MAX_RETRIES,
-                    max_repairs: CHAT_TASK_MAX_REPAIRS,
+                    max_retries: propose.max_retries.unwrap_or(CHAT_TASK_MAX_RETRIES),
+                    max_repairs: propose.max_repairs.unwrap_or(CHAT_TASK_MAX_REPAIRS),
                     model_selection,
-                    permission: Some(TASK_DEFAULT_PERMISSION),
-                    work_item: None,
-                    work_class: None,
+                    permission: Some(propose.permission.unwrap_or(TASK_DEFAULT_PERMISSION)),
+                    work_item: propose.work_item.map(|item| item.confirmed()),
+                    work_class: propose.work_class,
                 },
             },
             link,

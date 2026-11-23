@@ -12,7 +12,7 @@ use super::actions_task_tests::{
     assert_executed, assert_failed, proposed_task_id, register_project, submit_queued, ALPHA,
 };
 use super::actions_tests::{create_workstream, new_api, proposal, propose, propose_in, resolve};
-use super::conversation_agent::{INSTRUCTIONS, INSTRUCTIONS_WITH_ACTIONS};
+use super::conversation_agent::{INSTRUCTIONS, INSTRUCTIONS_WITH_ACTIONS, MAX_INSTRUCTIONS_BYTES};
 use super::conversation_snapshot::build_snapshot;
 use super::*;
 
@@ -349,5 +349,5 @@ fn the_preamble_names_the_scope_rule_and_stays_under_the_cap() {
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains(sentence), "{sentence}");
         assert!(!INSTRUCTIONS.contains(sentence), "{sentence}");
     }
-    assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= 4 * 1024);
+    assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 }
