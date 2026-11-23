@@ -977,7 +977,11 @@
    "mcp_server::tests::tasks_list_refuses_a_state_outside_the_task_states_and_an_extra_argument",
    "mcp_server::tests::tasks_list_leaves_out_an_archived_task_as_tasks_list_does",
    "mcp_server::tests::tasks_list_returns_every_task_with_its_state_and_project_code",
-   "mcp_server::tests::workstreams_list_is_global_only_and_names_no_other_conversation"
+   "mcp_server::tests::workstreams_list_is_global_only_and_names_no_other_conversation",
+   "api::conversations::tests::conversations_interrupt_stops_active_turn_without_draining_queue",
+   "api::conversations::tests::conversations_steer_interrupts_active_turn_and_starts_followup",
+   "api::conversations::tests::queued_conversation_message_appears_in_get_and_drains_on_completion",
+   "api::tests::tasks_message_while_running_queues_message_and_interrupt_without_executor_conflicts"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1641,7 +1645,8 @@
    "a_block_that_refuses_every_action_is_rejected_and_keeps_the_reasons",
    "a_partly_refused_block_keeps_its_valid_actions_and_records_each_refusal",
    "the_refusals_of_a_turn_with_none_read_as_none",
-   "a_path_is_stored_as_entry_text"
+   "a_path_is_stored_as_entry_text",
+   "sqlite_conversations::tests::conversation_queue_preserves_fifo_idempotency_cap_pop_and_clear"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
