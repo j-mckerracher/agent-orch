@@ -1130,7 +1130,9 @@
    "api::conversations::tests::queued_conversation_message_appears_in_get_and_drains_on_completion",
    "api::tests::tasks_message_while_running_queues_message_and_interrupt_without_executor_conflicts",
    "executor::tests::tasks_interrupt_moves_running_task_to_waiting_preserving_session",
-   "executor::tests::tasks_steer_queues_message_and_interrupts_running_task_to_resume"
+   "executor::tests::tasks_steer_queues_message_and_interrupts_running_task_to_resume",
+   "api::authority_tests::a_turn_that_fetched_the_web_keeps_its_proposals_from_running_on_their_own",
+   "a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1812,7 +1814,10 @@
    "a_partly_refused_block_keeps_its_valid_actions_and_records_each_refusal",
    "the_refusals_of_a_turn_with_none_read_as_none",
    "a_path_is_stored_as_entry_text",
-   "sqlite_conversations::tests::conversation_queue_preserves_fifo_idempotency_cap_pop_and_clear"
+   "sqlite_conversations::tests::conversation_queue_preserves_fifo_idempotency_cap_pop_and_clear",
+   "a_turn_starts_without_web_content_and_is_marked_once_and_for_good",
+   "marking_a_missing_turn_fails_and_reading_one_says_no",
+   "a_web_mark_does_not_mark_the_turn_as_having_read_a_report"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
