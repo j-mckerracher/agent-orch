@@ -125,6 +125,28 @@ pub fn resolve(
     }
 }
 
+/// The agent a task runs: its own choice, else the project's saved agent, else the machine's
+/// dispatch default. A blank name is no choice at its layer.
+pub fn resolve_agent(
+    task: Option<&str>,
+    project: Option<&str>,
+    machine: Option<&str>,
+) -> Option<Resolved<String>> {
+    [
+        (task, Layer::Task),
+        (project, Layer::Project),
+        (machine, Layer::Machine),
+    ]
+    .into_iter()
+    .find_map(|(agent, layer)| {
+        let agent = agent.filter(|agent| !agent.trim().is_empty())?;
+        Some(Resolved {
+            value: agent.to_owned(),
+            layer,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +314,42 @@ mod tests {
             machine(ProjectMode::LocalOnly, Vec::new()).validate(),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_task_agent_wins_over_the_project_and_machine_agents() {
+        assert_eq!(
+            resolve_agent(Some("codex"), Some("pi"), Some("claude-code")),
+            Some(resolved("codex".to_owned(), Layer::Task))
+        );
+    }
+
+    #[test]
+    fn a_project_agent_wins_over_the_machine_agent() {
+        assert_eq!(
+            resolve_agent(None, Some("pi"), Some("claude-code")),
+            Some(resolved("pi".to_owned(), Layer::Project))
+        );
+    }
+
+    #[test]
+    fn the_machine_agent_applies_when_no_task_or_project_names_one() {
+        assert_eq!(
+            resolve_agent(None, None, Some("claude-code")),
+            Some(resolved("claude-code".to_owned(), Layer::Machine))
+        );
+    }
+
+    #[test]
+    fn a_blank_agent_is_no_choice_at_any_layer() {
+        assert_eq!(
+            resolve_agent(Some("  "), Some(""), Some("claude-code")),
+            Some(resolved("claude-code".to_owned(), Layer::Machine))
+        );
+    }
+
+    #[test]
+    fn no_agent_at_any_layer_resolves_to_none() {
+        assert_eq!(resolve_agent(None, None, None), None);
     }
 }

@@ -27,7 +27,7 @@ const MAX_ARG_BYTES: usize = 256;
 const MAX_CHECKS_JSON_BYTES: usize = 4096;
 
 const COLUMNS: &str =
-    "project_id, mode, base_branch, branch_prefix, checks_json, merge_method, updated_at";
+    "project_id, mode, base_branch, branch_prefix, checks_json, merge_method, agent, updated_at";
 
 /// One project's defaults.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +43,8 @@ pub struct ProjectDefaultsRow {
     pub checks: Vec<Vec<String>>,
     /// `merge`, `squash` or `rebase`.
     pub merge_method: String,
+    /// Canonical agent id; `None` inherits the machine's dispatch default agent.
+    pub agent: Option<String>,
     /// Empty for a project with no row.
     pub updated_at: String,
 }
@@ -57,6 +59,7 @@ impl ProjectDefaultsRow {
             branch_prefix: None,
             checks: Vec::new(),
             merge_method: "squash".to_owned(),
+            agent: None,
             updated_at: String::new(),
         }
     }
@@ -197,11 +200,12 @@ impl SqliteStore {
             require_project(&mut transaction, &row.project_id).await?;
             sqlx::query(
                 "INSERT INTO project_defaults \
-                 (project_id, mode, base_branch, branch_prefix, checks_json, merge_method) \
-                 VALUES (?, ?, ?, ?, ?, ?) \
+                 (project_id, mode, base_branch, branch_prefix, checks_json, merge_method, agent) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT(project_id) DO UPDATE SET mode = excluded.mode, \
                  base_branch = excluded.base_branch, branch_prefix = excluded.branch_prefix, \
                  checks_json = excluded.checks_json, merge_method = excluded.merge_method, \
+                 agent = excluded.agent, \
                  updated_at = CURRENT_TIMESTAMP",
             )
             .bind(&row.project_id)
@@ -210,6 +214,7 @@ impl SqliteStore {
             .bind(&row.branch_prefix)
             .bind(checks)
             .bind(&row.merge_method)
+            .bind(&row.agent)
             .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;
@@ -353,6 +358,7 @@ fn decode_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectDefaultsRow, Store
         branch_prefix: row.try_get("branch_prefix")?,
         checks,
         merge_method: row.try_get("merge_method")?,
+        agent: row.try_get("agent")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
     })
 }

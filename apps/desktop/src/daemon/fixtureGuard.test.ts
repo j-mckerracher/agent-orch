@@ -14,7 +14,7 @@ import { FakeDaemon, StubRpcError } from "../test/fakeDaemon";
 const FX = "fixture:placeholder-id";
 const REAL = "real-id-1";
 const GRANT_PARAMS = { kinds: ["task.propose"], expires_in_secs: 3600, max_uses: 5, token_budget: 1000 };
-const DEFAULTS_WIRE = { mode: "local-only", base_branch: null, branch_prefix: null, checks: [], merge_method: "squash" };
+const DEFAULTS_WIRE = { mode: "local-only", base_branch: null, branch_prefix: null, checks: [], merge_method: "squash", agent: null };
 const DIGEST = "0".repeat(64);
 
 type Row = { method: keyof DaemonApi; wire: string; bad: (api: DaemonApi) => Promise<unknown>; good: (api: DaemonApi) => Promise<unknown> };

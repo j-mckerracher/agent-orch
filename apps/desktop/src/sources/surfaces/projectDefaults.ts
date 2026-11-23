@@ -58,6 +58,8 @@ export interface DefaultsDraft {
   branchPrefix: string;
   checks: string[];
   mergeMethod: string;
+  /** Canonical agent id; empty means the machine default agent. */
+  agent: string;
 }
 
 export interface DefaultsErrors {
@@ -74,6 +76,7 @@ export function draftOf(defaults: ProjectDefaults): DefaultsDraft {
     branchPrefix: defaults.branchPrefix ?? "",
     checks: defaults.checks.map((command) => command.join(" ")),
     mergeMethod: defaults.mergeMethod,
+    agent: defaults.agent ?? "",
   };
 }
 
@@ -133,6 +136,7 @@ export function defaultsOf(draft: DefaultsDraft): ProjectDefaults {
     branchPrefix: draft.branchPrefix.trim() === "" ? null : draft.branchPrefix.trim(),
     checks: commandsOf(draft),
     mergeMethod: draft.mergeMethod,
+    agent: draft.agent === "" ? null : draft.agent,
   };
 }
 
@@ -144,6 +148,7 @@ export function sameDefaults(a: ProjectDefaults, b: ProjectDefaults): boolean {
 export function saveFailureText(error: DaemonError): string {
   switch (error.kind) {
     case "invalid-params":
+      if (error.message.trim() !== "") return `${error.message.trim()} Nothing was changed.`;
       return "The daemon refused these values. The base branch may not exist in this repository, the prefix may use orchestrator/, or full verification may have no checks. Nothing was changed.";
     case "forbidden":
       return "Only the app that started the service can change project defaults. Nothing was changed.";
@@ -163,6 +168,7 @@ export function mapDefaults(wire: ProjectDefaultsWire): ProjectDefaults {
     branchPrefix: wire.branch_prefix,
     checks: wire.checks,
     mergeMethod: wire.merge_method,
+    agent: wire.agent,
   };
 }
 
@@ -173,6 +179,7 @@ function wireOf(defaults: ProjectDefaults): ProjectDefaultsWire {
     branch_prefix: defaults.branchPrefix,
     checks: defaults.checks,
     merge_method: defaults.mergeMethod,
+    agent: defaults.agent,
   };
 }
 

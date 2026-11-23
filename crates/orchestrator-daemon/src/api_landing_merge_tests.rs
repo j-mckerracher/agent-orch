@@ -128,6 +128,7 @@ fn set_method(l: &Landing, method: &str) {
             branch_prefix: None,
             checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
             merge_method: method.to_owned(),
+            agent: None,
             updated_at: String::new(),
         })
         .unwrap();

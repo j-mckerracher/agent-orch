@@ -316,6 +316,42 @@ fn invalid_policy_config_is_rejected_and_nothing_is_stored() {
     // Too many checks.
     let nine: Vec<Value> = (0..9).map(|n| json!(["cargo", format!("t{n}")])).collect();
     refused(&rpc.machine("direct-pr", Value::Array(nine)));
+    // An agent that cannot run tasks is refused with the runnable set named.
+    let pi = rpc.call(
+        "projects.set_defaults",
+        json!({
+            "project_id": project,
+            "mode": "local-only",
+            "base_branch": null,
+            "branch_prefix": null,
+            "checks": [],
+            "merge_method": "squash",
+            "agent": "pi",
+            "idempotency_key": "agent-pi",
+        }),
+    );
+    refused(&pi);
+    let detail = pi["error"]["data"].to_string() + &pi["error"]["message"].to_string();
+    assert!(
+        detail.contains("pi") && detail.contains("codex, claude-code, github-copilot"),
+        "{pi}"
+    );
+    // A bad branch prefix is refused without echoing it back.
+    let long_prefix = format!("bad prefix {}", "x".repeat(300));
+    let prefix = rpc.call(
+        "projects.set_defaults",
+        json!({
+            "project_id": project,
+            "mode": "local-only",
+            "base_branch": null,
+            "branch_prefix": long_prefix,
+            "checks": [],
+            "merge_method": "squash",
+            "idempotency_key": "prefix-bad",
+        }),
+    );
+    refused(&prefix);
+    assert!(!prefix.to_string().contains("xxxxxxxx"), "{prefix}");
     // Nothing was stored by any refusal: effective policy is still the empty default.
     let effective = rpc.effective(&project, json!({}));
     assert_eq!(

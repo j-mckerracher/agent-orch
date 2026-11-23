@@ -20,7 +20,9 @@ use std::path::Path;
 use orchestrator_core::authorization::Authorization;
 use orchestrator_core::contract::{DeliveryPolicy, TaskKind, VerificationPolicy};
 use orchestrator_core::orchestrator_action::{Action, ProposeTask};
-use orchestrator_core::policy_layers::{resolve, EffectivePolicy, TaskChoice};
+use orchestrator_core::policy_layers::{
+    resolve, resolve_agent, EffectivePolicy, Resolved, TaskChoice,
+};
 use orchestrator_core::project_mode::{drops, MergeMethod, ProjectDefaults, ProjectMode};
 use orchestrator_core::task_envelope::{
     chat_task_envelope, check_task, in_place_envelope, task_envelope_for, Denial,
@@ -45,6 +47,16 @@ struct EffectiveParams {
     project_id: String,
     delivery: Option<DeliveryPolicy>,
     verification: Option<VerificationPolicy>,
+    agent: Option<String>,
+    work_class: Option<String>,
+}
+
+/// What `projects.effective_policy` returns: the delivery and verification, and the agent.
+#[derive(Serialize)]
+struct EffectiveView {
+    #[serde(flatten)]
+    policy: EffectivePolicy,
+    agent: Option<Resolved<String>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -56,7 +68,39 @@ struct SetParams {
     branch_prefix: Option<String>,
     checks: Vec<Vec<String>>,
     merge_method: String,
+    agent: Option<String>,
     idempotency_key: String,
+}
+
+/// Refusal text for a base branch that is not an existing local branch. Names the rule only.
+const BASE_BRANCH_REFUSED: &str = "the base branch must name an existing local branch";
+
+/// The canonical agent a project saves. A blank name is no choice. An agent that cannot run
+/// tasks is refused here, because every task that named no agent would resolve to it and fail.
+fn saved_agent(agent: Option<&str>) -> Result<Option<String>, RpcError> {
+    let Some(agent) = agent.map(str::trim).filter(|agent| !agent.is_empty()) else {
+        return Ok(None);
+    };
+    let canonical = canonical_agent_id(agent).ok_or_else(|| {
+        RpcError::InvalidParamsDetail("the agent is not one this daemon runs".to_owned())
+    })?;
+    if !orchestrator_agents::permission::TASK_AGENTS.contains(&canonical) {
+        return Err(RpcError::InvalidParamsDetail(format!(
+            "the agent {canonical} cannot run tasks; choose one of {}",
+            orchestrator_agents::permission::TASK_AGENTS.join(", ")
+        )));
+    }
+    Ok(Some(canonical.to_owned()))
+}
+
+/// Refusal text for a bad branch prefix. Names the rule only, never the prefix.
+fn branch_prefix_refused(error: &orchestrator_git::Error) -> RpcError {
+    RpcError::InvalidParamsDetail(match error {
+        orchestrator_git::Error::InvalidBranchPrefix { reason, .. } => {
+            format!("the branch prefix is invalid: {reason}")
+        }
+        _ => "the branch prefix is invalid".to_owned(),
+    })
 }
 
 /// The typed defaults of a stored row. The table refuses an unknown mode or method, so the
@@ -159,6 +203,7 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "branch_prefix": row.branch_prefix,
         "checks": row.checks,
         "merge_method": row.merge_method,
+        "agent": row.agent,
     })
 }
 
@@ -209,8 +254,8 @@ impl DaemonApi {
         Ok(resolve(&task, stored.as_ref(), &machine, in_place))
     }
 
-    /// `projects.effective_policy` (DPES-692). Reads only: the delivery and verification a task
-    /// would get, each with the layer that decides it.
+    /// `projects.effective_policy` (DPES-692). Reads only: the delivery, verification and agent a
+    /// task would get, each with the layer that decides it.
     pub(super) fn projects_effective_policy(&self, params: Value) -> Result<Value, RpcError> {
         let request: EffectiveParams = parse_params(params)?;
         let project = self
@@ -221,17 +266,57 @@ impl DaemonApi {
             delivery: request.delivery,
             verification: request.verification,
         };
-        let effective = self.effective_policy(task, &request.project_id, project.is_in_place())?;
-        Ok(json!(effective))
+        let policy = self.effective_policy(task, &request.project_id, project.is_in_place())?;
+        let task_agent = work_classes::resolve(
+            &self.config.data_dir,
+            request.work_class.as_deref(),
+            request.agent.as_deref().unwrap_or(""),
+            None,
+        )?
+        .agent;
+        let agent = self.effective_agent(Some(task_agent.as_str()), &request.project_id)?;
+        Ok(json!(EffectiveView { policy, agent }))
+    }
+
+    /// The agent a task with `task_agent` runs in `project_id`, and the layer that names it.
+    /// `None` when no layer names one.
+    pub(super) fn effective_agent(
+        &self,
+        task_agent: Option<&str>,
+        project_id: &str,
+    ) -> Result<Option<Resolved<String>>, RpcError> {
+        let project_agent = self
+            .store
+            .project_defaults(project_id)
+            .map_err(map_store_error)?
+            .and_then(|row| row.agent);
+        let machine_agent = self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .dispatch_defaults
+            .default_agent;
+        Ok(resolve_agent(
+            task_agent,
+            project_agent.as_deref(),
+            machine_agent.as_deref(),
+        ))
     }
 
     /// `projects.set_defaults`: replaces one project's defaults. User-only (routed in the ipc
     /// crate). Idempotent by key.
     pub(super) fn projects_set_defaults(&self, params: Value) -> Result<Value, RpcError> {
         let request: SetParams = parse_params(params)?;
-        let mode = ProjectMode::parse(&request.mode).ok_or(RpcError::InvalidParams)?;
-        let merge_method =
-            MergeMethod::parse(&request.merge_method).ok_or(RpcError::InvalidParams)?;
+        let mode = ProjectMode::parse(&request.mode).ok_or_else(|| {
+            RpcError::InvalidParamsDetail(
+                "the project mode must be local-only, direct-pr or no-mistakes".to_owned(),
+            )
+        })?;
+        let merge_method = MergeMethod::parse(&request.merge_method).ok_or_else(|| {
+            RpcError::InvalidParamsDetail(
+                "the merge method must be merge, squash or rebase".to_owned(),
+            )
+        })?;
         let defaults = ProjectDefaults {
             mode,
             base_branch: request.base_branch.clone(),
@@ -239,19 +324,24 @@ impl DaemonApi {
             checks: request.checks.clone(),
             merge_method,
         };
-        defaults.validate().map_err(|_| RpcError::InvalidParams)?;
+        defaults
+            .validate()
+            .map_err(|error| RpcError::InvalidParamsDetail(error.to_string()))?;
+        let agent = saved_agent(request.agent.as_deref())?;
         // The prefix is stored as `BranchPrefix::parse_for_project` reads it, and never as `orchestrator/`.
         let branch_prefix = match &request.branch_prefix {
             Some(value) => Some(
                 BranchPrefix::parse_for_project(value)
-                    .map_err(|_| RpcError::InvalidParams)?
+                    .map_err(|error| branch_prefix_refused(&error))?
                     .as_str()
                     .to_owned(),
             ),
             None => None,
         };
         if matches!(&request.base_branch, Some(branch) if !is_safe_branch_name(branch)) {
-            return Err(RpcError::InvalidParams);
+            return Err(RpcError::InvalidParamsDetail(
+                BASE_BRANCH_REFUSED.to_owned(),
+            ));
         }
         let key = request.idempotency_key.clone();
         idempotency::run(
@@ -279,7 +369,9 @@ impl DaemonApi {
                     match repository.resolve_base_ref(&format!("refs/heads/{branch}")) {
                         Ok(_) => {}
                         Err(orchestrator_git::Error::InvalidBaseRef { .. }) => {
-                            return Err(RpcError::InvalidParams)
+                            return Err(RpcError::InvalidParamsDetail(
+                                BASE_BRANCH_REFUSED.to_owned(),
+                            ))
                         }
                         Err(other) => return Err(map_git_error(other)),
                     }
@@ -291,6 +383,7 @@ impl DaemonApi {
                     branch_prefix: branch_prefix.clone(),
                     checks: request.checks.clone(),
                     merge_method: merge_method.as_str().to_owned(),
+                    agent: agent.clone(),
                     updated_at: String::new(),
                 };
                 self.store

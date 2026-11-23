@@ -585,6 +585,7 @@ fn a_grant_approval_still_hits_the_project_defaults_recheck() {
             branch_prefix: None,
             checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
             merge_method: "squash".to_owned(),
+            agent: None,
             updated_at: String::new(),
         })
         .unwrap();

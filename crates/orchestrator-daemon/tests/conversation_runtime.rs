@@ -4353,6 +4353,7 @@ fn seed_merge_target(layout: &Layout) {
             branch_prefix: None,
             checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
             merge_method: "squash".to_owned(),
+            agent: None,
             updated_at: String::new(),
         })
         .unwrap();

@@ -264,6 +264,25 @@ describe("S4 task and session detail", () => {
     expect(screen.getByText("Worker lacked tools: Bash, Edit (denied 2×)")).toBeInTheDocument();
   });
 
+  it("shows the effective policy beside the task, outside the collapsed Technical details", async () => {
+    const fake = seeded();
+    fake.tasks = [
+      mkTask("t-q", REPO, {
+        contract: {
+          agent: "claude-code",
+          delivery: "PullRequest",
+          verification: { Commands: { commands: [["cargo", "test"], ["cargo", "clippy"]] } },
+        },
+      }),
+    ];
+    await mount(fake, { route: taskRoute("t-q") });
+    const policy = await screen.findByRole("region", { name: "Effective policy" });
+    expect(policy.closest("details")).toBeNull();
+    expect(within(policy).getByText("PullRequest")).toBeInTheDocument();
+    expect(within(policy).getByText("Commands: cargo test; cargo clippy")).toBeInTheDocument();
+    expect(within(policy).getByText("Claude Code")).toBeInTheDocument();
+  });
+
   it("explains a queued task's launch blocker on the task page", async () => {
     const fake = seeded();
     fake.tasks = [mkTask("t-q", REPO, { contract: { kind: "Investigate", agent: "codex" } })];

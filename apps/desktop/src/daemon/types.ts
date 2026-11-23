@@ -209,6 +209,8 @@ export interface ProjectDefaultsWire {
   checks: string[][];
   /** `merge`, `squash` or `rebase`. */
   merge_method: string;
+  /** Canonical agent id; null inherits the machine default agent. */
+  agent: string | null;
 }
 
 /** `projects.get_defaults` and `projects.set_defaults` result. */
@@ -664,15 +666,23 @@ export interface TaskPolicyChoice {
   verification?: VerificationPolicy;
 }
 
+/** DPES-692. What a task asks for: each field left out inherits. `agent` and `work_class` are the task's own choices. */
+export interface EffectivePolicyChoice extends TaskPolicyChoice {
+  agent?: string;
+  work_class?: string;
+}
+
 /** DPES-692. Params of `projects.effective_policy`: the project and the task's own choices, if it made any. */
-export interface EffectivePolicyParams extends TaskPolicyChoice {
+export interface EffectivePolicyParams extends EffectivePolicyChoice {
   project_id: string;
 }
 
-/** DPES-692. Result of `projects.effective_policy`: the value a task gets and the layer that decides it. */
+/** DPES-692. Result of `projects.effective_policy`: the value a task gets and the layer that decides it. `agent` is null when none is configured anywhere. */
 export interface EffectivePolicyResult {
   delivery: { value: DeliveryPolicy; layer: PolicyLayer };
   verification: { value: VerificationPolicy; layer: PolicyLayer };
+  /** Null when no agent is configured anywhere. */
+  agent: { value: string; layer: PolicyLayer } | null;
 }
 
 /** DPES-673. Where a work item came from; `reference` is a Jira key or `owner/repo#N`, recorded and never fetched. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentDisplayName } from "./agentDisplayNames";
+import { TASK_AGENT_IDS, agentDisplayName } from "./agentDisplayNames";
 
 describe("agentDisplayName (DPES-1105)", () => {
   it("labels each daemon agent id with its product name", () => {
@@ -18,5 +18,9 @@ describe("agentDisplayName (DPES-1105)", () => {
     expect(agentDisplayName("constructor")).toBe("constructor");
     expect(agentDisplayName("__proto__")).toBe("__proto__");
     expect(agentDisplayName("toString")).toBe("toString");
+  });
+
+  it("offers only agents the daemon can run a task on to a project default", () => {
+    expect(TASK_AGENT_IDS).toEqual(["codex", "claude-code", "github-copilot"]);
   });
 });

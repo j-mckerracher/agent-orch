@@ -703,13 +703,14 @@ function fixtureBrief(nowMs: number): Brief {
 
 /** One fixture project per mode. A fixture id not listed here reads as `local-only`, like a daemon project with no row. */
 export const FIXTURE_PROJECT_DEFAULTS: Readonly<Record<string, ProjectDefaults>> = {
-  "fixture:project-alpha": { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash" },
+  "fixture:project-alpha": { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null },
   "fixture:project-beta": {
     mode: "direct-pr",
     baseBranch: "main",
     branchPrefix: "moa/",
     checks: [["cargo", "test"]],
     mergeMethod: "squash",
+    agent: null,
   },
   "fixture:project-gamma": {
     mode: "no-mistakes",
@@ -717,13 +718,14 @@ export const FIXTURE_PROJECT_DEFAULTS: Readonly<Record<string, ProjectDefaults>>
     branchPrefix: "bot/",
     checks: [["cargo", "test"], ["cargo", "clippy"]],
     mergeMethod: "rebase",
+    agent: null,
   },
 };
 
 /** Fixture project defaults: never reaches a daemon, so a save changes nothing and says so. */
 function projectDefaultsSource(ctx: Ctx): ProjectDefaultsSource {
   const provenance: Provenance = { kind: "fixture", id: "D2", fixture: "project-defaults" };
-  const local: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash" };
+  const local: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null };
   return {
     provenance,
     get: (projectId) => {

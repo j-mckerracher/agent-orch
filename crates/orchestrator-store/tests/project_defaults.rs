@@ -504,3 +504,42 @@ fn clearing_in_place_removes_only_the_flag_from_the_project_settings() {
     assert!(!project.is_in_place());
     assert_eq!(project.settings, serde_json::json!({"keep": 1}));
 }
+
+#[test]
+fn a_project_agent_is_written_read_back_and_kept_by_a_patch_that_does_not_name_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = store_with_project(directory.path());
+    let row = |agent: Option<&str>| ProjectDefaultsRow {
+        project_id: "p1".to_owned(),
+        mode: "local-only".to_owned(),
+        base_branch: None,
+        branch_prefix: None,
+        checks: Vec::new(),
+        merge_method: "squash".to_owned(),
+        agent: agent.map(str::to_owned),
+        updated_at: String::new(),
+    };
+    assert_eq!(store.project_defaults_or_local("p1").unwrap().agent, None);
+
+    store.set_project_defaults(&row(Some("codex"))).unwrap();
+    store
+        .update_project_defaults(
+            "p1",
+            &ProjectDefaultsPatch {
+                mode: Some("direct-pr".to_owned()),
+                ..ProjectDefaultsPatch::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .project_defaults_or_local("p1")
+            .unwrap()
+            .agent
+            .as_deref(),
+        Some("codex")
+    );
+
+    store.set_project_defaults(&row(None)).unwrap();
+    assert_eq!(store.project_defaults_or_local("p1").unwrap().agent, None);
+}

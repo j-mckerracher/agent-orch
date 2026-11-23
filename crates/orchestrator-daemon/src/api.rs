@@ -905,12 +905,10 @@ impl DaemonApi {
             .orchestrator_settings()
             .map_err(map_store_error)?
             .dispatch_defaults;
-        let agent = if agent.trim().is_empty() {
-            defaults.default_agent.as_deref().unwrap_or("")
-        } else {
-            &agent
-        };
-        let agent = canonical_agent_id(agent)
+        let agent = self
+            .effective_agent(Some(agent.as_str()), &submission.project_id)?
+            .map_or_else(String::new, |chosen| chosen.value);
+        let agent = canonical_agent_id(&agent)
             .ok_or_else(|| match &class {
                 Some(class) if agent.trim().is_empty() => RpcError::InvalidParamsDetail(format!(
                     "work class \"{}\" sets no agent and the submission names none",
@@ -981,6 +979,12 @@ impl DaemonApi {
         if matches!(request.contract.autonomy, AutonomyPolicy::ReadOnly) {
             return Err(RpcError::Forbidden);
         }
+        let agent = self
+            .effective_agent(
+                Some(request.contract.agent.as_str()),
+                &request.contract.project_id,
+            )?
+            .map_or_else(String::new, |chosen| chosen.value);
         let permission = request
             .contract
             .permission
@@ -990,16 +994,12 @@ impl DaemonApi {
         // mapping at any level, such as Pi. Restricted always takes the existing
         // path, so an explicit Restricted task for such an agent still fails at launch.
         if permission != PermissionLevel::Restricted
-            && orchestrator_agents::permission::task_profile(&request.contract.agent, permission)
-                .is_none()
+            && orchestrator_agents::permission::task_profile(&agent, permission).is_none()
         {
             self.config.diagnostics.warn(
                 "api",
                 orchestrator_core::permission::PERMISSION_LEVEL_UNSUPPORTED,
-                &[
-                    ("agent", &request.contract.agent),
-                    ("permission", permission.as_str()),
-                ],
+                &[("agent", &agent), ("permission", permission.as_str())],
             );
             return Err(RpcError::InvalidParams);
         }
@@ -1023,7 +1023,7 @@ impl DaemonApi {
             parent_id: request.contract.parent_id.clone(),
             objective: request.contract.objective.clone(),
             kind: request.contract.kind,
-            agent: request.contract.agent.clone(),
+            agent,
             dependencies: request.contract.dependencies.clone(),
             verification: effective.verification.value,
             delivery: effective.delivery.value,

@@ -8,7 +8,7 @@ import { ActionStatus, useAction } from "./action";
 import { Crumbs } from "./ConnectionStrip";
 import { Dialog } from "./Dialog";
 import { useLastingAction } from "./lastingAction";
-import { basename, canArchive, canCancel, pendingApprovals, stateLabel } from "./format";
+import { basename, canArchive, canCancel, pendingApprovals, stateLabel, verificationText } from "./format";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
 import { useGate, useServices, useSource, useStore } from "./services";
 import { Button, Disclosure, Pill } from "./theme";
@@ -322,6 +322,18 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
           <p>{DISCARD_CONFIRM_TEXT}</p>
         </Dialog>
       )}
+
+      <section aria-label="Effective policy" className="ps-section">
+        <h3>Effective policy</h3>
+        <dl className="ps-facts">
+          <dt>Delivery</dt>
+          <dd>{record.contract.delivery}</dd>
+          <dt>Verification</dt>
+          <dd>{verificationText(record.contract.verification)}</dd>
+          <dt>Agent</dt>
+          <dd>{agentDisplayName(record.contract.agent)}</dd>
+        </dl>
+      </section>
 
       <WsTabs
         label="Task views"

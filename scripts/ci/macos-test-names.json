@@ -1147,7 +1147,10 @@
    "api::wake::tests::a_quiet_unchanged_task_stays_on_the_board_and_journals_its_silence_after_crossing_its_wall_time",
    "api::wake::tests::a_removed_worktree_of_an_earlier_attempt_does_not_block_the_running_attempts_stall",
    "api::wake::tests::a_stalled_task_is_on_the_board_until_its_work_resumes",
-   "api::wake::tests::a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls"
+   "api::wake::tests::a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls",
+   "api::projects_defaults_tests::effective_policy_agent_layers_task_then_project_then_machine",
+   "api::projects_defaults_tests::set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing",
+   "api::projects_defaults_tests::submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1871,7 +1874,8 @@
    "frame_violations_are_refused_before_the_signature_is_checked",
    "wrong_public_key_is_rejected",
    "changed_signed_fields_break_the_signature",
-   "signed_batch_of_released_rows_verifies_and_carries_no_credentials"
+   "signed_batch_of_released_rows_verifies_and_carries_no_credentials",
+   "a_project_agent_is_written_read_back_and_kept_by_a_patch_that_does_not_name_it"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

@@ -1,11 +1,13 @@
 /** New task form in a dialog: kind, agent and delivery up front; the rest under "More options". */
 import { useId, useState } from "react";
 import type { DaemonError } from "../daemon/errors";
-import type { AutonomyPolicy, PolicyLayer, TaskKind, TaskPolicyChoice, WorkItemWire } from "../daemon/types";
+import { agentDisplayName } from "../daemon/agentDisplayNames";
+import type { AutonomyPolicy, EffectivePolicyChoice, PolicyLayer, TaskKind, WorkItemWire } from "../daemon/types";
 import type { PermissionLevel } from "../sources/surfaces/types";
 import { Dialog } from "./Dialog";
 import type { DeliveryChoice, SubmitDraft, VerificationChoice } from "./drafts";
 import { intakeBlock } from "./intake";
+import { verificationText } from "./format";
 import { buildSubmission, policyChoiceOf } from "./submission";
 import { useGate, useServices, useStore, useSurface } from "./services";
 import { Button, Disclosure } from "./theme";
@@ -21,7 +23,7 @@ const LAYER_TEXT: Record<PolicyLayer, string> = {
 };
 
 /** What a task submitted with these picks gets. The daemon resolves it; this shows its answer and the layer that decides it. */
-function EffectivePolicyNotice({ projectId, choice, error }: { projectId: string; choice: TaskPolicyChoice; error: string | null }) {
+function EffectivePolicyNotice({ projectId, choice, error }: { projectId: string; choice: EffectivePolicyChoice; error: string | null }) {
   const { surfaces } = useServices();
   const source = surfaces.projectDefaults;
   const loaded = useSurface(
@@ -32,14 +34,11 @@ function EffectivePolicyNotice({ projectId, choice, error }: { projectId: string
   if (error !== null) return <p className="muted ps-wide">{error}</p>;
   if (loaded.status === "loading" || loaded.status === "unsupported") return null;
   if (loaded.status !== "ok") return <p className="muted ps-wide">Effective policy unavailable: {loaded.reason}</p>;
-  const { delivery, verification } = loaded.data;
-  const verificationText =
-    verification.value === "None"
-      ? "None"
-      : `Commands: ${verification.value.Commands.commands.map((argv) => argv.join(" ")).join("; ")}`;
+  const { delivery, verification, agent } = loaded.data;
+  const agentText = agent === null ? "none set" : `${agentDisplayName(agent.value)} (${LAYER_TEXT[agent.layer]})`;
   return (
     <p className="muted ps-wide">
-      Delivery: {delivery.value} ({LAYER_TEXT[delivery.layer]}). Verification: {verificationText} ({LAYER_TEXT[verification.layer]}).
+      Delivery: {delivery.value} ({LAYER_TEXT[delivery.layer]}). Verification: {verificationText(verification.value)} ({LAYER_TEXT[verification.layer]}). Agent: {agentText}.
     </p>
   );
 }
@@ -78,6 +77,7 @@ export function NewTaskDialog({
   const block = intakeBlock(workItem);
   const picks: SubmitDraft = inPlace ? { ...draft, delivery: "ReportOnly" } : draft;
   const policy = policyChoiceOf(picks);
+  const noticeChoice: EffectivePolicyChoice = { ...policy.choice, ...(draft.agent.trim() === "" ? {} : { agent: draft.agent.trim() }) };
 
   const submit = async () => {
     if (busy) return;
@@ -156,7 +156,7 @@ export function NewTaskDialog({
             </select>
           </label>
         )}
-        <EffectivePolicyNotice projectId={projectId} choice={policy.choice} error={policy.error} />
+        <EffectivePolicyNotice projectId={projectId} choice={noticeChoice} error={policy.error} />
         <Disclosure summary="More options" className="ps-wide">
           <div className="ps-form">
             <PermissionLevelPicker

@@ -197,6 +197,8 @@ export class DaemonApi {
       project_id: realId(params.project_id),
       ...(params.delivery === undefined ? {} : { delivery: params.delivery }),
       ...(params.verification === undefined ? {} : { verification: params.verification }),
+      ...(params.agent === undefined ? {} : { agent: params.agent }),
+      ...(params.work_class === undefined ? {} : { work_class: params.work_class }),
     });
   }
 

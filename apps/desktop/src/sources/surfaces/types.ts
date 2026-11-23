@@ -38,7 +38,7 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyResult, LoadMeterName, TaskKind, TaskPolicyChoice, TaskState } from "../../daemon/types";
+import type { ApprovalState, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
@@ -1212,6 +1212,8 @@ export interface ProjectDefaults {
   checks: string[][];
   /** `merge`, `squash` or `rebase`. */
   mergeMethod: string;
+  /** Canonical agent id; null means the machine default agent. */
+  agent: string | null;
 }
 export interface ProjectDefaultsReceipt {
   /** True for fixture data: nothing was sent and nothing was saved. */
@@ -1226,7 +1228,7 @@ export interface ProjectDefaultsSource {
   /** Derived: `projects.set_defaults`, a user-only method; it rejects on failure. Fixture: saves nothing. */
   set(projectId: string, defaults: ProjectDefaults): Promise<ProjectDefaultsReceipt>;
   /** Derived: `projects.effective_policy`, read-only. Fixture: unsupported, since fixture data cannot resolve the layers. */
-  effectivePolicy(projectId: string, choice: TaskPolicyChoice): Promise<SurfaceResult<EffectivePolicyResult>>;
+  effectivePolicy(projectId: string, choice: EffectivePolicyChoice): Promise<SurfaceResult<EffectivePolicyResult>>;
 }
 
 // Standing approvals (DPES-1105 Phase 5). Derived: grants.list / grants.create / grants.revoke (capability `standing_approvals`).

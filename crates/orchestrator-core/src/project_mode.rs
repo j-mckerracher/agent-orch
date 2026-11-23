@@ -116,6 +116,30 @@ impl DefaultsError {
     }
 }
 
+impl std::fmt::Display for DefaultsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyChecks => write!(f, "at most {MAX_CHECKS} check commands are allowed"),
+            Self::EmptyCheck => write!(f, "a check command must not be empty"),
+            Self::TooManyArgs => {
+                write!(
+                    f,
+                    "a check command takes at most {MAX_CHECK_ARGS} arguments"
+                )
+            }
+            Self::EmptyArg => write!(f, "a check argument must not be empty"),
+            Self::ArgTooLong => {
+                write!(
+                    f,
+                    "a check argument must be at most {MAX_CHECK_ARG_LEN} bytes"
+                )
+            }
+            Self::NulInArg => write!(f, "a check argument must not contain a NUL byte"),
+            Self::ChecksRequired => write!(f, "no-mistakes needs at least one check command"),
+        }
+    }
+}
+
 /// The defaults of one project. `Debug` prints the mode and counts only: a check
 /// argument or branch name may look like a path or token.
 #[derive(Clone, PartialEq, Eq)]

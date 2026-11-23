@@ -1,6 +1,7 @@
 /** The project's Defaults tab: delivery mode, branches and checks for its tasks (DPES-1105). */
 import { useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../daemon/errors";
+import { TASK_AGENT_IDS, agentDisplayName } from "../daemon/agentDisplayNames";
 import {
   FIXTURE_SAVE_TEXT,
   MAX_CHECKS,
@@ -218,6 +219,24 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
             {MERGE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label>
+          Agent
+          <select
+            value={draft.agent}
+            disabled={locked}
+            aria-describedby={describedBy(locked && ids.reason)}
+            onChange={(e) => update({ agent: e.target.value })}
+          >
+            <option value="">Machine default</option>
+            {draft.agent !== "" && !TASK_AGENT_IDS.includes(draft.agent) && <option value={draft.agent}>{draft.agent}</option>}
+            {TASK_AGENT_IDS.map((id) => (
+              <option key={id} value={id}>
+                {agentDisplayName(id)}
               </option>
             ))}
           </select>

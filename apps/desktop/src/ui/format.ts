@@ -1,4 +1,4 @@
-import type { Approval, Session, SessionEntry, TaskRecord, TaskState } from "../daemon/types";
+import type { Approval, Session, SessionEntry, TaskRecord, TaskState, VerificationPolicy } from "../daemon/types";
 import { NO_HELD, type HeldSets } from "../sources/surfaces/holds";
 import type { TaskStall } from "../sources/surfaces/types";
 import type { TaskFilter } from "./router";
@@ -18,6 +18,11 @@ export function basename(path: string): string {
  */
 export function stallText(stall: TaskStall): string {
   return `No events for ${Math.floor(stall.forMs / 60_000)} min; files unchanged since the last check`;
+}
+
+/** How a task's verification reads: `None`, or its commands, one per line. */
+export function verificationText(verification: VerificationPolicy): string {
+  return verification === "None" ? "None" : `Commands: ${verification.Commands.commands.map((argv) => argv.join(" ")).join("; ")}`;
 }
 
 export const TASK_STATES: readonly TaskState[] = [

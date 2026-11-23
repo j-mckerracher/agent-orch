@@ -13,7 +13,7 @@ import { ServicesProvider, type Services } from "./services";
 
 const PROJECT = "/work/repo";
 const DAEMON = { kind: "daemon", id: "D2" } as const;
-const SAVED: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash" };
+const SAVED: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null };
 const SECTION = "Defaults for this project";
 const SAVE = "Save project defaults";
 
@@ -122,6 +122,7 @@ describe("project defaults section", () => {
       branchPrefix: null,
       checks: [["cargo", "test", "--all"]],
       mergeMethod: "squash",
+      agent: null,
     });
     const live = screen.getByRole("status", { name: "Project defaults save result" });
     expect(live).toHaveAttribute("aria-live", "polite");
@@ -131,12 +132,31 @@ describe("project defaults section", () => {
     expect(saveButton()).toBeEnabled();
   });
 
+  it("project_detail_defaults_shows_the_saved_agent_and_machine_default_when_none_is_saved", async () => {
+    await page(source(answering({ ...SAVED, agent: "pi" }), vi.fn()));
+    expect(await screen.findByRole("combobox", { name: "Agent" })).toHaveValue("pi");
+  });
+
+  it("project_detail_defaults_saves_a_chosen_agent_and_switching_back_to_machine_default_sends_null", async () => {
+    const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
+    const user = await page(source(answering(SAVED), set));
+    const agent = await screen.findByRole("combobox", { name: "Agent" });
+    expect(agent).toHaveValue("");
+    expect(within(agent).getByRole("option", { name: "Machine default" })).toHaveValue("");
+    await user.selectOptions(agent, "claude-code");
+    await user.click(saveButton());
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(PROJECT, expect.objectContaining({ agent: "claude-code" })));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "");
+    await user.click(saveButton());
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(PROJECT, expect.objectContaining({ agent: null })));
+  });
+
   it("project_detail_defaults_shows_the_daemons_refusal_in_plain_words_and_keeps_what_was_typed", async () => {
-    const set = vi.fn(() => Promise.reject(new DaemonError("invalid-params", "base branch not found")));
+    const set = vi.fn(() => Promise.reject(new DaemonError("invalid-params", "base_branch: the repository has no such branch")));
     const user = await page(source(answering(SAVED), set));
     await user.type(await screen.findByRole("textbox", { name: "Base branch" }), "nope");
     await user.click(saveButton());
-    expect(await screen.findByRole("alert")).toHaveTextContent(/The daemon refused these values/);
+    expect(await screen.findByRole("alert")).toHaveTextContent("base_branch: the repository has no such branch Nothing was changed.");
     expect(screen.getByRole("textbox", { name: "Base branch" })).toHaveValue("nope");
   });
 
@@ -205,6 +225,7 @@ describe("effective policy in the New task form", () => {
   const RESOLVED: EffectivePolicyResult = {
     delivery: { value: "PullRequest", layer: "project" },
     verification: { value: "None", layer: "machine" },
+    agent: null,
   };
   const resolving = (result: EffectivePolicyResult = RESOLVED) =>
     vi.fn(() => Promise.resolve(okResult(DAEMON, result, observation(0))));
@@ -214,7 +235,7 @@ describe("effective policy in the New task form", () => {
     const user = await page(source(answering(SAVED), vi.fn(), effective));
     await openNewTask(user);
     expect(
-      await screen.findByText("Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default)."),
+      await screen.findByText("Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: none set."),
     ).toBeInTheDocument();
     expect(effective).toHaveBeenCalledWith(PROJECT, {});
   });
@@ -239,14 +260,35 @@ describe("effective policy in the New task form", () => {
     const effective = resolving({
       delivery: { value: "ReportOnly", layer: "project" },
       verification: { value: "None", layer: "project" },
+      agent: null,
     });
     const user = await page(source(answering(SAVED), vi.fn(), effective), true, true);
     const newTask = await openNewTask(user);
     expect(
-      await screen.findByText("Delivery: ReportOnly (from this project's defaults). Verification: None (from this project's defaults)."),
+      await screen.findByText("Delivery: ReportOnly (from this project's defaults). Verification: None (from this project's defaults). Agent: none set."),
     ).toBeInTheDocument();
     expect(newTask.queryByLabelText("Delivery")).not.toBeInTheDocument();
     expect(newTask.getByText(/This folder is the home directory/)).toBeInTheDocument();
     expect(effective).toHaveBeenCalledWith(PROJECT, { delivery: "ReportOnly" });
+  });
+
+  it("policy_form_shows_the_agent_a_task_would_get_and_the_layer_that_decides_it", async () => {
+    const effective = resolving({ ...RESOLVED, agent: { value: "claude-code", layer: "project" } });
+    const user = await page(source(answering(SAVED), vi.fn(), effective));
+    await openNewTask(user);
+    expect(
+      await screen.findByText(
+        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Claude Code (from this project's defaults).",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("policy_form_sends_the_agent_the_user_typed_with_the_choice", async () => {
+    const effective = resolving();
+    const user = await page(source(answering(SAVED), vi.fn(), effective));
+    const newTask = await openNewTask(user);
+    await screen.findByText(/Delivery: PullRequest/);
+    await user.type(newTask.getByRole("textbox", { name: "Agent" }), "codex");
+    await waitFor(() => expect(effective).toHaveBeenLastCalledWith(PROJECT, { agent: "codex" }));
   });
 });
