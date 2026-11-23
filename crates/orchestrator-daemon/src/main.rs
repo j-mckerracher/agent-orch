@@ -81,6 +81,7 @@ fn run() -> Result<(), String> {
     handler.start_landing();
     let mut server = ServerConfig::new(data_dir, env!("CARGO_PKG_VERSION"));
     if let Some(secret) = approver {
+        handler.warm_catalog();
         server = server.with_approver(secret);
     }
     let served = Server::serve_with_handler(server, handler.clone())

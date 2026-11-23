@@ -20,7 +20,7 @@
 //! the output; account identifiers in it are never retained.
 
 use orchestrator_core::permission::PermissionLevel;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Stdio;
@@ -85,7 +85,7 @@ const MAX_TOKEN_LEN: usize = 32;
 const MAX_DISPLAY_LEN: usize = 80;
 
 /// How much of a catalog fact is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogState {
     /// Read from the installed CLI; `items` is complete.
@@ -101,7 +101,7 @@ pub enum CatalogState {
 }
 
 /// One selectable model with the reasoning levels it supports.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     pub display_name: String,
@@ -114,7 +114,7 @@ pub struct ModelOption {
 }
 
 /// A list-valued catalog fact together with how it was learned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facet<T> {
     pub state: CatalogState,
     pub detail: String,
@@ -132,7 +132,7 @@ impl<T> Facet<T> {
 }
 
 /// What one agent offers for selection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentCatalog {
     pub agent: String,
     /// The adapter family's vendor, or `None` when the adapter is not tied
@@ -147,6 +147,7 @@ pub struct AgentCatalog {
     pub efforts: Facet<String>,
     /// The native work modes this agent offers, in display order. Static per agent,
     /// so a catalog that is not yet available still lists them.
+    #[serde(skip_deserializing)]
     pub modes: Vec<ModeGroup>,
 }
 

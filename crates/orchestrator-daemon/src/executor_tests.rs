@@ -110,6 +110,7 @@ impl Fixture {
             diagnostics: orchestrator_diagnostics::Diagnostics::memory(),
             catalog_timeout: Duration::from_secs(5),
             catalog_wait: Duration::from_secs(5),
+            catalog_ttl: Duration::from_secs(5 * 60),
             load: Default::default(),
             load_feed: false,
             locate_workflow_agent: fixture_workflow_agent,
