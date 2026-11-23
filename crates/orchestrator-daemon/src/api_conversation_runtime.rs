@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
-use orchestrator_agents::{SelectionReason, UsageReport};
+use orchestrator_agents::{AgentCatalog, SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
     parse_block, Action, ActionBlock, BlockScope, HeldBlock, ReplyFilter,
 };
@@ -257,6 +257,12 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     fn verified(&self, identity: &RuntimeIdentity) -> bool {
         let _ = identity;
         true
+    }
+
+    /// The last definitive catalog of each task agent the runtime can read, for the snapshot's
+    /// model lines. A runtime that reads no catalogs offers none.
+    fn last_known_catalogs(&self) -> Vec<AgentCatalog> {
+        Vec::new()
     }
 
     /// Settle which agent answers before the request gate is taken, so a slow
@@ -1115,6 +1121,7 @@ impl ConversationService {
                     &self.shared.load.read(Instant::now()),
                     // A turn with no user words: a wake, or a relay of an agent's report.
                     wake.is_none() && relay.is_none(),
+                    &self.runtime.last_known_catalogs(),
                 );
                 // A turn nobody asked for sees no path or token a task title may hold.
                 let snapshot = if wake.is_some() {

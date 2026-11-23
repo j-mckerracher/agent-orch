@@ -149,6 +149,32 @@ impl Fixture {
         self.submit_at(api, key, agent, max_retries, dependencies, None)
     }
 
+    fn submit_copilot_with_model(&self, api: &DaemonApi, key: &str, model: &str) -> String {
+        let task = api
+            .dispatch(
+                "tasks.submit",
+                json!({
+                    "idempotency_key": key,
+                    "contract": {
+                        "project_id": self.project_id(),
+                        "parent_id": null,
+                        "objective": format!("objective of {key}"),
+                        "kind": "Implement",
+                        "agent": "github-copilot",
+                        "dependencies": [],
+                        "verification": "None",
+                        "delivery": "ReportOnly",
+                        "autonomy": "WorkspaceWrites",
+                        "max_retries": 0,
+                        "max_repairs": 0,
+                        "model_selection": {"model": model}
+                    }
+                }),
+            )
+            .unwrap();
+        task["contract"]["id"].as_str().unwrap().to_owned()
+    }
+
     /// `permission` of `None` leaves the task default (Auto).
     fn submit_at(
         &self,
@@ -1829,6 +1855,81 @@ fn launch_contract(fixture: &Fixture, agent: &str) -> Value {
         "max_retries": 0,
         "max_repairs": 0
     })
+}
+
+#[test]
+fn a_copilot_launch_checks_its_selection_against_a_fresh_sign_in_before_the_cli_starts() {
+    let fixture = Fixture::new();
+    let launched = fixture.marker("launched");
+    let copilot = fixture.script(
+        "fake-copilot",
+        &format!(
+            r#"if [ "$1" = "--version" ]; then printf '%s\n' 'GitHub Copilot CLI 1.0.114.'; exit 0; fi
+if [ "$1" != "--acp" ]; then printf launched > '{launched}'; exit 0; fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id" ;;
+    *'"session/new"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"s1","models":{{"availableModels":[{{"modelId":"gpt-a","name":"GPT A"}}]}}}}}}\n' "$id" ;;
+    *'"session/set_config_option"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"configOptions":[]}}}}\n' "$id" ;;
+    *'"session/close"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"; exit 0 ;;
+  esac
+done"#,
+            launched = launched.display(),
+        ),
+    );
+    let codex = fixture.script("fake-codex", "exit 1");
+    let sign_in =
+        std::sync::Arc::new(orchestrator_agents::copilot_sign_in::CopilotSignIn::default());
+    let mut diagnostics = None;
+    let api = fixture.api_with(&codex, |config| {
+        config.copilot_program = Some(copilot.clone());
+        config.copilot_sign_in = sign_in.clone();
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    let mut warmed = Value::Null;
+    wait_until("the copilot catalog to be read", || {
+        warmed = api.dispatch("agents.catalog", json!({})).unwrap();
+        copilot_models_state(&warmed) == "available"
+    });
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    sign_in.start(true, move || {
+        orchestrator_agents::copilot_sign_in::classify_failure("Please run copilot login", now_ms)
+    });
+    wait_until("the copilot sign-in check to settle", || {
+        sign_in.snapshot().state == orchestrator_agents::SignInState::NotSignedIn
+    });
+
+    let task_id = fixture.submit_copilot_with_model(&api, "copilot-signed-out", "gpt-a");
+    wait_state(&api, &task_id, "Failed");
+    let diag = diagnostics.unwrap();
+    wait_until("the launch failure to be logged", || {
+        diag.lines()
+            .iter()
+            .any(|line| line.contains("\"event\":\"agent_launch_failed\""))
+    });
+    api.shutdown();
+    assert!(
+        !launched.exists(),
+        "the CLI must not start for a refused selection"
+    );
+    let lines = diag.lines().join("\n");
+    assert!(lines.contains("model selection refused"), "{lines}");
+}
+
+fn copilot_models_state(catalogs: &Value) -> &str {
+    catalogs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"] == "github-copilot")
+        .unwrap()["models"]["state"]
+        .as_str()
+        .unwrap()
 }
 
 /// The head every Claude task vector shares, up to its tool flags.
