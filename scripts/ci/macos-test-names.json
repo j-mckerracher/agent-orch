@@ -1130,7 +1130,14 @@
    "api::conversations::tests::queued_conversation_message_appears_in_get_and_drains_on_completion",
    "api::tests::tasks_message_while_running_queues_message_and_interrupt_without_executor_conflicts",
    "executor::tests::tasks_interrupt_moves_running_task_to_waiting_preserving_session",
-   "executor::tests::tasks_steer_queues_message_and_interrupts_running_task_to_resume"
+   "executor::tests::tasks_steer_queues_message_and_interrupts_running_task_to_resume",
+   "api::actions_task_tests::a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names",
+   "api::actions_task_tests::a_proposal_naming_no_saved_work_class_fails_on_approval_without_making_a_task",
+   "api::actions_task_tests::a_proposed_task_with_a_missing_dependency_is_refused_before_it_is_admitted",
+   "api::actions_task_tests::a_revision_keeps_the_permission_parent_and_attempt_limits_of_the_task_it_revises",
+   "api::actions_task_tests::an_orchestrator_task_at_extended_or_full_is_a_card_that_runs_only_on_approval",
+   "api::actions_task_tests::codex_has_no_extended_task_so_the_proposal_is_refused_before_a_card_is_made",
+   "api::tests::task_submission_rejects_a_missing_dependency_before_creating_a_task"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
