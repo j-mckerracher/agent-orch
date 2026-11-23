@@ -1,5 +1,7 @@
 /* Chat pieces shared by the Orchestrator Workspace and the task window (ChatLog, ChatComposer). Token variables only. */
+/* Establish a containing block so absolutely positioned descendants (such as visually-hidden labels in tool rows) stay clipped inside the log instead of overflowing .shell-main. */
 .ws-log {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
