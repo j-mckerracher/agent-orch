@@ -79,9 +79,9 @@ fn run() -> Result<(), String> {
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);
     handler.start_grant_matcher();
     handler.start_landing();
-    handler.warm_catalog();
     let mut server = ServerConfig::new(data_dir, env!("CARGO_PKG_VERSION"));
     if let Some(secret) = approver {
+        handler.warm_catalog();
         server = server.with_approver(secret);
     }
     let served = Server::serve_with_handler(server, handler.clone())
