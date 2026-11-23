@@ -70,6 +70,7 @@ import type {
   CoordinatorClearResult,
   CoordinatorSetScopeResult,
   CopilotSignInRecord,
+  HarnessCheckRecord,
   LoadLimitsWire,
   SettingsWire,
   SettingsPatchWire,
@@ -953,6 +954,16 @@ export class DaemonApi {
    */
   agentsCopilotSignInCheck(force = false): Promise<CopilotSignInRecord> {
     return this.session.request("agents.check_copilot_sign_in", { force });
+  }
+
+  /** DPES-696. Starts one harness check in the background; spends agent usage, so call it only on a user press. */
+  async agentsHarnessCheck(agent: string): Promise<HarnessCheckRecord> {
+    return this.session.request("agents.harness_check", { agent: realId(agent) });
+  }
+
+  /** DPES-696. Latest harness check for an agent; free and read-only, never starts a run. */
+  async agentsHarnessCheckStatus(agent: string): Promise<HarnessCheckRecord> {
+    return this.session.request("agents.harness_check_status", { agent: realId(agent) });
   }
 
   /** DPES-677 (capability `agents`). A broken settings file reads as state `invalid_configuration`, never an error. */

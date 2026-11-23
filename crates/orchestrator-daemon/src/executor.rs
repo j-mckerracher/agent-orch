@@ -47,7 +47,7 @@ use orchestrator_agents::{
     CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
 };
 use orchestrator_core::contract::{ModelSelection, TaskKind};
-use orchestrator_core::permission::PermissionLevel;
+use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{
@@ -71,6 +71,7 @@ use orchestrator_store::{
 use output_ring::{EndOnDrop, OutputStore, Stream};
 use worker_status::StatusTail;
 
+use crate::api::harness_check::Scratch;
 use crate::api::load::LoadHandle;
 
 const CODEX_AGENT: &str = "codex";
@@ -110,6 +111,10 @@ pub(crate) struct ExecutorConfig {
     pub(crate) wait_for_exit_before_identity: bool,
     /// Upper bound for one `agents.capabilities` probe of an agent binary.
     pub(crate) probe_timeout: Duration,
+    /// Upper bound for one harness check's run. Its agent is cancelled when this passes.
+    pub(crate) harness_check_timeout: Duration,
+    /// Parent of each harness check's scratch directory. The check removes it before it reports.
+    pub(crate) harness_check_scratch_root: PathBuf,
     /// Where failures and recovery actions are reported (stderr in the daemon).
     pub(crate) diagnostics: Diagnostics,
     /// Upper bound for each CLI probe of a catalog read. Reads run in the
@@ -136,6 +141,10 @@ pub(crate) struct ExecutorConfig {
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
 const LAUNCH_CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A harness check's run is cancelled after this long. A trivial task finishes in minutes, so
+/// this only bounds a stuck run.
+pub(crate) const HARNESS_CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Replaces control characters in text taken from a request so it cannot
 /// forge or hide log lines.
@@ -297,6 +306,8 @@ impl ExecutorConfig {
             wait_for_exit_before_identity: false,
             // Leaves headroom under the 2 s client I/O timeout.
             probe_timeout: Duration::from_millis(1500),
+            harness_check_timeout: HARNESS_CHECK_TIMEOUT,
+            harness_check_scratch_root: std::env::temp_dir(),
             diagnostics,
             catalog_timeout: LAUNCH_CATALOG_TIMEOUT,
             catalog_wait: Duration::from_millis(1100),
@@ -651,7 +662,7 @@ fn join_or_unknown(ids: Option<&[String]>) -> String {
     ids.map_or_else(|| "unknown".to_owned(), |ids| ids.join(","))
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -1875,13 +1886,12 @@ fn warn_unsupported_channel(job: &Job, support: ChannelSupport) {
 
 /// The channel one launch uses, and the refusal of a resume the CLI cannot run.
 async fn launch_channel(
-    inner: &Inner,
+    config: &ExecutorConfig,
     job: &Job,
     program: &Path,
     executable: &Executable,
 ) -> Result<ChannelSupport, LaunchFailure> {
-    let support = inner
-        .config
+    let support = config
         .offered_channel(&job.agent, program, executable)
         .await;
     if matches!(job.session, JobSession::Resume(_)) && !support.session {
@@ -1894,34 +1904,33 @@ async fn launch_channel(
 /// Launches a Copilot task. The run directory lives in the handle, so it is
 /// removed when the run ends. A model or effort choice goes on the command line.
 async fn spawn_copilot(
-    inner: &Inner,
+    config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     let mut adapter = CopilotAdapter::new();
-    if let Some(program) = &inner.config.copilot_program {
+    if let Some(program) = &config.copilot_program {
         adapter = adapter.with_program(program);
     }
     let program = adapter
         .locate()
         .ok_or("the copilot executable was not found")?;
     let executable = Executable::read(&program).map_err(|_| CompatibilityError::Unconfirmed)?;
-    let (workflow_agent, missing) = inner
-        .config
+    let (workflow_agent, missing) = config
         .offered_workflow_agent(&job.agent, &program, &executable, workflow_agent)
         .await;
     if let Some(flag) = missing {
         warn_unsupported_workflow_agent(job, flag);
     }
-    let support = launch_channel(inner, job, &program, &executable).await?;
-    let run = CopilotRun::create(&inner.config.data_dir.join(COPILOT_RUNS_DIR))
+    let support = launch_channel(config, job, &program, &executable).await?;
+    let run = CopilotRun::create(&config.data_dir.join(COPILOT_RUNS_DIR))
         .map_err(|error| format!("cannot create the Copilot run directory: {error}"))?;
     let mut args = CopilotAdapter::task_args(
         &job.objective,
         &run.usage_file(),
         &job.worktree,
         job.permission,
-        inner.config.copilot_credit_cap,
+        config.copilot_credit_cap,
         workflow_agent.as_ref(),
     );
     let selection = job.model_selection.as_ref();
@@ -1930,8 +1939,7 @@ async fn spawn_copilot(
         selection.and_then(|s| s.effort.as_deref()),
     ));
     extend_copilot_channel(&mut args, job.permission, job.channel(support));
-    inner
-        .config
+    config
         .check_launch(&job.agent, &program, &executable, &args)
         .await?;
     let request = AgentLaunchRequest {
@@ -1989,29 +1997,27 @@ fn warn_unsupported_workflow_agent(job: &Job, flag: &str) {
 }
 
 async fn spawn_agent(
-    inner: &Inner,
+    config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     if job.agent == COPILOT_AGENT {
-        return spawn_copilot(inner, job, workflow_agent).await;
+        return spawn_copilot(config, job, workflow_agent).await;
     }
     let selection = job.model_selection.as_ref();
-    let program = inner
-        .config
+    let program = config
         .locate_agent(&job.agent)
         .ok_or("the agent executable was not found")?;
     let executable = Executable::read(&program).map_err(|_| CompatibilityError::Unconfirmed)?;
-    let (workflow_agent, missing) = inner
-        .config
+    let (workflow_agent, missing) = config
         .offered_workflow_agent(&job.agent, &program, &executable, workflow_agent)
         .await;
     if let Some(flag) = missing {
         warn_unsupported_workflow_agent(job, flag);
     }
-    let support = launch_channel(inner, job, &program, &executable).await?;
+    let support = launch_channel(config, job, &program, &executable).await?;
     let Some((_, args)) = agent_command(
-        &inner.config,
+        config,
         &job.agent,
         &job.objective,
         selection,
@@ -2029,8 +2035,7 @@ async fn spawn_agent(
     if let Some(selection) = selection {
         // The catalog may have changed since submission (signed out, CLI
         // replaced), so the selection is checked again against a fresh read.
-        inner
-            .config
+        config
             .read_catalog(&job.agent, &job.worktree, LAUNCH_CATALOG_TIMEOUT)
             .await
             .validate(selection.model.as_deref(), selection.effort.as_deref())
@@ -2053,8 +2058,7 @@ async fn spawn_agent(
             AdapterChoice::Claude(adapter)
         }
     };
-    inner
-        .config
+    config
         .check_launch(&job.agent, &program, &executable, &args)
         .await?;
     let request = AgentLaunchRequest {
@@ -2072,6 +2076,39 @@ async fn spawn_agent(
         .map_err(|error| error.to_string().into())
 }
 
+/// Launches one harness check's task. It is a real launch: the same probes, argv, channel and
+/// adapter as a task, in the scratch worktree, with no store, project or pool slot behind it.
+pub(crate) async fn launch_harness_check(
+    config: &ExecutorConfig,
+    agent: &str,
+    objective: &str,
+    scratch: &Scratch,
+) -> Result<Box<dyn AgentHandle>, String> {
+    let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
+    let job = Job {
+        task_id: "harness-check".to_owned(),
+        attempt_id: session_id.clone(),
+        session_id: session_id.clone(),
+        agent: agent.to_owned(),
+        objective: objective.to_owned(),
+        model_selection: None,
+        permission: TASK_DEFAULT_PERMISSION,
+        worktree: scratch.worktree.clone(),
+        base_commit: scratch.base_commit.clone(),
+        slot: Some(scratch.slot.clone()),
+        in_place: false,
+        status_dir: scratch.status_dir.clone(),
+        session: JobSession::New(session_id),
+        diag: config.diagnostics.clone(),
+        output: Arc::new(OutputStore::default()),
+    };
+    match spawn_agent(config, &job, None).await {
+        Ok((handle, _support)) => Ok(handle),
+        Err(LaunchFailure::Compatibility(error)) => Err(error.to_string()),
+        Err(LaunchFailure::Other(detail)) => Err(detail),
+    }
+}
+
 enum AdapterChoice {
     Codex(CodexAdapter),
     Claude(ClaudeCodeAdapter),
@@ -2083,7 +2120,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
         return Ok(());
     };
-    let (mut handle, support) = match spawn_agent(inner, job, Some(workflow)).await {
+    let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow)).await {
         Ok(spawned) => spawned,
         Err(error) => {
             let (reason, detail) = match error {
@@ -3400,4 +3437,4 @@ pub(crate) mod session_transcript;
 
 #[cfg(all(test, unix))]
 #[path = "executor_tests.rs"]
-mod tests;
+pub(crate) mod tests;

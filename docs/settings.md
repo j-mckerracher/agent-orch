@@ -18,6 +18,10 @@ A work class is a named set of defaults for agent, model, and effort, such as `d
 
 Names use 1 to 32 lowercase letters, digits, or hyphens, and each must be unique. Model and effort options come from the installed agents' catalogs. Changing a class's agent clears its model and effort, and changing its model clears its effort. Leave a field on the agent default to leave it unset. The daemon checks each class's model and effort against the live catalog on save; if it refuses one, the notice names the class when it can and the whole set stays unsaved. The daemon limits how many classes you can add. Work classes need the daemon's agents capability; without it the section says they are not available.
 
+## Harness test
+
+Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Test harness** button. Nothing runs until you press it. The test uses one agent run of your account's usage. It runs one trivial task with that harness in a temporary scratch git repository, then checks that the harness committed `harness-check.txt` containing `ok` on the scratch branch. The result is Passed, or Failed with the reason, such as no commit, a commit on the wrong branch, or no result within 10 minutes. The scratch repository and its worktree are removed before the result appears. The test never touches your projects. The button needs a running daemon.
+
 ## Machine load limits
 
 New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as whole percents from 50 to 100. Each limit is compared with the average of the last 60 seconds, and 100 turns that check off.

@@ -1,8 +1,10 @@
 /** Settings > Agents: which adapters are installed and what each reports. Flags are shown as reported; unknown stays unknown. */
+import { TASK_AGENT_IDS } from "../../../daemon/agentDisplayNames";
 import { useServices } from "../../services";
 import { Disclosure, Pill, type Tone } from "../../theme";
 import { PlaceholderBadge } from "../../widgets";
 import { AgentDetectionSection } from "./AgentDetectionSection";
+import { HarnessCheck } from "./HarnessCheck";
 import { LoadRegion } from "../agents/common";
 import type { Flag } from "./inventoryModel";
 import { useAgentsInventory } from "./useAgentsInventory";
@@ -23,7 +25,7 @@ function FlagPill({ flag }: { flag: Flag }) {
 }
 
 export function AgentsInventorySection() {
-  const { sources } = useServices();
+  const { sources, connection } = useServices();
   const { live, inventory, reload } = useAgentsInventory();
   return (
     <section aria-label="Installed adapters" className="settings-agents" data-testid="agents-inventory">
@@ -50,6 +52,7 @@ export function AgentsInventorySection() {
                   <th scope="col">Resume</th>
                   <th scope="col">Interactive input</th>
                   <th scope="col">Capabilities as reported</th>
+                  <th scope="col">Harness test</th>
                 </tr>
               </thead>
               <tbody>
@@ -86,6 +89,16 @@ export function AgentsInventorySection() {
                             </li>
                           ))}
                         </ul>
+                      )}
+                    </td>
+                    <td>
+                      {/* A check needs a daemon, and only an installed adapter that runs tasks can be checked. */}
+                      {live && row.installed === "yes" && TASK_AGENT_IDS.includes(row.id) && (
+                        <HarnessCheck
+                          agent={row.id}
+                          check={() => connection.api().agentsHarnessCheck(row.id)}
+                          status={() => connection.api().agentsHarnessCheckStatus(row.id)}
+                        />
                       )}
                     </td>
                   </tr>

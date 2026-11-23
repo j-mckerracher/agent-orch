@@ -182,7 +182,8 @@ export const MACOS = {
   // DPES-1108 phase 8 adds 4 daemon unit tests: 878 in the phase 9 integration, re-synced from CI.
   // DPES-1106 adds one portable daemon test and one unix-only executor test: 882 becomes 884, unit binary 750 becomes 752.
   // The wake brief adds one portable daemon test: 884 becomes 885, unit binary 752 becomes 753.
-  daemon: { passed: 1022, ignored: 1, sequence: [878, 99, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
+  // The harness smoke check (DPES-696) adds 11 daemon unit tests: 878 becomes 889 (CI run 45240410212, measured on macOS).
+  daemon: { passed: 1033, ignored: 1, sequence: [889, 99, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured

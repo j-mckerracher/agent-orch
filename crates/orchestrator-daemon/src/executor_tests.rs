@@ -22,18 +22,18 @@ use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 use tempfile::TempDir;
 
-const THREAD_STARTED: &str = r#"printf '{"type":"thread.started","thread_id":"01a1b721-1f91-7393-ae1d-6aace8e4646a"}\n'
+pub(crate) const THREAD_STARTED: &str = r#"printf '{"type":"thread.started","thread_id":"01a1b721-1f91-7393-ae1d-6aace8e4646a"}\n'
 printf '{"type":"turn.started"}\n'
 "#;
-const TURN_COMPLETED: &str = "printf '{\"type\":\"turn.completed\"}\\n'\n";
+pub(crate) const TURN_COMPLETED: &str = "printf '{\"type\":\"turn.completed\"}\\n'\n";
 
-struct Fixture {
+pub(crate) struct Fixture {
     root: TempDir,
-    repo: PathBuf,
+    pub(crate) repo: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = TempDir::new().unwrap();
         let repo = fs::canonicalize(root.path()).unwrap().join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -65,7 +65,7 @@ impl Fixture {
         });
     }
 
-    fn script(&self, name: &str, body: &str) -> PathBuf {
+    pub(crate) fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.root.path().join(name);
         let help = if body.contains("--help") {
             ""
@@ -85,7 +85,7 @@ impl Fixture {
         path
     }
 
-    fn marker(&self, name: &str) -> PathBuf {
+    pub(crate) fn marker(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
     }
 
@@ -107,6 +107,8 @@ impl Fixture {
             poll: Duration::from_millis(25),
             wait_for_exit_before_identity: false,
             probe_timeout: Duration::from_secs(5),
+            harness_check_timeout: super::HARNESS_CHECK_TIMEOUT,
+            harness_check_scratch_root: std::env::temp_dir(),
             diagnostics: orchestrator_diagnostics::Diagnostics::memory(),
             catalog_timeout: Duration::from_secs(5),
             catalog_wait: Duration::from_secs(5),
@@ -117,11 +119,15 @@ impl Fixture {
         }
     }
 
-    fn api(&self, program: &Path) -> DaemonApi {
+    pub(crate) fn api(&self, program: &Path) -> DaemonApi {
         self.api_with(program, |_| {})
     }
 
-    fn api_with(&self, program: &Path, adjust: impl FnOnce(&mut ExecutorConfig)) -> DaemonApi {
+    pub(crate) fn api_with(
+        &self,
+        program: &Path,
+        adjust: impl FnOnce(&mut ExecutorConfig),
+    ) -> DaemonApi {
         let data = self.data();
         self.register(&SqliteStore::new(&data.join("store.sqlite")).unwrap());
         let mut config = self.config(&data, program);
@@ -246,7 +252,7 @@ fn task(api: &DaemonApi, task_id: &str) -> Value {
         .unwrap()
 }
 
-fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+pub(crate) fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !condition() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");

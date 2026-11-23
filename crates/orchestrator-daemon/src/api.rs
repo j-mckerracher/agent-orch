@@ -97,6 +97,8 @@ pub(crate) struct DaemonApi {
     /// Closed by an accepted idle shutdown. Requests, the scheduler and the background passes hold
     /// a read guard while they work, so none can start after it closes.
     stop_gate: StopGate,
+    /// Harness checks (DPES-696): one record per harness, and the run in flight for each.
+    harness_checks: Arc<harness_check::HarnessChecks>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -326,6 +328,7 @@ impl DaemonApi {
             github,
             landing: landing::LandingState::default(),
             stop_gate: StopGate::default(),
+            harness_checks: Arc::default(),
         };
         api.reconcile_actions();
         Ok(api)
@@ -473,6 +476,8 @@ impl RpcHandler for DaemonApi {
             "agents.catalog" => self.agents_catalog(params),
             "agents.validate_selection" => self.agents_validate_selection(params),
             "agents.check_copilot_sign_in" => self.check_copilot_sign_in(params),
+            "agents.harness_check" => self.harness_check(params),
+            "agents.harness_check_status" => self.harness_check_status(params),
             "sessions.list" => self.list_sessions(params),
             "sessions.get" => self.get_session(params),
             "sessions.events" => self.session_events(params),
@@ -2411,6 +2416,9 @@ mod usage_local;
 pub(crate) mod wake;
 #[path = "wake_events.rs"]
 pub(crate) mod wake_events;
+
+#[path = "harness_check.rs"]
+pub(crate) mod harness_check;
 
 #[cfg(test)]
 #[path = "api_usage_tests.rs"]

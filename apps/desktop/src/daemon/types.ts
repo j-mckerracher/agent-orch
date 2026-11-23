@@ -831,6 +831,17 @@ export interface CopilotSignInRecord {
   warning: string | null;
 }
 
+/** Harness check state (DPES-696). `running` is a background check in flight; `idle` means none has run. */
+export type HarnessCheckState = "idle" | "running" | "passed" | "failed";
+
+/** `agents.harness_check` and `agents.harness_check_status` result. `reason` is daemon-authored text, shown verbatim. */
+export interface HarnessCheckRecord {
+  agent: string;
+  state: HarnessCheckState;
+  reason: string | null;
+  checked_at_ms: number | null;
+}
+
 /** Project targets require the `project_conversations` capability. */
 export type ConversationWireTarget =
   | { kind: "global" }

@@ -138,6 +138,8 @@ const ROWS: Row[] = [
   row("actionsResolve", "actions.resolve", (a) => a.actionsResolve(FX, "approve", DIGEST, "k"), (a) => a.actionsResolve(REAL, "approve", DIGEST, "k")),
   row("agentsValidateSelection", "agents.validate_selection", (a) => a.agentsValidateSelection(FX, { model: "m" }), (a) => a.agentsValidateSelection("codex", { model: "m" })),
   row("settingsWorkClassesSet", "settings.workClasses.set", (a) => a.settingsWorkClassesSet([{ name: "review", agent: FX }]), (a) => a.settingsWorkClassesSet([{ name: "review", agent: "codex" }])),
+  row("agentsHarnessCheck", "agents.harness_check", (a) => a.agentsHarnessCheck(FX), (a) => a.agentsHarnessCheck("codex")),
+  row("agentsHarnessCheckStatus", "agents.harness_check_status", (a) => a.agentsHarnessCheckStatus(FX), (a) => a.agentsHarnessCheckStatus("codex")),
 ];
 
 /** Methods that take no id (or only free text / a path), so there is nothing to guard. */

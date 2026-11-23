@@ -1150,7 +1150,18 @@
    "api::wake::tests::a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls",
    "api::projects_defaults_tests::effective_policy_agent_layers_task_then_project_then_machine",
    "api::projects_defaults_tests::set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing",
-   "api::projects_defaults_tests::submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent"
+   "api::projects_defaults_tests::submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent",
+   "api::harness_check::tests::a_check_for_an_agent_that_runs_no_tasks_is_refused_before_any_run_starts",
+   "api::harness_check::tests::a_check_past_its_time_limit_fails_and_removes_its_scratch_directory",
+   "api::harness_check::tests::a_copilot_check_whose_executable_is_missing_fails_with_the_launch_reason",
+   "api::harness_check::tests::a_commit_on_another_branch_fails_the_check",
+   "api::harness_check::tests::a_commit_whose_harness_check_file_holds_other_text_fails_the_check",
+   "api::harness_check::tests::a_commit_without_the_harness_check_file_fails_the_check",
+   "api::harness_check::tests::a_check_requested_while_one_runs_returns_that_run_and_starts_no_second_agent",
+   "api::harness_check::tests::a_passing_check_commits_in_a_scratch_worktree_and_leaves_the_project_untouched",
+   "api::harness_check::tests::a_run_that_exits_before_completing_its_turn_fails_with_its_exit_status",
+   "api::harness_check::tests::a_run_that_completes_without_a_commit_fails_and_removes_its_scratch_directory",
+   "api::harness_check::tests::idle_shutdown_waits_for_a_running_check_to_record_its_verdict"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",

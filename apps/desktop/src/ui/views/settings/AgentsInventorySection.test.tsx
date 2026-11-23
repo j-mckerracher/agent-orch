@@ -39,6 +39,12 @@ async function settings(fake: FakeDaemon, { live = true } = {}) {
     services.data.dispose();
   });
   if (live) {
+    fake.stub("agents.harness_check_status", (params: Record<string, unknown>) => ({
+      agent: params.agent,
+      state: "idle",
+      reason: null,
+      checked_at_ms: null,
+    }));
     services.connection.start();
     await until(() => services.connection.getSnapshot().status === "connected", "connected");
   }
@@ -103,5 +109,27 @@ describe("Settings > Agents inventory", () => {
   it("labels the fixture inventory as placeholder data", async () => {
     await settings(new FakeDaemon(), { live: false });
     expect(await within(await screen.findByTestId("agents-inventory")).findByTestId("badge-D1")).toHaveTextContent("PLACEHOLDER DATA (D1)");
+  });
+
+  it("offers a harness test only on installed adapters, and its status read starts no run", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("agents.capabilities", [CODEX, { agent: "pi", installed: false, launchable: false, capabilities: null }]);
+    await settings(fake);
+    const table = within(await screen.findByTestId("agents-inventory")).getByRole("table", { name: "Adapter inventory" });
+    expect(await within(table).findByRole("button", { name: "Test harness" })).toBeInTheDocument();
+    expect(within(table).getAllByRole("button", { name: "Test harness" })).toHaveLength(1);
+    expect(within(table).getByRole("row", { name: /Codex/ })).toContainElement(within(table).getByRole("button", { name: "Test harness" }));
+    expect(fake.callsTo("agents.harness_check_status").map((call) => call.params)).toEqual([{ agent: "codex" }]);
+    expect(fake.callsTo("agents.harness_check")).toHaveLength(0);
+  });
+
+  it("offers no harness test for an installed adapter that runs no tasks", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("agents.capabilities", [CODEX, { agent: "pi", installed: true, launchable: true, capabilities: null }]);
+    await settings(fake);
+    const table = within(await screen.findByTestId("agents-inventory")).getByRole("table", { name: "Adapter inventory" });
+    expect(await within(table).findByRole("button", { name: "Test harness" })).toBeInTheDocument();
+    expect(within(table).getAllByRole("button", { name: "Test harness" })).toHaveLength(1);
+    expect(fake.callsTo("agents.harness_check_status").map((call) => call.params)).toEqual([{ agent: "codex" }]);
   });
 });
