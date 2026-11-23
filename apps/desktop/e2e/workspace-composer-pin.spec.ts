@@ -33,3 +33,30 @@ for (const { width, height } of WINDOWS) {
     expect(measured.gapBelowComposer).toBeLessThanOrEqual(36); // main's 24px bottom padding plus the 10px gap above the empty feedback row
   });
 }
+
+test("does not overflow shell-main when an activity tool row sits below the chat log fold", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.goto("/?fixture=1#/workspace");
+  await expect(page.locator(".ws-composer")).toBeVisible();
+
+  const measured = await page.evaluate(() => {
+    const main = document.querySelector<HTMLElement>(".shell-main")!;
+    const log = document.querySelector<HTMLElement>(".ws-log")!;
+    const spacer = document.createElement("div");
+    spacer.style.minHeight = "1200px";
+    const tool = document.createElement("div");
+    tool.className = "act-tool";
+    tool.innerHTML =
+      '<button type="button" class="act-tool-head"><span class="act-mark" aria-hidden="true"></span><span class="ui-visually-hidden">Finished: </span><span class="act-tool-name">Read</span></button>';
+    log.replaceChildren(spacer, tool);
+    log.scrollTop = 0;
+    main.scrollTop = 9999;
+    return {
+      overflow: main.scrollHeight - main.clientHeight,
+      mainScrollTop: main.scrollTop,
+    };
+  });
+
+  expect(measured.overflow).toBeLessThanOrEqual(1);
+  expect(measured.mainScrollTop).toBe(0);
+});
