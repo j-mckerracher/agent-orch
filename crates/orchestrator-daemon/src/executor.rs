@@ -119,6 +119,10 @@ pub(crate) struct ExecutorConfig {
     /// timeout. The read itself continues in the background and fills the
     /// cache for the retry.
     pub(crate) catalog_wait: Duration,
+    /// How long a definitive catalog read is considered fresh before a
+    /// background refresh is started. Stale entries are still served while the
+    /// refresh runs.
+    pub(crate) catalog_ttl: Duration,
     /// The machine load gate the scheduler pass asks before it starts a task.
     pub(crate) load: Arc<LoadHandle>,
     /// Whether the host sampler feeds `load`. Off in unit tests, and off when the
@@ -131,7 +135,7 @@ pub(crate) struct ExecutorConfig {
 }
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
-const LAUNCH_CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
+const LAUNCH_CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Replaces control characters in text taken from a request so it cannot
 /// forge or hide log lines.
@@ -295,6 +299,7 @@ impl ExecutorConfig {
             diagnostics,
             catalog_timeout: LAUNCH_CATALOG_TIMEOUT,
             catalog_wait: Duration::from_millis(1100),
+            catalog_ttl: Duration::from_secs(5 * 60),
             load: Arc::default(),
             load_feed,
             locate_workflow_agent: workflow_agent::locate,
