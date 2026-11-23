@@ -1136,6 +1136,91 @@ fn concurrent_cold_reads_share_one_set_of_probes() {
 }
 
 #[test]
+fn stale_catalog_is_returned_immediately_while_background_refresh_runs() {
+    let fixture = Fixture::new();
+    let second_run = fixture.marker("second-debug-run");
+    let updated_models = fixture.marker("updated-models.json");
+    fs::write(
+        &updated_models,
+        r#"{"models":[{"slug":"gpt-6-nova","display_name":"GPT-6 Nova","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"default_reasoning_level":"high"}]}"#,
+    )
+    .unwrap();
+    let codex = fixture.script(
+        "stale-refresh-codex",
+        &format!(
+            "case \"$1\" in\n\
+             login) echo 'Logged in'; exit 0;;\n\
+             debug)\n\
+               if [ ! -f '{marker}' ]; then\n\
+                 touch '{marker}'\n\
+                 cat '{first}'\n\
+                 exit 0\n\
+               fi\n\
+               sleep 2\n\
+               cat '{second}'\n\
+               exit 0;;\n\
+             esac\n\
+             {THREAD_STARTED}{TURN_COMPLETED}",
+            marker = second_run.display(),
+            first = {
+                let p = fixture.marker("first-models.json");
+                fs::write(&p, MODELS).unwrap();
+                p.display().to_string()
+            },
+            second = updated_models.display(),
+        ),
+    );
+    let mut api = probing_api(
+        &fixture,
+        &codex,
+        Duration::from_secs(10),
+        Duration::from_millis(300),
+    );
+    api.config.catalog_ttl = Duration::from_millis(50);
+
+    // First read populates the cache.
+    let first = api.dispatch("agents.catalog", Value::Null).unwrap();
+    assert_eq!(entry(&first, "codex")["models"]["state"], "available");
+    assert_eq!(entry(&first, "codex")["models"]["items"][0]["id"], "gpt-6-luna");
+
+    // Wait past TTL so the cached entry is stale.
+    std::thread::sleep(Duration::from_millis(80));
+
+    // Next read must return the cached catalog immediately instead of "retry shortly"
+    // even though the background refresh takes 2s (> catalog_wait 300ms).
+    let began = Instant::now();
+    let stale = api.dispatch("agents.catalog", Value::Null).unwrap();
+    assert!(began.elapsed() < Duration::from_millis(250), "{:?}", began.elapsed());
+    assert_eq!(entry(&stale, "codex")["models"]["state"], "available");
+    assert_eq!(entry(&stale, "codex")["models"]["items"][0]["id"], "gpt-6-luna");
+
+    // Once the background refresh finishes, subsequent reads see the updated catalog.
+    wait_until("background refresh to update cached catalog", || {
+        let next = api.dispatch("agents.catalog", Value::Null).unwrap();
+        entry(&next, "codex")["models"]["items"][0]["id"] == "gpt-6-nova"
+    });
+}
+
+#[test]
+fn warm_catalog_populates_cache_in_background() {
+    let fixture = Fixture::new();
+    let (codex, counter, _) = probing_codex(&fixture, "sleep 0.2");
+    let api = probing_api(
+        &fixture,
+        &codex,
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+    );
+
+    api.warm_catalog();
+    wait_until("background warm to populate catalog cache", || {
+        let listed = api.dispatch("agents.catalog", Value::Null).unwrap();
+        entry(&listed, "codex")["models"]["state"] == "available"
+    });
+    assert_eq!(probe_count(&counter), 1);
+}
+
+#[test]
 fn logged_text_cannot_carry_control_characters() {
     assert_eq!(
         log_safe("agent\nFORGED: line\u{1b}[31m\0"),

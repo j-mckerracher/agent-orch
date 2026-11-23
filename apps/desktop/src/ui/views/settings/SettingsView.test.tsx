@@ -266,6 +266,35 @@ describe("Agent dispatch defaults", () => {
     expect(within(overrides).getByLabelText("Claude Code model")).not.toHaveAccessibleDescription();
   });
 
+  it("retries reading the catalog automatically when a provider's model list is still being read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { services } = await dispatchPage(
+        { ...OPEN, dispatch_defaults: { default_agent: "claude-code", providers: {} } },
+        catalogWith(COPILOT_UNREAD),
+      );
+      const catalog = vi.mocked(services.surfaces.models.catalog);
+      catalog.mockResolvedValueOnce(
+        okResult(services.surfaces.models.provenance, catalogWith(COPILOT_UNREAD), observation(Date.now())),
+      );
+      catalog.mockResolvedValueOnce(
+        okResult(services.surfaces.models.provenance, catalogWith(COPILOT), observation(Date.now())),
+      );
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      page(services, "agents");
+      await screen.findByLabelText("Default provider");
+      await user.click(screen.getByText("Per-provider overrides"));
+      const overrides = screen.getByText("Per-provider overrides").closest("details")!;
+      expect(within(overrides).getByLabelText("GitHub Copilot model")).toBeDisabled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(within(overrides).getByLabelText("GitHub Copilot model")).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("Refresh models shows pending, then says the list was refreshed", async () => {
     const { services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
     const catalog = vi.mocked(services.surfaces.models.catalog);
