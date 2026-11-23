@@ -5,6 +5,14 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.45](https://github.com/mc-innersource/motif-mcao/compare/v0.1.44...v0.1.45) (2026-11-23)
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1106 - Ignore catalog probes in release_smoke fake agent ([faf914f](https://github.com/mc-innersource/motif-mcao/commit/faf914fab487b7d466f29c5f98dcdd923f62a0fb))
+* **daemon:** DPES-1106 - Ignore catalog probes in release_smoke fake agent ([6605c24](https://github.com/mc-innersource/motif-mcao/commit/6605c243c6f12af95a250c8f1a930f18df1f63bd))
+
 ## [0.1.44](https://github.com/mc-innersource/motif-mcao/compare/v0.1.43...v0.1.44) (2026-11-23)
 
 
