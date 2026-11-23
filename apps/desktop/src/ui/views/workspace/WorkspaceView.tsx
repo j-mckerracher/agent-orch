@@ -21,7 +21,7 @@ import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
 import { ActivityLog } from "../../activity/ActivityLog";
-import { ActivityStatus, phaseLabel } from "../../activity/ActivityStatus";
+import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
 import { Badge, Bubble, Button, CopyButton, EmptyState, Markdown } from "../../theme";
 import { PullRequestLinks } from "./PullRequestLinks";
@@ -385,7 +385,8 @@ function Conversation({
   onRemoveCoordinator,
   addCoordinator,
 }: ConversationProps) {
-  const { surfaces, drafts } = useServices();
+  const { surfaces, drafts, history } = useServices();
+  const historyEntries = useStore(history).byTarget[option.key] ?? [];
   const gate = useGate();
   const ids = useId();
   const [nonce, setNonce] = useState(0);
@@ -409,6 +410,8 @@ function Conversation({
   } | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const cancelGuard = useRef(false);
+  const [interrupting, setInterrupting] = useState(false);
+  const interruptGuard = useRef(false);
   const notice = feedback?.key === option.key ? feedback.notice : null;
   const error = feedback?.key === option.key ? feedback.error : null;
   const { target } = option;
@@ -452,6 +455,7 @@ function Conversation({
   // A wake turn is the orchestrator's own: sending is allowed and the daemon cancels it first (DPES-1105 Phase 3).
   const wakeRunning = running && turn?.trigger === "wake";
   const userRunning = running && !wakeRunning;
+  const queuedMessages = transcript.status === "ok" ? (transcript.data.queued ?? []) : [];
   useEffect(() => {
     if (turn?.state === "running") return;
     setFeedback((current) => {
@@ -562,9 +566,6 @@ function Conversation({
       blocked =
         'This daemon cannot use a chosen model or effort. Open model settings and choose "Use the daemon default", or update the daemon.';
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
-    else if (userRunning) {
-      blocked = `The orchestrator is still working on your last message${activity ? `: ${phaseLabel(activity)}` : ""}. Wait for it to finish or cancel it.`;
-    }
   }
   const empty = draft.trim() === "";
   const canSend = blocked === null && !empty && !busy;
@@ -573,10 +574,12 @@ function Conversation({
     if (!canSend) return;
     const key = option.key;
     const sent = draft;
+    const delivery = userRunning ? "queue" : undefined;
     setBusy(true);
     setFeedback(null);
     try {
-      const receipt = await surfaces.conversation.send(target, sent, choiceOnWire, permissionOnWire, modeOnWire);
+      const receipt = await surfaces.conversation.send(target, sent, choiceOnWire, permissionOnWire, modeOnWire, delivery);
+      history.push(key, sent);
       if (receipt.simulated) {
         onSimulated({ id: receipt.entryId, text: sent, at: receipt.at });
         setFeedback({ key, notice: "SIMULATED: this message was not sent or recorded anywhere.", error: null });
@@ -591,6 +594,47 @@ function Conversation({
       setFeedback({ key, notice: null, error: asDaemonError(thrown) });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const steer = async () => {
+    if (!canSend || !userRunning || !turn || !surfaces.conversation.steer) return;
+    const key = option.key;
+    const sent = draft;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const receipt = await surfaces.conversation.steer(target, turn.id, sent, choiceOnWire, permissionOnWire, modeOnWire);
+      history.push(key, sent);
+      setFeedback({ key, notice: receipt.notice, error: null, ...(receipt.turn ? { turnId: receipt.turn.id } : {}) });
+      if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
+      setNonce((value) => value + 1);
+      if (drafts.workspaceDraft(key) === sent) onDraft("");
+    } catch (thrown) {
+      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Steering the reply", retry: () => void steer() });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const interrupt = async () => {
+    if (!turn || !surfaces.conversation.interrupt || interruptGuard.current) return;
+    interruptGuard.current = true;
+    setInterrupting(true);
+    const key = option.key;
+    try {
+      const result = await surfaces.conversation.interrupt(target, turn.id);
+      setFeedback({
+        key,
+        notice: result.applied ? "Interrupted the reply." : "The reply had already finished; nothing was interrupted.",
+        error: null,
+      });
+      setNonce((value) => value + 1);
+    } catch (thrown) {
+      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Interrupting the reply", retry: () => void interrupt() });
+    } finally {
+      interruptGuard.current = false;
+      setInterrupting(false);
     }
   };
 
@@ -638,6 +682,10 @@ function Conversation({
   const onSend = () => {
     if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".ws-model-root")) return;
     void send();
+  };
+  const onSteer = () => {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".ws-model-root")) return;
+    void steer();
   };
 
   const headingId = `${ids}-heading`;
@@ -818,14 +866,20 @@ function Conversation({
 
       <ChatComposer
         label={`Message ${option.label}`}
-        sendLabel={`Send message to ${option.label}`}
+        sendLabel={userRunning ? `Queue message to ${option.label}` : `Send message to ${option.label}`}
         value={draft}
         onChange={onDraft}
         onSend={onSend}
         canSend={canSend}
         busy={busy}
-        placeholder={COMPOSER_PLACEHOLDER}
+        placeholder={userRunning ? "Queue a follow-up (Enter) or steer (Ctrl/Cmd+Shift+Enter)…" : COMPOSER_PLACEHOLDER}
         blocked={blocked}
+        history={historyEntries}
+        running={userRunning}
+        onSteer={surfaces.conversation.steer ? onSteer : undefined}
+        onInterrupt={surfaces.conversation.interrupt ? () => void interrupt() : undefined}
+        interrupting={interrupting}
+        queued={queuedMessages}
         controls={
           <>
             <ModeDropdown agent={choice?.agent} groups={offer.groups} selection={selection} disabled={offer.disabled} onChange={chooseMode} />

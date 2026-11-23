@@ -384,6 +384,8 @@ export interface ConversationTranscript {
   routedIn?: RoutedIn[];
   /** Project targets only: the coordinator's scope, open work and parent channel (DPES-1108). Absent from older daemons. */
   coordinator?: CoordinatorState;
+  /** Messages queued behind a running turn, oldest first (DPES-1133). Absent when none. */
+  queued?: QueuedConversationMessage[];
 }
 /** A project coordinator's state (DPES-1108). Lists are newest first. Ids, verbs and counts only, plus agent notes. */
 export interface CoordinatorState {
@@ -426,6 +428,13 @@ export interface RoutedIn {
   routedAt: string;
   state: string;
 }
+/** A user message queued behind a running conversation turn (DPES-1133). */
+export interface QueuedConversationMessage {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+export type ConversationDelivery = "send" | "queue" | "steer";
 export interface SendReceipt {
   /** True for fixture receipts: nothing was recorded anywhere. */
   simulated: boolean;
@@ -441,6 +450,10 @@ export interface SendReceipt {
    * version per app session (DPES-1106).
    */
   warning?: string;
+  /** True when queued behind a running turn instead of starting a new turn immediately (DPES-1133). */
+  queued?: boolean;
+  /** True when the message steered the active turn (DPES-1133). */
+  steered?: boolean;
 }
 export interface ConversationSource {
   readonly provenance: Provenance;
@@ -452,9 +465,27 @@ export interface ConversationSource {
    * `permission` is the level the message runs at. It is sent only when the daemon advertises `permission_levels`.
    * `mode` is the chat mode it runs in, sent only when the daemon advertises `chat_modes`. Never sent with `permission`.
    */
-  send(target: ConversationTarget, text: string, selection?: ModelChoice, permission?: PermissionLevel, mode?: ModeSelection): Promise<SendReceipt>;
+  send(
+    target: ConversationTarget,
+    text: string,
+    selection?: ModelChoice,
+    permission?: PermissionLevel,
+    mode?: ModeSelection,
+    delivery?: ConversationDelivery,
+  ): Promise<SendReceipt>;
   /** `conversations.cancel` for a running turn. */
   cancel?(target: ConversationTarget, turnId: string): Promise<{ applied: boolean }>;
+  /** `conversations.interrupt` for a running turn (DPES-1133). */
+  interrupt?(target: ConversationTarget, turnId: string): Promise<{ applied: boolean }>;
+  /** `conversations.steer` for a running turn (DPES-1133). */
+  steer?(
+    target: ConversationTarget,
+    turnId: string,
+    text: string,
+    selection?: ModelChoice,
+    permission?: PermissionLevel,
+    mode?: ModeSelection,
+  ): Promise<SendReceipt>;
   /**
    * DPES-1105. Approves or rejects one proposed action through `actions.resolve`. `digest` is the proposal's
    * `digest` from the transcript. Fixture: simulated, nothing sent. The receipt's `proposal` is the state the

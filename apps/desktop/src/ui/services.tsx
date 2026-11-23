@@ -6,6 +6,7 @@ import type { Capability } from "../daemon/types";
 import type { Provenance, SourceResult, Sources } from "../sources/types";
 import type { SurfaceResult, SurfaceSources } from "../sources/surfaces/types";
 import type { DraftsStore } from "./drafts";
+import type { HistoryStore } from "./history";
 import type { RouterStore } from "./router";
 import type { DecisionNotificationsClient } from "../native/decisionNotifications";
 
@@ -17,6 +18,7 @@ export interface Services {
   surfaces: SurfaceSources;
   router: RouterStore;
   drafts: DraftsStore;
+  history: HistoryStore;
   /** False in explicit fixture demo mode: no connector, sample data only. */
   bridgeBound: boolean;
   /** The desktop host's reminder settings. A test passes a stub, as it does for `surfaces`. */

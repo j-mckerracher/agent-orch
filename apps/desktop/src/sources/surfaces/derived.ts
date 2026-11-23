@@ -184,8 +184,12 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
         return failure(conversationProvenance, error, now);
       }
     },
-    send: (target, text, selection, permission, mode) => liveConversation.send(target, text, selection, permission, mode),
+    send: (target, text, selection, permission, mode, delivery) =>
+      liveConversation.send(target, text, selection, permission, mode, delivery),
     cancel: (target, turnId) => liveConversation.cancel(target, turnId),
+    interrupt: (target, turnId) => liveConversation.interrupt(target, turnId),
+    steer: (target, turnId, text, selection, permission, mode) =>
+      liveConversation.steer(target, turnId, text, selection, permission, mode),
     resolve: (proposalId, decision, digest) => liveConversation.resolve(proposalId, decision, digest),
     async clear(target: ConversationTarget): Promise<ClearReceipt> {
       if (target.kind !== "project") return liveConversation.clear(target);

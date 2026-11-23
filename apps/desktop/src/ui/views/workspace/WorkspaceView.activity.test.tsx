@@ -56,12 +56,14 @@ const statusOf = (words: string | RegExp) => screen.getByText(words, { selector:
 const POLL = { timeout: 3000 };
 
 describe("orchestrator chat live activity", () => {
-  it("shows the starting status, blocks the composer with it, and keeps Cancel reply", async () => {
+  it("shows the starting status, keeps the composer open to queue/steer/interrupt, and keeps Cancel reply", async () => {
     const { convo } = await runningTurn();
     convo.activity = { phase: "starting", tool: null, phase_ms: 3000, idle_ms: 0 };
     await waitFor(() => expect(statusOf("Starting")).toHaveTextContent(/^Starting · [34] s$/), POLL);
     expect(screen.queryByText(/^Waiting for the orchestrator.s reply…/)).toBeNull();
-    expect(screen.getByText(/Sending is disabled\./)).toHaveTextContent("still working on your last message: Starting.");
+    expect(screen.queryByText(/Sending is disabled\./)).toBeNull();
+    expect(screen.getByRole("button", { name: "Interrupt turn" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel reply" })).toBeInTheDocument();
   });
 
@@ -133,7 +135,7 @@ describe("orchestrator chat live activity", () => {
     const { convo } = await runningTurn();
     await screen.findByText(/Waiting for the orchestrator.s reply…/);
     expect(statusOf(/Waiting for the orchestrator.s reply…/)).toHaveTextContent(/ · \d+ s$/);
-    expect(screen.getByText(/Sending is disabled\./)).toHaveTextContent("still working on your last message. Wait");
+    expect(screen.queryByText(/Sending is disabled\./)).toBeNull();
     act(() => convo.think("Older daemon thought."));
     expect(await screen.findByText("Older daemon thought.", {}, POLL)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Read/ })).toBeNull();
