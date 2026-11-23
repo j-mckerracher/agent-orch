@@ -811,6 +811,15 @@ pub(super) fn task_denial(
         .then_some(orchestrator_core::task_envelope::Denial::Contract)
 }
 
+/// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task
+/// proposal can meet one. A grant never starts what the matcher would not have approved.
+fn card_only_code(proposal: &ActionProposal) -> Option<&'static str> {
+    match serde_json::from_str::<Action>(&proposal.params_json) {
+        Ok(Action::TaskPropose(propose)) => propose.card_only_refusal().map(AutonomyRefusal::code),
+        _ => None,
+    }
+}
+
 /// Whether some dependency names no stored task. An unreadable store counts as missing, so a
 /// proposal is refused on a guess rather than admitted.
 fn dependency_missing(store: &SqliteStore, dependencies: &[String]) -> bool {
@@ -1209,7 +1218,10 @@ impl DaemonApi {
             .unwrap_or_else(|| APPROVER.to_owned());
         let grant_id = approver.strip_prefix("grant:");
         let stop = match grant_id {
-            Some(id) => self.grant_stop_code(id, now_ms)?,
+            Some(id) => match self.grant_stop_code(id, now_ms)? {
+                Some(code) => Some(code),
+                None => card_only_code(proposal),
+            },
             None => None,
         };
         if let Some(code) = stop {

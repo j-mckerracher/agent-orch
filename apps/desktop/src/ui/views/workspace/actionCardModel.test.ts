@@ -396,6 +396,25 @@ describe("task card copy", () => {
     expect(labels).not.toContain("Acceptance criteria");
   });
 
+  it("shows the ask of a work item, since the worker runs on it as its intent", () => {
+    const item = proposal({
+      id: "proposal-13",
+      kind: "task.propose",
+      params: {
+        ...TASK_PARAMS,
+        work_item: {
+          title: "Fix login",
+          ask: "Stop the crash on sign-in.\nKeep the session.",
+          acceptance_criteria: ["Login stays signed in"],
+        },
+      },
+      target: { projectName: "alpha" },
+    });
+    expect(fieldsOf(item, NAMES, null)).toEqual(
+      expect.arrayContaining([{ label: "Ask", value: ["Stop the crash on sign-in.", "Keep the session."] }]),
+    );
+  });
+
   it("shows the dependencies and parent a proposed task names, and only those", () => {
     const linked = proposal({
       id: "proposal-11",

@@ -406,9 +406,9 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Permission", text(x.permission) !== "" ? text(x.permission) : "Auto (default)"),
         ...(idsOf(x.dependencies) !== "" ? [field("Depends on", idsOf(x.dependencies))] : []),
         ...(text(x.parent_id) !== "" ? [field("Parent", text(x.parent_id))] : []),
-        // Approving the card confirms these criteria, so the card shows each one.
+        // The worker runs on the ask, and approving the card confirms the criteria, so the card shows both.
         ...(isRecord(x.work_item)
-          ? [field("Work item", text(x.work_item.title)), field("Acceptance criteria", gatesOf(x.work_item.acceptance_criteria))]
+          ? [field("Work item", text(x.work_item.title)), field("Ask", linesOf(text(x.work_item.ask))), field("Acceptance criteria", gatesOf(x.work_item.acceptance_criteria))]
           : []),
         field("Task kind", text(x.task_kind)),
         field("Delivery", text(x.delivery)),

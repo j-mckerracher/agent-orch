@@ -121,14 +121,8 @@ pub fn autonomy_check(action: &Action, from_user: bool, ran: usize) -> Result<()
         return Err(AutonomyRefusal::NoUserOrigin);
     }
     if let Action::TaskPropose(propose) = action {
-        if propose.delivery == DeliveryPolicy::PullRequest {
-            return Err(AutonomyRefusal::PullRequest);
-        }
-        if propose.permission.is_some_and(permission_above_auto) {
-            return Err(AutonomyRefusal::ElevatedPermission);
-        }
-        if propose.work_item.is_some() {
-            return Err(AutonomyRefusal::WorkItem);
+        if let Some(refusal) = propose.card_only_refusal() {
+            return Err(refusal);
         }
     }
     if ran >= MAX_AUTONOMOUS_PER_TURN {
@@ -143,6 +137,22 @@ const fn permission_above_auto(level: PermissionLevel) -> bool {
     match level {
         PermissionLevel::Restricted | PermissionLevel::Auto => false,
         PermissionLevel::Extended | PermissionLevel::Full => true,
+    }
+}
+
+impl ProposeTask {
+    /// The refusal that keeps this proposal a card whatever approves it: a pull request, a level
+    /// above Auto, or a work item whose criteria only the user's approval confirms. The autonomous
+    /// pass, the grant matcher and the grant run all ask this, so none starts what the user has
+    /// not seen.
+    pub fn card_only_refusal(&self) -> Option<AutonomyRefusal> {
+        if self.delivery == DeliveryPolicy::PullRequest {
+            return Some(AutonomyRefusal::PullRequest);
+        }
+        if self.permission.is_some_and(permission_above_auto) {
+            return Some(AutonomyRefusal::ElevatedPermission);
+        }
+        self.work_item.is_some().then_some(AutonomyRefusal::WorkItem)
     }
 }
 
@@ -2663,6 +2673,15 @@ mod tests {
             "ask": "Stop the crash on sign-in.",
             "acceptance_criteria": criteria,
         })
+    }
+
+    #[test]
+    fn a_block_with_one_capitalized_permission_word_is_refused_whole() {
+        let text = block(&format!("{CREATE},{}", propose(&[("permission", json!("Auto"))])));
+        assert_eq!(
+            parse_block(&text, BlockScope::Global).map(|_| ()),
+            Err(BlockError::Malformed)
+        );
     }
 
     #[test]
