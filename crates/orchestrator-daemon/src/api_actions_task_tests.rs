@@ -1438,3 +1438,153 @@ fn actions_pending_needs_the_capability() {
     let page = call(&api, "actions.pending", json!({})).unwrap();
     assert_eq!(page, json!({"proposals": [], "more": false}));
 }
+
+#[test]
+fn a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let parent = proposed_task_id("parent-proposal");
+    let dependency = proposed_task_id("dependency-proposal");
+    for id in [&parent, &dependency] {
+        api.store
+            .create(&orchestrator_core::contract::TaskContract {
+                id: id.clone(),
+                project_id: ALPHA.to_owned(),
+                parent_id: None,
+                objective: OBJECTIVE.to_owned(),
+                kind: TaskKind::Implement,
+                agent: "codex".to_owned(),
+                dependencies: Vec::new(),
+                verification: orchestrator_core::contract::VerificationPolicy::None,
+                delivery: DeliveryPolicy::LocalReview,
+                autonomy: orchestrator_core::contract::AutonomyPolicy::ApprovalRequired,
+                max_retries: 0,
+                max_repairs: 0,
+                model_selection: None,
+                permission: Default::default(),
+                work_item: None,
+            })
+            .unwrap();
+    }
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "fields-turn",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","dependencies":["{dependency}"],"parent_id":"{parent}","max_retries":3,"max_repairs":2}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "fields-approve").unwrap();
+    let id = proposed_task_id(&ids[0]);
+    assert_executed(&result, &id);
+    let contract = api.store.get(&id).unwrap().contract;
+    assert_eq!(contract.permission, PermissionLevel::Auto);
+    assert_eq!(contract.dependencies, vec![dependency]);
+    assert_eq!(contract.parent_id.as_deref(), Some(parent.as_str()));
+    assert_eq!((contract.max_retries, contract.max_repairs), (3, 2));
+}
+
+#[test]
+fn an_orchestrator_task_at_extended_or_full_is_a_card_that_runs_only_on_approval() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    for level in ["extended", "full"] {
+        let ids = propose(
+            &api,
+            &format!("elevated-{level}"),
+            &format!(
+                r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"{level}"}}"#
+            ),
+        );
+        let card = proposal(&api, &ids[0]);
+        assert_eq!(card.state, ProposalState::Pending, "{level}");
+        assert_eq!(task_count(&api), 0, "{level}");
+    }
+}
+
+#[test]
+fn a_proposed_task_with_a_missing_dependency_is_refused_before_it_is_admitted() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "missing-dependency",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","dependencies":["task-that-does-not-exist"]}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "missing-dependency-approve").unwrap();
+    assert_failed(&result, "action_denied");
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn codex_has_no_extended_task_so_the_proposal_is_refused_before_a_card_is_made() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let block = format!(
+        r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","permission":"extended"}}"#
+    );
+    let propose_action =
+        match serde_json::from_str::<orchestrator_core::orchestrator_action::Action>(&block)
+            .unwrap()
+        {
+            orchestrator_core::orchestrator_action::Action::TaskPropose(propose) => propose,
+            other => panic!("expected task.propose, got {other:?}"),
+        };
+    assert_eq!(
+        super::actions::task_denial(&api.store, &propose_action),
+        Some(orchestrator_core::task_envelope::Denial::Contract)
+    );
+}
+
+#[test]
+fn a_revision_keeps_the_permission_parent_and_attempt_limits_of_the_task_it_revises() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "revise-origin",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","max_retries":4,"max_repairs":3}}"#
+        ),
+    );
+    resolve(&api, &ids[0], "approve", "revise-origin-approve").unwrap();
+    let old = proposed_task_id(&ids[0]);
+    let revised = propose(
+        &api,
+        "revise-keeps",
+        &format!(
+            r#"{{"kind":"task.revise","task_id":"{old}","added_intent":"Add one more case"}}"#
+        ),
+    );
+    resolve(&api, &revised[0], "approve", "revise-keeps-approve").unwrap();
+    let next = api
+        .store
+        .get(&proposed_task_id(&revised[0]))
+        .unwrap()
+        .contract;
+    assert_eq!(next.permission, PermissionLevel::Auto);
+    assert_eq!((next.max_retries, next.max_repairs), (4, 3));
+}
+
+#[test]
+fn a_proposal_naming_no_saved_work_class_fails_on_approval_without_making_a_task() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "unknown-class",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","work_class":"no-such-class"}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "unknown-class-approve").unwrap();
+    assert_failed(&result, "invalid");
+    assert_eq!(task_count(&api), 0);
+}

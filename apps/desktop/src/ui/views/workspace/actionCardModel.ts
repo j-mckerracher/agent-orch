@@ -276,6 +276,11 @@ function gatesOf(value: unknown): string[] {
   return Array.isArray(value) ? value.map(gateText) : [];
 }
 
+/** Task ids a proposal names, joined for one card row; empty when it names none. */
+function idsOf(value: unknown): string {
+  return Array.isArray(value) ? value.map(text).filter((id) => id !== "").join(", ") : "";
+}
+
 function lookup(table: Readonly<Record<string, string>>, key: string | null): string | null {
   return key !== null && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
 }
@@ -419,6 +424,14 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Agent", text(x.agent)),
         ...(text(x.model) !== "" ? [field("Model", text(x.model))] : []),
         ...(text(x.effort) !== "" ? [field("Effort", text(x.effort))] : []),
+        // A task with no level named runs at Auto, the default for a task request.
+        field("Permission", text(x.permission) !== "" ? text(x.permission) : "Auto (default)"),
+        ...(idsOf(x.dependencies) !== "" ? [field("Depends on", idsOf(x.dependencies))] : []),
+        ...(text(x.parent_id) !== "" ? [field("Parent", text(x.parent_id))] : []),
+        // The worker runs on the ask, and approving the card confirms the criteria, so the card shows both.
+        ...(isRecord(x.work_item)
+          ? [field("Work item", text(x.work_item.title)), field("Ask", linesOf(text(x.work_item.ask))), field("Acceptance criteria", gatesOf(x.work_item.acceptance_criteria))]
+          : []),
         field("Task kind", text(x.task_kind)),
         field("Delivery", text(x.delivery)),
         ...(p.target?.belowProjectDefault ? [field("Below this project's default", belowDefaultText(p.target.projectMode, text(x.delivery)))] : []),
