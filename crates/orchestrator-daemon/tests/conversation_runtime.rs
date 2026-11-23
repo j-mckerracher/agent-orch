@@ -874,6 +874,8 @@ fn an_unverified_version_with_every_chat_flag_runs_and_is_marked_unverified() {
         ],
     );
     let mut chat = Chat::open(&layout);
+    // This test pins the launch without the read-only server, so the switch is off.
+    mcp_set(&mut chat, false);
     let sent = chat.send(&global(), "hi", "m-1");
     let page = chat.settled(&global());
     assert_eq!(sent["turn"]["runtime"]["version"], "0.169.0", "{sent}");
@@ -1665,6 +1667,8 @@ fn each_codex_level_launches_with_its_exact_flags_and_records_it() {
     let log = layout.data.join("agent.log");
     let daemon = start(&layout, &[("FAKE_AGENT_LOG", log.to_str().unwrap())]);
     let mut chat = Chat::open(&layout);
+    // This test pins the launch without the read-only server, so the switch is off.
+    mcp_set(&mut chat, false);
 
     // No permission field: Restricted, as before the field existed.
     chat.send(&global(), "first", "m-1");
@@ -1914,6 +1918,8 @@ fn claude_code_launches_with_its_exact_flags_per_level() {
         ],
     );
     let mut chat = Chat::open(&layout);
+    // This test pins the launch without the read-only server, so the switch is off.
+    mcp_set(&mut chat, false);
     for (level, key) in [(None, "c-1"), (Some("auto"), "c-2"), (Some("full"), "c-3")] {
         let mut params = json!({
             "target": global(),
@@ -4442,6 +4448,7 @@ fn the_mcp_data_line_follows_the_server_in_the_launch_prompt() {
     let log = layout.data.join("agent.log");
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
+    mcp_set(&mut chat, false);
     mcp_turn(&mut chat, "off", "m-1", None);
     mcp_set(&mut chat, true);
     mcp_turn(&mut chat, "on", "m-2", None);

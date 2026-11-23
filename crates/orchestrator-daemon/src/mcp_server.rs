@@ -1,4 +1,4 @@
-//! Read-only MCP server for one chat turn (DPES-1105 phase 6b, off by default).
+//! Read-only MCP server for one chat turn (DPES-1105 phase 6b, on by default since migration 0077).
 //!
 //! A daemon-owned loopback listener that exists for the life of one [`McpTurnServer`]. The
 //! agent CLI reaches it through the `--mcp-relay` child (`mcp_relay.rs`), which presents the

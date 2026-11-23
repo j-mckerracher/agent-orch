@@ -1052,7 +1052,7 @@ export interface DispatchDefaultsWire {
   providers: Record<string, ModelSelectionWire>;
 }
 
-/** `settings.get` mcp group: whether the read-only task tools are on. Off by default. */
+/** `settings.get` mcp group: whether the read-only task tools are on. On by default for every install. */
 export interface McpWire {
   enabled: boolean;
 }
