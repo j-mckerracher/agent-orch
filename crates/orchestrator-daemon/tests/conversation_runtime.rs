@@ -1950,7 +1950,7 @@ fn claude_code_launches_with_its_exact_flags_per_level() {
     );
     assert!(
         lines[1]
-            .contains(r#""--tools", "Read,Edit,Write,Bash,WebFetch,WebSearch", "--allowedTools", "Read,Edit,Write""#),
+            .contains(r#""--tools", "Read,Edit,Write,Bash,WebFetch,WebSearch", "--allowedTools", "Read,Edit,Write,WebFetch,WebSearch""#),
         "{}",
         lines[1]
     );
@@ -2741,6 +2741,41 @@ fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(
 #[test]
 fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
     a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(None);
+}
+
+/// A user turn that fetched the web keeps its cards pending on a real daemon: none runs on its own,
+/// and each card says it came from a web read (`after_web`). The block without the fetch runs on
+/// its own (the test above), so only the fetch changes the outcome.
+#[test]
+fn a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending() {
+    let layout = Layout::new();
+    let block = block_titled("Autonomous work");
+    let reply_file = script(&layout, &format!("On it.\n{block}"));
+    let daemon = start(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
+    let mut chat = Chat::open(&layout);
+    let sent = chat.send(&global(), "[fake:web][fake:script]", "m-1");
+    let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    let ids = proposals_of(&page, &turn_id);
+    assert!(!ids.is_empty(), "{page}");
+
+    // The matcher runs an autonomous card right after the turn completes. Polling keeps the relay
+    // open; a sleep would let it close while the test waits.
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut page = chat.get(&global(), 0);
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        page = chat.get(&global(), 0);
+    }
+    for id in &ids {
+        assert_eq!(state_in(&page, id), "pending", "{page}");
+    }
+    for proposal in page["proposals"].as_array().unwrap() {
+        assert_eq!(proposal["after_web"], true, "{proposal}");
+        assert_ne!(proposal["autonomous"], true, "{proposal}");
+    }
+    stop(&layout, daemon, chat);
 }
 
 /// A Full user turn's cards wait for the user (DPES-1105 round 2): the daemon does not run them on

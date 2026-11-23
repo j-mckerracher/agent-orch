@@ -67,6 +67,19 @@ describe("memory.set card", () => {
     expect(actionPhrase(memory("learnings"), NAMES)).toBe("record a learning small-prs-with-tests");
   });
 
+  it("says why a card from a turn that fetched the web waits for the user, and still lets the user approve it", () => {
+    const view = viewOf(proposal({ kind: "workstream.create", afterWeb: true }), null, LIVE);
+    expect(view.state).toBe("pending");
+    expect(view.message.text).toContain("fetched web content");
+    expect(view.message.text).toContain("did not run it on its own");
+    expect(view.approve.enabled).toBe(true);
+    expect(viewOf(proposal({ kind: "workstream.create" }), null, LIVE).message.text).not.toContain("web");
+  });
+
+  it("explains a refused web read in plain words when the card failed on it", () => {
+    expect(failureText(proposal({ state: "failed", errorCode: "web_content_read" }))).toMatch(/web content/);
+  });
+
   it("says Saved once executed and is a normal approvable proposal", () => {
     expect(viewOf(memory("local", { state: "executed" }), null, LIVE).pill.text).toBe("Saved");
     expect(viewOf(memory("learnings", { state: "executed" }), null, LIVE).message.text).toBe("Recorded the learning “small-prs-with-tests”.");

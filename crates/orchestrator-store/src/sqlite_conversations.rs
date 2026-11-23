@@ -805,6 +805,39 @@ impl SqliteStore {
         })
     }
 
+    /// Marks a turn as one that started a tool fetching or searching the web (DPES-1105 part 3b,
+    /// column `read_web` of migration 0080). Its content is untrusted, so the turn may not act on
+    /// its own. Safe to repeat. A turn that does not exist fails with `TurnNotFound`.
+    pub fn mark_turn_read_web(&self, turn_id: &str) -> Result<(), ConversationError> {
+        let turn_id = turn_id.to_owned();
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let result = sqlx::query("UPDATE conversation_turns SET read_web = 1 WHERE id = ?")
+                .bind(&turn_id)
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+            if result.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(ConversationError::TurnNotFound)
+            }
+        })
+    }
+
+    /// Whether the turn started a web fetch or search. `false` for a turn that does not exist.
+    pub fn turn_read_web(&self, turn_id: &str) -> Result<bool, ConversationError> {
+        let turn_id = turn_id.to_owned();
+        conversation_call(self, move |pool| async move {
+            let flag: Option<i64> =
+                sqlx::query_scalar("SELECT read_web FROM conversation_turns WHERE id = ?")
+                    .bind(&turn_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            Ok(flag.is_some_and(|flag| flag != 0))
+        })
+    }
+
     /// End a running turn. Returns the terminal entry, or `None` when the turn
     /// was already terminal (the first terminal state wins).
     pub fn finish_conversation_turn(

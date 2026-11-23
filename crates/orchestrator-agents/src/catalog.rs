@@ -2038,7 +2038,7 @@ mod tests {
                 "--tools",
                 "Read,Edit,Write,Bash,WebFetch,WebSearch",
                 "--allowedTools",
-                "Read,Edit,Write",
+                "Read,Edit,Write,WebFetch,WebSearch",
             ]
         );
         let full = argv(PermissionLevel::Full);

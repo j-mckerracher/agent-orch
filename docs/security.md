@@ -187,6 +187,19 @@ credential, permission-level and approval write (user-only methods, never action
   a user turn, so every routed request goes back to the user's word or the user's approval.
   One request is the origin of at most 5 tasks started this way. The same checks run again
   when a restart finishes an approved action.
+- Web content (DPES-1105 part 3b). A turn that started a web tool (`WebFetch`, `WebSearch`,
+  Copilot's `web_fetch`, Codex's `web_search`, or any name containing `web` or `fetch`, or
+  exactly `url`) may not act on its own, not even the kinds a report-read turn may still retry,
+  message or ask about. Its proposals stay cards, and each card says it came from a turn that
+  fetched web content. The mark is set when the tool starts (`mark_turn_read_web`, column
+  `read_web`, migration 0080) and it is not capped like the stored tool rows; a mark that cannot
+  be stored fails the turn. The one-card refusal code is `web_content_read`. Wake turns are
+  Restricted and unaffected.
+  Gap, stated plainly: a shell `curl` at Auto is a command inside Bash, not a web tool, so the
+  daemon cannot see it, and such a turn is not marked. Chat Auto's web access is therefore a
+  second channel alongside the shell the user already allows at Auto. Closing it means denying
+  network in Bash, which is a separate decision.
+  Gap: the name rule is by pattern for Copilot's URL tool, verified only as `web_fetch`.
 - Bounds. At most 5 actions a turn run on their own; a task's project must be registered and
   not removed; a pull-request task stays a card (it publishes to a remote); the approve-time
   envelope and promotion re-checks apply; the turn must have completed at a level that

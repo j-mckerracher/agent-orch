@@ -71,6 +71,7 @@ const FAILURE_TEXT: Readonly<Record<string, string>> = {
   grant_revoked: "The standing approval was revoked before this ran. Nothing was changed. Ask the orchestrator to propose again, or approve it yourself.",
   autonomy_off: "Acting on its own was turned off before this ran. Nothing was changed. Ask the orchestrator to propose again.",
   no_user_origin: "The orchestrator cannot start new work on its own without a message from you. Nothing was changed.",
+  web_content_read: "The orchestrator did not run this on its own, because its turn fetched web content. Nothing was changed.",
   user_word_required: "This change needs your approval, so it did not run on its own. Nothing was changed.",
   grant_expired: "The standing approval had expired before this ran. Nothing was changed. Ask the orchestrator to propose again, or approve it yourself.",
   internal: "The app could not finish this change. Nothing else was changed. Ask the orchestrator to propose it again.",
@@ -718,10 +719,12 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
       ? "danger"
       : "primary";
   const rejectEnabled = ctx.canDecide && ctx.approver && !ctx.deciding;
+  // A card from a turn that fetched web content waits for the user, and the card says why (DPES-1105 part 3b).
+  const webNote = p.afterWeb === true ? " This came from a turn that fetched web content, so the orchestrator did not run it on its own." : "";
   return {
     state: "pending",
     pill: { tone: "info", text: "Pending approval" },
-    message: { tone: approveBlock === null ? "info" : "warn", text: approveBlock ?? "Nothing runs until you approve." },
+    message: { tone: approveBlock === null ? "info" : "warn", text: (approveBlock ?? "Nothing runs until you approve.") + webNote },
     approve: { enabled: approveBlock === null, reason: approveBlock, variant },
     reject: { enabled: rejectEnabled, reason: rejectEnabled ? null : approveBlock },
   };

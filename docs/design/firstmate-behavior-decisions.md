@@ -468,3 +468,11 @@ DPES-1108, branch `feat/DPES-1108_integration`, based on phase 4. It merges phas
 - Run locally and passed: `cargo test -p orchestrator-core --lib` (322 tests), the whole `cargo test -p orchestrator-store` suite with the new `schema_kinds`, `turn_links` and `coordinators` tests, and the desktop vitest suite.
 - No real agent turn was run. Whether a real model routes, answers and reports as the charter and "Run at once" say is not measured.
 - `docs/security.md` section 6 now covers the combination (learnings, routing, coordinator reports and tasks). It has not been reviewed by a person other than its author.
+
+## DPES-1105 part 3b: web access, web content and the preamble cap
+
+- **1. Web access at Auto is for chat turns only.** Copilot drops `--deny-tool url` for a chat turn at Auto. Claude adds `WebFetch,WebSearch` to the chat turn's `--tools` and `--allowedTools` (the mode's flags, `modes.rs`). Codex sets `sandbox_workspace_write.network_access=true` for a chat turn at Auto, as its task path does. Tasks keep the URL deny and their argv does not change: a test pins the Copilot task argv.
+- **2. A turn that fetched web content may not act on its own.** The rule and its refusal code are in `docs/security.md`, section 6. It is stricter than the report-read rule on purpose: a report-read turn may still retry, message or ask about existing work, and a web-read turn may not. A web tool is recognized by name (`is_web_tool`), because the three agents name it differently and only some of the names are verified.
+- **3. The preamble cap is 6 KiB.** Action kinds added in part 3b need room the 4 KiB cap did not have. `MAX_INSTRUCTIONS_BYTES` is one constant, checked at compile time. orch-pr4 rebases on this value; a larger cap needs a decision above the worker.
+- **4. Live checks, and what they do not show.** Claude `WebFetch` ran at Auto with and without the allow entry (two calls, no permission denial). Copilot `web_fetch` ran at the chat Auto flags and was denied when `--deny-tool url` was restored. Codex's network flag was not checked: the account's spend cap stopped both calls before a command ran. `WebSearch` on Claude was not run live.
+- **5. Not closed here.** A shell `curl` at Auto is not a web tool to the daemon, and such a turn is not marked. Denying network inside Bash is a separate decision.
