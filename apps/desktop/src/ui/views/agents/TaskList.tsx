@@ -1,6 +1,7 @@
 /** The task list: five status tabs with counts and a local filter. A row opens the task's own view. */
 import { useState } from "react";
 import { agentDisplayName } from "../../../daemon/agentDisplayNames";
+import { stallText } from "../../format";
 import type { QueueWait } from "../../../sources/surfaces/types";
 import { QueueWaitNote, useQueueWaits } from "../../QueueWaitNote";
 import { TaskPermissionBadge, ToolsNotice } from "../../TaskPermission";
@@ -48,9 +49,11 @@ function TaskRow({ row, wait, onOpen }: { row: WorkRow; wait?: QueueWait; onOpen
           <span className="ws-row-name">{row.objective}</span>
           <small>{taskSubtitle(row)}</small>
           <QueueWaitNote state={row.state} wait={wait} />
+          {row.stalled && <small>{stallText(row.stalled)}</small>}
           <ToolsNotice notice={row.toolsNotice} />
         </span>
         {row.blocked && <Pill tone="warn">Blocked</Pill>}
+        {row.stalled && <Pill tone="warn">Stalled</Pill>}
         <TaskPermissionBadge level={row.permission} />
         <span aria-hidden="true">›</span>
       </button>

@@ -158,6 +158,20 @@ describe("Agents, the task list", () => {
     expect(screen.getByText("No tasks have failed.")).toBeInTheDocument();
   });
 
+  it("marks a stalled running task with its quiet minutes, and leaves an unstalled one unmarked", async () => {
+    const fake = seeded();
+    fake.tasks = [
+      mkTask("t-quiet", REPO, { state: "Running", stalled: { for_ms: 12 * 60_000 + 5_000 } }),
+      mkTask("t-ok", REPO, { state: "Running" }),
+    ];
+    await mountAgents(fake, { live: true });
+    await screen.findByRole("tab", { name: "Running 2" });
+    const quiet = screen.getByRole("button", { name: /t-quiet/ });
+    expect(within(quiet).getByText("Stalled")).toBeInTheDocument();
+    expect(within(quiet).getByText("No events for 12 min; files unchanged since the last check")).toBeInTheDocument();
+    expect(within(screen.getByRole("button", { name: /t-ok/ })).queryByText("Stalled")).not.toBeInTheDocument();
+  });
+
   it("shows an empty state when there are no tasks", async () => {
     const fake = seeded();
     fake.tasks = [];

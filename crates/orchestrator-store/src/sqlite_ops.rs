@@ -69,6 +69,16 @@ pub struct OpenTask {
 
 /// Decodes one open-task row. The select must name `id, project_id, state, objective,
 /// workstream_id, failure_reason, changed_files, minutes_in_state, report_relayed`.
+fn workspace_from_row(row: &SqliteRow) -> Result<Workspace, StoreError> {
+    Ok(Workspace {
+        id: row.try_get("id")?,
+        task_id: row.try_get("task_id")?,
+        path: row.try_get("path")?,
+        branch: row.try_get("branch")?,
+        base_commit: row.try_get("base_commit")?,
+    })
+}
+
 pub(crate) fn open_task_from_row(row: &SqliteRow) -> Result<OpenTask, StoreError> {
     let id: String = row.try_get("id")?;
     let corrupt = |detail: &str| StoreError::Corrupt {
@@ -337,17 +347,22 @@ impl SqliteStore {
             .bind(task_id)
             .fetch_all(&pool)
             .await?;
-            rows.into_iter()
-                .map(|row| {
-                    Ok(Workspace {
-                        id: row.try_get("id")?,
-                        task_id: row.try_get("task_id")?,
-                        path: row.try_get("path")?,
-                        branch: row.try_get("branch")?,
-                        base_commit: row.try_get("base_commit")?,
-                    })
-                })
-                .collect()
+            rows.iter().map(workspace_from_row).collect()
+        })
+    }
+
+    /// The task's newest workspace. Each attempt adds its own as it starts, so this is the running
+    /// attempt's. Insertion order (`rowid`) is used because identifiers sort wrongly past nine.
+    pub fn latest_workspace_for_task(&self, task_id: &str) -> Result<Option<Workspace>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row = sqlx::query(
+                "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE task_id = ? ORDER BY rowid DESC LIMIT 1",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?;
+            row.as_ref().map(workspace_from_row).transpose()
         })
     }
 

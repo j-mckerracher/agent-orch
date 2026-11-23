@@ -198,6 +198,43 @@ pub fn stalled(
     (quiet_ms >= millis(quiet_for)).then_some(Stall::NoEvents { quiet_ms })
 }
 
+/// A quiet task's worktree as of its last due check. `fingerprint` is `None` when the task has
+/// no readable worktree: its stall then rests on events alone, so `held_still` is true.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorktreeMark {
+    pub fingerprint: Option<u64>,
+    pub held_still: bool,
+}
+
+/// Folds a due check's worktree fingerprint into the task's mark. A worktree holds still once
+/// it matches the check before, so the first check only records it and counts as activity.
+pub fn fold_worktree(previous: Option<WorktreeMark>, fingerprint: Option<u64>) -> WorktreeMark {
+    match fingerprint {
+        None => WorktreeMark { fingerprint: None, held_still: true },
+        Some(fingerprint) => WorktreeMark {
+            fingerprint: Some(fingerprint),
+            held_still: previous.and_then(|mark| mark.fingerprint) == Some(fingerprint),
+        },
+    }
+}
+
+/// A quiet task's mark after one tick, and whether this tick checked its worktree. Between due
+/// checks the carried mark stands; so it does when the read fails, so a store error cannot
+/// reset the task's progress or stall it early.
+pub fn advance_worktree<E>(
+    carried: Option<WorktreeMark>,
+    due_now: bool,
+    read_fingerprint: impl FnOnce() -> Result<Option<u64>, E>,
+) -> (Option<WorktreeMark>, bool) {
+    if !due_now {
+        return (carried, false);
+    }
+    match read_fingerprint() {
+        Ok(fingerprint) => (Some(fold_worktree(carried, fingerprint)), true),
+        Err(_) => (carried, false),
+    }
+}
+
 #[derive(Debug)]
 struct Window {
     due_ms: u64,
@@ -665,5 +702,36 @@ mod tests {
             wake_record_id("conversation:workstream:a", "failed:t1:7")
         );
         assert!(id.starts_with("wake-") && id.len() == 5 + 64);
+    }
+
+    #[test]
+    fn a_failed_worktree_read_keeps_the_carried_mark_and_does_not_count_as_a_check() {
+        let carried = fold_worktree(None, Some(7));
+        let (mark, checked) = advance_worktree(Some(carried), true, || Err::<Option<u64>, ()>(()));
+        assert_eq!(mark, Some(carried));
+        assert!(!checked);
+        let (mark, checked) = advance_worktree(None, true, || Err::<Option<u64>, ()>(()));
+        assert_eq!(mark, None, "no mark yet stays unmarked, not stalled");
+        assert!(!checked);
+    }
+
+    #[test]
+    fn between_due_checks_the_worktree_is_not_read() {
+        let carried = fold_worktree(None, Some(7));
+        let (mark, checked) =
+            advance_worktree(Some(carried), false, || -> Result<Option<u64>, ()> { panic!("read") });
+        assert_eq!(mark, Some(carried));
+        assert!(!checked);
+    }
+
+    #[test]
+    fn a_due_check_folds_the_fingerprint_and_holds_still_on_the_second_match() {
+        let (first, checked) = advance_worktree(None, true, || Ok::<_, ()>(Some(7)));
+        assert!(checked);
+        assert!(!first.unwrap().held_still, "the first check counts as activity");
+        let (second, _) = advance_worktree(first, true, || Ok::<_, ()>(Some(7)));
+        assert!(second.unwrap().held_still);
+        let (changed, _) = advance_worktree(second, true, || Ok::<_, ()>(Some(8)));
+        assert!(!changed.unwrap().held_still);
     }
 }

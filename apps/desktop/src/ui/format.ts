@@ -1,5 +1,6 @@
 import type { Approval, Session, SessionEntry, TaskRecord, TaskState } from "../daemon/types";
 import { NO_HELD, type HeldSets } from "../sources/surfaces/holds";
+import type { TaskStall } from "../sources/surfaces/types";
 import type { TaskFilter } from "./router";
 
 /** Local-only match for the top bar, the Agents view and the project list: not the project list's three filters. */
@@ -9,6 +10,14 @@ export type TaskMatch = "all" | "queued" | "running" | "blocked" | "review" | "t
 export function basename(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
+}
+
+/**
+ * Fleet and Activity wording for a daemon stall; minutes are whole, floored from `forMs`. The
+ * daemon only proves the files stayed unchanged between its last two checks, so the text claims no more.
+ */
+export function stallText(stall: TaskStall): string {
+  return `No events for ${Math.floor(stall.forMs / 60_000)} min; files unchanged since the last check`;
 }
 
 export const TASK_STATES: readonly TaskState[] = [

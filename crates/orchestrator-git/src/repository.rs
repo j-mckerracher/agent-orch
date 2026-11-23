@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::Error;
@@ -85,6 +87,48 @@ impl Repository {
 
     pub fn git_common_dir(&self) -> &Path {
         &self.git_common_dir
+    }
+
+    /// An in-process change marker for this work tree: a hash of `HEAD`, of `git status`, and of
+    /// each listed file's size and mtime. `HEAD` is in it so a commit that leaves the tree clean
+    /// still counts as a change. The status read takes no optional locks, so it cannot make a
+    /// running agent's own git command fail on `index.lock`. It answers only whether anything changed since the last
+    /// call, so compare values within one process; they are not stable across Rust releases.
+    pub fn worktree_fingerprint(&self) -> Result<u64, Error> {
+        let status = git_bytes(
+            "read worktree status",
+            &self.path,
+            [
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
+        )?;
+        let head = git_bytes("read worktree head", &self.path, ["rev-parse", "HEAD"])?;
+        let mut hasher = DefaultHasher::new();
+        head.hash(&mut hasher);
+        let mut fields = status.split(|byte| *byte == 0).filter(|field| !field.is_empty());
+        while let Some(field) = fields.next() {
+            field.hash(&mut hasher);
+            // A rename or copy carries its source path as the next NUL-separated field.
+            if field.iter().take(2).any(|code| matches!(*code, b'R' | b'C')) {
+                if let Some(source) = fields.next() {
+                    source.hash(&mut hasher);
+                }
+            }
+            let relative = String::from_utf8_lossy(field.get(3..).unwrap_or_default());
+            match std::fs::metadata(self.path.join(&*relative)) {
+                Ok(meta) => {
+                    meta.len().hash(&mut hasher);
+                    meta.modified().ok().hash(&mut hasher);
+                }
+                // A removed file is already recorded by its status line.
+                Err(_) => 0_u8.hash(&mut hasher),
+            }
+        }
+        Ok(hasher.finish())
     }
 
     /// Resolve a base ref to its commit. A dirty primary checkout is

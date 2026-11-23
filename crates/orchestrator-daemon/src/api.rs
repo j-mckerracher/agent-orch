@@ -82,6 +82,8 @@ pub(crate) struct DaemonApi {
     /// The wake scheduler (DPES-1105 phase 3). Absent without an executor, as in tests that
     /// build their own with a manual clock.
     wake: Option<Arc<wake::WakeService>>,
+    /// Stall verdicts for running tasks, read by `tasks.list` and `queue.snapshot`.
+    stalls: Arc<wake::StallBoard>,
     /// The standing-grant matcher thread (DPES-1105 phase 5). Started by `main` once the API is
     /// in an `Arc`; stopped by `shutdown`.
     grant_matcher: Mutex<Option<grant_matcher::GrantMatcherHandle>>,
@@ -318,6 +320,7 @@ impl DaemonApi {
             conversations,
             catalog_cache,
             wake: None,
+            stalls: Arc::new(wake::StallBoard::default()),
             grant_matcher: Mutex::new(None),
             grant_try_state: Mutex::new(grant_matcher::TryState::default()),
             github,
@@ -354,6 +357,7 @@ impl DaemonApi {
                 Arc::new(wake::SystemClock),
                 api.config.load.clone(),
                 api.config.diagnostics.clone(),
+                api.stalls.clone(),
             )
             .with_stop_gate(api.stop_gate.clone()),
         );
@@ -1327,10 +1331,18 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .into_iter()
             .filter(|task| !archived.contains(&task.contract.id))
-            .map(|task| crate::task_view::task_view(&task))
-            .collect::<Result<_, _>>()
-            .map_err(|_| RpcError::Internal)?;
-        Ok(Value::Array(tasks))
+            .collect();
+        let rows = tasks
+            .iter()
+            .map(|task| {
+                let mut row = crate::task_view::task_view(task).map_err(|_| RpcError::Internal)?;
+                if let Some(stall) = self.stalls.get(&task.contract.id) {
+                    row["stalled"] = serde_json::to_value(stall).map_err(|_| RpcError::Internal)?;
+                }
+                Ok(row)
+            })
+            .collect::<Result<Vec<Value>, RpcError>>()?;
+        Ok(Value::Array(rows))
     }
 
     fn get_task(&self, params: Value) -> Result<Value, RpcError> {

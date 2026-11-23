@@ -59,6 +59,8 @@ struct RunningEntry {
     task_id: String,
     project_id: String,
     agent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stalled: Option<super::wake::TaskStall>,
 }
 
 #[derive(Serialize)]
@@ -129,7 +131,7 @@ impl DaemonApi {
             .collect();
         // Same rule as the executor: a task may start while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
-        let snapshot = build_snapshot(
+        let mut snapshot = build_snapshot(
             &reading,
             self.store.store_epoch().map_err(map_store_error)?,
             self.config.limits,
@@ -138,6 +140,9 @@ impl DaemonApi {
             self.config.load.start_gate(Instant::now()),
             &authorization,
         )?;
+        for entry in &mut snapshot.running {
+            entry.stalled = self.stalls.get(&entry.task_id);
+        }
         serde_json::to_value(snapshot).map_err(|_| RpcError::Internal)
     }
 
@@ -293,6 +298,7 @@ pub(super) fn build_snapshot(
             task_id: task.contract.id.clone(),
             project_id: task.contract.project_id.clone(),
             agent: task.contract.agent.clone(),
+            stalled: None,
         })
         .collect();
     running.sort_by(|left, right| left.task_id.cmp(&right.task_id));

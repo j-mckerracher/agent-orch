@@ -159,6 +159,11 @@ export interface Session {
   state: SessionState;
 }
 
+/** Stall the daemon reports for a running attempt, as of its last check. Absent when not stalled. */
+export interface TaskStallWire {
+  for_ms: number;
+}
+
 export interface TaskRecord {
   contract: TaskContract;
   state: TaskState;
@@ -167,6 +172,8 @@ export interface TaskRecord {
   /** Audit transitions in order; unit variants such as "TaskAdmitted". */
   events: string[];
   version: number;
+  /** Present only while the daemon sees the running attempt as stalled; absent or null otherwise. */
+  stalled?: TaskStallWire | null;
   /** DPES-1126. The level the agent actually ran with. Absent from older daemons; read it with `taskPermissionLevel`. */
   permission_level?: string;
   /** DPES-1126. Tools the worker lacked during the run. Absent or null when there were none. */

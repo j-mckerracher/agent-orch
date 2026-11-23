@@ -980,7 +980,16 @@
    "api::admission::tests::unset_limits_stay_off",
    "api::admission::tests::valid_limits_are_parsed_at_their_boundaries",
    "api::admission::tests::a_sample_still_missing_after_two_intervals_fails_open_and_is_logged",
-   "an_invalid_limit_refuses_to_start_and_names_the_variable"
+   "an_invalid_limit_refuses_to_start_and_names_the_variable",
+   "api::wake::tests::a_failed_worktree_read_inside_one_interval_records_no_extra_work_check",
+   "api::wake::tests::a_failed_worktree_read_keeps_the_last_mark_and_is_read_again_on_the_next_tick",
+   "api::wake::tests::a_quiet_task_whose_worktree_cannot_be_read_is_not_stalled",
+   "api::wake::tests::a_quiet_task_whose_worktree_changed_since_the_last_check_is_not_stalled",
+   "api::wake::tests::a_quiet_task_whose_worktree_held_still_is_stalled",
+   "api::wake::tests::a_quiet_unchanged_task_stays_on_the_board_and_journals_its_silence_after_crossing_its_wall_time",
+   "api::wake::tests::a_removed_worktree_of_an_earlier_attempt_does_not_block_the_running_attempts_stall",
+   "api::wake::tests::a_stalled_task_is_on_the_board_until_its_work_resumes",
+   "api::wake::tests::a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",

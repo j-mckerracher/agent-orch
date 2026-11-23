@@ -505,6 +505,10 @@ export interface QueueWait {
   detail: string;
   nextStep?: string;
 }
+/** The daemon's stall view of a running attempt. `forMs` is the figure the daemon reported. */
+export interface TaskStall {
+  forMs: number;
+}
 export interface QueueEntry {
   taskId: string;
   projectId: string;
@@ -513,6 +517,8 @@ export interface QueueEntry {
   state: TaskState;
   /** Null for entries that are not waiting (running). `unknown` means the daemon reports no reason. */
   waiting: QueueWait | null;
+  /** Absent or null when the task is not stalled. */
+  stalled?: TaskStall | null;
 }
 export type AttentionPriority = "P1" | "P2" | "unknown";
 export interface AttentionItem {

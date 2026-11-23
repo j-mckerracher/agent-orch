@@ -29,6 +29,7 @@ regex = { version = "=1.13.2", default-features = false, features = ["std", "per
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "sqlite"] }
 
 # Re-executes its own binary as the fake agent, so it needs a custom main and
 # runs identically on Unix and Windows (`cargo test -p orchestrator-daemon --test lifecycle`).

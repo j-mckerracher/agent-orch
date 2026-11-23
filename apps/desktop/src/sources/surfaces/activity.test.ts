@@ -180,6 +180,14 @@ describe("live D11 activity adapter", () => {
     expect(data.queued[0]!.waiting!.detail).toMatch(/restart gate/);
   });
 
+  it("carries a daemon stall on its running entry and leaves unstalled entries without one", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("s1", ALPHA, { state: "Running", stalled: { for_ms: 3_600_000 } }), mkTask("r2", ALPHA, { state: "Running" })];
+    const data = await okActivity(fake);
+    expect(data.running.find((entry) => entry.taskId === "s1")?.stalled).toEqual({ forMs: 3_600_000 });
+    expect(data.running.find((entry) => entry.taskId === "r2")?.stalled).toBeUndefined();
+  });
+
   it("lists Verifying tasks as active work without counting them against the slots", async () => {
     const fake = new FakeDaemon();
     fake.tasks = [mkTask("r1", ALPHA, { state: "Running" }), mkTask("v1", ALPHA, { state: "Verifying" }), mkTask("c1", ALPHA, { state: "Created" })];
