@@ -1364,7 +1364,7 @@ Kinds: workstream.create (title, summary, ref); workstream.update (workstream_id
 /// `task.message` no longer fit; DPES-1105 (task.propose fields) raised it to 5 KiB for the
 /// permission, dependency, parent and attempt-limit fields. The prompt budget below still holds
 /// every agent's command line.
-const MAX_INSTRUCTIONS_BYTES: usize = 5 * 1024;
+pub(crate) const MAX_INSTRUCTIONS_BYTES: usize = 5 * 1024;
 const _: () = assert!(INSTRUCTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 const _: () = assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 
