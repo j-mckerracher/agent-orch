@@ -5,6 +5,20 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.43](https://github.com/mc-innersource/motif-mcao/compare/v0.1.42...v0.1.43) (2026-11-23)
+
+
+### Bug Fixes
+
+* **agents:** DPES-1106 - Remove Pi option and make GitHub Copilot discoverable ([1c366b8](https://github.com/mc-innersource/motif-mcao/commit/1c366b84f2ae251e6130084b0fad0aabb3d8f931))
+* **ci:** DPES-1106 - Update url crate for RUSTSEC-2026-0592 and await catalog in SettingsView tests ([6ff913f](https://github.com/mc-innersource/motif-mcao/commit/6ff913f20b2e23ab7abbd960386132df64213f30))
+* **ci:** DPES-1106 - Update url crate for RUSTSEC-2026-0592 and await catalog in SettingsView tests ([aae84b1](https://github.com/mc-innersource/motif-mcao/commit/aae84b122ec3baae7e5853cdef68b28ba3932c22))
+
+
+### Tests
+
+* **desktop:** DPES-1106 - Update e2e agent expectations after removing Pi ([c65dca9](https://github.com/mc-innersource/motif-mcao/commit/c65dca903a66e3158b549e1555b7fb28b966e9fa))
+
 ## [0.1.42](https://github.com/mc-innersource/motif-mcao/compare/v0.1.41...v0.1.42) (2026-11-22)
 
 
