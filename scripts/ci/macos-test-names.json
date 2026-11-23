@@ -1132,7 +1132,10 @@
    "executor::tests::tasks_interrupt_moves_running_task_to_waiting_preserving_session",
    "executor::tests::tasks_steer_queues_message_and_interrupts_running_task_to_resume",
    "api::authority_tests::a_turn_that_fetched_the_web_keeps_its_proposals_from_running_on_their_own",
-   "a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending"
+   "a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending",
+   "api::actions_phase4_tests::approving_a_project_register_registers_a_repository_and_refuses_a_plain_folder",
+   "api::actions_phase4_tests::approving_each_new_action_kind_runs_without_waiting_on_the_gate",
+   "api::conversation_snapshot::tests::a_project_register_is_offered_only_to_the_global_conversation"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
