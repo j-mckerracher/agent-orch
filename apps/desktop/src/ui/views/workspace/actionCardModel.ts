@@ -39,6 +39,12 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   // The heading names the document: see `MEMORY_HEADINGS`.
   "memory.set": { heading: "Save a preference", done: "Saved" },
   "project.remove": { heading: "Remove project", done: "Removed" },
+  "project.register": { heading: "Add a project", done: "Added" },
+  "task.archive": { heading: "Archive task", done: "Archived" },
+  "task.discard": { heading: "Discard task", done: "Discarded" },
+  "memory.remove": { heading: "Remove a saved entry", done: "Removed" },
+  "workstream.unlink_task": { heading: "Take a task out of a workstream", done: "Taken out" },
+  "workstream.prioritize": { heading: "Move a workstream to the top", done: "Moved" },
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
   "coordinator.route": { heading: "Route work to the project coordinator", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },
@@ -131,6 +137,22 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     not_found: "This coordinator is no longer active. Nothing was reported.",
     conflict: "The routed request this names is unknown or already answered. Nothing was reported.",
     invalid: "The request is outside this conversation, or the note is not valid. Nothing was reported.",
+  },
+  "project.register": {
+    invalid: "The folder is not a git repository, or it is already a project. Nothing was added.",
+    conflict: "A project with this folder is registered already. Nothing was added.",
+  },
+  "task.archive": {
+    conflict: "The task is not finished, so it was not archived. Nothing was changed.",
+    not_found: "The task is gone. Nothing was changed.",
+  },
+  "task.discard": {
+    conflict: "The task is still running, so it was not discarded. Nothing was changed.",
+    not_found: "The task is gone. Nothing was changed.",
+  },
+  "workstream.prioritize": {
+    conflict: "The workstream is archived, so it cannot move. Nothing was changed.",
+    not_found: "The workstream is gone. Nothing was changed.",
   },
   "project.remove": {
     not_found: "The project is gone. Nothing was changed.",
@@ -511,6 +533,17 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Task id", text(x.task_id)),
       ];
     }
+    case "project.register":
+      return [field("Folder", text(x.path))];
+    case "task.archive":
+    case "task.discard":
+      return [field("Task id", text(x.task_id))];
+    case "memory.remove":
+      return [field("Document", text(x.document)), field("Key", text(x.key))];
+    case "workstream.unlink_task":
+      return [field("Workstream id", text(x.workstream_id)), field("Task id", text(x.task_id))];
+    case "workstream.prioritize":
+      return [field("Workstream id", text(x.workstream_id))];
     case "project.remove": {
       const project = text(x.project);
       const name = p.target?.projectName;
@@ -653,6 +686,18 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
       return `Sent the message to the waiting worker of “${subjectOf(p, names)}”. It continues with it.`;
     case "project.remove":
       return `Removed project “${subjectOf(p, names)}”. Its tasks stay in history.`;
+    case "project.register":
+      return `Added the project “${subjectOf(p, names)}”.`;
+    case "task.archive":
+      return `Archived the task “${subjectOf(p, names)}”. It leaves the task lists.`;
+    case "task.discard":
+      return `Discarded the task “${subjectOf(p, names)}”.`;
+    case "memory.remove":
+      return `Removed “${subjectOf(p, names)}” from your saved entries.`;
+    case "workstream.unlink_task":
+      return `Took the task out of the workstream “${subjectOf(p, names)}”.`;
+    case "workstream.prioritize":
+      return `Moved the workstream “${subjectOf(p, names)}” to the top.`;
     case "memory.set":
       return text(p.params.document) === "learnings"
         ? `Recorded the learning “${subjectOf(p, names)}”.`
@@ -715,6 +760,7 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
     p.kind === "task.cancel" ||
     p.kind === "task.revise" ||
     p.kind === "project.remove" ||
+    p.kind === "task.discard" ||
     p.kind === "delivery.merge"
       ? "danger"
       : "primary";

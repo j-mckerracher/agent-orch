@@ -124,6 +124,12 @@ enum Execution {
     Link(LinkTaskParams),
     ReviseTask(Box<ReviseTaskExec>),
     RemoveProject(RemoveParams),
+    RegisterProject(RegisterProjectParams),
+    ArchiveTask(ArchiveTaskParams),
+    DiscardTask(DiscardTaskParams),
+    RemoveMemory(RemoveMemoryParams),
+    UnlinkTask(UnlinkTaskExecParams),
+    PrioritizeWorkstream(PrioritizeWorkstreamParams),
     HoldDecision(HoldParams),
     AskDecision(AskParams),
     MessageTask(MessageParams),
@@ -195,6 +201,52 @@ struct ReviseTaskExec {
 #[derive(Serialize)]
 struct RemoveParams {
     project_id: String,
+}
+
+/// `project.register`: the `projects.register` request. The path is the card's, in full.
+#[derive(Serialize)]
+struct RegisterProjectParams {
+    path: String,
+}
+
+/// `task.archive`: the `tasks.archive` request for one task.
+#[derive(Serialize)]
+struct ArchiveTaskParams {
+    task_id: String,
+    idempotency_key: String,
+}
+
+/// `task.discard`: the `tasks.discard` request for one task.
+#[derive(Serialize)]
+struct DiscardTaskParams {
+    task_id: String,
+    idempotency_key: String,
+}
+
+/// `memory.remove`: the `memory.remove` request. `document` is kept for the scope checks only.
+#[derive(Serialize)]
+struct RemoveMemoryParams {
+    kind: &'static str,
+    scope: String,
+    key: String,
+    #[serde(skip)]
+    document: (MemoryKind, MemoryScope),
+    idempotency_key: String,
+}
+
+/// `workstream.unlink_task`: the `workstreams.unlink_task` request.
+#[derive(Serialize)]
+struct UnlinkTaskExecParams {
+    workstream_id: String,
+    task_id: String,
+    idempotency_key: String,
+}
+
+/// `workstream.prioritize`: the `workstreams.prioritize` request.
+#[derive(Serialize)]
+struct PrioritizeWorkstreamParams {
+    workstream_id: String,
+    idempotency_key: String,
 }
 
 /// A `decision.hold`. The key seeds the hold id, so a rerun finds the hold it made.
@@ -274,6 +326,12 @@ impl Execution {
             Self::Link(_) => "workstreams.link_task",
             Self::ReviseTask(_) => "tasks.revise",
             Self::RemoveProject(_) => "projects.remove",
+            Self::RegisterProject(_) => "projects.register",
+            Self::ArchiveTask(_) => "tasks.archive",
+            Self::DiscardTask(_) => "tasks.discard",
+            Self::RemoveMemory(_) => "memory.remove",
+            Self::UnlinkTask(_) => "workstreams.unlink_task",
+            Self::PrioritizeWorkstream(_) => "workstreams.prioritize",
             Self::HoldDecision(_) => "holds.set",
             Self::AskDecision(_) => "decisions.ask",
             Self::MessageTask(_) => "tasks.message",
@@ -303,6 +361,12 @@ impl Execution {
                 }))
             }
             Self::RemoveProject(request) => serde_json::to_value(request),
+            Self::RegisterProject(request) => serde_json::to_value(request),
+            Self::ArchiveTask(request) => serde_json::to_value(request),
+            Self::DiscardTask(request) => serde_json::to_value(request),
+            Self::RemoveMemory(request) => serde_json::to_value(request),
+            Self::UnlinkTask(request) => serde_json::to_value(request),
+            Self::PrioritizeWorkstream(request) => serde_json::to_value(request),
             Self::HoldDecision(request) => serde_json::to_value(request),
             Self::AskDecision(request) => serde_json::to_value(request),
             Self::MessageTask(request) => serde_json::to_value(request),
@@ -346,6 +410,34 @@ impl Execution {
                 .map(|link| link.task_id)
                 .map_err(ActionError::from),
             Self::ReviseTask(exec) => exec.run(api),
+            // Each arm calls a helper that does not take the idempotency gate: this approval holds it
+            // (`resolve_as`), and taking it again would wait on itself forever.
+            Self::RegisterProject(request) => {
+                let root = api.register_repository(&request.path)?;
+                Ok(project_code(&root))
+            }
+            Self::ArchiveTask(request) => {
+                let archived = api.archive_tasks_locked(std::slice::from_ref(&request.task_id))?;
+                api.release_task_slots(&archived);
+                Ok(request.task_id.clone())
+            }
+            Self::DiscardTask(request) => {
+                api.discard_task_locked(&request.task_id)?;
+                Ok(request.task_id.clone())
+            }
+            Self::RemoveMemory(request) => {
+                let (kind, scope) = &request.document;
+                api.remove_memory_entry_locked(*kind, scope, &request.key)?;
+                Ok(format!("{}:{}", request.kind, request.key))
+            }
+            Self::UnlinkTask(request) => {
+                api.unlink_task_locked(&request.workstream_id, &request.task_id)?;
+                Ok(request.task_id.clone())
+            }
+            Self::PrioritizeWorkstream(request) => {
+                api.prioritize_workstream_locked(&request.workstream_id)?;
+                Ok(request.workstream_id.clone())
+            }
             Self::RemoveProject(request) => {
                 match api.store.archive_project(&request.project_id) {
                     Ok(_) => Ok(project_code(&request.project_id)),
@@ -476,6 +568,13 @@ impl Execution {
             Self::Retry(request) => return retry_effect(api, &request.task_id),
             Self::Link(request) => return link_effect(api, request),
             Self::ReviseTask(exec) => return exec.effect_exists(api),
+            Self::RegisterProject(request) => return register_effect(api, &request.path),
+            // These RPCs carry an idempotency key, so a rerun replays the stored reply.
+            Self::ArchiveTask(_)
+            | Self::DiscardTask(_)
+            | Self::RemoveMemory(_)
+            | Self::UnlinkTask(_)
+            | Self::PrioritizeWorkstream(_) => return Ok(None),
             Self::RemoveProject(request) => {
                 return match api.store.project_is_archived(&request.project_id) {
                     Ok(true) => Ok(Some(project_code(&request.project_id))),
@@ -905,6 +1004,22 @@ fn find_task(api: &DaemonApi, task_id: &str) -> Result<Option<TaskRecord>, Actio
 
 /// A cancel's effect is in place when the task is cancelled, or when its owner has a
 /// cancellation request open. The task itself stops later, when the owner confirms.
+/// Whether the repository at `path` is already registered and not removed: the project's code.
+/// `projects.register` has no idempotency key, so a rerun finds the project it made here.
+fn register_effect(api: &DaemonApi, path: &str) -> Result<Option<String>, ActionError> {
+    let Ok(repository) = Repository::new(std::path::Path::new(path)) else {
+        return Ok(None);
+    };
+    let root = repository.path().display().to_string();
+    let registered =
+        matches!(api.store.get_project(&root), Ok(project) if project.root_path == root);
+    let archived = api
+        .store
+        .project_is_archived(&root)
+        .map_err(ActionError::from)?;
+    Ok((registered && !archived).then(|| project_code(&root)))
+}
+
 fn cancel_effect(api: &DaemonApi, task_id: &str) -> Result<Option<String>, ActionError> {
     let Some(task) = find_task(api, task_id)? else {
         return Ok(None);
@@ -1353,6 +1468,18 @@ impl DaemonApi {
             }
             // Removing a project reaches outside any one workstream, and a workstream neither
             // routes nor reports.
+            Execution::ArchiveTask(request) => {
+                self.task_in_workstream(&request.task_id, workstream)?
+            }
+            Execution::DiscardTask(request) => {
+                self.task_in_workstream(&request.task_id, workstream)?
+            }
+            Execution::RemoveMemory(request) => {
+                request.document.1 == MemoryScope::Workstream(workstream.to_owned())
+            }
+            Execution::UnlinkTask(request) => request.workstream_id == workstream,
+            Execution::PrioritizeWorkstream(request) => request.workstream_id == workstream,
+            Execution::RegisterProject(_) => false,
             Execution::RemoveProject(_) | Execution::Route(_) | Execution::Report(_) => false,
         })
     }
@@ -1383,12 +1510,20 @@ impl DaemonApi {
             Execution::SetMemory(request) => {
                 request.document.1 == MemoryScope::Project(project.to_owned())
             }
+            Execution::ArchiveTask(request) => self.task_in_project(&request.task_id, project)?,
+            Execution::DiscardTask(request) => self.task_in_project(&request.task_id, project)?,
+            Execution::RemoveMemory(request) => {
+                request.document.1 == MemoryScope::Project(project.to_owned())
+            }
             Execution::Create(_)
             | Execution::Update(_)
             | Execution::AddObjective(_)
             | Execution::Revise(_)
             | Execution::Link(_)
             | Execution::RemoveProject(_)
+            | Execution::RegisterProject(_)
+            | Execution::UnlinkTask(_)
+            | Execution::PrioritizeWorkstream(_)
             | Execution::Route(_) => false,
         })
     }
@@ -1581,6 +1716,42 @@ impl DaemonApi {
             }
             // Never built here: a merge runs on the landing thread, outside the gate.
             Action::DeliveryMerge(_) => return Err(INVALID),
+            Action::ProjectRegister(register) => {
+                Execution::RegisterProject(RegisterProjectParams {
+                    path: register.path,
+                })
+            }
+            Action::TaskArchive(archive) => Execution::ArchiveTask(ArchiveTaskParams {
+                task_id: archive.task_id,
+                idempotency_key: key,
+            }),
+            Action::TaskDiscard(discard) => Execution::DiscardTask(DiscardTaskParams {
+                task_id: discard.task_id,
+                idempotency_key: key,
+            }),
+            Action::MemoryRemove(remove) => {
+                let (kind, scope) =
+                    memory::resolve(remove.document, &proposal_memory_scope(proposal)?)
+                        .map_err(|denial| denial.as_str())?;
+                Execution::RemoveMemory(RemoveMemoryParams {
+                    kind: kind.as_str(),
+                    scope: scope.as_string(),
+                    key: remove.key,
+                    document: (kind, scope),
+                    idempotency_key: key,
+                })
+            }
+            Action::WorkstreamUnlinkTask(unlink) => Execution::UnlinkTask(UnlinkTaskExecParams {
+                workstream_id: unlink.workstream_id,
+                task_id: unlink.task_id,
+                idempotency_key: key,
+            }),
+            Action::WorkstreamPrioritize(prioritize) => {
+                Execution::PrioritizeWorkstream(PrioritizeWorkstreamParams {
+                    workstream_id: prioritize.workstream_id,
+                    idempotency_key: key,
+                })
+            }
             Action::ProjectRemove(remove) => Execution::RemoveProject(RemoveParams {
                 project_id: self.resolve_project(&remove.project)?,
             }),

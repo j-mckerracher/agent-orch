@@ -264,12 +264,21 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                self.store
-                    .prioritize_workstream(&request.workstream_id)
-                    .map_err(map_workstream_error)
+                self.prioritize_workstream_locked(&request.workstream_id)
                     .and_then(|workstream| to_json(&workstream))
             },
         )
+    }
+
+    /// Moves a workstream to the top of the priority order, without the idempotency gate (the
+    /// caller holds it).
+    pub(super) fn prioritize_workstream_locked(
+        &self,
+        workstream_id: &str,
+    ) -> Result<Workstream, RpcError> {
+        self.store
+            .prioritize_workstream(workstream_id)
+            .map_err(map_workstream_error)
     }
 
     /// The update write, shared with action execution. Returns the typed store error.
@@ -425,13 +434,21 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let removed = self
-                    .store
-                    .unlink_task(&request.workstream_id, &request.task_id)
-                    .map_err(map_workstream_error)?;
+                let removed = self.unlink_task_locked(&request.workstream_id, &request.task_id)?;
                 Ok(json!({"removed": removed}))
             },
         )
+    }
+
+    /// Takes a task out of a workstream, without the idempotency gate (the caller holds it).
+    pub(super) fn unlink_task_locked(
+        &self,
+        workstream_id: &str,
+        task_id: &str,
+    ) -> Result<bool, RpcError> {
+        self.store
+            .unlink_task(workstream_id, task_id)
+            .map_err(map_workstream_error)
     }
 }
 

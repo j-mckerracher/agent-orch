@@ -349,5 +349,6 @@ fn the_preamble_names_the_scope_rule_and_stays_under_the_cap() {
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains(sentence), "{sentence}");
         assert!(!INSTRUCTIONS.contains(sentence), "{sentence}");
     }
-    assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= 4 * 1024);
+    // The cap is 6 KiB since DPES-1105 added the new action kinds (see the decisions log).
+    assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= 6 * 1024);
 }

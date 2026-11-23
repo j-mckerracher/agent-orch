@@ -80,6 +80,12 @@ describe("memory.set card", () => {
     expect(failureText(proposal({ state: "failed", errorCode: "web_content_read" }))).toMatch(/web content/);
   });
 
+  it("lets the user approve an added project and shows the full folder path, because the approver decides on it", () => {
+    const card = proposal({ kind: "project.register", params: { path: "/Users/me/code/repo" } });
+    expect(viewOf(card, null, LIVE).approve.enabled).toBe(true);
+    expect(fieldsOf(card, NAMES, null)).toContainEqual(expect.objectContaining({ value: "/Users/me/code/repo" }));
+  });
+
   it("says Saved once executed and is a normal approvable proposal", () => {
     expect(viewOf(memory("local", { state: "executed" }), null, LIVE).pill.text).toBe("Saved");
     expect(viewOf(memory("learnings", { state: "executed" }), null, LIVE).message.text).toBe("Recorded the learning “small-prs-with-tests”.");

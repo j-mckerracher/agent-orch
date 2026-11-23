@@ -711,7 +711,19 @@ impl DaemonApi {
     /// Re-registering the same root returns the existing project.
     fn register_project(&self, params: Value) -> Result<Value, RpcError> {
         let params: RegisterProjectParams = parse_params(params)?;
-        let requested = Path::new(&params.path);
+        let _guard = self
+            .idempotency_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = self.register_repository(&params.path)?;
+        Ok(json!({"id": root}))
+    }
+
+    /// Registers the git repository at `path` (or restores it when removed) and returns its root.
+    /// It does not take the idempotency gate: the caller holds it (`register_project`, or the
+    /// approval of a `project.register` card, which holds it while it runs the action).
+    pub(super) fn register_repository(&self, path: &str) -> Result<String, RpcError> {
+        let requested = Path::new(path);
         if !requested.is_absolute() {
             return Err(RpcError::InvalidParams);
         }
@@ -720,10 +732,6 @@ impl DaemonApi {
             other => map_git_error(other),
         })?;
         let root = repository.path().display().to_string();
-        let _guard = self
-            .idempotency_gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
         match self.store.get_project(&root) {
             // Registering a removed project again is the undo of `project.remove`.
             Ok(project) if project.root_path == root => {
@@ -740,7 +748,7 @@ impl DaemonApi {
                 .map_err(map_store_error)?,
             Err(error) => return Err(map_store_error(error)),
         }
-        Ok(json!({"id": root}))
+        Ok(root)
     }
 
     fn submit_task(&self, params: Value) -> Result<Value, RpcError> {
@@ -1361,13 +1369,7 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let archived = self
-                    .store
-                    .archive_tasks(&request.task_ids)
-                    .map_err(|error| match ArchiveError::of(&error) {
-                        Some(_) => RpcError::Conflict,
-                        None => map_store_error(error),
-                    })?;
+                let archived = self.archive_tasks_locked(&request.task_ids)?;
                 archived_now.clone_from(&archived);
                 Ok(json!({"archived": archived}))
             },
@@ -1391,16 +1393,20 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let discarded = self
-                    .store
-                    .discard_task_candidate(&request.task_id)
-                    .map_err(|error| match ArchiveError::of(&error) {
-                        Some(_) => RpcError::Conflict,
-                        None => map_store_error(error),
-                    })?;
+                let discarded = self.discard_task_locked(&request.task_id)?;
                 Ok(json!({"task_id": request.task_id, "discarded": discarded}))
             },
         )
+    }
+
+    /// Records the user's word that a finished task's work is not wanted, without the gate.
+    pub(super) fn discard_task_locked(&self, task_id: &str) -> Result<bool, RpcError> {
+        self.store
+            .discard_task_candidate(task_id)
+            .map_err(|error| match ArchiveError::of(&error) {
+                Some(_) => RpcError::Conflict,
+                None => map_store_error(error),
+            })
     }
 
     /// `tasks.message` (DPES-1106, user-only): the user's own words to a waiting task. They
@@ -1548,6 +1554,20 @@ impl DaemonApi {
         executor.steer_task(&task.contract.id, text.to_owned())?;
         self.wake_resumes();
         Ok(json!({"task_id": task.contract.id, "steered": true}))
+    }
+
+    /// Archives the finished tasks in one store transaction, without the idempotency gate (the
+    /// caller holds it). Returns the ids this call archived.
+    pub(super) fn archive_tasks_locked(
+        &self,
+        task_ids: &[String],
+    ) -> Result<Vec<String>, RpcError> {
+        self.store
+            .archive_tasks(task_ids)
+            .map_err(|error| match ArchiveError::of(&error) {
+                Some(_) => RpcError::Conflict,
+                None => map_store_error(error),
+            })
     }
 
     /// Returns the treehouse slots of finished tasks to the pool. Called after the
