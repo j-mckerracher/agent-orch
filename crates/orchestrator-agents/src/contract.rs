@@ -239,3 +239,51 @@ pub trait InteractiveAgentHandle: AgentHandle {
     /// `Ok(SteerOutcome::Unsupported)` if the caller should fall back to interrupt + new turn.
     async fn steer_turn(&mut self, prompt: &str) -> Result<SteerOutcome>;
 }
+
+/// Whether a tool an agent started fetches or searches the web. Its content is untrusted input
+/// (it can carry instructions), so a turn that used one loses autonomous actions. The names are
+/// Claude's `WebFetch` and `WebSearch` and Codex's `web_search` item; any name containing `web`
+/// or `fetch`, or named exactly `url`, counts too, because Copilot's URL tool is not verified.
+/// A shell `curl` is not a tool name, so it is not seen here: the gap is in docs/security.md.
+pub fn is_web_tool(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "url" || name.contains("web") || name.contains("fetch")
+}
+
+#[cfg(test)]
+mod web_tool_tests {
+    use super::is_web_tool;
+
+    #[test]
+    fn a_fetch_or_search_tool_by_any_agent_name_is_a_web_tool() {
+        for name in [
+            "WebFetch",
+            "WebSearch",
+            "web_search",
+            "web_fetch",
+            "fetch",
+            "url",
+            "URL",
+        ] {
+            assert!(is_web_tool(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_local_or_shell_tool_is_not_a_web_tool() {
+        for name in [
+            "Read",
+            "Edit",
+            "Write",
+            "Bash",
+            "Grep",
+            "Glob",
+            "shell",
+            "curl",
+            "TodoWrite",
+            "",
+        ] {
+            assert!(!is_web_tool(name), "{name}");
+        }
+    }
+}

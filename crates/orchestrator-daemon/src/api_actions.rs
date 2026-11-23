@@ -1936,6 +1936,8 @@ impl DaemonApi {
             "target": self.proposal_target(proposal),
             // Whether the turn that made the proposal was handed a scout report.
             "after_report": self.store.turn_read_report(&proposal.turn_id).unwrap_or(false),
+            // Whether the turn started a web fetch or search, so it cannot act on its own (part 3b).
+            "after_web": self.store.turn_read_web(&proposal.turn_id).unwrap_or(false),
             "created_at": proposal.created_at,
             "updated_at": proposal.updated_at,
         })

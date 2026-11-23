@@ -86,6 +86,9 @@ pub enum AutonomyRefusal {
     WorkItem,
     /// The turn already ran [`MAX_AUTONOMOUS_PER_TURN`] actions.
     TurnCap,
+    /// The turn started a web fetch or search, so its content is untrusted and it may not act on
+    /// its own (DPES-1105 part 3b). Applies to every kind except one that needs the user's word.
+    WebContentRead,
 }
 
 impl AutonomyRefusal {
@@ -98,6 +101,7 @@ impl AutonomyRefusal {
             Self::ElevatedPermission => "elevated_permission_needs_user",
             Self::WorkItem => "work_item_needs_user",
             Self::TurnCap => "autonomy_turn_cap",
+            Self::WebContentRead => "web_content_read",
         }
     }
 }

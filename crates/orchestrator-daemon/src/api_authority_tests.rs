@@ -284,6 +284,28 @@ fn a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(level: P
     );
 }
 
+/// A turn that started a web fetch or search keeps its proposals from running on their own, as a
+/// turn that read a report does, and the proposal-time check names the reason (`web_content_read`).
+#[test]
+fn a_turn_that_fetched_the_web_keeps_its_proposals_from_running_on_their_own() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    begin_turn_at(&api, "user-1", Opened::User, PermissionLevel::Auto);
+    api.store.mark_turn_read_web("user-1").unwrap();
+
+    let code = project_code(ALPHA);
+    let ids = complete_turn(&api, "user-1", &workstream_objective_and_task(&code));
+
+    assert_eq!(run(&api, "user-1", &ids), 0);
+    for id in &ids {
+        assert_eq!(state(&api, id), ProposalState::Pending, "{id}");
+    }
+    assert_eq!(
+        api.autonomous_refusal(&proposal(&api, &ids[2])).unwrap(),
+        Some("web_content_read")
+    );
+}
+
 #[test]
 fn a_restricted_turn_that_read_a_report_over_mcp_proposes_without_running_on_its_own() {
     a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(

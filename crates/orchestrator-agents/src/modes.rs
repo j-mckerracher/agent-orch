@@ -236,8 +236,9 @@ fn claude_groups() -> Vec<ModeGroup> {
                 ),
                 ModeOption {
                     default: true,
-                    // Auto pre-approves Read, Edit and Write, so they run without asking.
-                    flags: &["--allowedTools", "Read,Edit,Write"],
+                    // Auto pre-approves Read, Edit and Write, so they run without asking. Web fetch and
+                    // search are pre-approved too: at Auto the user chose them (DPES-1105 part 3b).
+                    flags: &["--allowedTools", "Read,Edit,Write,WebFetch,WebSearch"],
                     ..permission(
                         Auto,
                         "auto",

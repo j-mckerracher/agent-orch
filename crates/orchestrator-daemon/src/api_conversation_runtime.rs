@@ -558,6 +558,15 @@ impl ReplySink {
         self.shared.board.touch(&self.turn_id);
     }
 
+    /// Marks the turn as one that started a web fetch or search (DPES-1105 part 3b). `Err` when the
+    /// mark cannot be stored: the caller fails the turn, since an unmarked web read may act.
+    pub(crate) fn mark_web_read(&self) -> Result<(), ()> {
+        self.shared
+            .store
+            .mark_turn_read_web(&self.turn_id)
+            .map_err(|_| ())
+    }
+
     /// Stores a tool call that began and shows it as the running tool. Best effort.
     pub(crate) fn tool_started(&self, tool: ToolStart) {
         let _ = self.shared.store.append_tool_started(

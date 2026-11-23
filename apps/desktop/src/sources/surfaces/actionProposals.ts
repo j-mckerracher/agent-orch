@@ -51,6 +51,7 @@ export function mapProposal(wire: ActionProposalWire): ActionProposal {
     ...(approvedBy !== null && { approvedBy }),
     // Both are left out when absent or empty, so an older daemon's card keeps its shape.
     ...(wire.autonomous === true && { autonomous: true }),
+    ...(wire.after_web === true && { afterWeb: true }),
     ...(overrides.length > 0 && { overrides }),
     target: wire.target
       ? {
