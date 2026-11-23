@@ -34,7 +34,7 @@ use std::fmt;
 use std::future::Future;
 
 use orchestrator_core::memory::MemoryScope;
-use orchestrator_core::orchestrator_action::{Action, ActionBlock};
+use orchestrator_core::orchestrator_action::{Action, ActionBlock, Rejection};
 use orchestrator_core::permission::PermissionLevel;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -858,6 +858,10 @@ impl SqliteStore {
                 TurnBlock::Accepted(action_block) => block_task_ids(action_block),
                 _ => Vec::new(),
             };
+            let rejections = match &block {
+                TurnBlock::Accepted(action_block) => rejection_lines(action_block),
+                _ => None,
+            };
             let (outcome, effective) = match block {
                 TurnBlock::None => (None, Vec::new()),
                 TurnBlock::Stripped => (Some(ActionBlockOutcome::Stripped), Vec::new()),
@@ -870,21 +874,26 @@ impl SqliteStore {
                         &action_block,
                     )
                     .await?;
-                    // `None`: the block would have left the conversation over its limit of
-                    // pending proposals. Nothing of it was kept, so the turn records it as
-                    // rejected here, in the same transaction that completes the turn.
+                    // Nothing stored means the turn is rejected: either every action was refused
+                    // (`effective` is empty), or the block would have left the conversation over its
+                    // limit of pending proposals (`None`). Either way the turn keeps the reasons.
                     match stored {
-                        Some(effective) => (Some(ActionBlockOutcome::Accepted), effective),
-                        None => (Some(ActionBlockOutcome::Rejected), Vec::new()),
+                        Some(effective) if !effective.is_empty() => {
+                            (Some(ActionBlockOutcome::Accepted), effective)
+                        }
+                        _ => (Some(ActionBlockOutcome::Rejected), Vec::new()),
                     }
                 }
             };
             if let Some(outcome) = outcome {
-                sqlx::query("UPDATE conversation_turns SET action_block = ? WHERE id = ?")
-                    .bind(outcome.as_str())
-                    .bind(&turn_id)
-                    .execute(&mut *transaction)
-                    .await?;
+                sqlx::query(
+                    "UPDATE conversation_turns SET action_block = ?, action_rejections = ? WHERE id = ?",
+                )
+                .bind(outcome.as_str())
+                .bind(rejections)
+                .bind(&turn_id)
+                .execute(&mut *transaction)
+                .await?;
             }
             record_turn_links(&mut transaction, &turn_id, &block_tasks).await?;
             transaction.commit().await?;
@@ -948,6 +957,27 @@ impl SqliteStore {
             .await?
             .map(decode_turn)
             .transpose()?)
+        })
+    }
+
+    /// The refused actions of the newest completed turn of `target`, one line each, or `None` when
+    /// that turn refused none. The next turn's snapshot shows them, so the agent learns why.
+    pub fn last_turn_action_rejections(
+        &self,
+        target: &ConversationTarget,
+    ) -> Result<Option<String>, ConversationError> {
+        target.validate()?;
+        let conversation_id = target.id();
+        conversation_call(self, move |pool| async move {
+            let mut connection = pool.acquire().await?;
+            let rejections: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT action_rejections FROM conversation_turns \
+                 WHERE conversation_id = ? AND state = 'completed' ORDER BY rowid DESC LIMIT 1",
+            )
+            .bind(&conversation_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+            Ok(rejections.flatten())
         })
     }
 
@@ -1265,6 +1295,13 @@ where
 /// `workstream.link_task` links, and the routed request a `task.propose` or a
 /// `coordinator.report` names, which [`record_turn_links`] reads as the tasks serving it
 /// (DPES-1108 integration). Their recorded pull requests become the turn's links.
+/// The refused actions of a block, one line each, or `None` when it refused none. Stored on the
+/// turn so the next snapshot can say why.
+fn rejection_lines(block: &ActionBlock) -> Option<String> {
+    let lines: Vec<String> = block.rejections().iter().map(Rejection::line).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 fn block_task_ids(block: &ActionBlock) -> Vec<String> {
     block
         .actions()

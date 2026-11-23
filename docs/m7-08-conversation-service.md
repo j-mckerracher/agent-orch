@@ -57,7 +57,10 @@ Names are proposals so concurrent daemon work does not collide; no new
   newest first, at most 100 settled and at most 256 KiB of settled JSON.
   `proposals_more` is `true` when a settled proposal was left out by either
   limit; pending proposals are never left out. Each turn carries
-  `action_block`: `null`, `accepted`, `rejected` or `stripped`. A
+  `action_block`: `null`, `accepted`, `rejected` or `stripped`. `accepted` means at
+  least one action was stored; `rejected` means none was, and the turn keeps one code
+  line per refused action (for example `action 1 memory.set: invalid_field:key`), which
+  the next turn's snapshot shows under "Refused in your last reply". A
   `turn_completed` entry carries the same `action_block` when its turn has one,
   and omits the field when it has none, so a client can keep a per-turn notice
   after later messages arrive. Every proposal also carries `denial` (the reason the
@@ -271,7 +274,8 @@ no flag.
   the pending delivery approval count. A project id is its root path, so a
   project is named by its folder name and a short hash of the id. The snapshot
   never holds a project path, settings, tokens, environment, diffs or session
-  output; every snapshot field and every earlier turn is one line. Claude
+  output, except a path in a memory entry, a preference or a learning (see "Preferences and learnings"); every
+  snapshot field and every earlier turn is one line. Claude
   gets the instructions through `--append-system-prompt` and the content
   through `-p`. Codex and Copilot have no system prompt flag, so the
   instructions lead their one prompt argument between fixed delimiters. When the
@@ -828,9 +832,10 @@ In a workstream conversation a block may change only that workstream's tasks:
   task proposed there is always linked to it.
 - `workstream.link_task` must name that workstream.
 - `task.cancel` and `task.retry` must name a task linked to that workstream. The
-  daemon checks the link in the store (`ReplySink::targets_in_scope`), as it does
-  for `objective.revise`. A task linked elsewhere, or not linked at all, rejects the
-  whole block (`action_block` is `rejected`).
+  daemon checks the link in the store (`ReplySink::target_refusal`), as it does
+  for `objective.revise`. A task linked elsewhere, or not linked at all, refuses that
+  action alone; the rest of the block proceeds. When every action is refused, the turn's
+  `action_block` is `rejected`.
 
 In the global conversation all four kinds are allowed, and the user approves each.
 `actions.resolve` checks the same scope again when it runs a card.
@@ -983,8 +988,14 @@ kind and scope. The scope is the conversation's own: `global`, `workstream:<id>`
   text (at most 280 bytes). Writing a known key updates the entry in place: the old text goes
   to the archive. Writing the same text only moves the entry's last-confirmed time.
 - **Refusals.** An entry is refused, not stripped, when it is blank, too long, or has a
-  control, bidi or zero-width character, or when it looks sensitive (the old notes pattern
-  list). The snapshot redactor is a second layer.
+  control, bidi or zero-width character, or when it looks sensitive: a URL with credentials,
+  a provider token prefix, or a run of 32 or more base64 characters. A path is allowed. A
+  run with a `/` counts as a path, not a token, unless it also has a capital, a `+` or a `=`,
+  so a long lowercase path is accepted and a path with a capital in such a run is refused.
+  A path in a memory entry (a preference or a learning) is kept on a user turn, such as a
+  repository's location, because the model needs it to act. A wake turn is redacted as a
+  whole, so it sees the same path as `[path]`. Token-like words stay hidden on both kinds of
+  turn.
 - **Budgets.** A budget counts the key and text bytes of every entry: 2,048 for the shared
   preferences, 2,048 for one workstream's or project's, and 1,024 for one scope's learnings. A
   write that would grow a document past its budget writes nothing and reports the size it

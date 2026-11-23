@@ -356,6 +356,82 @@ fn stripped_rejected_and_absent_blocks_set_the_outcome_without_proposals() {
     assert!(store.action_proposals(&target, 10).unwrap().is_empty());
 }
 
+const BAD_KEY_MEMORY: &str =
+    r#"{"kind": "memory.set", "document": "local", "key": "Bad Key", "text": "fine"}"#;
+
+#[test]
+fn a_partly_refused_block_keeps_its_valid_actions_and_records_each_refusal() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn(
+            "t1",
+            accepted(
+                BlockScope::Global,
+                &format!("{CREATE_ALPHA}, {BAD_KEY_MEMORY}"),
+            ),
+        )
+        .unwrap();
+
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    assert_eq!(turn.action_block, Some(ActionBlockOutcome::Accepted));
+    assert_eq!(
+        store
+            .last_turn_action_rejections(&target)
+            .unwrap()
+            .as_deref(),
+        Some("action 1 memory.set: invalid_field:key")
+    );
+    assert_eq!(store.action_proposals(&target, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_block_that_refuses_every_action_is_rejected_and_keeps_the_reasons() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    let proposals = store
+        .complete_conversation_turn(
+            "t1",
+            accepted(
+                BlockScope::Global,
+                &format!("{BAD_KEY_MEMORY}, {BAD_KEY_MEMORY}"),
+            ),
+        )
+        .unwrap();
+
+    assert_eq!(proposals, Some(Vec::new()));
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    assert_eq!(turn.action_block, Some(ActionBlockOutcome::Rejected));
+    assert_eq!(
+        store
+            .last_turn_action_rejections(&target)
+            .unwrap()
+            .as_deref(),
+        Some("action 0 memory.set: invalid_field:key\naction 1 memory.set: invalid_field:key")
+    );
+    assert!(store.action_proposals(&target, 10).unwrap().is_empty());
+}
+
+#[test]
+fn the_refusals_of_a_turn_with_none_read_as_none() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    assert_eq!(store.last_turn_action_rejections(&target).unwrap(), None);
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn("t1", accepted(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    assert_eq!(store.last_turn_action_rejections(&target).unwrap(), None);
+}
+
 #[test]
 fn proposals_list_by_scope_newest_first_and_get_by_id() {
     let directory = tempfile::tempdir().unwrap();

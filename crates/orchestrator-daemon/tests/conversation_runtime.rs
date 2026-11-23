@@ -397,7 +397,7 @@ fn project_coordinator_replies_keep_history_selection_and_lifecycle() {
     let page = chat.settled(&target);
     assert_eq!(reply(&page), "A discussion reply.\n");
     // A coordinator's block is parsed (DPES-1108 phase 7), but it acts only inside its project:
-    // a workstream is out of its scope, so the whole block is rejected and nothing is proposed.
+    // a workstream is out of its scope, so that action is refused and, as it is the only one, no action is kept.
     assert_eq!(page["turn"]["action_block"], "rejected");
     assert_eq!(page["proposals"], json!([]));
     assert_eq!(
@@ -1514,7 +1514,7 @@ fn a_copilot_turn_gets_the_mcp_server_at_every_level_and_none_with_the_setting_o
         assert!(line.contains("--additional-mcp-config"), "{line}");
         // `--allow-tool` takes a list, so the MCP flags must end the command line.
         assert!(
-            line.trim_end().ends_with("--allow-tool mcao(task_report)"),
+            line.trim_end().ends_with("--allow-tool mcao(reports_list)"),
             "{line}"
         );
     }
@@ -4152,7 +4152,7 @@ fn a_full_turn_can_propose_a_revise_hold_or_remove() {
 // argv (`FAKE_AGENT_LOG`), so each test reads the exact flags the daemon passed. No real CLI.
 
 const MCP_LINE: &str =
-    "Read-only tools may be available: task_detail, session_events, task_report.";
+    "Read-only tools may be available: task_detail, session_events, task_report, tasks_list, projects_list, workstreams_list, reports_list.";
 
 /// A daemon whose Claude program is the fake, with `extra` environment on top.
 fn mcp_daemon(layout: &Layout, log: &Path, extra: &[(&str, &str)]) -> Daemon {
@@ -4286,7 +4286,7 @@ fn with_the_setting_on_a_restricted_claude_turn_gets_the_mcp_config_and_allow_li
     let line = &lines[0];
     for needle in [
         r#""--mcp-config""#,
-        r#""--allowedTools", "mcp__mcao__task_detail", "mcp__mcao__session_events", "mcp__mcao__task_report""#,
+        r#""--allowedTools", "mcp__mcao__task_detail", "mcp__mcao__session_events", "mcp__mcao__task_report", "mcp__mcao__tasks_list", "mcp__mcao__projects_list", "mcp__mcao__workstreams_list", "mcp__mcao__reports_list""#,
         r#""--strict-mcp-config""#,
         r#""--tools", """#,
         "mcpServers",

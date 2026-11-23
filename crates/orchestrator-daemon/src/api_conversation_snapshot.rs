@@ -204,6 +204,7 @@ pub(crate) fn build_snapshot_from(
         blocks.push(Block::text(format!("Action kinds: {}", kinds.join(", "))));
         blocks.push(Block::text(run_at_once(store, target, from_user)));
         blocks.push(proposals(store, target));
+        blocks.extend(refused_actions(store, target));
         blocks.extend(pull_requests(store));
     } else {
         blocks.push(Block::text("Actions: none yet"));
@@ -716,6 +717,24 @@ fn tasks(store: &SqliteStore) -> Vec<Block> {
     }
 }
 
+/// The actions the newest completed turn refused, one code line each, so the agent learns why
+/// and does not repeat them unchanged. Absent when that turn refused none.
+fn refused_actions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
+    match store.last_turn_action_rejections(target) {
+        Ok(Some(lines)) => {
+            let items: Vec<String> = lines.lines().map(|line| format!("- {line}")).collect();
+            Some(Block {
+                head: "Refused in your last reply:".to_owned(),
+                total: items.len(),
+                items,
+                rank: RANK_PROPOSALS,
+            })
+        }
+        Ok(None) => None,
+        Err(_) => Some(Block::unavailable("Refused in your last reply")),
+    }
+}
+
 /// This conversation's newest proposals and their states, one line each. The
 /// line names the kind and what it is about, from the canonical parameters
 /// (`proposal_detail`). It never shows the subject, which can hold an internal
@@ -821,7 +840,7 @@ fn memory(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
                     format!(
                         "- {}{stale}: {}",
                         entry.key,
-                        defang(&redacted_field(&entry.text, MAX_TEXT_BYTES))
+                        defang(&memory_text(&entry.text, MAX_TEXT_BYTES))
                     )
                 })
                 .collect();
@@ -1275,6 +1294,17 @@ fn redacted_field(text: &str, max_bytes: usize) -> String {
     )
 }
 
+/// A memory entry's text on a snapshot, a preference or a learning alike. A token is hidden, and a
+/// path is kept, such as a repository's location: the write guard refuses a token, so only a path
+/// can reach here. A wake turn still sees the path as `[path]`, because the whole snapshot is
+/// redacted for it.
+fn memory_text(text: &str, max_bytes: usize) -> String {
+    field(
+        &super::wake_events::redact_tokens_only(&sanitize(&text.replace('\r', " "))),
+        max_bytes,
+    )
+}
+
 /// Keeps at most `max_bytes` bytes, cut on a char boundary, and marks the cut
 /// with an ellipsis.
 fn truncate(text: &str, max_bytes: usize) -> String {
@@ -1616,6 +1646,69 @@ mod tests {
         assert!(!snapshot.lines().any(|line| line.starts_with("```")));
         assert!(!snapshot.contains("proposal-"), "{snapshot}");
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES);
+    }
+
+    #[test]
+    fn the_next_snapshot_lists_the_actions_the_last_reply_refused_by_code() {
+        let (_directory, store) = store();
+        make_workstream(&store, "ws-1", "Alpha", "");
+        let target = ConversationTarget::Workstream("ws-1".to_owned());
+        store
+            .begin_conversation_turn(&target, "t1", "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        let held = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"memory.set\", \"document\": \"local\", \"key\": \"Bad Key\", \
+             \"text\": \"Freeze on Monday.\"}]}\n```";
+        let block = parse_block(held, BlockScope::Workstream("ws-1")).unwrap();
+        store
+            .complete_conversation_turn("t1", TurnBlock::Accepted(block))
+            .unwrap();
+
+        let snapshot = build_snapshot(&store, &target, true, &open_load());
+
+        assert!(
+            snapshot
+                .lines()
+                .any(|line| line == "- action 0 memory.set: invalid_field:key"),
+            "{snapshot}"
+        );
+        assert!(
+            snapshot.contains("Refused in your last reply:"),
+            "{snapshot}"
+        );
+        assert!(!snapshot.contains("Freeze on Monday."), "{snapshot}");
+    }
+
+    #[test]
+    fn refusals_stop_showing_once_a_later_turn_completes_without_any() {
+        let (_directory, store) = store();
+        make_workstream(&store, "ws-1", "Alpha", "");
+        let target = ConversationTarget::Workstream("ws-1".to_owned());
+        store
+            .begin_conversation_turn(&target, "t1", "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        let refused = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"memory.set\", \"document\": \"local\", \"key\": \"Bad Key\", \
+             \"text\": \"fine\"}]}\n```";
+        store
+            .complete_conversation_turn(
+                "t1",
+                TurnBlock::Accepted(parse_block(refused, BlockScope::Workstream("ws-1")).unwrap()),
+            )
+            .unwrap();
+        store
+            .begin_conversation_turn(&target, "t2", "again", "test-runtime", "1.0.0")
+            .unwrap();
+        store
+            .complete_conversation_turn("t2", TurnBlock::None)
+            .unwrap();
+
+        let snapshot = build_snapshot(&store, &target, true, &open_load());
+
+        assert!(
+            !snapshot.contains("Refused in your last reply:"),
+            "{snapshot}"
+        );
     }
 
     /// A workstream conversation's write to the shared preferences is stored failed with its
@@ -2320,6 +2413,47 @@ mod tests {
             "{wake}"
         );
         assert_eq!(wake.lines().last(), Some("END APP STATE"), "{wake}");
+    }
+
+    #[test]
+    fn a_user_turn_snapshot_shows_a_remembered_path_and_hides_a_token_in_memory() {
+        let (_directory, store) = store();
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &[
+                ("repo", "the repo is at ~/code/x"),
+                ("cred", "token abcdefghij-klmnopqrst-uvwxyzabcdefg here"),
+            ],
+        );
+
+        let snapshot = snapshot_for_global(&store);
+
+        assert!(
+            snapshot.contains("- repo: the repo is at ~/code/x"),
+            "{snapshot}"
+        );
+        assert!(!snapshot.contains("abcdefghij-klmnopqrst"), "{snapshot}");
+    }
+
+    #[test]
+    fn a_wake_turn_snapshot_shows_a_path_in_memory_as_a_marker_and_hides_a_token() {
+        let (_directory, store) = store();
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &[
+                ("repo", "the repo is at ~/code/x"),
+                ("cred", "token abcdefghij-klmnopqrst-uvwxyzabcdefg here"),
+            ],
+        );
+
+        let wake = super::super::wake_events::redact_snapshot(&snapshot_for_global(&store));
+
+        assert!(wake.contains("- repo: the repo is at [path]"), "{wake}");
+        assert!(!wake.contains("abcdefghij-klmnopqrst"), "{wake}");
     }
 
     #[test]

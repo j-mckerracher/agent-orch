@@ -156,7 +156,7 @@ fn a_refused_text_or_key_writes_nothing() {
     for (key, text) in [
         ("ok", ""),
         ("ok", "two\nlines"),
-        ("ok", "the repo is at /Users/someone/code"),
+        ("ok", "key sk-abcdefghijkl"),
         ("Bad Key", "fine"),
         ("ok", &"x ".repeat(141)),
     ] {
@@ -171,6 +171,26 @@ fn a_refused_text_or_key_writes_nothing() {
         .memory_entries(PREFERENCE, &global)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn a_path_is_stored_as_entry_text() {
+    let (_directory, store) = open();
+    let global = MemoryScope::Global;
+    store
+        .set_memory_entry(
+            PREFERENCE,
+            &global,
+            "repo",
+            "the repo is at /Users/someone/code",
+            USER,
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        keys_and_texts(&store, PREFERENCE, &global),
+        ["repo=the repo is at /Users/someone/code"]
+    );
 }
 
 #[test]

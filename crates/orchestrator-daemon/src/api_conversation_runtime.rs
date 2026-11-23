@@ -26,7 +26,7 @@ use std::time::Instant;
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
 use orchestrator_agents::{AgentCatalog, SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
-    parse_block, Action, ActionBlock, BlockScope, HeldBlock, ReplyFilter,
+    parse_block, Action, BlockError, BlockScope, HeldBlock, ReplyFilter,
 };
 use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTED};
 use orchestrator_ipc::RpcError;
@@ -622,7 +622,8 @@ impl ReplySink {
             // Each `task.propose` is checked against its own project's envelope as it is
             // now. `resolve_as` checks a task again on approve, because the project's mode
             // or `chat_pr_delivery` may change before the user decides (DPES-1105).
-            Ok(block) if self.targets_in_scope(&block) => {
+            Ok(block) => {
+                let block = block.screened(|_, action| self.target_refusal(action));
                 let store = &*self.shared.store;
                 // A merge without a method gets the project's method now, so the card shows
                 // and the digest binds the method that will run.
@@ -663,52 +664,53 @@ impl ReplySink {
         }
     }
 
-    /// In a workstream conversation, an objective revision must name one of that
-    /// workstream's objectives, and a task cancel or retry one of its tasks. In a coordinator's
-    /// conversation, every task named must be of its project and every routed request an open
-    /// one of its project. The lookups need the store, so they are checked here.
-    fn targets_in_scope(&self, block: &ActionBlock) -> bool {
-        if let ConversationTarget::Project(project_id) = &self.target {
-            return self.targets_in_project(block, project_id);
-        }
-        let ConversationTarget::Workstream(workstream_id) = &self.target else {
-            return true;
+    /// The refusal of one action whose objective, task or routed request lies outside this
+    /// conversation's scope: in a workstream, an objective or task of another workstream; in a
+    /// coordinator's conversation, a task of another project or a routed request not open to it.
+    /// A store lookup decides it, so it cannot be checked in the parser.
+    fn target_refusal(&self, action: &Action) -> Option<BlockError> {
+        let in_scope = match &self.target {
+            ConversationTarget::Project(project_id) => self.in_project(action, project_id),
+            ConversationTarget::Workstream(workstream_id) => {
+                self.in_workstream(action, workstream_id)
+            }
+            _ => true,
         };
-        let store = &self.shared.store;
-        block.actions().iter().all(|action| {
-            let objective_in_scope = action.revised_objective().is_none_or(|objective_id| {
-                store
-                    .get_objective(objective_id)
-                    .is_ok_and(|objective| objective.workstream_id == *workstream_id)
-            });
-            let task_in_scope = action.target_task().is_none_or(|task_id| {
-                store
-                    .workstream_task_link(task_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|link| link.workstream_id == *workstream_id)
-            });
-            objective_in_scope && task_in_scope
-        })
+        (!in_scope).then_some(BlockError::OutOfScope)
     }
 
-    fn targets_in_project(&self, block: &ActionBlock, project_id: &str) -> bool {
+    fn in_workstream(&self, action: &Action, workstream_id: &str) -> bool {
         let store = &self.shared.store;
-        block.actions().iter().all(|action| {
-            let task_in_project = action.target_task().is_none_or(|task_id| {
-                store
-                    .get(task_id)
-                    .is_ok_and(|task| task.contract.project_id == project_id)
-            });
-            let request_open = action.routed_request().is_none_or(|request_id| {
-                store
-                    .routed_request(request_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|request| request.project_id == project_id && !request.answered)
-            });
-            task_in_project && request_open
-        })
+        let objective_in_scope = action.revised_objective().is_none_or(|objective_id| {
+            store
+                .get_objective(objective_id)
+                .is_ok_and(|objective| objective.workstream_id == workstream_id)
+        });
+        let task_in_scope = action.target_task().is_none_or(|task_id| {
+            store
+                .workstream_task_link(task_id)
+                .ok()
+                .flatten()
+                .is_some_and(|link| link.workstream_id == workstream_id)
+        });
+        objective_in_scope && task_in_scope
+    }
+
+    fn in_project(&self, action: &Action, project_id: &str) -> bool {
+        let store = &self.shared.store;
+        let task_in_project = action.target_task().is_none_or(|task_id| {
+            store
+                .get(task_id)
+                .is_ok_and(|task| task.contract.project_id == project_id)
+        });
+        let request_open = action.routed_request().is_none_or(|request_id| {
+            store
+                .routed_request(request_id)
+                .ok()
+                .flatten()
+                .is_some_and(|request| request.project_id == project_id && !request.answered)
+        });
+        task_in_project && request_open
     }
 
     pub(crate) fn fail(&self, failure: RuntimeFailure) {
