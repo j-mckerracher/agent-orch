@@ -544,6 +544,7 @@ fn a_send_without_a_choice_serializes_as_it_did_before_selection_existed() {
         selection: None,
         permission: None,
         mode: None,
+        delivery: None,
     };
     // The idempotency fingerprint hashes this encoding, so an absent choice or level must add no key.
     assert_eq!(
@@ -561,6 +562,7 @@ fn a_chosen_permission_is_part_of_the_encoding_the_idempotency_fingerprint_hashe
         selection: None,
         permission: Some(PermissionLevel::Auto),
         mode: None,
+        delivery: None,
     };
     // The same key with another level is a different request, so it conflicts.
     assert_eq!(
@@ -1194,4 +1196,138 @@ fn removing_a_coordinator_hides_it_persists_across_a_restart_and_restores_empty(
         )
         .unwrap();
     assert_eq!(again["changed"], false);
+}
+
+#[test]
+fn queued_conversation_message_appears_in_get_and_drains_on_completion() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+
+    let first = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": {"kind": "global"}, "text": "first", "idempotency_key": "q-1"}),
+        )
+        .unwrap();
+    let first_turn_id = first["turn"]["id"].as_str().unwrap().to_owned();
+
+    let queued = api
+        .dispatch(
+            "conversations.send",
+            json!({
+                "target": {"kind": "global"},
+                "text": "second",
+                "idempotency_key": "q-2",
+                "delivery": "queue"
+            }),
+        )
+        .unwrap();
+    assert_eq!(queued["queued"], true);
+    assert_eq!(queued["queued_message"]["text"], "second");
+    assert_eq!(queued["turn"]["id"], first_turn_id);
+
+    let page = api
+        .dispatch("conversations.get", json!({"target": {"kind": "global"}}))
+        .unwrap();
+    assert_eq!(page["queued"].as_array().unwrap().len(), 1);
+    assert_eq!(page["queued"][0]["text"], "second");
+
+    let sink = runtime.sink();
+    sink.delta("reply one").unwrap();
+    sink.complete();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while runtime.started.load(Ordering::SeqCst) < 2 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(runtime.seen.lock().unwrap().as_slice(), ["first", "second"]);
+
+    let after = api
+        .dispatch("conversations.get", json!({"target": {"kind": "global"}}))
+        .unwrap();
+    assert!(after["queued"].as_array().unwrap().is_empty());
+    assert_ne!(after["turn"]["id"], first_turn_id);
+}
+
+#[test]
+fn conversations_interrupt_stops_active_turn_without_draining_queue() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+
+    let first = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": {"kind": "global"}, "text": "first", "idempotency_key": "int-1"}),
+        )
+        .unwrap();
+    let turn_id = first["turn"]["id"].as_str().unwrap().to_owned();
+
+    let _ = api
+        .dispatch(
+            "conversations.send",
+            json!({
+                "target": {"kind": "global"},
+                "text": "queued-after-interrupt",
+                "idempotency_key": "int-2",
+                "delivery": "queue"
+            }),
+        )
+        .unwrap();
+
+    let interrupted = api
+        .dispatch(
+            "conversations.interrupt",
+            json!({
+                "target": {"kind": "global"},
+                "turn_id": turn_id,
+                "idempotency_key": "int-3"
+            }),
+        )
+        .unwrap();
+    assert_eq!(interrupted["interrupt_applied"], true);
+    assert_eq!(interrupted["turn"]["state"], "cancelled");
+    assert!(runtime.cancelled.load(Ordering::SeqCst));
+
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(runtime.started.load(Ordering::SeqCst), 1);
+    let page = api
+        .dispatch("conversations.get", json!({"target": {"kind": "global"}}))
+        .unwrap();
+    assert_eq!(page["queued"].as_array().unwrap().len(), 1);
+    assert_eq!(page["queued"][0]["text"], "queued-after-interrupt");
+}
+
+#[test]
+fn conversations_steer_interrupts_active_turn_and_starts_followup() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+
+    let first = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": {"kind": "global"}, "text": "initial", "idempotency_key": "st-1"}),
+        )
+        .unwrap();
+    let first_turn_id = first["turn"]["id"].as_str().unwrap().to_owned();
+
+    let steered = api
+        .dispatch(
+            "conversations.steer",
+            json!({
+                "target": {"kind": "global"},
+                "turn_id": first_turn_id,
+                "text": "change course",
+                "idempotency_key": "st-2"
+            }),
+        )
+        .unwrap();
+    assert_eq!(steered["steered"], true);
+    assert_ne!(steered["turn"]["id"], first_turn_id);
+    assert_eq!(steered["turn"]["state"], "running");
+    assert_eq!(steered["entry"]["body"], "change course");
+    assert_eq!(
+        runtime.seen.lock().unwrap().as_slice(),
+        ["initial", "change course"]
+    );
 }

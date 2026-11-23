@@ -11,7 +11,8 @@
 
 use crate::contract::{
     AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest,
-    ApprovalDecision, InteractiveAgentHandle, Result, TurnOutcome,
+    ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
+    TurnOutcome,
 };
 use async_trait::async_trait;
 use orchestrator_runtime::{
@@ -280,13 +281,12 @@ impl CodexAppServerHandle {
                     plan: text.to_owned(),
                 })
             }
-            // Only `completed` is Success. The spec maps any other status to Failure.
             "turn/completed" if self.is_current_turn(params["turn"]["id"].as_str()) => {
                 self.current_turn_id = None;
-                let outcome = if params["turn"]["status"] == "completed" {
-                    TurnOutcome::Success
-                } else {
-                    TurnOutcome::Failure
+                let outcome = match params["turn"]["status"].as_str() {
+                    Some("completed") => TurnOutcome::Success,
+                    Some("interrupted") => TurnOutcome::Interrupted,
+                    _ => TurnOutcome::Failure,
                 };
                 self.turn_outcome = Some(outcome);
                 Some(AgentEvent::TurnFinished { outcome })
@@ -511,5 +511,43 @@ impl InteractiveAgentHandle for CodexAppServerHandle {
                     .await
             }
         }
+    }
+
+    fn turn_control(&self) -> TurnControlSupport {
+        TurnControlSupport::NativeSteer
+    }
+
+    async fn interrupt_turn(&mut self) -> Result<()> {
+        if self.exited {
+            return Err(AgentError::Protocol("app-server has exited".to_owned()));
+        }
+        let Some(turn_id) = self.current_turn_id.clone() else {
+            return Err(AgentError::Protocol("no turn is running".to_owned()));
+        };
+        self.rpc(
+            "turn/interrupt",
+            json!({"threadId": self.thread_id, "turnId": turn_id}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn steer_turn(&mut self, prompt: &str) -> Result<SteerOutcome> {
+        if self.exited {
+            return Err(AgentError::Protocol("app-server has exited".to_owned()));
+        }
+        let Some(turn_id) = self.current_turn_id.clone() else {
+            return Err(AgentError::Protocol("no turn is running".to_owned()));
+        };
+        self.rpc(
+            "turn/steer",
+            json!({
+                "threadId": self.thread_id,
+                "expectedTurnId": turn_id,
+                "input": [{"type": "text", "text": prompt}],
+            }),
+        )
+        .await?;
+        Ok(SteerOutcome::Native)
     }
 }

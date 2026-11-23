@@ -869,15 +869,19 @@ describe("S4 task and session detail", () => {
     expect(fake.messages).toEqual([{ task_id: taskId, text: "Check it" }]);
   });
 
-  it("disables the reply box while the agent is working, and says why", async () => {
+  it("keeps the reply box enabled while the agent is working to queue, steer, or interrupt", async () => {
     const fake = seeded();
-    await mount(fake, { route: taskRoute("t-r") });
+    fake.stub("decisions.list", { questions: [] });
+    const { user } = await mount(fake, { route: taskRoute("t-r"), daemonSources: true });
     const box = await replyBox();
-    expect(box).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
-    expect(screen.getByText(/Live steering is not available yet/)).toBeInTheDocument();
-    expect(box).toHaveAccessibleDescription(/Live steering is not available yet/);
-    expect(fake.callsTo("tasks.message")).toHaveLength(0);
+    await waitFor(() => expect(box).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Interrupt turn" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeDisabled();
+    await user.type(box, "Next step");
+    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Queue message" }));
+    expect(await screen.findByText(/Queued\. The agent reads it when the current turn finishes\./)).toBeInTheDocument();
+    expect(fake.messages).toEqual([{ task_id: "t-r", text: "Next step", delivery: "queue" }]);
   });
 
   it("disables the reply box while the agent's work is being verified, and says why", async () => {

@@ -133,8 +133,10 @@ export class FakeDaemon implements DaemonConnector {
   undelivered = new Set<string>();
   /** Ids `tasks.discard` recorded. */
   discarded = new Set<string>();
-  /** Messages `tasks.message` queued, in arrival order. */
-  messages: { task_id: string; text: string }[] = [];
+  /** Messages `tasks.message` / `tasks.steer` recorded, in arrival order. */
+  messages: { task_id: string; text: string; delivery?: string }[] = [];
+  /** Task ids interrupted by `tasks.interrupt`, in arrival order. */
+  interruptedTasks: string[] = [];
   events: DaemonEvent[] = [];
   approvals: Approval[] = [];
   /** Scheduler limits and restart gate reported by `queue.snapshot`. */
@@ -330,16 +332,44 @@ export class FakeDaemon implements DaemonConnector {
       case "tasks.message": {
         const task = this.tasks.find((t) => t.contract.id === params.task_id);
         if (!task) return fail(-32010, "task not found");
-        if (task.state === "Running" || task.state === "Verifying") {
-          return fail(-32011, `task is ${task.state}; it takes a message only while the agent is not working or being verified`);
+        const delivery = typeof params.delivery === "string" ? params.delivery : undefined;
+        if (task.state === "Verifying") {
+          return fail(-32011, `task is ${task.state}; it takes a message only while not being verified`);
+        }
+        if (delivery === "steer") {
+          if (task.state !== "Running") {
+            return fail(-32011, `task is ${task.state}; only a running task can be steered`);
+          }
+          this.messages.push({ task_id: task.contract.id, text: String(params.text), delivery });
+          return reply({ task_id: task.contract.id, steered: true });
         }
         if (ARCHIVABLE_STATES.has(task.state)) {
           // A finished task is reopened by the message and resumes its earlier session.
           task.state = "Waiting";
           task.version += 1;
         }
-        this.messages.push({ task_id: task.contract.id, text: String(params.text) });
+        this.messages.push({ task_id: task.contract.id, text: String(params.text), ...(delivery ? { delivery } : {}) });
         return reply({ task_id: task.contract.id, queued: true });
+      }
+      case "tasks.interrupt": {
+        const task = this.tasks.find((t) => t.contract.id === params.task_id);
+        if (!task) return fail(-32010, "task not found");
+        if (task.state !== "Running") {
+          return fail(-32011, `task is ${task.state}; only a running task can be interrupted`);
+        }
+        task.state = "Waiting";
+        task.version += 1;
+        this.interruptedTasks.push(task.contract.id);
+        return reply({ task_id: task.contract.id, interrupted: true });
+      }
+      case "tasks.steer": {
+        const task = this.tasks.find((t) => t.contract.id === params.task_id);
+        if (!task) return fail(-32010, "task not found");
+        if (task.state !== "Running") {
+          return fail(-32011, `task is ${task.state}; only a running task can be steered`);
+        }
+        this.messages.push({ task_id: task.contract.id, text: String(params.text), delivery: "steer" });
+        return reply({ task_id: task.contract.id, steered: true });
       }
       case "sessions.list": {
         const entries: SessionEntry[] = this.tasks

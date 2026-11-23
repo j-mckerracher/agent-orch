@@ -559,8 +559,8 @@ fn waiting_task(api: &DaemonApi, key: &str) -> String {
     id
 }
 
-/// `tasks.message` queues the user's words for any task that is not busy, and the same key
-/// queues once. A running task is refused.
+/// `tasks.message` queues the user's words for queued, running, and waiting tasks, and the same key
+/// queues once.
 #[test]
 fn tasks_message_takes_a_waiting_task_and_refuses_the_rest() {
     let (_directory, api) = new_api();
@@ -582,8 +582,9 @@ fn tasks_message_takes_a_waiting_task_and_refuses_the_rest() {
             &api,
             "tasks.message",
             json!({"task_id": running, "text": "Hello.", "idempotency_key": "m-0"})
-        ),
-        Err(RpcError::Conflict)
+        )
+        .unwrap(),
+        json!({"task_id": running, "queued": true})
     );
     assert_eq!(
         call(

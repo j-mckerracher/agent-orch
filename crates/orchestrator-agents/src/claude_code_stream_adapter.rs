@@ -22,7 +22,8 @@ use uuid::Uuid;
 use crate::claude_code_adapter::StreamParser;
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, ApprovalDecision, InteractiveAgentHandle, Result,
+    AgentLaunchRequest, ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome,
+    TurnControlSupport,
 };
 use crate::locate_program;
 use crate::routing::RoutableAdapter;
@@ -352,5 +353,42 @@ impl InteractiveAgentHandle for ClaudeCodeStreamHandle {
         self.stdin.write_line(&frame).await?;
         self.pending.remove(&approval_id);
         Ok(())
+    }
+
+    fn turn_control(&self) -> TurnControlSupport {
+        TurnControlSupport::NativeSteer
+    }
+
+    async fn interrupt_turn(&mut self) -> Result<()> {
+        if self.exited || self.supervisor.try_exited().unwrap_or(true) {
+            return Err(AgentError::Protocol("session ended".to_owned()));
+        }
+        if !self.turn_open {
+            return Err(AgentError::Protocol("no turn is running".to_owned()));
+        }
+        let frame = json!({
+            "type": "control_request",
+            "request_id": Uuid::new_v4().to_string(),
+            "request": {"subtype": "interrupt"},
+        });
+        self.stdin.write_line(&frame.to_string()).await?;
+        Ok(())
+    }
+
+    async fn steer_turn(&mut self, prompt: &str) -> Result<SteerOutcome> {
+        if self.exited || self.supervisor.try_exited().unwrap_or(true) {
+            return Err(AgentError::Protocol("session ended".to_owned()));
+        }
+        if !self.turn_open {
+            return Err(AgentError::Protocol("no turn is running".to_owned()));
+        }
+        let frame = json!({
+            "type": "user",
+            "message": {"role": "user", "content": prompt},
+            "parent_tool_use_id": null,
+            "session_id": "",
+        });
+        self.stdin.write_line(&frame.to_string()).await?;
+        Ok(SteerOutcome::Native)
     }
 }

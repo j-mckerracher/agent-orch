@@ -11,7 +11,8 @@
 
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
-    CodexAppServerAdapter, CodexAppServerHandle, InteractiveAgentHandle, TurnOutcome,
+    CodexAppServerAdapter, CodexAppServerHandle, InteractiveAgentHandle, SteerOutcome,
+    TurnControlSupport, TurnOutcome,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -284,7 +285,6 @@ async fn ac4_turn_completed_maps_status_and_ignores_other_turns() {
     );
     handle.wait().await.expect("wait");
 
-    // Any status other than completed is Failure.
     let run = Run::new();
     let interrupted = run.frame(
         "interrupted.json",
@@ -301,7 +301,7 @@ async fn ac4_turn_completed_maps_status_and_ignores_other_turns() {
     assert_eq!(
         next(&mut handle).await,
         AgentEvent::TurnFinished {
-            outcome: TurnOutcome::Failure
+            outcome: TurnOutcome::Interrupted
         }
     );
     handle.wait().await.expect("wait");
@@ -447,6 +447,77 @@ async fn handshake_fails_when_the_child_exits_before_answering() {
         .spawn_interactive(run.request(), MODEL, None)
         .await;
     assert!(matches!(result, Err(AgentError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn interrupt_and_steer_send_wire_frames_and_refuse_when_idle() {
+    let run = Run::new();
+    let interrupted = run.frame(
+        "interrupted.json",
+        json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": THREAD,
+                "turn": {"id": "turn-1", "status": "interrupted", "error": null, "items": []},
+            },
+        }),
+    );
+    run.script(&[interrupted]);
+    let mut handle = run.spawn(None).await;
+    assert_eq!(handle.turn_control(), TurnControlSupport::NativeSteer);
+    assert!(matches!(
+        handle.interrupt_turn().await,
+        Err(AgentError::Protocol(_))
+    ));
+    assert!(matches!(
+        handle.steer_turn("idle").await,
+        Err(AgentError::Protocol(_))
+    ));
+
+    assert_eq!(next(&mut handle).await, session_started());
+    handle.send_turn("first").await.expect("send_turn");
+    assert_eq!(
+        handle.steer_turn("focus on tests").await.expect("steer"),
+        SteerOutcome::Native
+    );
+    handle.interrupt_turn().await.expect("interrupt");
+    assert_eq!(
+        next(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted
+        }
+    );
+    assert!(matches!(
+        handle.interrupt_turn().await,
+        Err(AgentError::Protocol(_))
+    ));
+    handle.wait().await.expect("wait");
+
+    let frames: Vec<Value> = run
+        .stdin_lines()
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("json frame"))
+        .collect();
+    let steer = frames
+        .iter()
+        .find(|frame| frame["method"] == "turn/steer")
+        .expect("turn/steer frame");
+    assert_eq!(
+        steer["params"],
+        json!({
+            "threadId": THREAD,
+            "expectedTurnId": "turn-1",
+            "input": [{"type": "text", "text": "focus on tests"}],
+        })
+    );
+    let interrupt = frames
+        .iter()
+        .find(|frame| frame["method"] == "turn/interrupt")
+        .expect("turn/interrupt frame");
+    assert_eq!(
+        interrupt["params"],
+        json!({"threadId": THREAD, "turnId": "turn-1"})
+    );
 }
 
 /// Needs a local `codex` 0.171.0 on PATH. It runs the handshake and `thread/start`

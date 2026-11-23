@@ -43,7 +43,8 @@ pub use codex_app_server_adapter::{CodexAppServerAdapter, CodexAppServerHandle};
 pub use codex_parser::{Parser, ProtocolViolation};
 pub use contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, ApprovalDecision, InteractiveAgentHandle, Result, TurnOutcome,
+    AgentLaunchRequest, ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome,
+    TurnControlSupport, TurnOutcome,
 };
 pub use copilot_acp_adapter::{CopilotAcpAdapter, CopilotAcpHandle};
 pub use copilot_adapter::{

@@ -3,8 +3,9 @@
 //! `claude` runs. The child records its argv and every stdin line, and the assertions read those files.
 
 use orchestrator_agents::{
-    AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
-    ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, InteractiveAgentHandle, TurnOutcome,
+    AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
+    ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, InteractiveAgentHandle, SteerOutcome,
+    TurnControlSupport, TurnOutcome,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -364,4 +365,57 @@ async fn empty_deny_reason_writes_an_empty_message() {
         "{}",
         lines[1]
     );
+}
+
+#[tokio::test]
+async fn interrupt_and_steer_send_wire_frames_and_refuse_when_idle() {
+    let (dir, mut handle) = session(&format!("{INIT}{RESULT_SUCCESS}")).await;
+    assert_eq!(handle.turn_control(), TurnControlSupport::NativeSteer);
+    next(&mut handle).await;
+    assert!(matches!(
+        handle.interrupt_turn().await,
+        Err(AgentError::Protocol(_))
+    ));
+    assert!(matches!(
+        handle.steer_turn("idle").await,
+        Err(AgentError::Protocol(_))
+    ));
+
+    handle.send_turn("first").await.expect("send_turn");
+    assert_eq!(
+        handle.steer_turn("adjust course").await.expect("steer"),
+        SteerOutcome::Native
+    );
+    handle.interrupt_turn().await.expect("interrupt");
+    assert_eq!(
+        next(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success,
+        }
+    );
+    assert!(matches!(
+        handle.interrupt_turn().await,
+        Err(AgentError::Protocol(_))
+    ));
+    handle.wait().await.expect("wait");
+
+    let frames: Vec<Value> = stdin_lines(dir.path())
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("json frame"))
+        .collect();
+    assert_eq!(frames.len(), 4);
+    assert_eq!(
+        frames[2],
+        json!({
+            "type": "user",
+            "message": {"role": "user", "content": "adjust course"},
+            "parent_tool_use_id": null,
+            "session_id": "",
+        })
+    );
+    assert_eq!(frames[3]["type"], "control_request");
+    assert_eq!(frames[3]["request"]["subtype"], "interrupt");
+    assert!(frames[3]["request_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
 }

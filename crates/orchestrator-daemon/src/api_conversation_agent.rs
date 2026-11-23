@@ -60,6 +60,7 @@ use super::models::{CatalogCache, SharedReads, Source};
 use crate::activity::{Coalescer, Phase, ToolEnd, ToolStart};
 use crate::executor::{log_safe, ExecutorConfig, COPILOT_RUNS_DIR};
 use crate::mcp_server::McpTurnServer;
+use crate::turn_command::TurnCommand;
 
 /// The Claude flag the read-only MCP wiring needs; the server starts only when the help lists it.
 const MCP_CONFIG_FLAG: &str = "--mcp-config";
@@ -913,12 +914,14 @@ impl ConversationRuntime for AgentRuntime {
             return Err(RuntimeFailure::RuntimeChanged);
         }
         let cancelled = Arc::new(AtomicBool::new(false));
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(4);
         let turn = Turn {
             agent: selected.agent,
             launch,
             executable: executable.clone(),
             timeout: self.config.turn_timeout,
             cancelled: cancelled.clone(),
+            cmd_rx,
             agents: self.config.agents.clone(),
             run,
             _turn_dir: turn_dir,
@@ -939,7 +942,7 @@ impl ConversationRuntime for AgentRuntime {
                 thread_sink.fail(RuntimeFailure::Failed);
             })
             .map_err(|_| RuntimeFailure::Failed)?;
-        Ok(Box::new(Control(cancelled)))
+        Ok(Box::new(Control { cancelled, cmd_tx }))
     }
 }
 
@@ -998,12 +1001,20 @@ impl Drop for Slot {
     }
 }
 
-struct Control(Arc<AtomicBool>);
+struct Control {
+    cancelled: Arc<AtomicBool>,
+    cmd_tx: tokio::sync::mpsc::Sender<TurnCommand>,
+}
 
 impl TurnControl for Control {
     /// The turn thread sees the flag within [`POLL`] and kills the process.
     fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn interrupt(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let _ = self.cmd_tx.try_send(TurnCommand::Interrupt);
     }
 }
 
@@ -1675,6 +1686,7 @@ struct Turn {
     executable: Arc<Executable>,
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
+    cmd_rx: tokio::sync::mpsc::Receiver<TurnCommand>,
     /// Registry of running agents; see `api_conversation_orphans`.
     agents: PathBuf,
     /// The Copilot run directory, held until the turn's handle drops.
@@ -1807,7 +1819,7 @@ fn flush_thinking(co: &mut Coalescer, sink: &ReplySink, open: &mut bool) {
     }
 }
 
-async fn drive_turn(turn: Turn, sink: &ReplySink) {
+async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
     if !turn.executable.matches(&turn.launch.program) {
         sink.fail(RuntimeFailure::RuntimeChanged);
         return;
@@ -1846,6 +1858,7 @@ async fn drive_turn(turn: Turn, sink: &ReplySink) {
     let mut thinking_open = true;
     let mut joined = Coalescer::default();
     let mut any_text = false;
+    let mut cmd_open = true;
     loop {
         if turn.cancelled.load(Ordering::Acquire) {
             flush_thinking(&mut joined, sink, &mut thinking_open);
@@ -1860,22 +1873,36 @@ async fn drive_turn(turn: Turn, sink: &ReplySink) {
             sink.fail(RuntimeFailure::Timeout);
             return;
         }
-        let event = match tokio::time::timeout(POLL, handle.next_event()).await {
-            Err(_) => {
-                if joined.due() {
+        let event = tokio::select! {
+            cmd = turn.cmd_rx.recv(), if cmd_open => match cmd {
+                Some(TurnCommand::Interrupt | TurnCommand::Steer(_)) => {
                     flush_thinking(&mut joined, sink, &mut thinking_open);
+                    let _ = handle.cancel().await;
+                    drain(&mut *handle, sink);
+                    return;
                 }
-                continue;
-            }
-            Ok(Ok(Some(event))) => event,
-            Ok(Ok(None)) => break,
-            Ok(Err(error)) => {
-                flush_thinking(&mut joined, sink, &mut thinking_open);
-                let _ = handle.cancel().await;
-                drain(&mut *handle, sink);
-                fail_turn(turn.agent, sink, Some(&error.to_string()));
-                return;
-            }
+                None => {
+                    cmd_open = false;
+                    continue;
+                }
+            },
+            result = tokio::time::timeout(POLL, handle.next_event()) => match result {
+                Err(_) => {
+                    if joined.due() {
+                        flush_thinking(&mut joined, sink, &mut thinking_open);
+                    }
+                    continue;
+                }
+                Ok(Ok(Some(event))) => event,
+                Ok(Ok(None)) => break,
+                Ok(Err(error)) => {
+                    flush_thinking(&mut joined, sink, &mut thinking_open);
+                    let _ = handle.cancel().await;
+                    drain(&mut *handle, sink);
+                    fail_turn(turn.agent, sink, Some(&error.to_string()));
+                    return;
+                }
+            },
         };
         drain(&mut *handle, sink);
         if !matches!(event, AgentEvent::ThinkingDelta { .. }) {

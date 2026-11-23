@@ -13,6 +13,9 @@ import type {
   AgentCatalogEntry,
   Approval,
   ConversationCancelResult,
+  ConversationInterruptResult,
+  ConversationSteerResult,
+  SendDelivery,
   ConversationSelectionWire,
   ConversationSendResult,
   ConversationWirePage,
@@ -44,6 +47,9 @@ import type {
   SessionActivityPage,
   SessionThinkingPage,
   TaskMessageWire,
+  TaskInterruptWire,
+  TaskMessageDelivery,
+  TaskSteerWire,
   TaskRecord,
   TaskSubmission,
   WorkspaceDiff,
@@ -242,8 +248,29 @@ export class DaemonApi {
    * DPES-1106. Queues the user's message for the task's next run; a finished task is reopened and resumes its session. User-only.
    * Conflict when the task is running or being verified, a question is open, the task cannot be resumed, or it already holds the most messages.
    */
-  async tasksMessage(taskId: string, text: string, idempotencyKey: string): Promise<TaskMessageWire> {
+  async tasksMessage(
+    taskId: string,
+    text: string,
+    idempotencyKey: string,
+    delivery?: TaskMessageDelivery,
+  ): Promise<TaskMessageWire> {
     return this.session.request("tasks.message", {
+      task_id: realId(taskId),
+      text,
+      idempotency_key: idempotencyKey,
+      ...(delivery === undefined ? {} : { delivery }),
+    });
+  }
+
+  async tasksInterrupt(taskId: string, idempotencyKey: string): Promise<TaskInterruptWire> {
+    return this.session.request("tasks.interrupt", {
+      task_id: realId(taskId),
+      idempotency_key: idempotencyKey,
+    });
+  }
+
+  async tasksSteer(taskId: string, text: string, idempotencyKey: string): Promise<TaskSteerWire> {
+    return this.session.request("tasks.steer", {
       task_id: realId(taskId),
       text,
       idempotency_key: idempotencyKey,
@@ -665,6 +692,7 @@ export class DaemonApi {
     selection?: ConversationSelectionWire,
     permission?: PermissionLevelWire,
     mode?: ModeSelectionWire,
+    delivery?: SendDelivery,
   ): Promise<ConversationSendResult> {
     return this.session.request("conversations.send", {
       target: realTarget(target),
@@ -675,6 +703,7 @@ export class DaemonApi {
       ...(permission === undefined ? {} : { permission }),
       // Sent only when the daemon advertises `chat_modes`. The daemon refuses both `permission` and `mode` together.
       ...(mode === undefined ? {} : { mode }),
+      ...(delivery === undefined ? {} : { delivery }),
     });
   }
 
@@ -700,6 +729,38 @@ export class DaemonApi {
       target: realTarget(target),
       turn_id: realId(turnId),
       idempotency_key: idempotencyKey,
+    });
+  }
+
+  async conversationsInterrupt(
+    target: ConversationWireTarget,
+    turnId: string,
+    idempotencyKey: string,
+  ): Promise<ConversationInterruptResult> {
+    return this.session.request("conversations.interrupt", {
+      target: realTarget(target),
+      turn_id: realId(turnId),
+      idempotency_key: idempotencyKey,
+    });
+  }
+
+  async conversationsSteer(
+    target: ConversationWireTarget,
+    turnId: string,
+    text: string,
+    idempotencyKey: string,
+    selection?: ConversationSelectionWire,
+    permission?: PermissionLevelWire,
+    mode?: ModeSelectionWire,
+  ): Promise<ConversationSteerResult> {
+    return this.session.request("conversations.steer", {
+      target: realTarget(target),
+      turn_id: realId(turnId),
+      text,
+      idempotency_key: idempotencyKey,
+      ...(selection === undefined ? {} : { selection }),
+      ...(permission === undefined ? {} : { permission }),
+      ...(mode === undefined ? {} : { mode }),
     });
   }
 
