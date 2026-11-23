@@ -50,7 +50,15 @@ pub const TASK_AGENTS: [&str; 3] = ["codex", "claude-code", "github-copilot"];
 /// values, so a kind that is planned but not parsed yet is already refused.
 /// `delivery.merge` is not here: only a merge grant covers it (see `standing_grant`), and
 /// that grant may name no other kind.
-pub const NEVER_GRANTABLE: [&str; 3] = ["project.remove", "task.cancel", "task.revise"];
+/// Longest path a `project.register` may name.
+const MAX_REGISTER_PATH_BYTES: usize = 4096;
+
+pub const NEVER_GRANTABLE: [&str; 4] = [
+    "project.remove",
+    "task.cancel",
+    "task.revise",
+    "task.discard",
+];
 /// Most actions one turn may run on its own. The rest of its block stays cards for the user.
 pub const MAX_AUTONOMOUS_PER_TURN: usize = 5;
 /// Most tasks a coordinator may start on its own for one routed request (DPES-1108
@@ -181,6 +189,12 @@ pub enum ActionKind {
     TaskRevise,
     DeliveryMerge,
     ProjectRemove,
+    ProjectRegister,
+    TaskArchive,
+    TaskDiscard,
+    MemoryRemove,
+    WorkstreamUnlinkTask,
+    WorkstreamPrioritize,
     DecisionHold,
     DecisionAsk,
     TaskMessage,
@@ -191,7 +205,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 23] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -203,6 +217,12 @@ impl ActionKind {
         Self::TaskRevise,
         Self::DeliveryMerge,
         Self::ProjectRemove,
+        Self::ProjectRegister,
+        Self::TaskArchive,
+        Self::TaskDiscard,
+        Self::MemoryRemove,
+        Self::WorkstreamUnlinkTask,
+        Self::WorkstreamPrioritize,
         Self::DecisionHold,
         Self::DecisionAsk,
         Self::TaskMessage,
@@ -225,6 +245,12 @@ impl ActionKind {
             Self::TaskRevise => "task.revise",
             Self::DeliveryMerge => "delivery.merge",
             Self::ProjectRemove => "project.remove",
+            Self::ProjectRegister => "project.register",
+            Self::TaskArchive => "task.archive",
+            Self::TaskDiscard => "task.discard",
+            Self::MemoryRemove => "memory.remove",
+            Self::WorkstreamUnlinkTask => "workstream.unlink_task",
+            Self::WorkstreamPrioritize => "workstream.prioritize",
             Self::DecisionHold => "decision.hold",
             Self::DecisionAsk => "decision.ask",
             Self::TaskMessage => "task.message",
@@ -272,6 +298,9 @@ impl ActionKind {
             | Self::TaskPropose
             | Self::TaskRetry
             | Self::WorkstreamLinkTask
+            | Self::TaskArchive
+            | Self::WorkstreamUnlinkTask
+            | Self::WorkstreamPrioritize
             | Self::DecisionAsk
             | Self::TaskMessage
             | Self::MemorySet
@@ -281,6 +310,9 @@ impl ActionKind {
             | Self::TaskRevise
             | Self::DeliveryMerge
             | Self::ProjectRemove
+            | Self::ProjectRegister
+            | Self::TaskDiscard
+            | Self::MemoryRemove
             | Self::DecisionHold => ActionAuthority::UserWord,
         }
     }
@@ -319,6 +351,18 @@ pub enum Action {
     DeliveryMerge(MergePullRequest),
     #[serde(rename = "project.remove")]
     ProjectRemove(RemoveProject),
+    #[serde(rename = "project.register")]
+    ProjectRegister(RegisterProject),
+    #[serde(rename = "task.archive")]
+    TaskArchive(ArchiveTask),
+    #[serde(rename = "task.discard")]
+    TaskDiscard(DiscardTask),
+    #[serde(rename = "memory.remove")]
+    MemoryRemove(RemoveMemory),
+    #[serde(rename = "workstream.unlink_task")]
+    WorkstreamUnlinkTask(UnlinkTask),
+    #[serde(rename = "workstream.prioritize")]
+    WorkstreamPrioritize(PrioritizeWorkstream),
     #[serde(rename = "decision.hold")]
     DecisionHold(HoldDecision),
     #[serde(rename = "decision.ask")]
@@ -571,6 +615,51 @@ pub struct MergePullRequest {
 pub struct RemoveProject {
     /// The `p-xxxxxxxx` code, as in [`ProposeTask::project`]. Never a path.
     pub project: String,
+}
+
+/// `project.register`. Registers a git repository by its absolute path. The card shows the full
+/// path, because the approver decides on it. UserWord, global conversation only.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterProject {
+    pub path: String,
+}
+
+/// `task.archive`. Hides one finished task. The store refuses an unfinished one.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveTask {
+    pub task_id: String,
+}
+
+/// `task.discard`. Throws away one task's work. UserWord and never grantable.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscardTask {
+    pub task_id: String,
+}
+
+/// `memory.remove`. Archives one entry of a preference or learning document. UserWord.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveMemory {
+    pub document: crate::memory::MemoryDocument,
+    pub key: String,
+}
+
+/// `workstream.unlink_task`. Takes a task out of one workstream. Same scope as `workstream.link_task`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnlinkTask {
+    pub workstream_id: String,
+    pub task_id: String,
+}
+
+/// `workstream.prioritize`. Moves one unarchived workstream to the top of the priority order.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrioritizeWorkstream {
+    pub workstream_id: String,
 }
 
 /// `decision.hold`. Hides a task's pending approvals until a date.
@@ -1083,6 +1172,33 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
                 _ => Ok(()),
             }
         }
+        Action::ProjectRegister(register) => {
+            let path = &register.path;
+            if path.is_empty()
+                || path.len() > MAX_REGISTER_PATH_BYTES
+                || path.chars().any(char::is_control)
+                || !std::path::Path::new(path).is_absolute()
+            {
+                return Err(BlockError::InvalidField("path"));
+            }
+            Ok(())
+        }
+        Action::TaskArchive(archive) => check(validate_id("task_id", &archive.task_id), "task_id"),
+        Action::TaskDiscard(discard) => check(validate_id("task_id", &discard.task_id), "task_id"),
+        Action::MemoryRemove(remove) => {
+            crate::memory::check_key(&remove.key).map_err(|_| BlockError::InvalidField("key"))
+        }
+        Action::WorkstreamUnlinkTask(unlink) => {
+            check(
+                validate_id("workstream_id", &unlink.workstream_id),
+                "workstream_id",
+            )?;
+            check(validate_id("task_id", &unlink.task_id), "task_id")
+        }
+        Action::WorkstreamPrioritize(prioritize) => check(
+            validate_id("workstream_id", &prioritize.workstream_id),
+            "workstream_id",
+        ),
         Action::ProjectRemove(remove) => {
             if is_project_code(&remove.project) {
                 Ok(())
@@ -1376,9 +1492,14 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         // agent is told to report a shared preference up (`crate::memory::resolve`).
         Action::MemorySet(_) => true,
         // A workstream conversation never removes a project, routes or reports.
-        Action::ProjectRemove(_) | Action::CoordinatorRoute(_) | Action::CoordinatorReport(_) => {
-            false
-        }
+        Action::ProjectRemove(_)
+        | Action::ProjectRegister(_)
+        | Action::CoordinatorRoute(_)
+        | Action::CoordinatorReport(_) => false,
+        // A task's archive, discard or memory removal is checked against the store, as a cancel is.
+        Action::TaskArchive(_) | Action::TaskDiscard(_) | Action::MemoryRemove(_) => true,
+        Action::WorkstreamUnlinkTask(unlink) => unlink.workstream_id == workstream,
+        Action::WorkstreamPrioritize(prioritize) => prioritize.workstream_id == workstream,
     }
 }
 
@@ -1400,7 +1521,10 @@ fn project_scope(action: &Action, project: &str) -> bool {
         | Action::DecisionHold(_)
         | Action::DecisionAsk(_)
         | Action::TaskMessage(_)
-        | Action::CoordinatorReport(_) => true,
+        | Action::CoordinatorReport(_)
+        | Action::TaskArchive(_)
+        | Action::TaskDiscard(_)
+        | Action::MemoryRemove(_) => true,
         // A coordinator writes its project's preferences and learnings; a write to the shared
         // preferences is a denial, as in a workstream (`crate::memory::resolve`).
         Action::MemorySet(_) => true,
@@ -1410,6 +1534,9 @@ fn project_scope(action: &Action, project: &str) -> bool {
         | Action::ObjectiveRevise(_)
         | Action::WorkstreamLinkTask(_)
         | Action::ProjectRemove(_)
+        | Action::ProjectRegister(_)
+        | Action::WorkstreamUnlinkTask(_)
+        | Action::WorkstreamPrioritize(_)
         | Action::CoordinatorRoute(_) => false,
     }
 }
@@ -1437,6 +1564,12 @@ impl Action {
             Self::TaskRevise(_) => ActionKind::TaskRevise,
             Self::DeliveryMerge(_) => ActionKind::DeliveryMerge,
             Self::ProjectRemove(_) => ActionKind::ProjectRemove,
+            Self::ProjectRegister(_) => ActionKind::ProjectRegister,
+            Self::TaskArchive(_) => ActionKind::TaskArchive,
+            Self::TaskDiscard(_) => ActionKind::TaskDiscard,
+            Self::MemoryRemove(_) => ActionKind::MemoryRemove,
+            Self::WorkstreamUnlinkTask(_) => ActionKind::WorkstreamUnlinkTask,
+            Self::WorkstreamPrioritize(_) => ActionKind::WorkstreamPrioritize,
             Self::DecisionHold(_) => ActionKind::DecisionHold,
             Self::DecisionAsk(_) => ActionKind::DecisionAsk,
             Self::TaskMessage(_) => ActionKind::TaskMessage,
@@ -1504,6 +1637,8 @@ impl Action {
         match self {
             Self::TaskCancel(cancel) => Some(cancel.task_id.as_str()),
             Self::TaskRetry(retry) => Some(retry.task_id.as_str()),
+            Self::TaskArchive(archive) => Some(archive.task_id.as_str()),
+            Self::TaskDiscard(discard) => Some(discard.task_id.as_str()),
             Self::TaskRevise(revise) => Some(revise.task_id.as_str()),
             Self::DeliveryMerge(merge) => Some(merge.task_id.as_str()),
             Self::DecisionHold(hold) => Some(hold.task_id.as_str()),
@@ -1595,6 +1730,18 @@ impl Action {
                 format!("delivery.merge:{}:{}", merge.task_id, merge.pr_number)
             }
             Self::ProjectRemove(remove) => format!("project.remove:{}", remove.project),
+            Self::ProjectRegister(register) => format!("project.register:{}", register.path),
+            Self::TaskArchive(archive) => format!("task.archive:{}", archive.task_id),
+            Self::TaskDiscard(discard) => format!("task.discard:{}", discard.task_id),
+            Self::MemoryRemove(remove) => {
+                format!("memory.remove:{}:{}", remove.document.as_str(), remove.key)
+            }
+            Self::WorkstreamUnlinkTask(unlink) => {
+                format!("workstream.unlink_task:{}", unlink.task_id)
+            }
+            Self::WorkstreamPrioritize(prioritize) => {
+                format!("workstream.prioritize:{}", prioritize.workstream_id)
+            }
             Self::DecisionHold(hold) => format!("decision.hold:{}", hold.task_id),
             // A keyed question is one decision whatever its wording; an unkeyed one is its text.
             Self::DecisionAsk(ask) => match &ask.key {
@@ -1874,9 +2021,11 @@ mod tests {
                 | "memory.set"
                 // Only the global conversation may route; the daemon adds the project bound.
                 | "coordinator.route"
-                | "coordinator.report" => Autonomous,
+                | "coordinator.report"
+                // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
+                | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
                 "task.cancel" | "task.revise" | "delivery.merge" | "project.remove"
-                | "decision.hold" => UserWord,
+                | "decision.hold" | "project.register" | "task.discard" | "memory.remove" => UserWord,
                 other => panic!("{other} is not classified in this test"),
             };
             assert_eq!(kind.authority(), expected, "{}", kind.as_str());
@@ -2305,7 +2454,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_seventeen_kinds() {
+    fn the_action_kind_list_names_all_twenty_three_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -2321,6 +2470,12 @@ mod tests {
                 "task.revise",
                 "delivery.merge",
                 "project.remove",
+                "project.register",
+                "task.archive",
+                "task.discard",
+                "memory.remove",
+                "workstream.unlink_task",
+                "workstream.prioritize",
                 "decision.hold",
                 "decision.ask",
                 "task.message",
@@ -3266,11 +3421,18 @@ mod tests {
     #[test]
     fn the_never_grantable_list_is_exactly_the_reviewed_set() {
         // Changing this list changes what runs without a per-action approval. A change to the
-        // constant fails here until a person edits this pin in the same diff.
+        // constant fails here until a person edits this pin in the same diff. `task.discard` joined
+        // in DPES-1105 part 4: discarding work must never be covered by a standing grant.
         assert_eq!(
             NEVER_GRANTABLE,
-            ["project.remove", "task.cancel", "task.revise"]
+            [
+                "project.remove",
+                "task.cancel",
+                "task.revise",
+                "task.discard"
+            ]
         );
+        assert!(!ActionKind::TaskDiscard.is_grantable());
         assert!(!ActionKind::ProjectRemove.is_grantable());
         assert!(!ActionKind::TaskCancel.is_grantable());
         assert!(!ActionKind::TaskRevise.is_grantable());
@@ -3812,6 +3974,122 @@ mod tests {
     const GOOD_MEMORY: &str =
         r#"{"kind":"memory.set","document":"local","key":"ok","text":"fine"}"#;
 
+    fn register(path: &str) -> String {
+        json!({"kind": "project.register", "path": path}).to_string()
+    }
+
+    #[test]
+    fn project_register_takes_an_absolute_path_and_refuses_the_rest() {
+        let ok = parse_block(&block(&register("/Users/me/repo")), BlockScope::Global).unwrap();
+        assert_eq!(ok.actions().len(), 1);
+        assert_eq!(ok.actions()[0].kind(), ActionKind::ProjectRegister);
+        for refused in ["", "repo", "relative/path", "/a\nb", "/a\u{0}b"] {
+            assert_eq!(
+                sole_refusal(&block(&register(refused)), BlockScope::Global),
+                Err(BlockError::InvalidField("path")),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_register_path_length_is_bounded_at_the_limit() {
+        let at_limit = format!("/{}", "a".repeat(MAX_REGISTER_PATH_BYTES - 1));
+        let over = format!("/{}", "a".repeat(MAX_REGISTER_PATH_BYTES));
+        assert!(parse(&block(&register(&at_limit))).is_ok());
+        assert_eq!(
+            sole_refusal(&block(&register(&over)), BlockScope::Global),
+            Err(BlockError::InvalidField("path"))
+        );
+    }
+
+    #[test]
+    fn random_paths_are_refused_exactly_when_relative_empty_long_or_control_bearing() {
+        let mut state = 0x243F_6A88_85A3_08D3_u64;
+        let alphabet: Vec<char> = "abcXYZ019/._- ~\u{1}\t".chars().collect();
+        for _ in 0..500 {
+            let length = (next_random(&mut state) % 4200) as usize;
+            let body: String = (0..length)
+                .map(|_| alphabet[(next_random(&mut state) % alphabet.len() as u64) as usize])
+                .collect();
+            let path = if next_random(&mut state) % 2 == 0 {
+                format!("/{body}")
+            } else {
+                body
+            };
+            let expected_ok = path.starts_with('/')
+                && !path.is_empty()
+                && path.len() <= MAX_REGISTER_PATH_BYTES
+                && !path.chars().any(char::is_control);
+            let result = sole_refusal(&block(&register(&path)), BlockScope::Global);
+            assert_eq!(result.is_ok(), expected_ok, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn project_register_is_refused_outside_the_global_conversation() {
+        let text = register("/Users/me/repo");
+        assert_eq!(
+            sole_refusal(&block(&text), BlockScope::Workstream("ws-1")),
+            Err(BlockError::OutOfScope)
+        );
+        assert_eq!(
+            sole_refusal(&block(&text), BlockScope::Project("p-3fa9c1d2")),
+            Err(BlockError::OutOfScope)
+        );
+    }
+
+    #[test]
+    fn task_archive_and_discard_name_a_task_id_and_refuse_a_blank_one() {
+        for kind in ["task.archive", "task.discard"] {
+            let ok = json!({"kind": kind, "task_id": "task-1"}).to_string();
+            assert!(parse(&block(&ok)).is_ok(), "{kind}");
+            let blank = json!({"kind": kind, "task_id": ""}).to_string();
+            assert_eq!(
+                sole_refusal(&block(&blank), BlockScope::Global),
+                Err(BlockError::InvalidField("task_id")),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn memory_remove_names_a_valid_key_and_refuses_a_bad_one() {
+        let ok = json!({"kind": "memory.remove", "document": "local", "key": "ok"}).to_string();
+        assert!(parse(&block(&ok)).is_ok());
+        let bad =
+            json!({"kind": "memory.remove", "document": "local", "key": "Bad Key"}).to_string();
+        assert_eq!(
+            sole_refusal(&block(&bad), BlockScope::Global),
+            Err(BlockError::InvalidField("key"))
+        );
+    }
+
+    #[test]
+    fn unlink_and_prioritize_are_scoped_to_their_own_workstream() {
+        let unlink = |ws: &str| {
+            json!({"kind": "workstream.unlink_task", "workstream_id": ws, "task_id": "task-1"})
+                .to_string()
+        };
+        let prioritize =
+            |ws: &str| json!({"kind": "workstream.prioritize", "workstream_id": ws}).to_string();
+        let own = BlockScope::Workstream("ws-1");
+        assert!(parse_block(&block(&unlink("ws-1")), own).is_ok());
+        assert_eq!(
+            sole_refusal(&block(&unlink("ws-2")), own),
+            Err(BlockError::OutOfScope)
+        );
+        assert!(parse_block(&block(&prioritize("ws-1")), own).is_ok());
+        assert_eq!(
+            sole_refusal(&block(&prioritize("ws-2")), own),
+            Err(BlockError::OutOfScope)
+        );
+        assert!(
+            parse(&block(&prioritize("ws-2"))).is_ok(),
+            "the global conversation may prioritize any"
+        );
+    }
+
     #[test]
     fn a_bad_action_in_a_block_is_rejected_alone_and_the_others_proceed() {
         let parsed = parse_block(
@@ -3886,6 +4164,29 @@ mod tests {
         };
         assert_eq!(invalid.line(), "action 3 memory.set: invalid_field:key");
         assert_eq!(out_of_scope.line(), "action 0 task.cancel: out_of_scope");
+    }
+
+    #[test]
+    fn the_archive_unlink_and_prioritize_kinds_run_on_their_own_only_from_a_user_turn() {
+        let archive = action(r#"{"kind":"task.archive","task_id":"task-1"}"#);
+        let unlink = action(
+            r#"{"kind":"workstream.unlink_task","workstream_id":"ws-1","task_id":"task-1"}"#,
+        );
+        let prioritize = action(r#"{"kind":"workstream.prioritize","workstream_id":"ws-1"}"#);
+        for kind_action in [&archive, &unlink, &prioritize] {
+            assert_eq!(
+                autonomy_check(kind_action, true, 0),
+                Ok(()),
+                "{:?}",
+                kind_action.kind()
+            );
+            assert_eq!(
+                autonomy_check(kind_action, false, 0),
+                Err(AutonomyRefusal::NoUserOrigin),
+                "{:?}",
+                kind_action.kind()
+            );
+        }
     }
 
     #[test]

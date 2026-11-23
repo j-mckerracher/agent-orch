@@ -399,6 +399,13 @@ mod tests {
             ActionKind::MemorySet,
             ActionKind::CoordinatorRoute,
             ActionKind::CoordinatorReport,
+            // The new kinds of DPES-1105 part 4 are not grantable yet: no standing grant can cover
+            // them until the user widens the allowlist on purpose.
+            ActionKind::ProjectRegister,
+            ActionKind::TaskArchive,
+            ActionKind::MemoryRemove,
+            ActionKind::WorkstreamUnlinkTask,
+            ActionKind::WorkstreamPrioritize,
         ];
         for kind in ActionKind::ALL {
             let never = NEVER_GRANTABLE.contains(&kind.as_str());

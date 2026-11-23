@@ -996,7 +996,10 @@
    "api::grant_matcher_tests::a_grant_approved_full_task_is_refused_when_it_runs",
    "api::grant_matcher_tests::a_grant_never_confirms_a_work_items_criteria_without_the_user",
    "api::grant_matcher_tests::a_grant_never_starts_a_task_above_auto_without_the_user",
-   "api::grant_matcher_tests::a_grant_still_approves_a_task_that_names_the_auto_level"
+   "api::grant_matcher_tests::a_grant_still_approves_a_task_that_names_the_auto_level",
+   "api::actions_phase4_tests::approving_a_project_register_registers_a_repository_and_refuses_a_plain_folder",
+   "api::actions_phase4_tests::approving_each_new_action_kind_runs_without_waiting_on_the_gate",
+   "api::conversation_snapshot::tests::a_project_register_is_offered_only_to_the_global_conversation"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",

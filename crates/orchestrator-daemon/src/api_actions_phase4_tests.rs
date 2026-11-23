@@ -764,3 +764,120 @@ fn a_restart_between_approve_and_execute_completes_a_hold_and_a_remove_once() {
     let api = DaemonApi::new(directory.path()).unwrap();
     assert_done(&api);
 }
+
+fn register_action(path: &str) -> String {
+    json!({"kind": "project.register", "path": path}).to_string()
+}
+
+/// `git init` in a fresh folder: a real repository the registration can accept.
+fn git_repository(directory: &std::path::Path) {
+    let status = std::process::Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(directory)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn approving_a_project_register_registers_a_repository_and_refuses_a_plain_folder() {
+    let (directory, api) = new_api();
+    let repository = directory.path().join("repo");
+    std::fs::create_dir(&repository).unwrap();
+    git_repository(&repository);
+    let plain = directory.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+
+    let ids = propose(
+        &api,
+        "t1",
+        &register_action(&repository.display().to_string()),
+    );
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    // The store keys the project by the repository's canonical root, which can differ from the
+    // path the test built (on macOS a temporary folder is under /private), so read it back.
+    let registered = api.store.list_projects().unwrap();
+    assert_eq!(registered.len(), 1);
+    assert_executed(&result, &project_code(&registered[0].id));
+
+    let refused = propose(&api, "t2", &register_action(&plain.display().to_string()));
+    let result = resolve(&api, &refused[0], "approve", "k-2").unwrap();
+    assert_failed(&result, "invalid");
+    assert_eq!(api.store.list_projects().unwrap().len(), 1);
+}
+
+/// Approving each of the five new kinds runs it on a real daemon and does not wait on the
+/// idempotency gate the approval holds. Before the helpers were split out, each of these arms
+/// took that gate again and never returned.
+#[test]
+fn approving_each_new_action_kind_runs_without_waiting_on_the_gate() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    let finished = failed_task(&api, "s-finished");
+    let ids = propose(
+        &api,
+        "t-archive",
+        &json!({"kind": "task.archive", "task_id": finished}).to_string(),
+    );
+    assert_executed(
+        &resolve(&api, &ids[0], "approve", "k-archive").unwrap(),
+        &finished,
+    );
+
+    let discarded = failed_task(&api, "s-discarded");
+    let ids = propose(
+        &api,
+        "t-discard",
+        &json!({"kind": "task.discard", "task_id": discarded}).to_string(),
+    );
+    assert_executed(
+        &resolve(&api, &ids[0], "approve", "k-discard").unwrap(),
+        &discarded,
+    );
+
+    let workstream = create_workstream(&api, "Ship M7", "w-prioritize");
+    let ids = propose(
+        &api,
+        "t-prioritize",
+        &json!({"kind": "workstream.prioritize", "workstream_id": workstream}).to_string(),
+    );
+    assert_executed(
+        &resolve(&api, &ids[0], "approve", "k-prioritize").unwrap(),
+        &workstream,
+    );
+
+    let linked_to = create_workstream(&api, "Linked", "w-unlink");
+    let queued = submit_queued(&api, "s-queued", "Some work.");
+    call(
+        &api,
+        "workstreams.link_task",
+        json!({"workstream_id": linked_to, "task_id": queued, "idempotency_key": "l-1"}),
+    )
+    .unwrap();
+    let ids = propose(
+        &api,
+        "t-unlink",
+        &json!({"kind": "workstream.unlink_task", "workstream_id": linked_to, "task_id": queued})
+            .to_string(),
+    );
+    assert_executed(
+        &resolve(&api, &ids[0], "approve", "k-unlink").unwrap(),
+        &queued,
+    );
+
+    call(
+        &api,
+        "memory.set",
+        json!({"kind": "learning", "scope": "global", "key": "pr-size", "text": "Small pull requests.", "idempotency_key": "m-1"}),
+    )
+    .unwrap();
+    let ids = propose(
+        &api,
+        "t-memory",
+        &json!({"kind": "memory.remove", "document": "learnings", "key": "pr-size"}).to_string(),
+    );
+    let result = resolve(&api, &ids[0], "approve", "k-memory").unwrap();
+    assert_executed(&result, "learning:pr-size");
+}
