@@ -958,7 +958,7 @@ export class DaemonApi {
     return this.session.request("settings.workClasses.get");
   }
 
-  /** DPES-677. Replaces the whole set; checks every class against the live catalog and writes nothing when one is refused. */
+  /** DPES-677. Replaces the whole set; checks every class's model and effort against the live catalog and writes nothing when one is refused. */
   async settingsWorkClassesSet(classes: WorkClassInput[]): Promise<WorkClassesSaveResult> {
     realIdFields(classes);
     return this.session.request("settings.workClasses.set", { classes });

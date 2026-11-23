@@ -376,22 +376,24 @@ impl DaemonApi {
                 .map(str::to_owned);
             classes.insert(class.name, defaults);
         }
-        let mut catalogs = BTreeMap::new();
-        for (name, defaults) in &classes {
-            let Some(agent) = &defaults.agent else {
-                continue;
-            };
-            if defaults.model.is_none() && defaults.effort.is_none() {
-                continue;
-            }
+        let checked: Vec<_> = classes
+            .iter()
+            .filter(|(_, defaults)| defaults.model.is_some() || defaults.effort.is_some())
+            .filter_map(|(name, defaults)| Some((name, defaults.agent.as_deref()?, defaults)))
+            .collect();
+        let agents: Vec<&str> = checked
+            .iter()
+            .map(|(_, agent, _)| *agent)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let catalogs: BTreeMap<_, _> = agents.iter().copied().zip(self.catalogs(&agents)).collect();
+        for (name, agent, defaults) in checked {
             let selection = ModelSelection {
                 model: defaults.model.clone(),
                 effort: defaults.effort.clone(),
             };
-            let catalog = catalogs
-                .entry(agent.clone())
-                .or_insert_with(|| self.catalog(agent));
-            if let Err(error) = check(catalog, &selection) {
+            if let Err(error) = check(&catalogs[agent], &selection) {
                 return Ok(refusal(
                     Some(name),
                     catalog_field(error.reason),

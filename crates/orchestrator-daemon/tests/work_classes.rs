@@ -12,13 +12,18 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use support::process::{connect, Daemon, Layout};
 use support::seed;
 
 const WAIT: Duration = Duration::from_secs(30);
 const INVALID_PARAMS: i64 = -32602;
 const UNSUPPORTED_CAPABILITY: i64 = -32004;
+
+/// Every test starts its own daemon. The daemon reads the fake codex catalog within
+/// `catalog_wait` (1.1 s), so concurrent daemons miss that deadline and refuse saves.
+static ONE_DAEMON_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const MODELS: &str = r#"{"models":[
     {"slug":"gpt-6-luna","display_name":"Luna","visibility":"list",
@@ -31,10 +36,14 @@ struct Fixture {
     layout: Layout,
     program: PathBuf,
     models: PathBuf,
+    _one_daemon: MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     fn new() -> Self {
+        let one_daemon = ONE_DAEMON_AT_A_TIME
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let layout = Layout::new();
         seed::init_repo(&layout.repo);
         let root = layout.data.parent().unwrap().to_owned();
@@ -65,6 +74,7 @@ impl Fixture {
             layout,
             program,
             models,
+            _one_daemon: one_daemon,
         }
     }
 
@@ -150,7 +160,28 @@ impl Rpc {
     }
 }
 
+/// A cold daemon reads an agent's catalog within its 1.1 s `catalog_wait` and refuses
+/// selections until that read settles. Waits until codex answers definitively, so the
+/// calls below are not timing-dependent.
+fn await_codex_catalog(client: &mut Rpc) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let check = client.result(
+            "agents.validate_selection",
+            json!({"agent": "codex", "model": "gpt-6-luna"}),
+        );
+        if check["reason"] != "agent_state_unknown" {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "codex catalog never settled: {check}"
+        );
+    }
+}
+
 fn submit(client: &mut Rpc, project: &str, key: &str, extra: Value) -> Value {
+    await_codex_catalog(client);
     let mut contract = json!({
         "project_id": project,
         "parent_id": null,
@@ -188,6 +219,7 @@ fn refused_naming(response: Value, class: &str) {
 }
 
 fn set(client: &mut Rpc, classes: Value) -> Value {
+    await_codex_catalog(client);
     client.result("settings.workClasses.set", json!({"classes": classes}))
 }
 

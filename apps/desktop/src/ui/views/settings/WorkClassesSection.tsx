@@ -11,7 +11,7 @@ import { useWorkClasses, type WorkClassesLoad, type WorkClassesModel } from "./u
 import { classesOf, draftError, rowsOf, withAgent, withModel, type ClassRow } from "./workClassesModel";
 
 const INTRO_TEXT =
-  "Named defaults for agent, model and effort. A task submitted with a work class uses the class's choices for anything the task leaves unset. The daemon checks each class against the live agent catalog when you save, and one refused class keeps the whole set unsaved.";
+  "Named defaults for agent, model and effort. A task submitted with a work class uses the class's choices for anything the task leaves unset. The daemon checks each class's model and effort against the live agent catalog when you save, and one refused class keeps the whole set unsaved.";
 const EMPTY_TEXT = "No work classes yet.";
 const UNREADABLE_TEXT = "The saved work classes cannot be read, so no class applies. Saving replaces the saved set.";
 const REFRESH_FAILED_TEXT = "The last refresh failed. The work classes shown may be out of date.";

@@ -337,7 +337,7 @@ impl DaemonApi {
     /// Reads the catalogs together, so the slowest CLI bounds the call rather
     /// than the sum, and never longer than `catalog_wait` in total. An agent
     /// whose read is not finished by then is reported `unknown`.
-    fn catalogs(&self, agents: &[&str]) -> Vec<AgentCatalog> {
+    pub(super) fn catalogs(&self, agents: &[&str]) -> Vec<AgentCatalog> {
         self.catalog_cache.read(&self.config, agents)
     }
 }

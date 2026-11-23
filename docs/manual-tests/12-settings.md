@@ -838,24 +838,28 @@ Purpose: the theme and the background switch take effect at once. Both keep thei
 - After one click on **Dark mode**, the choice is stored. No control returns the app to following the macOS setting. The code can follow the system (`apps/desktop/src/ui/theme/theme.ts`), but no control sets that. Record what you see. This is not a pass or fail item.
 - "(this session)" shows when the choice cannot be stored. It needs the app's storage to be blocked. That case is not run here.
 
-## TC-ST-22 Daemon work-class settings have no Settings control
+## TC-ST-22 Work classes: add, save and remove on the Agents page
 
-Purpose: no Settings page shows or changes the named work-class settings. This test checks the app side only.
-**Source:** `docs/settings.md` (first paragraph, "named work classes"); `apps/desktop/src/daemon/api.ts` (`settingsWorkClassesGet` and `settingsWorkClassesSet`); `crates/orchestrator-daemon/src/api_work_classes.rs`.
-**Real agent:** none. Cost: low.
-**Preconditions:** Setup sections 5 and 6 done.
+Purpose: the **Work classes** section on the **Agents** page saves named defaults for agent, model and effort as one set. A duplicate name is blocked before the daemon is called.
+**Source:** `docs/settings.md` ("Work classes"); `apps/desktop/src/ui/views/settings/WorkClassesSection.tsx`; `apps/desktop/src/daemon/api.ts` (`settingsWorkClassesGet`, `settingsWorkClassesSet`); `crates/orchestrator-daemon/src/api_work_classes.rs`.
+**Real agent:** the installed agents supply the choices in **Agent**, **Model** and **Effort**. No task runs. Cost: low.
+**Preconditions:** Setup sections 5 and 6 done. At least one agent is installed and signed in.
 
-1. Click **Settings**. Open each page in turn: **Agents**, **Limits**, **Autonomy**, **Repositories**, **Memory**, **Notifications** and **Appearance**. Scroll each page to its end.
-2. In **Find a setting**, type `work class`. Read the result.
+1. Click **Settings**, then **Agents**. Scroll to **Work classes**.
+2. Click **Add work class**. In **Name**, type `review`. In **Agent**, choose an installed agent. In **Model**, choose a model. In **Effort**, choose an effort.
+3. Click **Save work classes**. Read the message under the button.
+4. Open another page, then **Agents** again. Read the row for `review`.
+5. Click **Add work class**. In **Name**, type `review` again. Click **Save work classes**. Read the message.
+6. Click **Remove work class 2**, then **Save work classes**.
 
 **Expected:**
 
-- Step 1: no page shows a section or a control about work classes.
-- Step 2: the result reads "No setting matches."
+- Step 3: "Saved. Tasks submitted with a work class use these defaults." appears in the results area.
+- Step 4: the `review` row shows the agent, model and effort from step 2.
+- Step 5: nothing is saved. An alert reads `Work class name "review" is used more than once.`
+- Step 6: "Saved. Tasks submitted with a work class use these defaults." appears, and only `review` remains.
 
 **Known limitations:**
 
-- This test checks what the app shows. It does not call the daemon. The methods `settings.workClasses.get` and `settings.workClasses.set` have no caller under `apps/desktop/src/ui`. The daemon side is covered by the automated test `crates/orchestrator-daemon/tests/work_classes.rs`, not by this runner.
-- `docs/settings.md` describes named work classes, but this build has no UI for them. A task's provider and model cannot be set per work class from the app.
-- The project page's **Defaults** tab uses the project defaults calls (`projects.get_defaults` and `projects.set_defaults`). That is a project page, not a Settings page, and this test does not check it.
-- This runner has no CLI or daemon-level step for this item, so none is written.
+- A refused class names itself in the notice, and the whole set stays unsaved. That path needs a model or effort that the live catalog no longer lists, so this runner does not run it. The automated tests cover it: `crates/orchestrator-daemon/tests/work_classes.rs` and `apps/desktop/e2e/work-classes-ui.e2e.test.tsx`.
+- A class that sets an agent and no model or effort is checked by agent name only. The live catalog is not read for it, so such a class still saves when that agent is no longer installed.
