@@ -13,7 +13,7 @@
 //! - the kind is [`ActionAuthority::Autonomous`] and [`autonomy_check`] passes: a turn without
 //!   user words (a wake, or a turn that read an agent's report) may only retry, message or ask
 //!   about existing work, no pull-request task, at most `MAX_AUTONOMOUS_PER_TURN` per turn;
-//! - the turn completed at a level that may carry actions;
+//! - the turn completed at a level that may act unattended;
 //! - a task's project is registered and not removed, and a named task exists in such a project;
 //!   work is routed only to such a project whose coordinator is active, and one routed request
 //!   starts at most `MAX_AUTONOMOUS_TASKS_PER_REQUEST` tasks on its own;
@@ -35,7 +35,7 @@ use orchestrator_store::{
 };
 
 use super::actions::map_resolve_error;
-use super::conversation_runtime::level_allows_actions;
+use super::conversation_runtime::level_may_act_unattended;
 use super::projects_defaults::{envelope_for, project_id_for_code, typed};
 use super::*;
 
@@ -147,14 +147,26 @@ impl DaemonApi {
 
     /// Whether the turn may run actions on its own, and if so whether it has user words to cite
     /// (`Some(true)`: a user message opened it and it read no agent report). `None` for a turn
-    /// that is gone, did not complete, or ran at a level that carries no actions.
+    /// that is gone, did not complete, or ran at a level that may not act unattended (Full and
+    /// Extended). Those levels still propose; their cards wait for the user.
     pub(super) fn turn_authority(&self, turn_id: &str) -> Result<Option<bool>, ()> {
         let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
             return Ok(None);
         };
-        if turn.state != TurnState::Completed
-            || !turn.permission_level.is_some_and(level_allows_actions)
-        {
+        if !turn.permission_level.is_some_and(level_may_act_unattended) {
+            return Ok(None);
+        }
+        self.user_origin_of(turn_id, &turn)
+    }
+
+    /// Whether a completed turn is one a user message opened that read no agent report
+    /// (`Some(true)`), independent of the level. `None` for a turn that did not complete.
+    fn user_origin_of(
+        &self,
+        turn_id: &str,
+        turn: &orchestrator_store::ConversationTurn,
+    ) -> Result<Option<bool>, ()> {
+        if turn.state != TurnState::Completed {
             return Ok(None);
         }
         let read_report = self.store.turn_read_report(turn_id).map_err(|_| ())?;
@@ -254,9 +266,13 @@ impl DaemonApi {
     }
 
     /// The message of the user turn `turn_id`, verbatim, when a user message opened it and it read
-    /// no agent report. `None` otherwise, or once a history clear deleted the message.
+    /// no agent report, at any level: the user's words are what a card the user approves cites.
+    /// `None` otherwise, or once a history clear deleted the message.
     pub(super) fn user_words(&self, turn_id: &str) -> Result<Option<String>, ()> {
-        if self.turn_authority(turn_id)? != Some(true) {
+        let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
+            return Ok(None);
+        };
+        if self.user_origin_of(turn_id, &turn)? != Some(true) {
             return Ok(None);
         }
         Ok(self

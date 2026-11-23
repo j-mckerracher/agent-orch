@@ -22,6 +22,7 @@ Decided by the user. IDs are stable; other documents cite them.
 - **N10. Supervision checks.** Decided: while agents work for the orchestrator, it checks them for stuck work and for scope creep. The base interval is a user setting, default 10 minutes, on a new Settings page, because the app has none. Findings become notices and proposals. The orchestrator never cancels or revises work by itself. Cost: each scope check that has something to judge is a wake turn, and with N9 unlimited it spends tokens until the user sets a limit.
 - **N11. Wake frequency by workload.** Decided: the more work the orchestrator is running, the shorter the interval between checks, exponentially. Each running task counts as one unit, and each sub-orchestrator counts as one more. The interval halves per unit from the base down to a user-set minimum (default 1 minute). Cost: with a lot of work, checks and their scope-check model turns run more often and spend more tokens. Raising the minimum, setting N9 limits, or setting the minimum equal to the base trades faster detection for lower cost.
 - **N12. Machine load gate.** Decided: the orchestrator and the sub-orchestrators start no new agent while the machine is at its load threshold. Defaults: CPU 80 percent, memory 85 percent, disk 90 percent, each compared as a 60 second mean, and the user can change each one. Cost: on a machine kept busy by other programs, queued work waits until load drops or the user raises a threshold.
+- **N13. Actions and read-only tools at every chat level (DPES-1105 part 2).** Reverses the earlier decision that Full and Extended turns never carry proposals, and that the read-only MCP server is Restricted-only. Decided: every chat level carries the action block, and every proposal is a card the user approves. The daemon runs a card on its own only for a user turn at Restricted or Auto that read no agent report (`level_may_act_unattended`, `turn_authority`). Autonomous-at-Full is deferred pending the user's sign-off. Until then a Full turn's autonomous-class proposals wait for the user, as the Full confirmation requires. The read-only MCP server (`task_detail`, `session_events`, `task_report`) is offered at every chat level, to user turns only, never to wake turns, report relays or tasks. Reading report text over it counts as reading a report. The setting is on by default for every install, as the user chose (migration 0077; the user can turn it off in Settings). The migration cannot tell an explicit off from the default, because 0039 and 0049 store both as 0. So its one-time UPDATE sets every row to 1, which overwrites an explicit off from 0.1.41, and the previous value cannot be recovered. The tools are read-only. Merge cards stay Restricted-only. Conflict, unresolved: DPES-1109 specifies Copilot chat as read-only. This change gives Copilot chat turns actions and, once the user turns the setting on, read tools. Resolve that spec before this merges.
 
 ## What the code says today
 
@@ -143,11 +144,11 @@ Phase 2 delivers proposals inside a workstream's scope. Phase 3 reports task eve
 
 | Option | Claude | Codex | Copilot | Fit with daemon authority |
 | --- | --- | --- | --- | --- |
-| 1. Daemon MCP server per turn | `--mcp-config` with `--strict-mcp-config`. `--tools ""` at Restricted; whether it also hides MCP tools is unverified, and `dontAsk` would deny unlisted tools | `-c mcp_servers.NAME...` (generic `-c` in help). Chat does not pass `--ignore-user-config`, so user servers load too. MCP approval under `exec` is unverified | `--additional-mcp-config`, tool named `NAME(tool)` in `--allow-tool`. `-p` denies tools no rule allows | Tools would call the daemon. Mutating tools must still become proposals. Phase 6b adds only read-only tools, off by default behind a user setting, Restricted chats only. Mutations stay action blocks. Records one exception to the "no MCP below Full" hard limit |
+| 1. Daemon MCP server per turn | `--mcp-config` with `--strict-mcp-config` at Restricted and Auto. `--tools ""` at Restricted; whether it also hides MCP tools is unverified, and `dontAsk` would deny unlisted tools | `-c mcp_servers.mcao.command`, `.args` and `.env` as config overrides (the CLI lists the parsed server). Whether `exec` calls an MCP tool is unverified | `--additional-mcp-config <json>`, tool named `mcao(tool)` in `--allow-tool`. `-p` denies tools no rule allows | Tools would call the daemon. Mutating tools must still become proposals. Phase 6b adds only read-only tools, on by default for every install (migration 0077) and switchable by the user, on user chat turns at every level (N13). Mutations stay action blocks |
 | 2. Action block parsed by the daemon | Works at every level, no tool | Same | Same | Proposals by construction. Fits coordinator proposals and approval integrity |
 | 3. Shell to `agent-orch` | Needs Bash: not at Restricted | Needs a sandbox that allows the socket | Shell denied at Restricted | Shell can do anything else. Rejected |
 
-Recommendation: option 2 for phases 1 to 5. The prior holds; nothing in the code or the help text argues against it. Two help-text facts help later: Claude has `--json-schema` and Codex `exec` has `--output-schema` for a structured final response. They could enforce the block shape on two of three CLIs, but they make the whole reply JSON, which breaks streaming of the visible text. Evaluate them after the live check. Option 1 follows in phase 6b as three read-only tools (task detail, a state-only session timeline, the stored report), off by default behind a user setting, offered only to Restricted user chats. The tools return ids, short titles, states, counts and stored report text; never paths, secrets, diffs or session output.
+Recommendation: option 2 for phases 1 to 5. The prior holds; nothing in the code or the help text argues against it. Two help-text facts help later: Claude has `--json-schema` and Codex `exec` has `--output-schema` for a structured final response. They could enforce the block shape on two of three CLIs, but they make the whole reply JSON, which breaks streaming of the visible text. Evaluate them after the live check. Option 1 follows in phase 6b as three read-only tools (task detail, a state-only session timeline, the stored report), off by default behind a user setting, offered only to Restricted user chats (superseded by N13: user chats at every level, never wake turns or report relays). The tools return ids, short titles, states, counts and stored report text; never paths, secrets, diffs or session output.
 
 ### Machinery to add
 
@@ -220,7 +221,7 @@ The snapshot is built by the conversation service, which already builds workstre
 
 ### Permission levels
 
-The chat level decides what the CLI may touch in its run directory. It does not widen action authority (the autonomous class of DPES-1108 phase 5 is the same at Restricted and Auto), and actions exist at Restricted and Auto: a Full or Extended turn gets no action block format, a block it emits is stripped, and `actions.resolve` refuses a proposal that came from any other turn. Phase 1 allowed only Restricted, because Auto has a shell. The user then widened it to Auto, the default chat level, so the Global orchestrator can propose from a fresh chat. Merge cards and standing approvals stay Restricted-only. Limit, stated honestly: at Auto and Full the agent has a shell and runs as the user, so it could read the daemon's token and call the daemon directly. The approver credential (see `m7-08-conversation-service.md`, "Approver credential") refuses `actions.resolve` and `approvals.resolve` to any session that does not hold the secret the desktop host gives the daemon, so the token alone is not enough. That closes the protocol path, not the machine: a shell can still edit the store or replace the daemon. Restricted removes the shell. Auto depends on the CLI's sandbox or classifier blocking access to the socket and token (unverified). Full is outside the guarantee.
+The chat level decides what the CLI may touch in its run directory. It does not widen the autonomous class (DPES-1108 phase 5), which only Restricted and Auto run on their own (N13). Actions exist at every chat level: a block a Full or Extended turn emits becomes cards, and those cards wait for the user. Merge cards stay Restricted-only. Limit, stated honestly: at Auto and Full the agent has a shell and runs as the user, so it could read the daemon's token and call the daemon directly. The approver credential (see `m7-08-conversation-service.md`, "Approver credential") refuses `actions.resolve` and `approvals.resolve` to any session that does not hold the secret the desktop host gives the daemon, so the token alone is not enough. That closes the protocol path, not the machine: a shell can still edit the store or replace the daemon. Restricted removes the shell. Auto depends on the CLI's sandbox or classifier blocking access to the socket and token (unverified). Full is outside the guarantee.
 
 ## Standing approvals
 
@@ -252,7 +253,7 @@ and is never bound to a task.
   seconds when idle, at most 20 calls per tick, and a backoff capped at 15 minutes. A rate-limit
   answer pauses it for 15 minutes. `pulls.list` is read only. `pulls.refresh` is read only and
   capped at 20 reads per minute across all tasks, with at least 10 seconds between reads of one task.
-- **The `delivery.merge` card.** Only a Restricted chat turn may propose it. The user approves it
+- **The `delivery.merge` card.** Any chat turn may propose it, but only a Restricted chat turn's card can be approved; a merge card from any other level is stored failed (N13). The user approves it
   per action from an approver session. The card binds the head commit and the merge method,
   both fixed when the proposal is made. The task must have succeeded with pull request delivery.
   The code re-reads the pull request at execution. It writes a claim to the ledger before the host
@@ -355,7 +356,7 @@ Daemon tests with the fake CLI harness in `crates/orchestrator-daemon/tests/conv
 - Injection: a workstream title in the snapshot carrying a block or an instruction yields no execution without approval.
 - Approval: approve executes once; the same key twice returns the cached result; two keys for one proposal give `proposal_not_pending`; reject then approve conflicts; approve after clear gives `proposal_not_found`; a daemon restart between approve and execute completes once.
 - Duplicates: the same request twice gives one pending card.
-- Levels: at Restricted a valid block becomes cards; at Auto and Full the block is stripped, no card exists and `actions.resolve` refuses a proposal from such a turn.
+- Levels: at every chat level a valid block becomes cards (N13). Only a Restricted or Auto turn runs its autonomous cards on its own, and a merge card is Restricted-only.
 - Settings: with no default level set, a new chat starts at Auto; a saved default survives a daemon restart (never Full); with no wake limits set, no cap applies and a set limit pauses wake turns with "Monitoring paused: limit reached".
 - Supervision: a task with no session event and no worktree change for one effective interval raises a stall notice with no model turn; a task whose change set did not grow since the last check costs no scope-check turn; a changed setting takes effect at the next check without a restart; a finding never cancels or revises a task without an approved proposal.
 - Workload scaling: with base 10 minutes and minimum 1 minute, work of 1, 2, 3, 4 and 5 units gives 10 minutes, 5 minutes, 2 minutes 30 seconds, 75 seconds and 60 seconds, and more work stays at 60 seconds; a sub-orchestrator counts as one unit besides its tasks; with minimum equal to base the interval never shrinks; the due time is recomputed when the work count changes, so a rise in work brings the next check earlier and a drop pushes it later; zero units schedules no check; event-driven wakes and the wall-time bound are not delayed.
@@ -363,7 +364,7 @@ Daemon tests with the fake CLI harness in `crates/orchestrator-daemon/tests/conv
 - Store: migrations apply on a copy of the previous schema; event tables refuse update and delete.
 - Phase 2: an envelope denial disables approval and records the reason.
 - 6a: a task routed to a workstream shows in its snapshot and conversation view; a workstream conversation cannot create a workstream or route a task elsewhere.
-- 6b: with the setting off, no flag or server exists; on, only Restricted user chats get the server; the tools return no path, token, diff or session output (fake agent only).
+- 6b: with the setting off, no flag or server exists; on, only Restricted user chats get the server (superseded by N13: every level's user chats get it); the tools return no path, token, diff or session output (fake agent only).
 
 Vitest: the card renders the exact parameters; Approve calls `actions.resolve` with a stable key and disables while in flight; each state renders; fixture mode labels and creates nothing; accessible names and live-region announcements; no cards without the capability.
 
@@ -375,7 +376,7 @@ The wrong claims come from the frame text and the missing context. PR 1a replace
 
 ## Conflicts with other designs
 
-- `agent-permission-levels.md`, hard limit 2 ("No web, memory, MCP servers or repository instructions" below Full). Resolved in phase 6b by one named exception for the daemon-owned read-only server, off by default and Restricted chats only; that document records it.
+- `agent-permission-levels.md`, hard limit 2 ("No web, memory, MCP servers or repository instructions" below Full). Resolved in phase 6b by one named exception for the daemon-owned read-only server, on by default for every install (migration 0077) and switchable by the user. It is offered at every chat level to user turns, and never to wake turns, report relays or tasks. That document records it.
 - `agent-permission-levels.md` says Codex chat runs with `--ignore-user-config` at Restricted and Auto. The code does not pass it for chat (finding 8). One of them must change.
 - `agent-permission-levels.md` makes Auto the chat default. This design runs wake turns at Restricted. Not a contradiction, but a second rule.
 - `agent-permission-levels.md` (O4) resets Auto, Extended and Full to Auto on restart. N3 adds a user-set default chat level that persists. Full never persists, so Full cannot be the default.
@@ -396,7 +397,7 @@ The wrong claims come from the frame text and the missing context. PR 1a replace
 - **Five connections without a valid hello disable the optional tools for a turn.** The MCP listener closes for that turn. An unauthenticated local process can cause this. It fails closed.
 - **The approver token opens direct `tasks.*` and `workstreams.*` calls.** It is not a sandbox against a same-user process, which can still edit the store or replace the daemon.
 - **`monitoring.brief_ack` is open to a token-only session.** It only marks a brief as seen and grants no authority.
-- **The per-turn MCP secret is visible in the process list.** It sits in the Claude `--mcp-config` argv, so a same-user process can read it for the life of the turn. It opens three read-only tools on a loopback port. The 0600 secret-file variant is a later hardening.
+- **The per-turn MCP secret is visible in the process list.** It sits in the argv of each agent that gets the server: the Claude `--mcp-config` JSON, the Copilot `--additional-mcp-config` JSON (`copilot_config_json`), and the Codex `-c mcp_servers.mcao.env=...` override. A same-user process can read it from the process list for the life of the turn. At Restricted, Claude and Copilot run no shell, but Codex's read-only sandbox can still run read-only commands, so its agent can list processes. At Auto and Full the agent's shell can read it too. That adds nothing: the same shell can already read the daemon token and call the daemon directly (see the limit above). The MCP tools are read-only, so the secret opens no write. It opens three read-only tools on a loopback port. Passing it by name from the launch environment would keep it out of argv, and it is not done here: `AgentLaunchRequest` has no per-launch environment, so that change reaches the shared process supervisor and the env policy, and the forwarding of a named variable by Codex and Copilot is not verified here. The 0600 secret-file variant is a later hardening.
 - **The note check is a pattern list.** A sensitive-looking note can pass it. The snapshot redactor is a second layer, not a guarantee.
 
 ## Before you enable merges on a real repository
@@ -417,13 +418,12 @@ merge.
 
 ## Not built
 
-- **Codex and Copilot MCP wiring.** Only Claude is wired. The other two forms stay design text in `agent-permission-levels.md`.
 - **PR-change wakes** (`pr_changed`) and a separate `report_relay_auto` setting. Ready scout reports now wake Global under the existing monitoring mode and limits; manual relay remains available.
 - **`delivery.request` and `project.register` actions.** Deferred.
 
 ## Not verified
 
-- Whether `--tools ""` hides MCP tools in Claude, how Codex `exec` approves MCP calls, and whether Copilot `-p` allows an MCP tool listed in `--allow-tool`.
+- Whether `--tools ""` hides MCP tools in Claude, how Codex `exec` approves MCP calls, and whether a Copilot or Codex turn completes an MCP tool call. Copilot connected to the server with the wired argv, but its model did not call the tool in four probes. Codex `exec` could not run, because the account hit its spend cap. The config form for Codex is confirmed only as far as `codex mcp list` parsing it.
 - A Codex instruction key under `-c`.
 - Whether the Auto sandbox or classifier blocks reading the IPC token or connecting to the socket.
 - The worktree cleanup rule for unlanded work.

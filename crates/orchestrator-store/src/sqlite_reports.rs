@@ -230,17 +230,50 @@ impl SqliteStore {
         scope: ReportScope<'_>,
         limit: usize,
     ) -> Result<Vec<TaskReportSummary>, StoreError> {
-        let (sql, id) = match scope {
-            ReportScope::Project(id) => (
+        self.list_reports(scope, limit, false)
+    }
+
+    /// As [`Self::list_task_reports`], but only reports the user has not had relayed. A report
+    /// that is not among the newest reports is still found here.
+    pub fn list_unrelayed_task_reports(
+        &self,
+        scope: ReportScope<'_>,
+        limit: usize,
+    ) -> Result<Vec<TaskReportSummary>, StoreError> {
+        self.list_reports(scope, limit, true)
+    }
+
+    fn list_reports(
+        &self,
+        scope: ReportScope<'_>,
+        limit: usize,
+        only_unrelayed: bool,
+    ) -> Result<Vec<TaskReportSummary>, StoreError> {
+        let (sql, id) = match (scope, only_unrelayed) {
+            (ReportScope::Project(id), false) => (
                 "SELECT r.task_id, r.attempt_id, r.truncated, r.captured_at, r.relayed_at \
                  FROM task_reports r JOIN tasks t ON t.id = r.task_id \
                  WHERE t.project_id = ? ORDER BY r.captured_at DESC, r.task_id LIMIT ?",
                 id.to_owned(),
             ),
-            ReportScope::Workstream(id) => (
+            (ReportScope::Project(id), true) => (
+                "SELECT r.task_id, r.attempt_id, r.truncated, r.captured_at, r.relayed_at \
+                 FROM task_reports r JOIN tasks t ON t.id = r.task_id \
+                 WHERE t.project_id = ? AND r.relayed_at IS NULL \
+                 ORDER BY r.captured_at DESC, r.task_id LIMIT ?",
+                id.to_owned(),
+            ),
+            (ReportScope::Workstream(id), false) => (
                 "SELECT r.task_id, r.attempt_id, r.truncated, r.captured_at, r.relayed_at \
                  FROM task_reports r JOIN workstream_tasks w ON w.task_id = r.task_id \
                  WHERE w.workstream_id = ? ORDER BY r.captured_at DESC, r.task_id LIMIT ?",
+                id.to_owned(),
+            ),
+            (ReportScope::Workstream(id), true) => (
+                "SELECT r.task_id, r.attempt_id, r.truncated, r.captured_at, r.relayed_at \
+                 FROM task_reports r JOIN workstream_tasks w ON w.task_id = r.task_id \
+                 WHERE w.workstream_id = ? AND r.relayed_at IS NULL \
+                 ORDER BY r.captured_at DESC, r.task_id LIMIT ?",
                 id.to_owned(),
             ),
         };

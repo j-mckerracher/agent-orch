@@ -414,7 +414,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     expect(screen.getByText("Hello from the runtime.")).toBeInTheDocument();
   });
 
-  it("shows the actions note only in a mode that cannot propose actions, and not in fixture mode", async () => {
+  it("shows no actions note in any mode, since every permission level can propose actions", async () => {
     const note = "Action proposals are off in this mode. The orchestrator can answer, but it cannot propose changes.";
     window.localStorage.clear();
     window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "codex" }));
@@ -424,15 +424,17 @@ describe("orchestrator action cards over the daemon stub", () => {
     const services = track(build({ fake }));
     const user = await mountLive(services);
     await pickGlobal(user);
+
+    await user.click(screen.getByRole("button", { name: /Chat mode:/ }));
+    const permission = () => within(screen.getByRole("group", { name: "Permission" }));
+    await user.click(permission().getByRole("radio", { name: /^Full access/ }));
+    await user.click(await screen.findByRole("button", { name: "Use Full" }));
     expect(screen.queryByText(note)).toBeNull();
 
     await user.click(screen.getByRole("button", { name: /Chat mode:/ }));
-    await user.click(within(screen.getByRole("group", { name: "Permission" })).getByRole("radio", { name: /^Full access/ }));
-    await user.click(await screen.findByRole("button", { name: "Use Full" }));
-    expect(await screen.findByText(note)).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: /Chat mode:/ }));
-    await user.click(within(screen.getByRole("group", { name: "Permission" })).getByRole("radio", { name: /^Read only/ }));
+    expect(permission().getByRole("radio", { name: /^Full access/ })).toBeChecked();
+    await user.click(permission().getByRole("radio", { name: /^Read only/ }));
+    expect(permission().getByRole("radio", { name: /^Read only/ })).toBeChecked();
     expect(screen.queryByText(note)).toBeNull();
 
     cleanup();

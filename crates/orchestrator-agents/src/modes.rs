@@ -205,7 +205,7 @@ fn permission(
 ) -> ModeOption {
     ModeOption {
         tier: Some(tier),
-        allows_actions: matches!(tier, PermissionLevel::Restricted | PermissionLevel::Auto),
+        allows_actions: true,
         ..plain(id, label, description)
     }
 }
@@ -442,6 +442,20 @@ mod tests {
                     .map(move |option| (group.id, option))
             })
             .collect()
+    }
+
+    #[test]
+    fn every_permission_option_allows_actions_at_every_tier() {
+        for agent in AGENTS {
+            let permissions: Vec<_> = all_options(agent)
+                .into_iter()
+                .filter(|(_, option)| option.tier.is_some())
+                .collect();
+            assert!(!permissions.is_empty(), "{agent}");
+            for (group, option) in permissions {
+                assert!(option.allows_actions, "{agent} {group} {}", option.id);
+            }
+        }
     }
 
     #[test]

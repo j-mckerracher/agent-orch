@@ -15,9 +15,15 @@ use super::actions::project_code;
 use super::actions_task_tests::{
     proposed_task_id, register_project, running_task, submit_queued, ALPHA,
 };
-use super::actions_tests::{call, new_api, proposal};
+use super::actions_tests::{call, new_api, proposal, resolve};
 use super::authority::AUTONOMOUS_ACTOR;
+use super::conversation_runtime::level_may_act_unattended;
 use super::*;
+use crate::mcp_relay::SECRET_ENV;
+use crate::mcp_server::{McpTurnServer, McpView, HELLO_KEY};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, TcpStream};
+use std::time::Duration;
 
 const WORDS: &str = "Please write the docs task and just send me a report.";
 
@@ -32,6 +38,12 @@ enum Opened {
 /// Stores one accepted block as the proposals of a completed global turn, as a finished reply
 /// does, and returns the effective proposal ids in block order.
 fn turn(api: &DaemonApi, id: &str, opened: Opened, actions: &str) -> Vec<String> {
+    turn_at(api, id, opened, PermissionLevel::Restricted, actions)
+}
+
+/// Begins a user turn at `level`, as the runtime does before the reply: a relay's turn is marked as
+/// one that read a report, and the level is recorded.
+fn begin_turn_at(api: &DaemonApi, id: &str, opened: Opened, level: PermissionLevel) {
     let trigger = match opened {
         Opened::Wake => TurnTrigger::Wake,
         Opened::User | Opened::Relay => TurnTrigger::User,
@@ -53,17 +65,33 @@ fn turn(api: &DaemonApi, id: &str, opened: Opened, actions: &str) -> Vec<String>
         .record_conversation_turn_permission(
             id,
             TurnPermission {
-                level: PermissionLevel::Restricted,
+                level,
                 profile: "test-profile".into(),
             },
         )
         .unwrap();
+}
+
+/// Completes a begun turn with `actions` as its block and returns the proposal ids in block order.
+fn complete_turn(api: &DaemonApi, id: &str, actions: &str) -> Vec<String> {
     let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{actions}]}}\n```");
     let block = parse_block(&held, BlockScope::Global).unwrap();
     api.store
         .complete_conversation_turn(id, TurnBlock::Accepted(block))
         .unwrap()
-        .unwrap()
+        .expect("the turn is open")
+}
+
+/// [`turn`] at a permission level: the level changes the turn, not the cards it proposes.
+fn turn_at(
+    api: &DaemonApi,
+    id: &str,
+    opened: Opened,
+    level: PermissionLevel,
+    actions: &str,
+) -> Vec<String> {
+    begin_turn_at(api, id, opened, level);
+    complete_turn(api, id, actions)
 }
 
 fn run(api: &DaemonApi, turn_id: &str, ids: &[String]) -> usize {
@@ -93,25 +121,30 @@ fn autonomy_off(api: &DaemonApi) {
         .unwrap();
 }
 
-/// A user turn's autonomous cards run at once, in block order, approved by the orchestrator,
-/// and a task it starts cites the turn as its origin.
-#[test]
-fn a_user_turn_runs_its_autonomous_cards_at_once_and_the_task_cites_the_turn() {
+/// The block of the autonomous-path tests: a workstream, its objective and a task for it.
+fn workstream_objective_and_task(code: &str) -> String {
+    format!(
+        r#"{{"kind": "workstream.create", "ref": "w", "title": "Docs"}}, {{"kind": "objective.add", "workstream_ref": "w", "title": "Plan"}}, {}"#,
+        propose_task(code, "Write the docs.", "LocalReview")
+    )
+}
+
+/// A user turn at a level that may act unattended runs its autonomous cards at once, in block
+/// order, approved by the orchestrator, and a task it starts cites the turn as its origin.
+fn a_user_turn_runs_its_autonomous_cards_at(level: PermissionLevel) {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
-    let ids = turn(
+    let ids = turn_at(
         &api,
         "user-1",
         Opened::User,
-        &format!(
-            r#"{{"kind": "workstream.create", "ref": "w", "title": "Docs"}}, {{"kind": "objective.add", "workstream_ref": "w", "title": "Plan"}}, {}"#,
-            propose_task(&code, "Write the docs.", "LocalReview")
-        ),
+        level,
+        &workstream_objective_and_task(&code),
     );
-    assert_eq!(run(&api, "user-1", &ids), 3);
+    assert_eq!(run(&api, "user-1", &ids), 3, "{level:?}");
     for id in &ids {
-        assert_eq!(state(&api, id), ProposalState::Executed, "{id}");
+        assert_eq!(state(&api, id), ProposalState::Executed, "{level:?} {id}");
         assert_eq!(
             api.store.proposal_approver(id).unwrap().as_deref(),
             Some(AUTONOMOUS_ACTOR)
@@ -141,26 +174,172 @@ fn a_user_turn_runs_its_autonomous_cards_at_once_and_the_task_cites_the_turn() {
     assert_eq!(card["grant_id"], Value::Null, "{card}");
 }
 
-/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn.
 #[test]
-fn user_word_cards_stay_pending() {
+fn a_restricted_user_turn_runs_its_autonomous_cards_at_once() {
+    a_user_turn_runs_its_autonomous_cards_at(PermissionLevel::Restricted);
+}
+
+#[test]
+fn an_auto_user_turn_runs_its_autonomous_cards_at_once() {
+    a_user_turn_runs_its_autonomous_cards_at(PermissionLevel::Auto);
+}
+
+/// A Full turn proposes like any turn, but its cards wait for the user: the orchestrator does not
+/// run them on its own at Full (DPES-1105 round 2). The user's approval still runs each one.
+#[test]
+fn a_full_user_turn_leaves_its_cards_for_the_user_and_runs_them_on_approval() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = turn_at(
+        &api,
+        "user-1",
+        Opened::User,
+        PermissionLevel::Full,
+        &workstream_objective_and_task(&code),
+    );
+    assert_eq!(ids.len(), 3);
+    assert_eq!(run(&api, "user-1", &ids), 0);
+    for id in &ids {
+        assert_eq!(state(&api, id), ProposalState::Pending, "{id}");
+        assert_eq!(
+            api.autonomous_refusal(&proposal(&api, id)).unwrap(),
+            Some("user_word_required"),
+            "{id}"
+        );
+    }
+    assert!(api.store.list_workstreams(None).unwrap().is_empty());
+    for id in &ids {
+        resolve(&api, id, "approve", &format!("approve-{id}")).unwrap();
+        assert_eq!(state(&api, id), ProposalState::Executed, "{id}");
+        assert_ne!(
+            api.store.proposal_approver(id).unwrap().as_deref(),
+            Some(AUTONOMOUS_ACTOR),
+            "{id}"
+        );
+    }
+}
+
+/// Reads a task's stored report over a turn's own MCP server, as the agent does, and returns the
+/// reply. The turn's view names the turn, so the read is the turn's read.
+fn read_report_over_mcp(api: &DaemonApi, turn: &str, task: &str) -> Value {
+    let view = Arc::new(McpView::new(api.store.clone(), turn.to_owned()));
+    let server = McpTurnServer::start(view, ConversationTarget::Global).unwrap();
+    let secret = server
+        .relay_launch()
+        .env
+        .into_iter()
+        .find(|(name, _)| name == SECRET_ENV)
+        .unwrap()
+        .1;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    writeln!(stream, "{}", json!({ HELLO_KEY: secret })).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "task_report", "arguments": {"task_id": task}}})
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+/// A report read over the turn's MCP server counts as reading a report: the proposals the same
+/// turn makes do not run on their own and cite no user turn (DPES-1105 round 2).
+fn a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(level: PermissionLevel) {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let task = submit_queued(&api, "scout-1", "Find the slow query.");
+    api.store
+        .capture_task_report(
+            &task,
+            "attempt-1",
+            "UNIQUE-MCP-READ",
+            false,
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+    begin_turn_at(&api, "user-1", Opened::User, level);
+
+    let reply = read_report_over_mcp(&api, "user-1", &task);
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("UNIQUE-MCP-READ"), "{reply}");
+    assert!(api.store.turn_read_report("user-1").unwrap(), "{level:?}");
+
+    let code = project_code(ALPHA);
+    let ids = complete_turn(&api, "user-1", &workstream_objective_and_task(&code));
+    assert_eq!(run(&api, "user-1", &ids), 0, "{level:?}");
+    for id in &ids {
+        assert_eq!(state(&api, id), ProposalState::Pending, "{level:?} {id}");
+    }
+    assert_eq!(
+        api.autonomous_refusal(&proposal(&api, &ids[2])).unwrap(),
+        Some("no_user_origin"),
+        "{level:?}"
+    );
+}
+
+#[test]
+fn a_restricted_turn_that_read_a_report_over_mcp_proposes_without_running_on_its_own() {
+    a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(
+        PermissionLevel::Restricted,
+    );
+}
+
+#[test]
+fn an_auto_turn_that_read_a_report_over_mcp_proposes_without_running_on_its_own() {
+    a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(PermissionLevel::Auto);
+}
+
+#[test]
+fn only_restricted_and_auto_may_act_unattended() {
+    for (level, expected) in [
+        (PermissionLevel::Restricted, true),
+        (PermissionLevel::Auto, true),
+        (PermissionLevel::Extended, false),
+        (PermissionLevel::Full, false),
+    ] {
+        assert_eq!(level_may_act_unattended(level), expected, "{level:?}");
+    }
+}
+
+/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn.
+/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn. At Full they
+/// still wait for the user, as they do at Restricted.
+fn user_word_cards_stay_pending_at(level: PermissionLevel) {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let task = submit_queued(&api, "queued-1", "Queued work.");
     let code = project_code(ALPHA);
-    let ids = turn(
+    let ids = turn_at(
         &api,
         "user-1",
         Opened::User,
+        level,
         &format!(
             r#"{{"kind": "task.cancel", "task_id": "{task}"}}, {{"kind": "task.revise", "task_id": "{task}", "added_intent": "More."}}, {{"kind": "decision.hold", "task_id": "{task}", "until": "2099-01-01"}}, {{"kind": "project.remove", "project": "{code}"}}"#
         ),
     );
-    assert_eq!(run(&api, "user-1", &ids), 0);
+    assert_eq!(run(&api, "user-1", &ids), 0, "{level:?}");
     for id in &ids {
-        assert_eq!(state(&api, id), ProposalState::Pending, "{id}");
+        assert_eq!(state(&api, id), ProposalState::Pending, "{level:?} {id}");
     }
     assert_eq!(api.store.get(&task).unwrap().state, TaskState::Queued);
+}
+
+#[test]
+fn user_word_cards_stay_pending() {
+    user_word_cards_stay_pending_at(PermissionLevel::Restricted);
+}
+
+#[test]
+fn a_full_turns_user_word_cards_stay_pending() {
+    user_word_cards_stay_pending_at(PermissionLevel::Full);
 }
 
 /// A wake turn may raise a decision on existing work, but may not create a task or a

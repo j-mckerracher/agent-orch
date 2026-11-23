@@ -1,13 +1,15 @@
-//! Read-only MCP server for one chat turn (DPES-1105 phase 6b, off by default).
+//! Read-only MCP server for one chat turn (DPES-1105 phase 6b, on by default since migration 0077).
 //!
 //! A daemon-owned loopback listener that exists for the life of one [`McpTurnServer`]. The
 //! agent CLI reaches it through the `--mcp-relay` child (`mcp_relay.rs`), which presents the
 //! per-turn secret. Newline-delimited JSON-RPC 2.0, five methods, three tools that read ids,
 //! titles, state tags, counts, times and the stored report text. The listener holds a
-//! [`McpView`], a façade with no write method, so a bug here cannot reach a write.
+//! [`McpView`]: its reads cannot write, and its one write marks the turn read before report text
+//! leaves the server, so the turn cannot later propose an action on its own.
 //!
-//! Nothing starts a server yet: the turn wiring is a later set, so the module is dead code
-//! outside tests until then.
+//! The conversation runtime starts one for each user turn while the user has turned the setting
+//! on, at every permission level, and never for a wake turn or a report relay
+//! (`api_conversation_runtime`).
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
@@ -36,7 +38,7 @@ const POLL: Duration = Duration::from_millis(50);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO_BYTES: usize = 128;
 const MAX_BAD_HELLOS: usize = 5;
-const HELLO_KEY: &str = "mcao_mcp_hello";
+pub(crate) const HELLO_KEY: &str = "mcao_mcp_hello";
 /// Newest first: the version answered when the client names none that is known.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_EVENT_LIMIT: u64 = 50;
@@ -187,15 +189,25 @@ impl Drop for McpTurnServer {
     }
 }
 
-/// Read-only reads of the store, and only the ones the three tools need. The type has no
-/// write method on purpose.
+/// Read-only reads of the store, and only the ones the three tools need. The one write it makes
+/// is [`McpView::mark_report_read`], for its own turn: the mark can only tighten what the turn may
+/// do on its own, never widen it.
 pub(crate) struct McpView {
     store: Arc<SqliteStore>,
+    turn_id: String,
 }
 
 impl McpView {
-    pub(crate) fn new(store: Arc<SqliteStore>) -> Self {
-        Self { store }
+    pub(crate) fn new(store: Arc<SqliteStore>, turn_id: String) -> Self {
+        Self { store, turn_id }
+    }
+
+    /// Marks this turn as one that read a scout report (DPES-1105 round 2). A turn that cannot be
+    /// marked must not be served the text, so a failure refuses the call.
+    fn mark_report_read(&self) -> Result<(), Fail> {
+        self.store
+            .mark_turn_read_report(&self.turn_id)
+            .map_err(|_| Fail::Internal)
     }
 
     fn task(&self, task_id: &str) -> Result<orchestrator_store::TaskRecord, Fail> {
@@ -617,6 +629,8 @@ impl Turn<'_> {
                 json!({"task_id": task_id, "available": false, "text": null, "truncated": false})
             }
             Some(report) => {
+                // Before the text is built: a turn that read a report may not propose on its own.
+                self.view.mark_report_read()?;
                 // Redact first, then cut. The text is escaped twice on the wire (inside the
                 // body, then as the content string), so cut until that fits one response.
                 let clean = redact_text(&sanitize(&report.body));

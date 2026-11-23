@@ -12,11 +12,12 @@
 //! by its catalog. A runtime that is missing or not launchable never receives
 //! a message; the turn fails closed with `runtime_unavailable`.
 //!
-//! A conversation has no authority. The agent runs read-only in an empty
-//! scratch directory with no tools (Claude Code) or a read-only sandbox
-//! (Codex), is given only the transcript, and its output is text that is
-//! stored as a reply. Nothing it says is parsed as a command, and this module
-//! has no store handle and calls no task, approval or delivery code.
+//! A turn's authority is its permission level. Restricted runs read-only with no
+//! shell. Auto writes only in the turn's own scratch folder, with a judged shell.
+//! Full runs with the user's full access, chosen per turn. The agent's output is
+//! stored as a reply. Action blocks in it are parsed by the conversation runtime
+//! into proposals, and nothing runs without the user's approval except the
+//! autonomous class. This module calls no task, approval or delivery code.
 //!
 //! Bounds: one turn lives at most `turn_timeout`; at most [`MAX_RUNNING_TURNS`]
 //! turns run at once; the reply is capped by the sink; control characters are
@@ -43,6 +44,7 @@ use orchestrator_agents::{
     CatalogState, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn,
     McpWiring, SelectionReason, SignInState, COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_ipc::RpcError;
 use orchestrator_runtime::command_line::windows_command_line_units;
 use orchestrator_store::{ConversationTarget, SqliteStore, WakeKind, WorkstreamStoreError};
@@ -848,25 +850,25 @@ impl ConversationRuntime for AgentRuntime {
         }
         // The MCP flags share the command line with the prompt, so their length comes off the
         // prompt's budget.
-        let reserve = mcp.as_ref().map_or(0, |(_, wiring)| mcp_argv_units(wiring));
+        let reserve = mcp
+            .as_ref()
+            .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
         let prompt = build_prompt_reserving(&request, reserve);
         let (launch, run, turn_dir) = if selected.agent == GITHUB_COPILOT {
             // A private directory per turn: the CLI's working directory is
             // empty and its usage file sits beside it, never in a repository.
             let run = CopilotRun::create(&self.exec.data_dir.join(COPILOT_RUNS_DIR))
                 .map_err(|_| RuntimeFailure::Failed)?;
-            let mut args = CopilotAdapter::conversation_args(
+            let args = copilot_turn_args(
+                &selected,
                 &mode,
                 &prompt.joined(),
                 &run.usage_file(),
                 &run.cwd(),
                 self.exec.copilot_credit_cap,
+                mcp.as_ref().map(|(_, wiring)| wiring),
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
-            args.extend(CopilotAdapter::selection_args(
-                selected.model.as_deref(),
-                selected.effort.as_deref(),
-            ));
             let launch = AgentLaunchRequest {
                 git_guard: false,
                 program: selected.program.clone(),
@@ -934,21 +936,18 @@ impl ConversationRuntime for AgentRuntime {
 }
 
 impl AgentRuntime {
-    /// The per-turn read-only MCP server and how Claude reaches it. `None` means the turn
-    /// runs without tools and is never refused: the request asked for none, the agent is
-    /// not Claude, its help does not list `--mcp-config` (or could not be read), the
-    /// daemon's own path is unknown, or the listener could not bind.
+    /// The per-turn read-only MCP server and how the agent reaches it. `None` means the turn
+    /// runs without tools and is never refused: the request asked for none, the agent's help
+    /// does not list the flags its wiring needs (or could not be read), the daemon's own path
+    /// is unknown, or the listener could not bind.
     fn start_mcp(
         &self,
         request: &TurnRequest,
         selected: &Selected,
     ) -> Option<(McpTurnServer, McpWiring)> {
         let view = request.mcp.clone()?;
-        if selected.agent != CLAUDE {
-            return None;
-        }
         let help = selected.help.as_ref()?;
-        if !help.offers(MCP_CONFIG_FLAG) || !help.offers("--allowedTools") {
+        if !mcp_offered(selected.agent, help) {
             return None;
         }
         let command = std::env::current_exe()
@@ -1022,6 +1021,29 @@ fn copilot_failure(sign_in: &CopilotSignIn) -> RuntimeFailure {
     }
 }
 
+/// The argv of one Copilot conversation turn: the level's flags, then the model and effort the
+/// user chose, then the MCP flags last. `--allow-tool` takes a list, so a flag placed after it
+/// would be read as a tool name.
+fn copilot_turn_args(
+    selected: &Selected,
+    mode: &ResolvedMode,
+    prompt: &str,
+    usage_file: &Path,
+    cwd: &Path,
+    credit_cap: bool,
+    mcp: Option<&McpWiring>,
+) -> Option<Vec<String>> {
+    let mut args = CopilotAdapter::conversation_args(mode, prompt, usage_file, cwd, credit_cap)?;
+    args.extend(CopilotAdapter::selection_args(
+        selected.model.as_deref(),
+        selected.effort.as_deref(),
+    ));
+    if let Some(wiring) = mcp {
+        args.extend(CopilotAdapter::mcp_args(wiring));
+    }
+    Some(args)
+}
+
 /// Claude takes the instructions as a system prompt; Codex has no such flag,
 /// so they lead its prompt.
 fn conversation_args(
@@ -1032,7 +1054,7 @@ fn conversation_args(
 ) -> Option<Vec<String>> {
     let (model, effort) = (selected.model.as_deref(), selected.effort.as_deref());
     if selected.agent == CODEX {
-        CodexAdapter::args_for_conversation(mode, &prompt.joined(), model, effort)
+        CodexAdapter::args_for_conversation_mcp(mode, &prompt.joined(), model, effort, mcp)
     } else {
         ClaudeCodeAdapter::args_for_conversation_mcp(
             mode,
@@ -1517,21 +1539,60 @@ fn one_line(text: &str) -> String {
     sanitize(text).replace(['\n', '\t'], " ")
 }
 
-/// UTF-16 units the MCP flags add to a Claude command line: `--mcp-config` and its JSON,
-/// `--allowedTools` and the three tool names.
-fn mcp_argv_units(wiring: &McpWiring) -> usize {
-    let mut args = vec![
-        "--mcp-config".to_owned(),
-        wiring.claude_config_json(),
-        "--allowedTools".to_owned(),
-    ];
-    args.extend(McpWiring::claude_allowed_tools());
-    windows_command_line_units(Path::new(""), &args)
+/// Whether an agent's help lists every flag its MCP wiring passes. Codex takes the server as
+/// `-c` overrides, so `--config` is the flag its help must list.
+fn mcp_offered(agent: &str, help: &CliHelp) -> bool {
+    match agent {
+        CLAUDE => help.offers(MCP_CONFIG_FLAG) && help.offers("--allowedTools"),
+        CODEX => help.offers("--config"),
+        GITHUB_COPILOT => help.offers("--additional-mcp-config") && help.offers("--allow-tool"),
+        _ => false,
+    }
+}
+
+/// The argv the MCP server adds for `agent` on the turn's command line. Claude's config and
+/// allow list, Copilot's config and allow rules, or Codex's `-c` overrides.
+fn mcp_flags(agent: &str, wiring: &McpWiring) -> Vec<String> {
+    match agent {
+        GITHUB_COPILOT => CopilotAdapter::mcp_args(wiring),
+        CODEX => CodexAdapter::mcp_args(wiring),
+        _ => {
+            let mut args = vec![
+                "--mcp-config".to_owned(),
+                wiring.claude_config_json(),
+                "--allowedTools".to_owned(),
+            ];
+            args.extend(McpWiring::claude_allowed_tools());
+            args
+        }
+    }
+}
+
+/// UTF-16 units the MCP flags add to the agent's command line.
+fn mcp_argv_units(agent: &str, wiring: &McpWiring) -> usize {
+    windows_command_line_units(Path::new(""), &mcp_flags(agent, wiring))
         .saturating_sub(windows_command_line_units(Path::new(""), &[]))
 }
 
 fn prompt_units(prompt: &Prompt) -> usize {
     windows_command_line_units(Path::new(""), &[prompt.joined()])
+}
+
+/// What this turn may touch, in the words the user would expect (DPES-1105). It is per turn,
+/// so it sits in the content: the fixed instructions carry no state. Restricted has no shell and
+/// no write tool, so it says nothing.
+fn access_line(level: PermissionLevel) -> Option<&'static str> {
+    match level {
+        PermissionLevel::Restricted | PermissionLevel::Extended => None,
+        PermissionLevel::Auto => Some(
+            "File edits in this turn stay in its scratch folder. For file work elsewhere, tell \
+             the user to choose Full access.",
+        ),
+        PermissionLevel::Full => Some(
+            "This turn has shell and file write access everywhere. Do the file work the user \
+             asks for directly.",
+        ),
+    }
 }
 
 fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> String {
@@ -1565,6 +1626,14 @@ fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> String {
             content.push_str(&one_line(reply));
             content.push('\n');
         }
+    }
+    if let Some(line) = request
+        .mode
+        .as_ref()
+        .filter(|_| request.actions)
+        .and_then(|mode| access_line(mode.tier))
+    {
+        content.push_str(&format!("\n{line}\n"));
     }
     if request.mcp.is_some() {
         content.push_str(&format!(
@@ -2050,7 +2119,10 @@ mod tests {
 
     fn mcp_view(dir: &Path) -> Arc<crate::mcp_server::McpView> {
         let store = SqliteStore::new(&dir.join("store.sqlite")).unwrap();
-        Arc::new(crate::mcp_server::McpView::new(Arc::new(store)))
+        Arc::new(crate::mcp_server::McpView::new(
+            Arc::new(store),
+            "turn-1".to_owned(),
+        ))
     }
 
     fn claude_selected(dir: &Path, agent: &'static str, help: Option<CliHelp>) -> Selected {
@@ -2067,6 +2139,15 @@ mod tests {
             help: help.map(Arc::new),
         }
     }
+
+    /// Every flag an agent's help must list for its MCP wiring: Claude's pair and Copilot's.
+    const MCP_HELP_FLAGS: [&str; 5] = [
+        "--mcp-config",
+        "--additional-mcp-config",
+        "--allow-tool",
+        "--tools",
+        "--config",
+    ];
 
     fn listing(flags: &[&str]) -> CliHelp {
         let mut flags = flags.to_vec();
@@ -2088,6 +2169,38 @@ mod tests {
     /// The store a runtime reads its Settings default agent from.
     fn store_in(dir: &Path) -> Arc<SqliteStore> {
         Arc::new(SqliteStore::new(&dir.join("store.sqlite")).unwrap())
+    }
+
+    #[test]
+    fn the_prompt_says_what_the_turn_may_touch_only_on_the_actions_path() {
+        let mut asked = request("hello", Vec::new());
+        asked.actions = true;
+        asked.mode = modes::resolve(CODEX, &ModeRequest::Legacy(PermissionLevel::Restricted));
+        let restricted = build_prompt(&asked).content;
+        for level in [PermissionLevel::Auto, PermissionLevel::Full] {
+            assert!(
+                !restricted.contains(access_line(level).unwrap()),
+                "{restricted}"
+            );
+        }
+        for level in [PermissionLevel::Auto, PermissionLevel::Full] {
+            let line = access_line(level).unwrap();
+            asked.mode = modes::resolve(CODEX, &ModeRequest::Legacy(level));
+            let prompt = build_prompt(&asked);
+            assert!(
+                prompt.content.contains(line),
+                "{level:?}: {}",
+                prompt.content
+            );
+            assert!(!prompt.instructions.contains(line), "{level:?}");
+        }
+        asked.actions = false;
+        asked.mode = modes::resolve(CODEX, &ModeRequest::Legacy(PermissionLevel::Full));
+        let without_actions = build_prompt(&asked).content;
+        assert!(
+            !without_actions.contains(access_line(PermissionLevel::Full).unwrap()),
+            "{without_actions}"
+        );
     }
 
     #[test]
@@ -2116,48 +2229,98 @@ mod tests {
                 .collect(),
         );
         asked.mcp = Some(mcp_view(dir.path()));
-        let selected = claude_selected(dir.path(), CLAUDE, Some(listing(&["--mcp-config"])));
-        let (_server, wiring) = runtime.start_mcp(&asked, &selected).unwrap();
-        let reserve = mcp_argv_units(&wiring);
-        assert!(reserve > 0);
-        let prompt = build_prompt_reserving(&asked, reserve);
-        assert!(prompt.content.contains("old 399"));
-        assert!(!prompt.content.contains("Operator: old 0\n"));
-        let mut args = vec![prompt.joined()];
-        args.extend(["--mcp-config".to_owned(), wiring.claude_config_json()]);
-        args.push("--allowedTools".to_owned());
-        args.extend(McpWiring::claude_allowed_tools());
-        let units = windows_command_line_units(Path::new(""), &args);
-        assert!(units <= MAX_PROMPT_UNITS, "{units}");
+        for agent in [CLAUDE, GITHUB_COPILOT, CODEX] {
+            let selected = claude_selected(dir.path(), agent, Some(listing(&MCP_HELP_FLAGS)));
+            let (_server, wiring) = runtime.start_mcp(&asked, &selected).unwrap();
+            let reserve = mcp_argv_units(agent, &wiring);
+            assert!(reserve > 0, "{agent}");
+            let prompt = build_prompt_reserving(&asked, reserve);
+            assert!(prompt.content.contains("old 399"), "{agent}");
+            assert!(!prompt.content.contains("Operator: old 0\n"), "{agent}");
+            let mut args = vec![prompt.joined()];
+            args.extend(mcp_flags(agent, &wiring));
+            let units = windows_command_line_units(Path::new(""), &args);
+            assert!(units <= MAX_PROMPT_UNITS, "{agent}: {units}");
+        }
     }
 
     #[test]
-    fn the_mcp_server_starts_only_for_claude_whose_help_lists_the_flag() {
+    fn the_mcp_server_starts_only_for_an_agent_whose_help_lists_its_wiring_flags() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = mcp_runtime(dir.path());
         let mut asked = request("hello", Vec::new());
-        let offered = || Some(listing(&["--mcp-config", "--tools"]));
-        // Not asked for: nothing starts.
+        let offered = || Some(listing(&MCP_HELP_FLAGS));
         assert!(runtime
             .start_mcp(&asked, &claude_selected(dir.path(), CLAUDE, offered()))
             .is_none());
         asked.mcp = Some(mcp_view(dir.path()));
         for (agent, help) in [
-            (CODEX, offered()),
-            (GITHUB_COPILOT, offered()),
+            (
+                CODEX,
+                Some(listing(&["--mcp-config", "--additional-mcp-config"])),
+            ),
+            (GITHUB_COPILOT, Some(listing(&["--allow-tool"]))),
+            (GITHUB_COPILOT, Some(listing(&["--additional-mcp-config"]))),
             (CLAUDE, Some(listing(&["--tools"]))),
             (CLAUDE, None),
         ] {
             let selected = claude_selected(dir.path(), agent, help);
             assert!(runtime.start_mcp(&asked, &selected).is_none(), "{agent}");
         }
-        let selected = claude_selected(dir.path(), CLAUDE, offered());
-        let (server, wiring) = runtime.start_mcp(&asked, &selected).expect("a server");
-        assert_eq!(wiring.args[..2], ["--mcp-relay", "--port"]);
-        let port: u16 = wiring.args[2].parse().unwrap();
-        assert_eq!(port, server.port());
-        drop(server);
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        for agent in [CLAUDE, GITHUB_COPILOT, CODEX] {
+            let selected = claude_selected(dir.path(), agent, offered());
+            let (server, wiring) = runtime.start_mcp(&asked, &selected).expect("a server");
+            assert_eq!(wiring.args[..2], ["--mcp-relay", "--port"], "{agent}");
+            let port: u16 = wiring.args[2].parse().unwrap();
+            assert_eq!(port, server.port(), "{agent}");
+            drop(server);
+            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        }
+    }
+
+    #[test]
+    fn copilot_turn_args_put_the_model_choice_then_the_mcp_flags_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut selected = claude_selected(dir.path(), GITHUB_COPILOT, None);
+        selected.model = Some("claude-haiku-4.5".into());
+        selected.effort = Some("high".into());
+        let mode =
+            modes::resolve(GITHUB_COPILOT, &ModeRequest::Legacy(PermissionLevel::Auto)).unwrap();
+        let wiring = McpWiring {
+            command: "/bin/daemon".into(),
+            args: vec!["--mcp-relay".into()],
+            env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+        };
+        let args = copilot_turn_args(
+            &selected,
+            &mode,
+            "hi",
+            Path::new("usage.json"),
+            Path::new("cwd"),
+            false,
+            Some(&wiring),
+        )
+        .unwrap();
+        let mcp = CopilotAdapter::mcp_args(&wiring);
+        assert!(args.ends_with(&mcp), "{args:?}");
+        let model = args.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(args[model + 1], "claude-haiku-4.5", "{args:?}");
+        assert!(model < args.len() - mcp.len(), "{args:?}");
+        let without = copilot_turn_args(
+            &selected,
+            &mode,
+            "hi",
+            Path::new("usage.json"),
+            Path::new("cwd"),
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !without.iter().any(|arg| arg == "--additional-mcp-config"),
+            "{without:?}"
+        );
+        assert_eq!(without[..], args[..args.len() - mcp.len()]);
     }
 
     #[test]
@@ -2191,12 +2354,18 @@ mod tests {
         };
         let with = conversation_args(&selected, &mode(CLAUDE), &prompt, Some(&wiring)).unwrap();
         assert!(with.iter().any(|arg| arg == "--mcp-config"));
-        // Codex never takes the wiring.
+        // Codex takes the same server as three `mcp_servers.mcao` overrides, and only when given.
         let codex = claude_selected(dir.path(), CODEX, None);
-        assert_eq!(
-            conversation_args(&codex, &mode(CODEX), &prompt, Some(&wiring)),
-            conversation_args(&codex, &mode(CODEX), &prompt, None)
-        );
+        let plain_codex = conversation_args(&codex, &mode(CODEX), &prompt, None).unwrap();
+        let with_codex = conversation_args(&codex, &mode(CODEX), &prompt, Some(&wiring)).unwrap();
+        assert!(!plain_codex
+            .iter()
+            .any(|arg| arg.starts_with("mcp_servers.")));
+        let overrides: Vec<&String> = with_codex
+            .iter()
+            .filter(|arg| arg.starts_with("mcp_servers.mcao."))
+            .collect();
+        assert_eq!(overrides.len(), 3, "{with_codex:?}");
     }
 
     #[test]

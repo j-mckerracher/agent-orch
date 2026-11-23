@@ -38,7 +38,7 @@ use crate::copilot_models::models as copilot_models;
 use crate::copilot_sign_in::{
     SignInRecord, SignInState, NOT_CHECKED_DETAIL, NOT_SIGNED_IN_DETAIL, NO_SEAT_DETAIL,
 };
-use crate::mcp_wiring::McpWiring;
+use crate::mcp_wiring::{McpWiring, MCP_SERVER_NAME};
 use crate::modes::{self, ModeGroup, ResolvedMode};
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
 
@@ -883,6 +883,18 @@ impl CodexAdapter {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Option<Vec<String>> {
+        Self::args_for_conversation_mcp(mode, prompt, model, effort, None)
+    }
+
+    /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
+    /// server at every level (DPES-1105 phase 6b).
+    pub fn args_for_conversation_mcp(
+        mode: &ResolvedMode,
+        prompt: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        mcp: Option<&McpWiring>,
+    ) -> Option<Vec<String>> {
         let sandbox: &[&str] = match mode.tier {
             PermissionLevel::Restricted => &["--sandbox", "read-only"],
             PermissionLevel::Auto => &["--approve-for-me"],
@@ -896,10 +908,42 @@ impl CodexAdapter {
             .chain(mode.flags.iter().copied())
             .map(str::to_owned)
             .collect();
+        if let Some(mcp) = mcp {
+            args.extend(Self::mcp_args(mcp));
+        }
         args.extend(Self::selection_args(model, effort));
         args.extend(Self::REASONING_ARGS.map(str::to_owned));
         args.extend(["--".to_owned(), prompt.to_owned()]);
         Some(args)
+    }
+
+    /// The `-c` overrides that register the read-only MCP server for one run. Codex reads
+    /// `mcp_servers.<name>` from its config, and `-c` overrides any key, so the entry needs no
+    /// file. Each value is a TOML literal; `codex mcp list` shows the server these produce.
+    pub fn mcp_args(wiring: &McpWiring) -> Vec<String> {
+        let server = format!("mcp_servers.{MCP_SERVER_NAME}");
+        let args = wiring
+            .args
+            .iter()
+            .map(|arg| toml_basic_string(arg))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let env = wiring
+            .env
+            .iter()
+            .map(|(name, value)| {
+                format!("{} = {}", toml_basic_string(name), toml_basic_string(value))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        [
+            format!("{server}.command={}", toml_basic_string(&wiring.command)),
+            format!("{server}.args=[{args}]"),
+            format!("{server}.env={{{env}}}"),
+        ]
+        .into_iter()
+        .flat_map(|override_| ["-c".to_owned(), override_])
+        .collect()
     }
 
     /// Arguments for a task run at `level` in its worktree, or `None` when Codex
@@ -1202,10 +1246,10 @@ impl ClaudeCodeAdapter {
         Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None)
     }
 
-    /// [`Self::args_for_conversation`] plus, at Restricted only and only when `mcp` is
-    /// given, the per-turn read-only MCP server (DPES-1105 phase 6b). `--strict-mcp-config`
-    /// and `--tools ""` stay, so that server is the only one loaded; `--allowedTools` is
-    /// the allow list `dontAsk` needs for its three tools. Auto and Full ignore `mcp`.
+    /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
+    /// server at every level (DPES-1105 phase 6b). `--strict-mcp-config` stays at Restricted and
+    /// Auto, so that server is the only one loaded there. `--allowedTools` is the allow list
+    /// `dontAsk` needs for its three tools.
     pub fn args_for_conversation_mcp(
         mode: &ResolvedMode,
         prompt: &str,
@@ -1276,7 +1320,7 @@ impl ClaudeCodeAdapter {
             PermissionLevel::Extended => return None,
         };
         args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
-        if let (PermissionLevel::Restricted, Some(mcp)) = (mode.tier, mcp) {
+        if let Some(mcp) = mcp {
             args.push("--mcp-config".into());
             args.push(mcp.claude_config_json());
             args.push("--allowedTools".into());
@@ -2234,6 +2278,73 @@ mod tests {
     }
 
     #[test]
+    fn codex_mcp_args_register_the_server_as_config_overrides() {
+        let wiring = McpWiring {
+            command: "/bin/daemon".into(),
+            args: vec!["--mcp-relay".into(), "--port".into(), "4242".into()],
+            env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+        };
+        assert_eq!(
+            CodexAdapter::mcp_args(&wiring),
+            [
+                "-c",
+                r#"mcp_servers.mcao.command="/bin/daemon""#,
+                "-c",
+                r#"mcp_servers.mcao.args=["--mcp-relay", "--port", "4242"]"#,
+                "-c",
+                r#"mcp_servers.mcao.env={"MCAO_MCP_SECRET" = "abc"}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_conversation_args_carry_the_mcp_overrides_at_every_level_and_none_without_it() {
+        let wiring = McpWiring {
+            command: "/bin/daemon".into(),
+            args: vec!["--mcp-relay".into()],
+            env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+        };
+        for level in [
+            PermissionLevel::Restricted,
+            PermissionLevel::Auto,
+            PermissionLevel::Full,
+        ] {
+            let plain =
+                CodexAdapter::args_for_conversation(&chat("codex", level), "hi", None, None)
+                    .unwrap();
+            let with = CodexAdapter::args_for_conversation_mcp(
+                &chat("codex", level),
+                "hi",
+                None,
+                None,
+                Some(&wiring),
+            )
+            .unwrap();
+            assert_eq!(
+                CodexAdapter::args_for_conversation_mcp(
+                    &chat("codex", level),
+                    "hi",
+                    None,
+                    None,
+                    None
+                )
+                .unwrap(),
+                plain,
+                "{level:?}"
+            );
+            let overrides = CodexAdapter::mcp_args(&wiring);
+            let start = with.iter().position(|arg| arg == "-c").unwrap();
+            assert_eq!(
+                with[start..start + overrides.len()],
+                overrides[..],
+                "{level:?}"
+            );
+            assert_eq!(with.len(), plain.len() + overrides.len(), "{level:?}");
+            assert_eq!(with.last().map(String::as_str), Some("hi"), "{level:?}");
+        }
+    }
+
+    #[test]
     fn claude_args_with_mcp_keep_strict_config_and_the_empty_tool_list() {
         let wiring = McpWiring {
             command: "/bin/daemon".into(),
@@ -2277,26 +2388,30 @@ mod tests {
         let mut stripped = with.clone();
         stripped.drain(config..allowed + 4);
         assert_eq!(stripped, plain);
-        // Auto and Full never take it.
         for level in [PermissionLevel::Auto, PermissionLevel::Full] {
-            assert_eq!(
-                ClaudeCodeAdapter::args_for_conversation_mcp(
-                    &chat("claude-code", level),
-                    "hi",
-                    None,
-                    None,
-                    None,
-                    Some(&wiring)
-                ),
-                ClaudeCodeAdapter::args_for_conversation(
-                    &chat("claude-code", level),
-                    "hi",
-                    None,
-                    None,
-                    None
-                ),
-                "{level:?}"
-            );
+            let with = ClaudeCodeAdapter::args_for_conversation_mcp(
+                &chat("claude-code", level),
+                "hi",
+                None,
+                None,
+                None,
+                Some(&wiring),
+            )
+            .unwrap();
+            let plain = ClaudeCodeAdapter::args_for_conversation(
+                &chat("claude-code", level),
+                "hi",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let config = with.iter().position(|arg| arg == "--mcp-config").unwrap();
+            assert_eq!(with[config + 1], wiring.claude_config_json(), "{level:?}");
+            assert_eq!(with[config + 2], "--allowedTools", "{level:?}");
+            let mut stripped = with.clone();
+            stripped.drain(config..config + 6);
+            assert_eq!(stripped, plain, "{level:?}");
         }
     }
 

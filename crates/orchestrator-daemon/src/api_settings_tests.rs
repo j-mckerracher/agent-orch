@@ -320,10 +320,10 @@ fn set_mcp(api: &DaemonApi, key: &str, mcp: Value) -> Result<Value, RpcError> {
 }
 
 #[test]
-fn mcp_setting_is_always_present_and_off_by_default() {
+fn mcp_setting_is_always_present_and_on_by_default() {
     let (_directory, api) = new_api();
-    assert_eq!(get(&api)["mcp"], json!({"enabled": false}));
-    assert!(!api.store.orchestrator_settings().unwrap().mcp.enabled);
+    assert_eq!(get(&api)["mcp"], json!({"enabled": true}));
+    assert!(api.store.orchestrator_settings().unwrap().mcp.enabled);
 }
 
 #[test]
@@ -362,6 +362,19 @@ fn mcp_setting_refuses_an_empty_group_a_non_boolean_and_unknown_fields() {
             "{mcp}"
         );
     }
+    assert_eq!(get(&api)["mcp"], json!({"enabled": true}));
+}
+
+#[test]
+fn a_disable_through_settings_set_persists_across_a_daemon_restart_and_later_patches() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    set_mcp(&api, "mcp-off", json!({"enabled": false})).unwrap();
+    drop(api);
+
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(get(&api)["mcp"], json!({"enabled": false}));
+    set(&api, "mcp-cpu", json!({"cpu_percent": 60})).unwrap();
     assert_eq!(get(&api)["mcp"], json!({"enabled": false}));
 }
 

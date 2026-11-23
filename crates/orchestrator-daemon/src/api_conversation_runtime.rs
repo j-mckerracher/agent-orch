@@ -402,28 +402,45 @@ impl Shared {
     }
 }
 
-/// Whether a turn may carry action proposals (DPES-1105). Only a session that
-/// negotiated `orchestrator_actions` and a turn at `Restricted` or `Auto` qualify.
-/// Auto has a shell, so a turn there could read the daemon's token. The approver
-/// secret keeps a session that only holds the token from calling `actions.resolve`,
-/// and every card still needs the user's approval, but a shell can edit the store or
-/// replace the daemon, and no credential stops that. The user accepted that limit so
-/// the default chat level (Auto) can propose. Extended and Full never carry proposals.
+/// Whether a turn may carry action proposals (DPES-1105). A session that negotiated
+/// `orchestrator_actions` gets the block at every level. Each card still needs the user's
+/// approval, except the autonomous class the daemon runs on its own (DPES-1108 phase 5).
+/// Auto and Full have a shell, so such a turn could read the daemon's token. The approver
+/// secret keeps a session that only holds the token from calling `actions.resolve`, but a
+/// shell can edit the store or replace the daemon, and no credential stops that. The user
+/// accepted that limit, and a Full turn is an explicit per-turn choice.
 pub(crate) fn turn_actions(negotiated: bool, level: PermissionLevel) -> bool {
-    negotiated && level_allows_actions(level)
+    negotiated && level_may_propose_actions(level)
 }
 
-/// The levels whose turns may carry proposals and whose stored proposals may be resolved.
-/// Merge cards and standing approvals stay Restricted-only (`api_landing`, `grant_matcher`).
-pub(crate) fn level_allows_actions(level: PermissionLevel) -> bool {
-    matches!(level, PermissionLevel::Restricted | PermissionLevel::Auto)
+/// Every level's turns may propose actions, and the user may resolve the stored proposals of
+/// any of them. A proposal is a card the user approves, so the level never withholds it. Merge
+/// cards and standing approvals stay Restricted-only (`api_landing`, `grant_matcher`). The
+/// match is exhaustive, so a new level must decide this too.
+pub(crate) fn level_may_propose_actions(level: PermissionLevel) -> bool {
+    match level {
+        PermissionLevel::Restricted
+        | PermissionLevel::Extended
+        | PermissionLevel::Auto
+        | PermissionLevel::Full => true,
+    }
 }
 
-/// Whether a turn is offered the read-only MCP server (DPES-1105 phase 6b): the setting is
-/// on, the turn is at Restricted and it is not a wake turn. Auto, Full and task runs never
-/// get it, whatever the setting says.
-pub(crate) fn turn_mcp(enabled: bool, level: PermissionLevel, wake: bool) -> bool {
-    enabled && level == PermissionLevel::Restricted && !wake
+/// Whether a turn at this level may run its actions on its own, without the user's click
+/// (DPES-1108 phase 5). Only Restricted and Auto. A Full turn's proposals stay cards for the user
+/// to approve, as the Full confirmation requires, until the user decides otherwise.
+pub(crate) fn level_may_act_unattended(level: PermissionLevel) -> bool {
+    match level {
+        PermissionLevel::Restricted | PermissionLevel::Auto => true,
+        PermissionLevel::Extended | PermissionLevel::Full => false,
+    }
+}
+
+/// Whether a turn is offered the read-only MCP server (DPES-1105 phase 6b): the setting is on
+/// and the turn is not a wake turn, at every level. A wake turn has no user words. `mcp_view`
+/// also refuses a turn that relays a report.
+pub(crate) fn turn_mcp(enabled: bool, wake: bool) -> bool {
+    enabled && !wake
 }
 
 /// The reply channel for one turn. Cloneable and safe to use from any thread.
@@ -1113,7 +1130,7 @@ impl ConversationService {
             }),
             actions,
             wake: wake.cloned(),
-            mcp: self.mcp_view(tier, wake.is_some(), relay.is_some()),
+            mcp: self.mcp_view(turn_id, wake.is_some(), relay.is_some()),
             charter: match target {
                 ConversationTarget::Project(id) => {
                     Some(coordinator_charter(&self.shared.store, id))
@@ -1142,7 +1159,7 @@ impl ConversationService {
     /// The read-only view for a turn that may be offered the MCP server. One read of the
     /// settings; a read error means off. A turn that relays a scout report is never
     /// offered it: it already runs at the least authority.
-    fn mcp_view(&self, level: PermissionLevel, wake: bool, relay: bool) -> Option<Arc<McpView>> {
+    fn mcp_view(&self, turn_id: &str, wake: bool, relay: bool) -> Option<Arc<McpView>> {
         let enabled = !relay
             && self
                 .shared
@@ -1150,7 +1167,8 @@ impl ConversationService {
                 .orchestrator_settings()
                 .map(|settings| settings.mcp.enabled)
                 .unwrap_or(false);
-        turn_mcp(enabled, level, wake).then(|| Arc::new(McpView::new(self.shared.store.clone())))
+        turn_mcp(enabled, wake)
+            .then(|| Arc::new(McpView::new(self.shared.store.clone(), turn_id.to_owned())))
     }
 
     /// Refuses a selected agent only when the daemon has no pins at all. A
@@ -1307,23 +1325,14 @@ mod mcp_gate_tests {
     use super::*;
 
     #[test]
-    fn turn_mcp_is_true_only_for_a_user_turn_at_restricted_with_the_setting_on() {
-        for level in [
-            PermissionLevel::Restricted,
-            PermissionLevel::Auto,
-            PermissionLevel::Full,
-            PermissionLevel::Extended,
-        ] {
-            for wake in [false, true] {
-                for enabled in [false, true] {
-                    let expected = enabled && !wake && level == PermissionLevel::Restricted;
-                    assert_eq!(
-                        turn_mcp(enabled, level, wake),
-                        expected,
-                        "{level:?} wake={wake} enabled={enabled}"
-                    );
-                }
-            }
-        }
+    fn a_user_turn_is_offered_the_mcp_server_only_while_the_setting_is_on() {
+        assert!(turn_mcp(true, false));
+        assert!(!turn_mcp(false, false));
+    }
+
+    #[test]
+    fn a_wake_turn_is_never_offered_the_mcp_server() {
+        assert!(!turn_mcp(true, true));
+        assert!(!turn_mcp(false, true));
     }
 }

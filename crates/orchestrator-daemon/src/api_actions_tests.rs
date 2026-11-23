@@ -5,7 +5,9 @@ use orchestrator_store::{
 };
 
 use super::conversation_agent::build_prompt;
-use super::conversation_runtime::{turn_actions, RuntimeIdentity, TurnRequest};
+use super::conversation_runtime::{
+    level_may_propose_actions, turn_actions, RuntimeIdentity, TurnRequest,
+};
 use super::workstreams::{ReviseObjectiveParams, UpdateParams};
 use super::*;
 use orchestrator_agents::modes::{self, ModeRequest};
@@ -512,60 +514,83 @@ fn an_update_and_a_revise_whose_effect_committed_are_found_not_rerun_at_startup(
     );
 }
 
-/// A proposal on a turn that ran at Extended or Full is refused, even though the turn
-/// stored it. Nothing executes and the card stays pending.
+/// A Full turn's proposal is an ordinary card: it waits for the user, and approving it executes.
 #[test]
-fn a_proposal_on_a_full_or_extended_turn_is_refused_and_never_executes() {
+fn a_proposal_on_a_full_turn_waits_for_approval_and_then_executes() {
     let (_directory, api) = new_api();
-    for (position, level) in [PermissionLevel::Extended, PermissionLevel::Full]
-        .into_iter()
-        .enumerate()
-    {
-        let ids = propose_at(&api, &format!("t-{position}"), level, CREATE);
-        let refused = resolve(&api, &ids[0], "approve", &format!("k-{position}")).unwrap_err();
-        assert_eq!(refused, RpcError::ProposalInvalid, "{level:?}");
-        assert_eq!(
-            proposal(&api, &ids[0]).state,
-            ProposalState::Pending,
-            "{level:?}"
-        );
-    }
+    let ids = propose_at(&api, "t-full", PermissionLevel::Full, CREATE);
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
     assert!(api.store.list_workstreams(None).unwrap().is_empty());
+    resolve(&api, &ids[0], "approve", "k-full").unwrap();
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
+    assert_eq!(api.store.list_workstreams(None).unwrap().len(), 1);
 }
 
-/// Only a Restricted or Auto turn in a session that negotiated the capability gets the
-/// block format. Extended and Full never do, so their preamble cannot ask for proposals.
+/// A turn carries the action block exactly when its session negotiated the capability, at every
+/// permission level. The level never narrows it: an Auto or Full turn carries it too.
 #[test]
-fn a_turn_above_auto_never_gets_the_block_format() {
-    for level in [PermissionLevel::Restricted, PermissionLevel::Auto] {
-        assert!(turn_actions(true, level), "{level:?}");
-        assert!(!turn_actions(false, level), "{level:?}");
+fn turn_actions_follows_the_negotiated_flag_at_every_level() {
+    for negotiated in [true, false] {
+        for level in [
+            PermissionLevel::Restricted,
+            PermissionLevel::Extended,
+            PermissionLevel::Auto,
+            PermissionLevel::Full,
+        ] {
+            assert_eq!(
+                turn_actions(negotiated, level),
+                negotiated,
+                "{level:?} negotiated={negotiated}"
+            );
+        }
     }
-    for level in [PermissionLevel::Extended, PermissionLevel::Full] {
-        // Even with the capability negotiated.
-        let actions = turn_actions(true, level);
-        assert!(!actions, "{level:?}");
-        let request = TurnRequest {
-            target: ConversationTarget::Global,
-            text: "hi".into(),
-            identity: RuntimeIdentity {
-                name: "codex".into(),
-                version: "0.0.0".into(),
-            },
-            choice: None,
-            mode: modes::resolve("codex", &ModeRequest::Legacy(level)),
-            history: Vec::new(),
-            context: None,
-            actions,
-            wake: None,
-            mcp: None,
-            charter: None,
-        };
-        let prompt = build_prompt(&request);
-        assert!(!prompt.instructions.contains("mcao-actions"), "{level:?}");
-        assert!(
-            !prompt.instructions.contains("\"mcao_actions\""),
-            "{level:?}"
-        );
+}
+
+#[test]
+fn every_permission_level_may_carry_and_resolve_actions() {
+    for level in [
+        PermissionLevel::Restricted,
+        PermissionLevel::Extended,
+        PermissionLevel::Auto,
+        PermissionLevel::Full,
+    ] {
+        assert!(level_may_propose_actions(level), "{level:?}");
+    }
+}
+
+/// A session that negotiated the capability gets the block format at every level, Full
+/// included. A session that did not gets none, whatever the level.
+#[test]
+fn every_level_gets_the_block_format_only_when_the_session_negotiated_it() {
+    for actions in [true, false] {
+        for level in [
+            PermissionLevel::Restricted,
+            PermissionLevel::Auto,
+            PermissionLevel::Extended,
+            PermissionLevel::Full,
+        ] {
+            let request = TurnRequest {
+                target: ConversationTarget::Global,
+                text: "hi".into(),
+                identity: RuntimeIdentity {
+                    name: "codex".into(),
+                    version: "0.0.0".into(),
+                },
+                choice: None,
+                mode: modes::resolve("codex", &ModeRequest::Legacy(level)),
+                history: Vec::new(),
+                context: None,
+                actions,
+                wake: None,
+                mcp: None,
+                charter: None,
+            };
+            let prompt = build_prompt(&request);
+            assert_eq!(
+                prompt.instructions.contains("\"mcao_actions\""),
+                actions,
+                "{level:?} actions={actions}"
+            );
+        }
     }
 }

@@ -517,21 +517,21 @@ Purpose: each switch saves when you click it, shows its own result line, and kee
 2. Click the switch **Let the orchestrator act on its own**. Read the result line under it.
 3. Open **Details** under that switch. Read the text.
 4. Click the switch **Propose tasks that end in a pull request**. Read the result line under it.
-5. Click the switch **Read-only task tools in chat**. Read the result line under it.
+5. Click the switch **Read-only task tools in chat** to turn it off. It is on by default. Read the result line under it.
 6. Quit the app. Wait two minutes and check that `pgrep -fl orchestrator-daemon` prints nothing. Start the app as `00-setup.md` section 4 says. Do not run section 9, because it deletes the data folder. Open **Settings > Autonomy** and read the three switches.
 7. Look for a button named **Save changes** on the Autonomy page.
 
 **Expected:**
 
-- Step 1: **Let the orchestrator act on its own** is on, with the hint "Starts and retries tasks without asking." **Propose tasks that end in a pull request** is off, with the hint "You still approve each one." **Read-only task tools in chat** is off, with the hint "Lets chat look up a task's state and report. Read only."
+- Step 1: **Let the orchestrator act on its own** is on, with the hint "Starts and retries tasks without asking." **Propose tasks that end in a pull request** is off, with the hint "You still approve each one." **Read-only task tools in chat** is on, with the hint "Lets chat look up a task's state and report. Read only."
 - Step 2: the result line reads "Saved." The switch is off. There is no Save button.
 - Step 3: the text starts "When this is on, the orchestrator starts tasks, retries them," and ends "When this is off, every action waits for your approval, unless a standing approval covers it."
 - Step 4: the result line reads "Saved. New proposals follow this setting; proposals already waiting are checked again when you approve them."
 - Step 5: the result line reads "Saved. The next message in the orchestrator chat follows this setting."
-- Step 6: after the restart, **Let the orchestrator act on its own** is off. The other two switches are on. The page reads these values from the daemon's settings.
+- Step 6: after the restart, **Let the orchestrator act on its own** is off. **Propose tasks that end in a pull request** is on. **Read-only task tools in chat** is off. The page reads these values from the daemon's settings.
 - Step 7: no such button. The switches save on click.
 
-**Reset:** Turn **Let the orchestrator act on its own** on, its default. Turn **Propose tasks that end in a pull request** off and **Read-only task tools in chat** off, their defaults. Each click shows its "Saved." line.
+**Reset:** Turn **Let the orchestrator act on its own** on, its default. Turn **Propose tasks that end in a pull request** off and **Read-only task tools in chat** on, their defaults. Each click shows its "Saved." line.
 
 **Known limitations:**
 

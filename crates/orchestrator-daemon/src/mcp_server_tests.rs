@@ -12,6 +12,7 @@ use orchestrator_core::contract::{
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{Attempt, Session, TaskEvent};
 use orchestrator_core::workstream::Workstream;
+use orchestrator_store::TurnTrigger;
 
 use super::*;
 
@@ -19,6 +20,7 @@ const SECRET_ROOT: &str = "/Users/someone/secret-repo";
 const TOKEN: &str = "sk-test-0123456789";
 const REPORT_TIME: &str = "2026-01-01T00:00:00Z";
 const WAIT: Duration = Duration::from_secs(3);
+const TURN: &str = "turn-1";
 
 /// The three tools exactly as the plan pins them.
 const PINNED_TOOLS: &str = r#"[
@@ -65,6 +67,16 @@ fn attempt(id: &str, task_id: &str, number: u32) -> Attempt {
 fn seeded() -> (tempfile::TempDir, Arc<SqliteStore>) {
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::new(&directory.path().join("store.sqlite")).unwrap());
+    store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            TURN,
+            "hi",
+            "test-runtime",
+            "1.0.0",
+            TurnTrigger::User,
+        )
+        .unwrap();
     store
         .register_project(&Project {
             id: SECRET_ROOT.into(),
@@ -118,7 +130,11 @@ fn seeded() -> (tempfile::TempDir, Arc<SqliteStore>) {
 }
 
 fn start(store: &Arc<SqliteStore>, target: ConversationTarget) -> McpTurnServer {
-    McpTurnServer::start(Arc::new(McpView::new(Arc::clone(store))), target).unwrap()
+    McpTurnServer::start(
+        Arc::new(McpView::new(Arc::clone(store), TURN.into())),
+        target,
+    )
+    .unwrap()
 }
 
 fn start_limited(
@@ -126,7 +142,7 @@ fn start_limited(
     target: ConversationTarget,
     limits: Limits,
 ) -> McpTurnServer {
-    let view = Arc::new(McpView::new(Arc::clone(store)));
+    let view = Arc::new(McpView::new(Arc::clone(store), TURN.into()));
     McpTurnServer::start_with(view, target, limits).unwrap()
 }
 
@@ -644,6 +660,51 @@ fn session_events_pages_and_caps_the_limit_at_50() {
     arguments.insert("limit".into(), json!(50));
     assert_eq!(paging(&arguments), Ok((0, 50)));
     assert_eq!(paging(&Map::new()), Ok((0, 20)));
+}
+
+#[test]
+fn a_task_report_marks_its_turn_read_before_the_text_is_returned() {
+    let (_directory, store) = seeded();
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+    let body = client.body("task_report", json!({"task_id": "t1"}));
+    assert!(
+        body["text"].as_str().unwrap().contains("Found the cause"),
+        "{body}"
+    );
+    assert!(store.turn_read_report(TURN).unwrap());
+}
+
+#[test]
+fn a_task_report_without_a_stored_report_leaves_the_turn_unmarked() {
+    let (_directory, store) = seeded();
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+    let body = client.body("task_report", json!({"task_id": "t2"}));
+    assert_eq!(body["available"], json!(false), "{body}");
+    assert!(!store.turn_read_report(TURN).unwrap());
+}
+
+#[test]
+fn task_detail_and_session_events_leave_the_turn_unmarked() {
+    let (_directory, store) = seeded();
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+    client.body("task_detail", json!({"task_id": "t1"}));
+    client.body("session_events", json!({"task_id": "t1"}));
+    assert!(!store.turn_read_report(TURN).unwrap());
+}
+
+#[test]
+fn a_turn_that_cannot_be_marked_is_served_no_report_text() {
+    let (_directory, store) = seeded();
+    let view = Arc::new(McpView::new(Arc::clone(&store), "no-such-turn".into()));
+    let server = McpTurnServer::start(view, ConversationTarget::Global).unwrap();
+    let mut client = authed(&server);
+    let reply = client.tool("task_report", json!({"task_id": "t1"}));
+    let (code, _) = code_and_message(&reply);
+    assert_eq!(code, -32603, "{reply}");
+    assert!(!reply.to_string().contains("Found the cause"), "{reply}");
 }
 
 #[test]
