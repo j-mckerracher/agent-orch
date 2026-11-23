@@ -476,8 +476,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "projects.set_defaults" => Some(Capability::Projects),
         // DPES-673: draft normalization shares the capability of the submit it feeds.
         "tasks.submit" | "tasks.list" | "tasks.get" | "tasks.cancel" | "tasks.retry"
-        | "tasks.archive" | "tasks.discard" | "tasks.message" | "tasks.force_start"
-        | "intake.normalize" => {
+        | "tasks.archive" | "tasks.discard" | "tasks.message" | "tasks.interrupt"
+        | "tasks.steer" | "tasks.force_start" | "intake.normalize" => {
             Some(Capability::Tasks)
         }
         "agents.capabilities"
@@ -545,9 +545,11 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "workstreams.reassign_task"
         | "workstreams.set_task_policy" => Some(Capability::Workstreams),
         // M7-08 (proposed names): conversations share the coordinator capability.
-        "conversations.send" | "conversations.get" | "conversations.cancel" => {
-            Some(Capability::Coordinator)
-        }
+        "conversations.send"
+        | "conversations.get"
+        | "conversations.cancel"
+        | "conversations.interrupt"
+        | "conversations.steer" => Some(Capability::Coordinator),
         // DPES-1105 phase 4a: reading scout reports, and asking the orchestrator to relay one.
         // They share the coordinator capability. None is user-only: the desktop reads data it
         // already holds redacted, and a relay only starts a Restricted chat turn.

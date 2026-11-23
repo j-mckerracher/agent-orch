@@ -4475,3 +4475,85 @@ fn task_tool_calls_are_stored_redacted_and_served_with_a_live_snapshot_by_sessio
     assert!(!done.to_string().contains("PLANTED") && !done.to_string().contains("hunter2"));
     api.shutdown();
 }
+
+#[test]
+fn tasks_interrupt_moves_running_task_to_waiting_preserving_session() {
+    let fixture = Fixture::new();
+    let agent = fixture.script(
+        "interrupt-agent",
+        &format!("{THREAD_STARTED}sleep 30\n{TURN_COMPLETED}"),
+    );
+    let api = fixture.api(&agent);
+    let task_id = fixture.submit_restricted(&api, "interrupt-1", 0);
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    wait_state(&api, &task_id, "Running");
+    wait_until("agent session id recorded", || {
+        store
+            .continuable_session(&task_id)
+            .ok()
+            .flatten()
+            .is_some()
+    });
+
+    let interrupted = api
+        .dispatch(
+            "tasks.interrupt",
+            json!({"task_id": task_id, "idempotency_key": "task-int-1"}),
+        )
+        .unwrap();
+    assert_eq!(interrupted["task_id"], task_id);
+    assert_eq!(interrupted["interrupted"], true);
+
+    wait_state(&api, &task_id, "Waiting");
+    let task = store.get(&task_id).unwrap();
+    assert_eq!(task.state, TaskState::Waiting);
+    assert!(store
+        .resume_target(&task_id)
+        .unwrap()
+        .and_then(|target| target.agent_session_id)
+        .is_some());
+    api.shutdown();
+}
+
+#[test]
+fn tasks_steer_queues_message_and_interrupts_running_task_to_resume() {
+    let fixture = Fixture::new();
+    let marker = fixture.marker("steered-once");
+    let agent = fixture.script(
+        "steer-agent",
+        &format!(
+            "{THREAD_STARTED}if [ ! -e '{0}' ]; then\n  touch '{0}'\n  sleep 30\nfi\necho steered > agent-output.txt\n{1}{TURN_COMPLETED}",
+            marker.display(),
+            message_line("resumed after steer"),
+        ),
+    );
+    let api = fixture.api(&agent);
+    let task_id = fixture.submit_restricted(&api, "steer-1", 0);
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    wait_until("first run started", || marker.exists());
+    wait_until("agent session id recorded", || {
+        store
+            .continuable_session(&task_id)
+            .ok()
+            .flatten()
+            .is_some()
+    });
+
+    let steered = api
+        .dispatch(
+            "tasks.steer",
+            json!({
+                "task_id": task_id,
+                "text": "switch approach now",
+                "idempotency_key": "task-steer-1"
+            }),
+        )
+        .unwrap();
+    assert_eq!(steered["task_id"], task_id);
+    assert_eq!(steered["steered"], true);
+
+    wait_state(&api, &task_id, "Succeeded");
+    let task = store.get(&task_id).unwrap();
+    assert!(task.sessions.len() >= 2);
+    api.shutdown();
+}

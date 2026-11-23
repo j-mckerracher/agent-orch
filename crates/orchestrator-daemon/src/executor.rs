@@ -25,7 +25,7 @@
 //! its task `Running` until the next daemon start reconciles it, and agent
 //! output is consumed but not persisted beyond the lifecycle events.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -70,7 +70,8 @@ use output_ring::{EndOnDrop, OutputStore, Stream};
 use worker_status::StatusTail;
 
 use crate::api::load::LoadHandle;
-
+use crate::turn_command::TurnCommand;
+use orchestrator_ipc::RpcError;
 const CODEX_AGENT: &str = "codex";
 
 /// How long shutdown waits for interrupted verification runs to unregister.
@@ -379,6 +380,8 @@ struct Inner {
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    /// Active mid-turn control channels for running tasks, keyed by task id.
+    turn_commands: Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>,
     /// Supervisor and resumed-verification threads that have started and not ended.
     workers: AtomicUsize,
     stop_gate: StopGate,
@@ -431,6 +434,7 @@ impl Executor {
             board,
             output: Arc::default(),
             verifying: Mutex::default(),
+            turn_commands: Mutex::default(),
             workers: AtomicUsize::new(0),
             stop_gate,
         });
@@ -512,6 +516,26 @@ impl Executor {
         if let Some(flag) = lock(&self.inner.verifying).get(task_id) {
             flag.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Sends a graceful mid-turn interrupt to a running task.
+    pub(crate) fn interrupt_task(&self, task_id: &str) -> Result<(), RpcError> {
+        let tx = lock(&self.inner.turn_commands).get(task_id).cloned();
+        let Some(tx) = tx else {
+            return Err(RpcError::Conflict);
+        };
+        tx.try_send(TurnCommand::Interrupt)
+            .map_err(|_| RpcError::Conflict)
+    }
+
+    /// Sends a steer command to a running task; caller already queued the message.
+    pub(crate) fn steer_task(&self, task_id: &str, text: String) -> Result<(), RpcError> {
+        let tx = lock(&self.inner.turn_commands).get(task_id).cloned();
+        let Some(tx) = tx else {
+            return Err(RpcError::Conflict);
+        };
+        tx.try_send(TurnCommand::Steer(text))
+            .map_err(|_| RpcError::Conflict)
     }
 
     /// True while a requested pass has not started, so the daemon cannot idle
@@ -2207,8 +2231,20 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         after,
         known_session,
     );
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(4);
+    lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx);
     let board = Some(inner.board.as_ref());
-    let monitored = monitor_agent_with(handle, store, &owner, job, board, Some(&mut tail)).await;
+    let monitored = monitor_agent_with(
+        handle,
+        store,
+        &owner,
+        job,
+        board,
+        Some(&mut tail),
+        Some(&mut cmd_rx),
+    )
+    .await;
+    lock(&inner.turn_commands).remove(&job.task_id);
     inner.board.forget(&job.session_id);
     tail.drain(store, job);
     if let (COPILOT_AGENT, Ok(outcome)) = (job.agent.as_str(), &monitored) {
@@ -2223,7 +2259,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let monitored = monitored.map_err(|reason| {
         format!("supervision failed, task stays Running for restart reconciliation: {reason}")
     })?;
-    finish(store, job, &owner, monitored, &tail)
+    finish(inner, store, job, &owner, monitored, &tail)
 }
 
 /// Cancels and reaps a handle that cannot be supervised further.
@@ -2250,6 +2286,7 @@ struct MonitorOutcome {
     cancellation_succeeded: bool,
     cancellation_error: Option<String>,
     supervision_error: Option<String>,
+    user_interrupted: bool,
 }
 
 /// The model a Codex run was asked for. Codex's stream names no model, so this
@@ -2321,7 +2358,7 @@ async fn monitor_agent(
     owner: &CancellationOwner,
     job: &Job,
 ) -> Result<MonitorOutcome, String> {
-    monitor_agent_with(handle, store, owner, job, None, None).await
+    monitor_agent_with(handle, store, owner, job, None, None, None).await
 }
 
 /// `board`, when given, is touched at the start and updated on every agent event. `tail`, when given,
@@ -2333,6 +2370,7 @@ async fn monitor_agent_with(
     job: &Job,
     board: Option<&ActivityBoard>,
     mut tail: Option<&mut StatusTail>,
+    mut cmd_rx: Option<&mut tokio::sync::mpsc::Receiver<TurnCommand>>,
 ) -> Result<MonitorOutcome, String> {
     let requested_model = requested_codex_model(job);
     let requested_model = requested_model.as_deref();
@@ -2371,6 +2409,7 @@ async fn monitor_agent_with(
                                 cancellation_succeeded: true,
                                 cancellation_error: None,
                                 supervision_error: None,
+                                user_interrupted: false,
                             });
                         }
                         Err(error) => {
@@ -2405,9 +2444,48 @@ async fn monitor_agent_with(
                 }
             }
         }
-        let event = tokio::select! {
-            result = handle.next_event() => Some(result),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+        enum Step {
+            Event(orchestrator_agents::Result<Option<AgentEvent>>),
+            Command(TurnCommand),
+            Tick,
+        }
+        let step = tokio::select! {
+            result = handle.next_event() => Step::Event(result),
+            cmd = async {
+                match cmd_rx.as_deref_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => match cmd {
+                Some(command) => Step::Command(command),
+                None => {
+                    cmd_rx = None;
+                    Step::Tick
+                }
+            },
+            _ = tokio::time::sleep(Duration::from_millis(100)) => Step::Tick,
+        };
+        if let Step::Command(TurnCommand::Interrupt | TurnCommand::Steer(_)) = step {
+            flush_thinking(store, job, &mut thinking);
+            let _ = handle.cancel().await;
+            let exit = handle.wait().await;
+            record_usage(&mut *handle, store, owner, started_ms, requested_model);
+            let exit = exit.unwrap_or(AgentExit::Cancelled {
+                code: None,
+                last_message: None,
+            });
+            return Ok(MonitorOutcome {
+                exit,
+                cancellation_requested: false,
+                cancellation_succeeded: false,
+                cancellation_error: None,
+                supervision_error: None,
+                user_interrupted: true,
+            });
+        }
+        let event = match step {
+            Step::Event(result) => Some(result),
+            Step::Tick | Step::Command(_) => None,
         };
         if let Some(tail) = tail.as_deref_mut() {
             if let Some(Ok(Some(AgentEvent::SessionStarted { session_id }))) = &event {
@@ -2438,6 +2516,7 @@ async fn monitor_agent_with(
                     cancellation_succeeded: succeeded,
                     cancellation_error: cancel_error,
                     supervision_error,
+                    user_interrupted: false,
                 });
             }
             Some(Ok(Some(event))) => {
@@ -2489,6 +2568,7 @@ async fn monitor_agent_with(
         cancellation_succeeded: succeeded,
         cancellation_error: cancel_error,
         supervision_error,
+        user_interrupted: false,
     })
 }
 
@@ -2622,6 +2702,7 @@ fn describe_exit(exit: &AgentExit) -> (&'static str, String, String) {
 /// code zero leaves a candidate for verification; every other outcome fails the
 /// attempt.
 fn finish(
+    inner: &Inner,
     store: &SqliteStore,
     job: &Job,
     owner: &CancellationOwner,
@@ -2657,6 +2738,18 @@ fn finish(
             .finish_cancellation_owner(owner, status)
             .map_err(|error| format!("cannot close cancellation owner: {error}"))
     };
+    if monitored.user_interrupted {
+        store
+            .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+            .map_err(|error| format!("cannot park interrupted task: {error}"))?;
+        if store
+            .has_undelivered_task_messages(&job.task_id)
+            .unwrap_or(false)
+        {
+            inner.request_pass();
+        }
+        return close(resolution);
+    }
     if let AgentExit::Cancelled { .. } = monitored.exit {
         if monitored.cancellation_requested && monitored.cancellation_succeeded {
             let confirmed = store
@@ -2710,6 +2803,17 @@ fn finish(
             code: Some(0),
             ref last_message,
         } => {
+            if !monitored.cancellation_requested
+                && store
+                    .has_undelivered_task_messages(&job.task_id)
+                    .unwrap_or(false)
+            {
+                store
+                    .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+                    .map_err(|error| format!("cannot park task for queued messages: {error}"))?;
+                inner.request_pass();
+                return close(resolution);
+            }
             store
                 .update_session_state(&job.task_id, &job.session_id, SessionState::Exited)
                 .map_err(|error| format!("cannot mark session exited: {error}"))?;

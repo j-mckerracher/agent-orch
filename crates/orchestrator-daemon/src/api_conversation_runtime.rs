@@ -19,9 +19,11 @@
 //! was given (an exact name and version); a runtime that does not match never
 //! receives a message.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
 
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
 use orchestrator_agents::{SelectionReason, UsageReport};
@@ -32,8 +34,8 @@ use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTE
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationError, ConversationTarget, ConversationTurn, ConversationUsageReceipt,
-    SqliteStore, Store, TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
-    MAX_REPLY_CHUNK_BYTES,
+    QueuedConversationMessage, SqliteStore, Store, TurnBlock, TurnOutcome, TurnPermission,
+    TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::promotion_denial;
@@ -69,7 +71,7 @@ pub(crate) struct RuntimeIdentity {
 
 /// A model and effort chosen in the picker for one message (DPES-1105). The
 /// service passes `None` when the message carries no choice.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Choice {
     pub agent: String,
     pub model: Option<String>,
@@ -226,6 +228,43 @@ fn refusal_code(reason: SelectionReason) -> &'static str {
 /// closed when `cancel` runs, so output after it is discarded.
 pub(crate) trait TurnControl: Send {
     fn cancel(&self);
+
+    fn interrupt(&self) {
+        self.cancel();
+    }
+
+    /// Returns `true` when the runtime accepted steering natively in place.
+    fn steer(&self, _text: &str) -> bool {
+        false
+    }
+}
+pub(crate) enum SteerResult {
+    Native(ConversationTurn),
+    Restarted(BegunTurn),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StoredMode {
+    Legacy { level: PermissionLevel },
+    Chosen { chosen: BTreeMap<String, String> },
+}
+
+fn encode_mode_request(mode: &ModeRequest) -> Result<String, ConversationError> {
+    let stored = match mode {
+        ModeRequest::Legacy(level) => StoredMode::Legacy { level: *level },
+        ModeRequest::Chosen(chosen) => StoredMode::Chosen {
+            chosen: chosen.clone(),
+        },
+    };
+    serde_json::to_string(&stored).map_err(|_| ConversationError::InvalidInput("mode"))
+}
+
+fn decode_mode_request(raw: &str) -> Option<ModeRequest> {
+    match serde_json::from_str::<StoredMode>(raw).ok()? {
+        StoredMode::Legacy { level } => Some(ModeRequest::Legacy(level)),
+        StoredMode::Chosen { chosen } => Some(ModeRequest::Chosen(chosen)),
+    }
 }
 
 /// Produces reply text. `start_turn` must return promptly and deliver output
@@ -314,6 +353,8 @@ struct Shared {
     completed: Mutex<Vec<CompletedTurn>>,
     /// Called after a turn is queued in `completed`, so the pass runs at once. Set once.
     on_completed: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Called after a turn completes normally so the oldest queued follow-up message drains.
+    on_drain: OnceLock<Box<dyn Fn(ConversationTarget) + Send + Sync>>,
     /// What each running turn is doing, keyed by turn id.
     board: Arc<ActivityBoard>,
 }
@@ -377,7 +418,7 @@ impl Shared {
     /// Complete a running turn and record its action block in the same store
     /// transaction. A store error rolls that back, so the block is retried as
     /// rejected; if that also fails the turn fails, and is never left running.
-    fn complete(&self, turn_id: &str, block: TurnBlock) {
+    fn complete(&self, turn_id: &str, target: &ConversationTarget, block: TurnBlock) {
         let stored = match self.store.complete_conversation_turn(turn_id, block) {
             Err(_) => self
                 .store
@@ -389,6 +430,9 @@ impl Shared {
                 self.controls().remove(turn_id);
                 if !proposals.is_empty() {
                     self.queue_completed(turn_id, proposals);
+                }
+                if let Some(drain) = self.on_drain.get() {
+                    drain(target.clone());
                 }
             }
             Ok(None) => {}
@@ -589,7 +633,7 @@ impl ReplySink {
             let _ = self.append(&end.tail);
         }
         let block = self.block(end.block);
-        self.shared.complete(&self.turn_id, block);
+        self.shared.complete(&self.turn_id, &self.target, block);
     }
 
     /// Decides what the held block, if any, does to the turn. An accepted block
@@ -781,19 +825,31 @@ impl ConversationService {
         pinned: bool,
         load: Arc<LoadHandle>,
     ) -> Self {
-        Self {
-            shared: Arc::new(Shared {
-                store,
-                load,
-                controls: Mutex::new(HashMap::new()),
-                completed: Mutex::new(Vec::new()),
-                on_completed: OnceLock::new(),
-                board: Arc::default(),
-            }),
+        let shared = Arc::new(Shared {
+            store,
+            load,
+            controls: Mutex::new(HashMap::new()),
+            completed: Mutex::new(Vec::new()),
+            on_completed: OnceLock::new(),
+            on_drain: OnceLock::new(),
+            board: Arc::default(),
+        });
+        let service = Self {
+            shared: shared.clone(),
             runtime,
             workstreams,
             pinned,
-        }
+        };
+        let drain_service = service.clone();
+        let _ = shared.on_drain.set(Box::new(move |target| {
+            let service = drain_service.clone();
+            let _ = std::thread::Builder::new()
+                .name("conversation-queue-drain".into())
+                .spawn(move || {
+                    service.drain_next_queued(&target);
+                });
+        }));
+        service
     }
 
     /// The live activity of running turns; the executor's sessions share it.
@@ -1290,6 +1346,25 @@ impl ConversationService {
         target: &ConversationTarget,
         turn_id: &str,
     ) -> Result<(ConversationTurn, bool), ConversationError> {
+        self.stop_turn(target, turn_id, "", false)
+    }
+
+    /// Gracefully interrupt a running turn without auto-draining queued messages.
+    pub(crate) fn interrupt(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+    ) -> Result<(ConversationTurn, bool), ConversationError> {
+        self.stop_turn(target, turn_id, "interrupted", true)
+    }
+
+    fn stop_turn(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+        detail: &str,
+        graceful: bool,
+    ) -> Result<(ConversationTurn, bool), ConversationError> {
         let store = &self.shared.store;
         let turn = store
             .conversation_turn(turn_id)?
@@ -1299,18 +1374,113 @@ impl ConversationService {
             return Err(ConversationError::TurnNotFound);
         }
         let applied = store
-            .finish_conversation_turn(turn_id, &TurnOutcome::Cancelled)?
+            .finish_conversation_turn_with_detail(turn_id, &TurnOutcome::Cancelled, detail)?
             .is_some();
         if applied {
             let control = self.shared.controls().remove(turn_id);
             if let Some(control) = control {
-                control.cancel();
+                if graceful {
+                    control.interrupt();
+                } else {
+                    control.cancel();
+                }
             }
         }
         let turn = store
             .conversation_turn(turn_id)?
             .ok_or(ConversationError::TurnNotFound)?;
         Ok((turn, applied))
+    }
+
+    /// Enqueue a follow-up message to drain after the currently running turn finishes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue(
+        &self,
+        target: &ConversationTarget,
+        id: &str,
+        idempotency_key: &str,
+        text: &str,
+        choice: Option<&Choice>,
+        mode: &ModeRequest,
+        actions: bool,
+    ) -> Result<QueuedConversationMessage, ConversationError> {
+        let selection_json = choice
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| ConversationError::InvalidInput("selection"))?;
+        let mode_json = encode_mode_request(mode)?;
+        self.shared.store.enqueue_conversation_message(
+            target,
+            id,
+            idempotency_key,
+            text,
+            selection_json.as_deref(),
+            &mode_json,
+            actions,
+        )
+    }
+
+    /// Steer the active turn: inject natively if the control supports it, otherwise interrupt
+    /// the active turn and immediately start a new turn with `text`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn steer(
+        &self,
+        target: &ConversationTarget,
+        active_turn_id: &str,
+        next_turn_id: &str,
+        text: &str,
+        choice: Option<&Choice>,
+        mode: ModeRequest,
+        negotiated: bool,
+    ) -> Result<SteerResult, ConversationError> {
+        let store = &self.shared.store;
+        let active = store
+            .conversation_turn(active_turn_id)?
+            .ok_or(ConversationError::TurnNotFound)?;
+        let page = store.conversation_page(target, 0, 1)?;
+        if page.conversation_id.as_deref() != Some(active.conversation_id.as_str()) {
+            return Err(ConversationError::TurnNotFound);
+        }
+        if active.state != TurnState::Running {
+            return Err(ConversationError::TurnNotRunning(active.state));
+        }
+        let native = self
+            .shared
+            .controls()
+            .get(active_turn_id)
+            .is_some_and(|control| control.steer(text));
+        if native {
+            let turn = store
+                .conversation_turn(active_turn_id)?
+                .ok_or(ConversationError::TurnNotFound)?;
+            return Ok(SteerResult::Native(turn));
+        }
+        let _ = self.interrupt(target, active_turn_id)?;
+        let begun = self.start(target, next_turn_id, text, choice, mode, negotiated)?;
+        Ok(SteerResult::Restarted(begun))
+    }
+
+    fn drain_next_queued(&self, target: &ConversationTarget) {
+        let Ok(Some(queued)) = self.shared.store.pop_next_queued_conversation_message(target)
+        else {
+            return;
+        };
+        let choice = queued
+            .selection_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Choice>(raw).ok());
+        let mode = decode_mode_request(&queued.mode_json)
+            .unwrap_or(ModeRequest::Legacy(PermissionLevel::Restricted));
+        let turn_id = crate::idempotency::stable_id("conversation-turn", &queued.idempotency_key);
+        let _ = self.runtime.prepare(choice.as_ref());
+        let _ = self.start(
+            target,
+            &turn_id,
+            &queued.text,
+            choice.as_ref(),
+            mode,
+            queued.actions,
+        );
     }
 
     /// The identity the default agent reports, which wake turns record. It is `unavailable`

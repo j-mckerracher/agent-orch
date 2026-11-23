@@ -18,6 +18,7 @@ mod mcp_relay;
 #[allow(dead_code)]
 mod mcp_server;
 mod task_view;
+mod turn_command;
 
 use api::DaemonApi;
 use executor::ExecutorConfig;

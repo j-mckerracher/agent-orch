@@ -172,6 +172,13 @@ struct TaskKeyParams {
     idempotency_key: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskMessageDelivery {
+    Queue,
+    Steer,
+}
+
 /// A task, the user's words for it and an idempotency key: `tasks.message`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -179,8 +186,17 @@ struct UserMessageParams {
     task_id: String,
     text: String,
     idempotency_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<TaskMessageDelivery>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TaskSteerParams {
+    task_id: String,
+    text: String,
+    idempotency_key: String,
+}
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ArchiveParams {
@@ -453,6 +469,8 @@ impl RpcHandler for DaemonApi {
             "tasks.archive" => self.archive_tasks(params),
             "tasks.discard" => self.discard_task(params),
             "tasks.message" => self.message_task(params),
+            "tasks.interrupt" => self.interrupt_task(params),
+            "tasks.steer" => self.steer_task(params),
             "tasks.retry" => self.retry_task(params),
             "tasks.force_start" => self.force_start_task(params),
             "agents.capabilities" => self.agent_capabilities(params),
@@ -483,6 +501,11 @@ impl RpcHandler for DaemonApi {
                 self.conversations_get(params, context.negotiated(Capability::OrchestratorActions))
             }
             "conversations.cancel" => self.conversations_cancel(params),
+            "conversations.interrupt" => self.conversations_interrupt(params),
+            "conversations.steer" => self.conversations_steer(
+                params,
+                context.negotiated(Capability::OrchestratorActions),
+            ),
             "conversations.clear" => self.conversations_clear(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
@@ -1384,6 +1407,7 @@ impl DaemonApi {
     /// refuse is `InvalidParams`.
     fn message_task(&self, params: Value) -> Result<Value, RpcError> {
         let request: UserMessageParams = parse_params(params)?;
+        let delivery = request.delivery.unwrap_or(TaskMessageDelivery::Queue);
         let key = request.idempotency_key.clone();
         idempotency::run(
             &self.store,
@@ -1393,6 +1417,13 @@ impl DaemonApi {
             &request,
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                if delivery == TaskMessageDelivery::Steer {
+                    return self.steer_running_task(
+                        &task,
+                        &request.idempotency_key,
+                        &request.text,
+                    );
+                }
                 let finished = matches!(
                     task.state,
                     TaskState::Succeeded
@@ -1450,20 +1481,70 @@ impl DaemonApi {
                         MessageAuthor::User,
                         slot_returned,
                     )
-                    .map_err(|error| match WaitError::of(&error) {
-                        Some(
-                            WaitError::NotWaiting
-                            | WaitError::QueueFull
-                            | WaitError::QuestionOpen
-                            | WaitError::NoSession,
-                        ) => RpcError::Conflict,
-                        Some(WaitError::BadLine) => RpcError::InvalidParams,
-                        _ => map_store_error(error),
-                    })?;
+                    .map_err(map_wait_error)?;
                 self.wake_resumes();
                 Ok(json!({"task_id": request.task_id, "queued": true}))
             },
         )
+    }
+
+    fn interrupt_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: TaskKeyParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "tasks.interrupt",
+            &key,
+            &request,
+            || {
+                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                if task.state != TaskState::Running {
+                    return Err(RpcError::Conflict);
+                }
+                let Some(executor) = &self.executor else {
+                    return Err(RpcError::Conflict);
+                };
+                executor.interrupt_task(&request.task_id)?;
+                Ok(json!({"task_id": request.task_id, "interrupted": true}))
+            },
+        )
+    }
+
+    fn steer_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: TaskSteerParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "tasks.steer",
+            &key,
+            &request,
+            || {
+                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                self.steer_running_task(&task, &request.idempotency_key, &request.text)
+            },
+        )
+    }
+
+    fn steer_running_task(
+        &self,
+        task: &orchestrator_store::TaskRecord,
+        key: &str,
+        text: &str,
+    ) -> Result<Value, RpcError> {
+        if task.state != TaskState::Running {
+            return Err(RpcError::Conflict);
+        }
+        let Some(executor) = &self.executor else {
+            return Err(RpcError::Conflict);
+        };
+        self.store
+            .queue_message(&task.contract.id, key, text, MessageAuthor::User, false)
+            .map_err(map_wait_error)?;
+        executor.steer_task(&task.contract.id, text.to_owned())?;
+        self.wake_resumes();
+        Ok(json!({"task_id": task.contract.id, "steered": true}))
     }
 
     /// Returns the treehouse slots of finished tasks to the pool. Called after the
@@ -2060,6 +2141,19 @@ impl DaemonApi {
 
 fn parse_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params).map_err(|_| RpcError::InvalidParams)
+}
+
+fn map_wait_error(error: StoreError) -> RpcError {
+    match WaitError::of(&error) {
+        Some(
+            WaitError::NotWaiting
+            | WaitError::QueueFull
+            | WaitError::QuestionOpen
+            | WaitError::NoSession,
+        ) => RpcError::Conflict,
+        Some(WaitError::BadLine) => RpcError::InvalidParams,
+        _ => map_store_error(error),
+    }
 }
 
 fn require_empty_params(params: &Value) -> Result<(), RpcError> {
