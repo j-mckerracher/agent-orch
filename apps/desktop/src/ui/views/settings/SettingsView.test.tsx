@@ -352,7 +352,7 @@ describe("Agent dispatch defaults", () => {
     const user = userEvent.setup();
     page(services, "agents");
     const select = await screen.findByLabelText("Default provider");
-    const option = within(select).getByRole("option", { name: "Claude Code (unavailable)" });
+    const option = await within(select).findByRole("option", { name: "Claude Code (unavailable)" });
     expect(option).toBeDisabled();
     await user.click(screen.getByRole("button", { name: SAVE }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Claude Code: the claude executable was not found");
@@ -382,7 +382,8 @@ describe("Agent dispatch defaults", () => {
     );
     const user = userEvent.setup();
     page(services, "agents");
-    await screen.findByLabelText("Default provider");
+    const select = await screen.findByLabelText("Default provider");
+    await within(select).findByRole("option", { name: "Claude Code" });
     await user.click(screen.getByRole("button", { name: SAVE }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Claude Code: the CLI reports that no credentials are configured",
