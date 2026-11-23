@@ -32,8 +32,7 @@ export type Capability =
   | "monitoring"
   | "holds"
   | "landing"
-  | "standing_approvals"
-  | "turn_control";
+  | "standing_approvals";
 
 export const ALL_CAPABILITIES: readonly Capability[] = [
   "health",
@@ -61,7 +60,6 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "holds",
   "landing",
   "standing_approvals",
-  "turn_control",
 ];
 
 /** The capabilities the UI requests: every capability the daemon offers (M5-02, M5-02b, M5-02c). */
