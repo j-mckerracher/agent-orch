@@ -504,6 +504,94 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_long_slash_joined_run_with_an_equals_sign_is_a_token() {
+        assert_eq!(
+            check_text("src/components/dashboard/widgets/panel/row=ok"),
+            Err(EntryRefusal::LooksSensitive)
+        );
+    }
+
+    #[test]
+    fn an_aws_style_secret_key_with_a_slash_and_a_plus_is_refused() {
+        let secret_key = format!(
+            "aws {}/{}+{}",
+            "wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"
+        );
+        assert_eq!(check_text(&secret_key), Err(EntryRefusal::LooksSensitive));
+    }
+
+    #[test]
+    fn a_thirty_two_run_with_no_slash_is_refused_even_when_lowercase() {
+        let run = format!("key {}", "abcdefghijklmnopqrstuvwxyz012345");
+        assert_eq!(check_text(&run), Err(EntryRefusal::LooksSensitive));
+    }
+
+    fn oracle_refuses(text: &str) -> bool {
+        let token_prefixes = [
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "github_pat_",
+            "sk-",
+            "xoxb-",
+            "xoxp-",
+            "xox-",
+            "glpat-",
+            "AIza",
+            "npm_",
+            "eyJ",
+        ];
+        let has_authority_with_at = text.match_indices("://").any(|(index, _)| {
+            text[index + 3..]
+                .split(['/', ' '])
+                .next()
+                .unwrap_or("")
+                .contains('@')
+        });
+        let word_is_token = text.split_whitespace().any(|word| {
+            let word =
+                word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | ',' | ';'));
+            token_prefixes.iter().any(|prefix| word.starts_with(prefix))
+                || (word.starts_with("AKIA") && word.len() >= 16)
+        });
+        let mut run = String::new();
+        let mut long_bad_run = false;
+        for character in text.chars().chain(std::iter::once(' ')) {
+            if character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '=') {
+                run.push(character);
+            } else {
+                if run.len() >= TOKEN_RUN_CHARS
+                    && (!run.contains('/')
+                        || run
+                            .chars()
+                            .any(|c| c.is_ascii_uppercase() || c == '+' || c == '='))
+                {
+                    long_bad_run = true;
+                }
+                run.clear();
+            }
+        }
+        has_authority_with_at || word_is_token || long_bad_run
+    }
+
+    #[test]
+    fn whatever_the_guard_accepts_has_no_marker_the_oracle_refuses() {
+        let mut state = 0x51AF_D7ED_558C_CD0F;
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 /+=:@_-.";
+        for _ in 0..4_000 {
+            let length = 1 + (next_random(&mut state) % 120) as usize;
+            let text = random_text(&mut state, alphabet, length);
+            if check_text(&text).is_ok() {
+                assert!(
+                    !oracle_refuses(&text),
+                    "accepted but a marker is present: {text}"
+                );
+            }
+        }
+    }
+
     fn next_random(state: &mut u64) -> u64 {
         *state ^= *state << 13;
         *state ^= *state >> 7;
