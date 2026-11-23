@@ -890,8 +890,9 @@ needs a per-action approval.
 
 - **Project modes.** A project's mode is `LocalOnly` (the default), `DirectPr` or
   `NoMistakes`. Pull request delivery needs a mode that allows it and the chat
-  setting `chat_pr_delivery`. That setting is off by default and is set only by the
-  user through `settings.set`. The project defaults are set only by the user through
+  setting `chat_pr_delivery`. That setting is on by default (migration 0081, which turned
+  it on for every install, including one the user had switched off) and is set only by the
+  user through `settings.set`. A pull-request task still stays a card. The project defaults are set only by the user through
   `projects.set_defaults`. Approval checks the proposal against the project's
   current defaults, so a change made after the proposal was made applies.
 - **Scout reports.** A scout's report is stored after its run, capped at 16 KiB and

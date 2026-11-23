@@ -32,6 +32,16 @@ Decided by the user. IDs are stable; other documents cite them.
 - Known limit: the daemon caches Copilot's model list for 30 minutes per executable (`copilot_models.rs`), so a launch check sees the list as it stood up to 30 minutes earlier. The version and the sign-in state are read fresh.
 - Merge with saved defaults (existing behavior, pinned by tests): a proposed model does not take the saved effort of another model, and a proposed effort alone keeps the saved model of the same provider.
 
+## Task power: the fields of `task.propose` (DPES-1105, part 3A)
+
+- `task.propose` also takes `permission` (Restricted, Auto, Extended or Full), `dependencies` (task ids), `parent_id` (one task id), `max_retries` and `max_repairs` (0 to 10). The `work_class` name is checked for shape only; a name with no saved class fails at approval with `invalid`, and creates no task. The work item and its criteria are described under the fourth bullet below.
+- `permission` needs an explicit agent, as `model` does: on the Settings default agent it would land on whichever agent the user later chose. A level the agent has no task mapping for is refused when the proposal is stored (`contract_invalid`), so the orchestrator hears of it in its next snapshot. That is Codex at Extended today. A proposal that names no level runs at Auto, the task default.
+- A proposal whose permission is above Auto, or that carries a work item, is never run on its own. It stays a card. The card shows the level, the dependencies, the parent, and each acceptance criterion. Approving the card confirms each criterion, so the orchestrator cannot confirm its own criteria: a work item that reaches the daemon is always sent unconfirmed, and the daemon marks it confirmed only at approval.
+- Dependencies must name existing tasks, and a missing one refuses the proposal (`action_denied`) at store time, at approval, and at the autonomous pass. Before this, the store's foreign key refused it at submit as an internal error. A revision keeps the permission, parent and attempt limits of the task it revises. It does not keep a work item, because the objective changes.
+- The subject of a proposal includes its dependencies and parent only when named, so every stored digest from before this change stays valid. The permission is not in the subject: a lower-level proposal may supersede a pending card at a higher level, and gains no authority by doing so.
+- The actions preamble measures 4,298 bytes with these fields, under the 6 KiB cap that part 3b set on main. The prompt names each field, the permission values, the attempt-limit range, and PullRequest with its condition. The daemon, not the prompt, enforces the rules: Extended and Full wait for the user, and dependencies must exist. See `docs/design/firstmate-behavior-decisions.md`, DPES-1105 PR4.
+- Migration 0081 turns `chat_pr_delivery` on for every install, including one the user had switched off. A pull-request task still stays a card (`autonomy_check`).
+
 ## What the code says today
 
 These findings correct or sharpen the brief. Each is from a file on `main`.

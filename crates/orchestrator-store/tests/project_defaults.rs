@@ -161,7 +161,7 @@ fn migration_0043_applies_to_a_0042_database_and_keeps_projects_and_settings() {
     assert_eq!(scalars(&path, ROW_COUNT), vec!["0"]);
     let settings = store.orchestrator_settings().unwrap();
     assert_eq!(settings.load.cpu, 70);
-    assert!(!settings.chat_pr_delivery);
+    assert!(settings.chat_pr_delivery);
     assert_eq!(
         store.project_defaults_or_local("old").unwrap(),
         ProjectDefaultsRow::local("old")
@@ -382,12 +382,39 @@ fn the_mode_check_refuses_an_unknown_mode() {
 }
 
 #[test]
-fn chat_pr_delivery_is_off_by_default_and_changes_only_by_a_patch() {
+fn chat_pr_delivery_is_on_by_default_and_changes_only_by_a_patch() {
     let directory = tempfile::tempdir().unwrap();
     let (store, path) = store_with_project(directory.path());
-    assert!(!store.orchestrator_settings().unwrap().chat_pr_delivery);
+    assert!(store.orchestrator_settings().unwrap().chat_pr_delivery);
 
-    // Setting a project to a PR mode does not turn it on.
+    store
+        .update_project_defaults(
+            "p1",
+            &ProjectDefaultsPatch {
+                mode: Some("direct-pr".to_owned()),
+                ..ProjectDefaultsPatch::default()
+            },
+        )
+        .unwrap();
+    assert!(store.orchestrator_settings().unwrap().chat_pr_delivery);
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT CAST(chat_pr_delivery AS TEXT) FROM orchestrator_settings"
+        ),
+        vec!["1"]
+    );
+
+    let off = SettingsPatch {
+        chat_pr_delivery: Some(false),
+        ..SettingsPatch::default()
+    };
+    assert!(
+        !store
+            .update_orchestrator_settings(&off)
+            .unwrap()
+            .chat_pr_delivery
+    );
     store
         .update_project_defaults(
             "p1",
@@ -398,26 +425,6 @@ fn chat_pr_delivery_is_off_by_default_and_changes_only_by_a_patch() {
         )
         .unwrap();
     assert!(!store.orchestrator_settings().unwrap().chat_pr_delivery);
-    assert_eq!(
-        scalars(
-            &path,
-            "SELECT CAST(chat_pr_delivery AS TEXT) FROM orchestrator_settings"
-        ),
-        vec!["0"]
-    );
-
-    let on = SettingsPatch {
-        chat_pr_delivery: Some(true),
-        ..SettingsPatch::default()
-    };
-    assert!(
-        store
-            .update_orchestrator_settings(&on)
-            .unwrap()
-            .chat_pr_delivery
-    );
-    assert!(store.orchestrator_settings().unwrap().chat_pr_delivery);
-    // A patch that does not name it leaves it on, and a patch can turn it off.
     store
         .update_orchestrator_settings(&SettingsPatch {
             load: LoadPatch {
@@ -427,14 +434,14 @@ fn chat_pr_delivery_is_off_by_default_and_changes_only_by_a_patch() {
             ..SettingsPatch::default()
         })
         .unwrap();
-    assert!(store.orchestrator_settings().unwrap().chat_pr_delivery);
-    let off = SettingsPatch {
-        chat_pr_delivery: Some(false),
+    assert!(!store.orchestrator_settings().unwrap().chat_pr_delivery);
+    let on = SettingsPatch {
+        chat_pr_delivery: Some(true),
         ..SettingsPatch::default()
     };
     assert!(
-        !store
-            .update_orchestrator_settings(&off)
+        store
+            .update_orchestrator_settings(&on)
             .unwrap()
             .chat_pr_delivery
     );
@@ -447,13 +454,12 @@ fn chat_pr_delivery_is_off_by_default_and_changes_only_by_a_patch() {
 }
 
 #[test]
-fn chat_pr_delivery_is_off_by_default_and_a_settings_patch_leaves_other_columns_alone() {
+fn chat_pr_delivery_is_on_by_default_and_a_settings_patch_leaves_other_columns_alone() {
     let directory = tempfile::tempdir().unwrap();
     let (store, path) = store_with_project(directory.path());
     let before = store.orchestrator_settings().unwrap();
-    assert!(!before.chat_pr_delivery);
+    assert!(before.chat_pr_delivery);
 
-    // A change to a load limit leaves the switch off.
     store
         .update_orchestrator_settings(&SettingsPatch {
             load: LoadPatch {
@@ -464,24 +470,23 @@ fn chat_pr_delivery_is_off_by_default_and_a_settings_patch_leaves_other_columns_
         })
         .unwrap();
     let after_load = store.orchestrator_settings().unwrap();
-    assert!(!after_load.chat_pr_delivery);
+    assert!(after_load.chat_pr_delivery);
 
-    // Naming the switch changes that column and nothing else.
-    let after_on = store
+    let after_off = store
         .update_orchestrator_settings(&SettingsPatch {
-            chat_pr_delivery: Some(true),
+            chat_pr_delivery: Some(false),
             ..SettingsPatch::default()
         })
         .unwrap();
     let mut expected = after_load.clone();
-    expected.chat_pr_delivery = true;
-    assert_eq!(after_on, expected);
+    expected.chat_pr_delivery = false;
+    assert_eq!(after_off, expected);
     assert_eq!(
         scalars(
             &path,
             "SELECT json_array(chat_pr_delivery, load_cpu_percent) FROM orchestrator_settings"
         ),
-        vec!["[1,70]"]
+        vec!["[0,70]"]
     );
 }
 

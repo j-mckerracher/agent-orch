@@ -28,8 +28,14 @@ fn now() -> u64 {
 }
 
 fn task_action(code: &str, objective: &str) -> String {
-    json!({"kind": "task.propose", "project": code, "objective": objective, "agent": "codex"})
-        .to_string()
+    task_action_with(code, objective, json!({}))
+}
+
+fn task_action_with(code: &str, objective: &str, fields: Value) -> String {
+    let mut action =
+        json!({"kind": "task.propose", "project": code, "objective": objective, "agent": "codex"});
+    action.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    action.to_string()
 }
 
 fn grant_with(api: &DaemonApi, scope: Value, kinds: Value, key: &str, extra: Value) -> String {
@@ -183,6 +189,118 @@ fn a_grant_approves_proposals_from_auto_and_full_turns() {
     assert_eq!(state_of(&api, &full[0]), ProposalState::Executed);
     assert_eq!(uses_used(&api, &grant), 2);
     assert_eq!(task_count(&api), 2);
+}
+
+#[test]
+fn a_grant_never_starts_a_task_above_auto_without_the_user() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let grant = project_grant(&api, ALPHA, "g-1");
+    let code = project_code(ALPHA);
+    let extended = propose(
+        &api,
+        "t1",
+        &task_action_with(
+            &code,
+            "Extended work.",
+            json!({"agent": "claude-code", "permission": "extended"}),
+        ),
+    );
+    let full = propose(
+        &api,
+        "t2",
+        &task_action_with(&code, "Full work.", json!({"permission": "full"})),
+    );
+
+    let report = tick(&api);
+
+    assert_eq!(report.approved, 0);
+    for id in [&extended[0], &full[0]] {
+        assert_eq!(state_of(&api, id), ProposalState::Pending);
+        assert_eq!(proposal(&api, id).denial, None);
+    }
+    assert_eq!(uses_used(&api, &grant), 0);
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn a_grant_never_confirms_a_work_items_criteria_without_the_user() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let grant = project_grant(&api, ALPHA, "g-1");
+    let ids = propose(
+        &api,
+        "t1",
+        &task_action_with(
+            &project_code(ALPHA),
+            "Fix login.",
+            json!({"work_item": {
+                "title": "Fix login",
+                "ask": "Stop the crash on sign-in.",
+                "acceptance_criteria": ["Login stays signed in"],
+            }}),
+        ),
+    );
+
+    let report = tick(&api);
+
+    assert_eq!(report.approved, 0);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(proposal(&api, &ids[0]).denial, None);
+    assert_eq!(uses_used(&api, &grant), 0);
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn a_grant_still_approves_a_task_that_names_the_auto_level() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let grant = project_grant(&api, ALPHA, "g-1");
+    let ids = propose(
+        &api,
+        "t1",
+        &task_action_with(
+            &project_code(ALPHA),
+            "Auto work.",
+            json!({"permission": "auto"}),
+        ),
+    );
+
+    let report = tick(&api);
+
+    assert_eq!(report.approved, 1);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &grant), 1);
+    assert_eq!(task_count(&api), 1);
+}
+
+#[test]
+fn a_grant_approved_full_task_is_refused_when_it_runs() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let grant = project_grant(&api, ALPHA, "g-1");
+    let ids = propose(
+        &api,
+        "t1",
+        &task_action_with(
+            &project_code(ALPHA),
+            "Full work.",
+            json!({"permission": "full"}),
+        ),
+    );
+    claim_only(&api, &ids[0], &grant);
+
+    let report = tick(&api);
+
+    assert_eq!(report.reconciled, 1);
+    let refused = proposal(&api, &ids[0]);
+    assert_eq!(refused.state, ProposalState::Failed);
+    assert_eq!(
+        refused.error_code.as_deref(),
+        Some("elevated_permission_needs_user")
+    );
+    assert_eq!(task_count(&api), 0);
+    assert!(event_kinds(&api, &grant).contains(&GrantEventKind::Stopped));
 }
 
 #[test]

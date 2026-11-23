@@ -490,6 +490,7 @@ describe("orchestrator action cards over the daemon stub", () => {
       "Project",
       "Task",
       "Agent",
+      "Permission",
       "Task kind",
       "Delivery",
       "Autonomy",
@@ -497,6 +498,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     ]);
     expect(row("Project")).toBe("alpha (p-3fa9c1d2)");
     expect(row("Agent")).toBe("codex");
+    expect(row("Permission")).toBe("Auto (default)");
     expect(row("Delivery")).toBe("LocalReview");
     expect(row("Autonomy")).toBe("Approval required, fixed by the app");
     expect(row("Verification")).toBe("None, fixed by the app");

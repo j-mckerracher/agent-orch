@@ -184,6 +184,41 @@ fn an_auto_user_turn_runs_its_autonomous_cards_at_once() {
     a_user_turn_runs_its_autonomous_cards_at(PermissionLevel::Auto);
 }
 
+/// Chat PR delivery is on by default (migration 0081), but a pull-request task is still a card:
+/// the orchestrator never runs one on its own, whatever the switch says.
+#[test]
+fn a_pull_request_task_stays_a_card_when_chat_pr_delivery_is_on_by_default() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+            project_id: ALPHA.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+    assert!(api.store.orchestrator_settings().unwrap().chat_pr_delivery);
+    let code = project_code(ALPHA);
+    let ids = turn_at(
+        &api,
+        "user-1",
+        Opened::User,
+        PermissionLevel::Auto,
+        &propose_task(
+            &code,
+            "Open a pull request for the retry module.",
+            "PullRequest",
+        ),
+    );
+    assert_eq!(run(&api, "user-1", &ids), 0);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(api.store.list().unwrap().len(), 0);
+}
+
 /// A Full turn proposes like any turn, but its cards wait for the user: the orchestrator does not
 /// run them on its own at Full (DPES-1105 round 2). The user's approval still runs each one.
 #[test]
