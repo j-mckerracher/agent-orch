@@ -1595,8 +1595,9 @@ mod tests {
             actions.contains(concat!(
                 "Action kinds: workstream.create, workstream.update, objective.add, ",
                 "objective.revise, task.propose, task.cancel, task.retry, workstream.link_task, ",
-                "task.revise, delivery.merge, project.remove, decision.hold, decision.ask, ",
-                "task.message, memory.set, coordinator.route\n"
+                "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
+                "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
+                "decision.hold, decision.ask, task.message, memory.set, coordinator.route\n"
             )),
             "{actions}"
         );
