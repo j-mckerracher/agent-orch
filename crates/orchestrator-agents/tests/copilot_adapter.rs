@@ -402,8 +402,6 @@ fn copilot_conversation_argv_per_level_is_exact() {
             "--allow-tool",
             write_rule.as_str(),
             "--deny-tool",
-            "url",
-            "--deny-tool",
             "memory",
             "--deny-tool",
             "shell(git push)",
@@ -1405,4 +1403,14 @@ async fn cancelling_a_running_turn_reports_cancelled_not_completed() {
         handle.wait().await.unwrap(),
         AgentExit::Cancelled { .. }
     ));
+}
+
+#[test]
+fn copilot_conversation_auto_fetches_the_web_and_a_task_at_auto_still_denies_it() {
+    let web_denied = |args: &[String]| {
+        args.windows(2)
+            .any(|pair| pair[0] == "--deny-tool" && pair[1] == "url")
+    };
+    assert!(!web_denied(&conversation_at(PermissionLevel::Auto, "hi")));
+    assert!(web_denied(&task_at(PermissionLevel::Auto, "objective")));
 }

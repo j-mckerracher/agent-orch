@@ -1700,7 +1700,7 @@ fn each_codex_level_launches_with_its_exact_flags_and_records_it() {
         lines[0]
     );
     assert!(
-        lines[1].contains(r#""exec", "--json", "--approve-for-me", "--skip-git-repo-check", "--ephemeral", "-c", "show_raw_agent_reasoning=true", "-c", "model_reasoning_summary=\"detailed\"", "--""#),
+        lines[1].contains(r#""exec", "--json", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "--skip-git-repo-check", "--ephemeral", "-c", "show_raw_agent_reasoning=true", "-c", "model_reasoning_summary=\"detailed\"", "--""#),
         "{}",
         lines[1]
     );
@@ -1784,7 +1784,7 @@ fn a_routed_mode_takes_the_agents_defaults_and_a_chosen_option_its_flags() {
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
-        lines[0].contains(r#""exec", "--json", "--approve-for-me", "--skip-git-repo-check""#),
+        lines[0].contains(r#""exec", "--json", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "--skip-git-repo-check""#),
         "{}",
         lines[0]
     );
@@ -1950,7 +1950,7 @@ fn claude_code_launches_with_its_exact_flags_per_level() {
     );
     assert!(
         lines[1]
-            .contains(r#""--tools", "Read,Edit,Write,Bash", "--allowedTools", "Read,Edit,Write""#),
+            .contains(r#""--tools", "Read,Edit,Write,Bash,WebFetch,WebSearch", "--allowedTools", "Read,Edit,Write""#),
         "{}",
         lines[1]
     );

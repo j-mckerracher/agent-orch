@@ -194,7 +194,7 @@ impl CopilotAdapter {
     ) -> Option<Vec<String>> {
         let flags = match mode.tier {
             PermissionLevel::Restricted => restricted_flags(),
-            PermissionLevel::Auto => auto_flags(scratch),
+            PermissionLevel::Auto => conversation_auto_flags(scratch),
             PermissionLevel::Full => vec!["--allow-all".to_owned()],
             PermissionLevel::Extended => return None,
         };
@@ -433,9 +433,23 @@ fn restricted_flags() -> Vec<String> {
     ])
 }
 
-/// The Auto flags for a conversation turn. Reads, and writes only under
-/// `scratch`. A shell request with no allow rule goes to the judge. A
-/// `git push` shell command is denied by rule.
+/// The Auto flags for a conversation turn. Reads, fetches a URL, and writes only under `scratch`.
+/// A shell request with no allow rule goes to the judge. A `git push` shell command is denied by
+/// rule. A task at Auto keeps the URL deny (see [`auto_flags`]).
+fn conversation_auto_flags(scratch: &Path) -> Vec<String> {
+    let write_rule = format!("write({}/**)", path_text(scratch));
+    let mut args = vec!["--assisted-approval".to_owned()];
+    args.extend(pairs(&[
+        ("--allow-tool", "read"),
+        ("--allow-tool", write_rule.as_str()),
+        ("--deny-tool", "memory"),
+        ("--deny-tool", "shell(git push)"),
+    ]));
+    args
+}
+
+/// The Auto flags for a task run. A task writes its result, so it gets no web access even at
+/// Auto: the URL deny is kept here, and the chat set ([`conversation_auto_flags`]) drops it.
 fn auto_flags(scratch: &Path) -> Vec<String> {
     let write_rule = format!("write({}/**)", path_text(scratch));
     let mut args = vec!["--assisted-approval".to_owned()];

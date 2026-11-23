@@ -898,7 +898,11 @@ impl CodexAdapter {
     ) -> Option<Vec<String>> {
         let sandbox: &[&str] = match mode.tier {
             PermissionLevel::Restricted => &["--sandbox", "read-only"],
-            PermissionLevel::Auto => &["--approve-for-me"],
+            PermissionLevel::Auto => &[
+                "--approve-for-me",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+            ],
             PermissionLevel::Full => &["--sandbox", "danger-full-access"],
             PermissionLevel::Extended => return None,
         };
@@ -1296,7 +1300,7 @@ impl ClaudeCodeAdapter {
                 "--strict-mcp-config",
                 "--no-session-persistence",
                 "--tools",
-                "Read,Edit,Write,Bash",
+                "Read,Edit,Write,Bash,WebFetch,WebSearch",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -1924,6 +1928,8 @@ mod tests {
                 "exec",
                 "--json",
                 "--approve-for-me",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
                 "--skip-git-repo-check",
                 "--ephemeral",
                 "-c",
@@ -2030,7 +2036,7 @@ mod tests {
                 "--strict-mcp-config",
                 "--no-session-persistence",
                 "--tools",
-                "Read,Edit,Write,Bash",
+                "Read,Edit,Write,Bash,WebFetch,WebSearch",
                 "--allowedTools",
                 "Read,Edit,Write",
             ]
@@ -2334,7 +2340,11 @@ mod tests {
                 "{level:?}"
             );
             let overrides = CodexAdapter::mcp_args(&wiring);
-            let start = with.iter().position(|arg| arg == "-c").unwrap();
+            let start = with
+                .iter()
+                .position(|arg| arg.starts_with("mcp_servers."))
+                .unwrap()
+                - 1;
             assert_eq!(
                 with[start..start + overrides.len()],
                 overrides[..],
