@@ -2337,9 +2337,9 @@ fn the_same_request_twice_gives_one_pending_proposal() {
 }
 
 /// Every level carries proposals, including merge cards. An Auto turn's merge card is no longer
-/// refused because of its permission level; here it fails with `delivery_not_authorized` only
-/// because the referenced pull request is unread (see `api_landing_merge_tests` for an approved
-/// Auto merge card executing).
+/// refused because of its permission level; here it fails with `stale` only because the
+/// referenced pull request has not been read (see `api_landing_merge_tests` for an approved Auto
+/// merge card executing).
 #[test]
 fn every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused() {
     let layout = Layout::new();
@@ -2376,8 +2376,8 @@ fn every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused() {
         turns.push((level, turn_id));
     }
 
-    // Every turn's cards exist. The Auto turn's merge card is stored failed only because the
-    // referenced pull request has not been read (not because of the Auto level).
+    // Every turn's cards exist. The Auto turn's merge card is stored failed with `stale` only
+    // because the referenced pull request has not been read (not `delivery_not_authorized`).
     let page = chat.get(&global(), 0);
     assert_eq!(page["proposals"].as_array().unwrap().len(), 7, "{page}");
     let merge = page["proposals"]
@@ -2387,7 +2387,7 @@ fn every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused() {
         .find(|proposal| proposal["kind"] == "delivery.merge")
         .unwrap();
     assert_eq!(merge["state"], "failed", "{merge}");
-    assert_eq!(merge["denial"], "delivery_not_authorized", "{merge}");
+    assert_eq!(merge["denial"], "stale", "{merge}");
     for (level, turn_id) in &turns {
         let ids = proposals_of(&page, turn_id);
         assert_eq!(
@@ -2833,8 +2833,9 @@ fn a_full_user_turns_autonomous_cards_wait_for_the_user() {
     );
 }
 
-/// A merge is never approvable from any turn but a Restricted one (DPES-1105): a Full turn that
-/// proposes one stores it failed, so nothing can approve it.
+/// A Full turn may propose a merge card (DPES-1105): it is no longer denied for its permission
+/// level (`delivery_not_authorized`), and here fails with `stale` only because the referenced
+/// pull request has not been read.
 #[test]
 fn a_merge_card_from_a_full_turn_is_stored_failed_and_never_approvable() {
     let layout = Layout::new();
@@ -2862,10 +2863,10 @@ fn a_merge_card_from_a_full_turn_is_stored_failed_and_never_approvable() {
         .unwrap()
         .clone();
     assert_eq!(merge["state"], "failed", "{merge}");
-    assert_eq!(merge["denial"], "delivery_not_authorized", "{merge}");
+    assert_eq!(merge["denial"], "stale", "{merge}");
     let ids = proposals_of(&page, &turn_id);
     let refused = resolve(&mut chat, merge["id"].as_str().unwrap(), "approve", "r-1");
-    assert_eq!(refused["error"]["code"], PROPOSAL_REFUSED, "{refused}");
+    assert_eq!(refused["error"]["code"], PROPOSAL_NOT_PENDING, "{refused}");
     assert!(refused.get("result").is_none(), "{refused}");
     assert!(!ids.is_empty(), "{page}");
     stop(&layout, daemon, chat);
