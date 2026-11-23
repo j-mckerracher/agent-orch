@@ -1276,6 +1276,10 @@ fn persisted_catalog_cache_is_served_immediately_after_restart_and_refreshes_in_
             entry(&listed, "codex")["models"]["state"] == "available"
         });
         api.shutdown();
+        assert!(
+            orchestrator_private_fs::is_owner_only(&data.join("agent-catalog-cache.json"))
+                .unwrap()
+        );
     }
 
     // New daemon instance on the same data_dir serves the persisted catalog

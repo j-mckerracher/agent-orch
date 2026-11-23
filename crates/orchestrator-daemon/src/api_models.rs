@@ -336,8 +336,16 @@ fn persist_catalog_cache(path: &std::path::Path, snapshot: &HashMap<String, Agen
         return;
     };
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+    if orchestrator_private_fs::create_private_file(&tmp).is_err() {
+        return;
+    }
+    if std::fs::write(&tmp, bytes).is_ok()
+        && orchestrator_private_fs::restrict_to_owner(&tmp).is_ok()
+        && std::fs::rename(&tmp, path).is_ok()
+    {
+        let _ = orchestrator_private_fs::restrict_to_owner(path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
