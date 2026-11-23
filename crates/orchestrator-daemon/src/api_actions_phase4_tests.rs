@@ -649,12 +649,15 @@ fn project_remove_is_named_by_code_and_never_shows_a_path() {
     let (directory, api) = new_api();
     register_project(&api, ALPHA);
 
-    // A path is not a project name: the block is not accepted.
+    // A path is not a project name: the action is refused and nothing of the block is kept.
     let held = format!(
         "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{}]}}\n```",
         remove_action(ALPHA)
     );
-    assert!(parse_block(&held, BlockScope::Global).is_err());
+    assert!(parse_block(&held, BlockScope::Global)
+        .unwrap()
+        .actions()
+        .is_empty());
 
     let ids = propose(&api, "t1", &remove_action(&project_code(ALPHA)));
     let missing = propose(&api, "t2", &remove_action("p-00000000"));

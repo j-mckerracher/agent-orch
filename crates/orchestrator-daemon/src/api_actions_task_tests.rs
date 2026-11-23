@@ -39,6 +39,104 @@ fn task_block(code: &str, objective: &str, extra: &str) -> String {
     )
 }
 
+/// Approves one `task.propose` for GitHub Copilot in the test project, with `fields` (each with
+/// a leading comma) added, and returns the task it made.
+fn approve_copilot_task(api: &DaemonApi, turn: &str, fields: &str) -> String {
+    let code = project_code(ALPHA);
+    let ids = propose(
+        api,
+        turn,
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"github-copilot"{fields}}}"#
+        ),
+    );
+    let result = resolve(api, &ids[0], "approve", &format!("{turn}-approve")).unwrap();
+    let id = proposed_task_id(&ids[0]);
+    assert_executed(&result, &id);
+    id
+}
+
+fn save_dispatch_provider(api: &DaemonApi, provider: &str, saved: Value) {
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            dispatch_defaults: Some(
+                serde_json::from_value(json!({"providers": {provider: saved}})).unwrap(),
+            ),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_proposed_copilot_task_carries_the_model_and_effort_it_names() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let id = approve_copilot_task(
+        &api,
+        "copilot-selection",
+        r#","model":"gemini-4-neon","effort":"high""#,
+    );
+    let contract = api.store.get(&id).unwrap().contract;
+    assert_eq!(contract.agent, "github-copilot");
+    assert_eq!(
+        contract.model_selection,
+        Some(orchestrator_core::contract::ModelSelection {
+            model: Some("gemini-4-neon".to_owned()),
+            effort: Some("high".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_proposed_model_does_not_take_the_saved_effort_of_another_model() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    save_dispatch_provider(
+        &api,
+        "github-copilot",
+        json!({"model": "gpt-6-luna", "effort": "low"}),
+    );
+    let id = approve_copilot_task(&api, "copilot-other-model", r#","model":"gemini-4-neon""#);
+    let selection = api
+        .store
+        .get(&id)
+        .unwrap()
+        .contract
+        .model_selection
+        .unwrap();
+    assert_eq!(selection.model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(selection.effort, None);
+}
+
+#[test]
+fn an_effort_alone_keeps_the_saved_model_of_the_same_provider() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    save_dispatch_provider(
+        &api,
+        "github-copilot",
+        json!({"model": "gpt-6-luna", "effort": "low"}),
+    );
+    let id = approve_copilot_task(&api, "copilot-effort-only", r#","effort":"high""#);
+    let selection = api
+        .store
+        .get(&id)
+        .unwrap()
+        .contract
+        .model_selection
+        .unwrap();
+    assert_eq!(selection.model.as_deref(), Some("gpt-6-luna"));
+    assert_eq!(selection.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn a_proposed_task_naming_no_model_or_effort_with_no_saved_defaults_has_no_selection() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let id = approve_copilot_task(&api, "copilot-bare", "");
+    assert_eq!(api.store.get(&id).unwrap().contract.model_selection, None);
+}
+
 #[test]
 fn proposed_tasks_use_dispatch_defaults_and_revisions_keep_recorded_choices() {
     let (_directory, api) = new_api();

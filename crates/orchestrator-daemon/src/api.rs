@@ -299,7 +299,10 @@ impl DaemonApi {
         let approval_allowlist =
             ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())
                 .map_err(|_| "cannot initialize local approval policy".to_owned())?;
-        let catalog_cache: Arc<models::CatalogCache> = Arc::default();
+        let catalog_cache = Arc::new(models::CatalogCache::for_data_dir(
+            data_dir,
+            config.catalog_ttl,
+        ));
         let runtime = conversation_agent::AgentRuntime::new(
             config.clone(),
             catalog_cache.clone(),

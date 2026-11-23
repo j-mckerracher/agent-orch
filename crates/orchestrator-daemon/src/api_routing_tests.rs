@@ -156,10 +156,16 @@ fn a_workstream_snapshot_hides_the_workstream_create_kind_and_global_keeps_it() 
 fn a_workstream_conversation_cannot_create_a_workstream() {
     let create = r#"{"kind": "workstream.create", "title": "Child"}"#;
     let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{create}]}}\n```");
-    assert!(matches!(
-        parse_block(&held, BlockScope::Workstream("w-own")),
-        Err(BlockError::OutOfScope)
-    ));
+    let parsed = parse_block(&held, BlockScope::Workstream("w-own")).unwrap();
+    assert!(parsed.actions().is_empty());
+    assert_eq!(
+        parsed
+            .rejections()
+            .iter()
+            .map(|r| r.error)
+            .collect::<Vec<_>>(),
+        [BlockError::OutOfScope]
+    );
 
     // A card stored all the same fails at execution, and nothing is created.
     let (_directory, api) = new_api();
@@ -182,10 +188,16 @@ fn a_workstream_conversation_cannot_route_a_task_to_another_workstream() {
         "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{}]}}\n```",
         route_block("w-other", "Into the other one.")
     );
-    assert!(matches!(
-        parse_block(&held, BlockScope::Workstream("w-own")),
-        Err(BlockError::OutOfScope)
-    ));
+    let parsed = parse_block(&held, BlockScope::Workstream("w-own")).unwrap();
+    assert!(parsed.actions().is_empty());
+    assert_eq!(
+        parsed
+            .rejections()
+            .iter()
+            .map(|r| r.error)
+            .collect::<Vec<_>>(),
+        [BlockError::OutOfScope]
+    );
 
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);

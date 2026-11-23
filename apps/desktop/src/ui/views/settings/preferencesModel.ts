@@ -10,7 +10,7 @@ export const SECTION_TITLE = "Preferences and learnings";
 export const FIXTURE_TEXT = "Fixture data: nothing was saved.";
 export const NOT_CONNECTED_REASON = "Reconnect to the daemon to change preferences and learnings.";
 export const REFUSED_TEXT =
-  "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password, a token or a file path. Nothing was changed.";
+  "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password or a token. Nothing was changed.";
 
 /** One of the three lists on the page. */
 export interface ListCopy {

@@ -13,11 +13,12 @@
 
 use std::collections::HashMap;
 
+use orchestrator_agents::{AgentCatalog, CatalogState, ModelOption};
 use orchestrator_core::approval::ApprovalActionKind;
 use orchestrator_core::load_gate::{Reading, Unknown};
 use orchestrator_core::memory::{budget, is_stale, MemoryKind, MemoryScope, MAX_TEXT_BYTES};
 use orchestrator_core::orchestrator_action::{
-    ActionAuthority, ActionKind, MAX_AUTONOMOUS_PER_TURN,
+    ActionAuthority, ActionKind, MAX_AUTONOMOUS_PER_TURN, TASK_AGENTS,
 };
 use orchestrator_core::task::TaskState;
 use orchestrator_core::workstream::{AcceptanceGate, GateState, Objective, Workstream};
@@ -31,6 +32,9 @@ use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 
 /// Largest snapshot, in bytes. Shares the command line with the preamble.
 const SNAPSHOT_MAX_BYTES: usize = 6 * 1024;
+/// Longest models entry for one agent. A catalog can list hundreds of models; the first ones
+/// are kept, and the rest of the line is cut with an ellipsis.
+const MODELS_ITEM_MAX_BYTES: usize = 480;
 /// Open tasks listed, newest first.
 const OPEN_TASK_LINES: usize = 20;
 /// Tasks of the target workstream listed, newest first, in any state.
@@ -55,6 +59,9 @@ const RANK_THIS_WORKSTREAM: u8 = 0;
 /// The target workstream's own tasks, kept ahead of every global list.
 const RANK_THIS_WORKSTREAM_TASKS: u8 = 1;
 const RANK_PROJECTS: u8 = 2;
+/// The models each task agent offers. A task names a model only with its agent, so the list is
+/// kept alongside the projects it applies to.
+const RANK_MODELS: u8 = RANK_PROJECTS;
 const RANK_WORKSTREAMS: u8 = 3;
 const RANK_OPEN_TASKS: u8 = 4;
 /// Proposals of this conversation, cut first when the snapshot is full.
@@ -129,7 +136,7 @@ pub(crate) fn build_snapshot(
     actions: bool,
     load: &LoadReading,
 ) -> String {
-    build_snapshot_from(store, target, actions, load, true)
+    build_snapshot_from(store, target, actions, load, true, &[])
 }
 
 /// [`build_snapshot`] for a turn of a known origin. `from_user` is false for a turn with no
@@ -141,6 +148,7 @@ pub(crate) fn build_snapshot_from(
     actions: bool,
     load: &LoadReading,
     from_user: bool,
+    catalogs: &[AgentCatalog],
 ) -> String {
     let scope = match target {
         ConversationTarget::Global => "Scope: the global orchestrator.",
@@ -186,6 +194,7 @@ pub(crate) fn build_snapshot_from(
         blocks.push(Block::text(format!(
             "Task dispatch default provider: {provider}"
         )));
+        blocks.push(dispatch_models(catalogs));
         // Each conversation is offered the kinds its scope allows.
         let kinds: Vec<&str> = ActionKind::ALL
             .into_iter()
@@ -195,6 +204,7 @@ pub(crate) fn build_snapshot_from(
         blocks.push(Block::text(format!("Action kinds: {}", kinds.join(", "))));
         blocks.push(Block::text(run_at_once(store, target, from_user)));
         blocks.push(proposals(store, target));
+        blocks.extend(refused_actions(store, target));
         blocks.extend(pull_requests(store));
     } else {
         blocks.push(Block::text("Actions: none yet"));
@@ -422,6 +432,60 @@ fn machine_load(load: &LoadReading) -> String {
     } else {
         format!("Machine load: gate open. {meters}.")
     }
+}
+
+/// The last-read models of each task agent, one entry per agent, so a task can name a model the
+/// agent really offers. An agent never read says so; launch checks the chosen model again anyway.
+fn dispatch_models(catalogs: &[AgentCatalog]) -> Block {
+    let items: Vec<String> = TASK_AGENTS
+        .iter()
+        .map(|agent| {
+            let body = match catalogs.iter().find(|catalog| catalog.agent == *agent) {
+                None => "not read yet".to_owned(),
+                Some(catalog)
+                    if catalog.models.state != CatalogState::Available
+                        || catalog.models.items.is_empty() =>
+                {
+                    format!("no selectable models ({})", catalog.detail)
+                }
+                Some(catalog) => catalog
+                    .models
+                    .items
+                    .iter()
+                    .map(|model| model_entry(model, &catalog.efforts.items))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            };
+            field(&format!("{agent}: {body}"), MODELS_ITEM_MAX_BYTES)
+        })
+        .collect();
+    Block {
+        head: "Models (last read; launch checks them again):".to_owned(),
+        total: items.len(),
+        items,
+        rank: RANK_MODELS,
+    }
+}
+
+/// `id (display name) [efforts]`. The name is left out when it only repeats the id, and the
+/// levels are the model's own, or the adapter-wide ones when the model lists none.
+fn model_entry(model: &ModelOption, adapter_efforts: &[String]) -> String {
+    let name = if model.display_name.is_empty() || model.display_name == model.id {
+        String::new()
+    } else {
+        format!(" ({})", model.display_name)
+    };
+    let efforts = if model.efforts.is_empty() {
+        adapter_efforts
+    } else {
+        &model.efforts
+    };
+    let levels = if efforts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", efforts.join(", "))
+    };
+    format!("{}{name}{levels}", model.id)
 }
 
 /// Lays the blocks out in order. Lists are fitted by rank, so the most
@@ -653,6 +717,24 @@ fn tasks(store: &SqliteStore) -> Vec<Block> {
     }
 }
 
+/// The actions the newest completed turn refused, one code line each, so the agent learns why
+/// and does not repeat them unchanged. Absent when that turn refused none.
+fn refused_actions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
+    match store.last_turn_action_rejections(target) {
+        Ok(Some(lines)) => {
+            let items: Vec<String> = lines.lines().map(|line| format!("- {line}")).collect();
+            Some(Block {
+                head: "Refused in your last reply:".to_owned(),
+                total: items.len(),
+                items,
+                rank: RANK_PROPOSALS,
+            })
+        }
+        Ok(None) => None,
+        Err(_) => Some(Block::unavailable("Refused in your last reply")),
+    }
+}
+
 /// This conversation's newest proposals and their states, one line each. The
 /// line names the kind and what it is about, from the canonical parameters
 /// (`proposal_detail`). It never shows the subject, which can hold an internal
@@ -758,7 +840,7 @@ fn memory(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
                     format!(
                         "- {}{stale}: {}",
                         entry.key,
-                        defang(&redacted_field(&entry.text, MAX_TEXT_BYTES))
+                        defang(&memory_text(&entry.text, MAX_TEXT_BYTES))
                     )
                 })
                 .collect();
@@ -1212,6 +1294,17 @@ fn redacted_field(text: &str, max_bytes: usize) -> String {
     )
 }
 
+/// A memory entry's text on a snapshot, a preference or a learning alike. A token is hidden, and a
+/// path is kept, such as a repository's location: the write guard refuses a token, so only a path
+/// can reach here. A wake turn still sees the path as `[path]`, because the whole snapshot is
+/// redacted for it.
+fn memory_text(text: &str, max_bytes: usize) -> String {
+    field(
+        &super::wake_events::redact_tokens_only(&sanitize(&text.replace('\r', " "))),
+        max_bytes,
+    )
+}
+
 /// Keeps at most `max_bytes` bytes, cut on a char boundary, and marks the cut
 /// with an ellipsis.
 fn truncate(text: &str, max_bytes: usize) -> String {
@@ -1240,6 +1333,128 @@ mod tests {
 
     use super::*;
 
+    use orchestrator_agents::{AgentCatalog, CatalogState, Facet, ModelOption};
+
+    fn copilot_catalog(models: Vec<ModelOption>) -> AgentCatalog {
+        AgentCatalog {
+            agent: "github-copilot".to_owned(),
+            provider: Some("github".to_owned()),
+            state: CatalogState::Available,
+            detail: "ready".to_owned(),
+            models: Facet {
+                state: CatalogState::Available,
+                detail: String::new(),
+                items: models,
+            },
+            efforts: Facet {
+                state: CatalogState::Unsupported,
+                detail: String::new(),
+                items: Vec::new(),
+            },
+            modes: Vec::new(),
+        }
+    }
+
+    fn model(id: &str, display: &str, efforts: &[&str]) -> ModelOption {
+        ModelOption {
+            id: id.to_owned(),
+            display_name: display.to_owned(),
+            efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+            default_effort: None,
+        }
+    }
+
+    fn snapshot_with_catalogs(
+        store: &SqliteStore,
+        actions: bool,
+        catalogs: &[AgentCatalog],
+    ) -> String {
+        build_snapshot_from(
+            store,
+            &ConversationTarget::Global,
+            actions,
+            &open_load(),
+            true,
+            catalogs,
+        )
+    }
+
+    #[test]
+    fn the_snapshot_lists_each_task_agents_last_known_models_and_marks_the_unread_ones() {
+        let (_directory, store) = store();
+        let catalogs = [copilot_catalog(vec![
+            model("gemini-4-neon", "Gemini 4 Neon", &["low", "high"]),
+            model("mini", "mini", &[]),
+        ])];
+        let snapshot = snapshot_with_catalogs(&store, true, &catalogs);
+        assert!(
+            snapshot.contains("github-copilot: gemini-4-neon (Gemini 4 Neon) [low, high]; mini"),
+            "{snapshot}"
+        );
+        assert!(snapshot.contains("codex: not read yet"), "{snapshot}");
+        assert!(snapshot.contains("claude-code: not read yet"), "{snapshot}");
+    }
+
+    #[test]
+    fn an_agent_with_no_selectable_models_says_why_it_has_none() {
+        let (_directory, store) = store();
+        let catalog = AgentCatalog::unknown("codex", "the codex executable was not found");
+        let snapshot = snapshot_with_catalogs(&store, true, &[catalog]);
+        assert!(
+            snapshot.contains("codex: no selectable models (the codex executable was not found)"),
+            "{snapshot}"
+        );
+    }
+
+    #[test]
+    fn a_model_name_from_the_cli_is_one_flat_line_with_control_text_removed() {
+        let (_directory, store) = store();
+        let hostile = model("gpt-x", "Evil\n\u{1b}[31mRed\r\nLine", &["high"]);
+        let snapshot = snapshot_with_catalogs(&store, true, &[copilot_catalog(vec![hostile])]);
+        assert!(!snapshot.contains('\u{1b}'), "{snapshot}");
+        assert!(
+            snapshot.lines().any(
+                |line| line.starts_with("github-copilot: gpt-x (Evil") && line.contains("Line")
+            ),
+            "{snapshot}"
+        );
+    }
+
+    #[test]
+    fn a_long_model_list_is_cut_to_a_bounded_line_that_keeps_its_first_models() {
+        let (_directory, store) = store();
+        let models: Vec<ModelOption> = (0..300)
+            .map(|index| {
+                model(
+                    &format!("model-{index:03}"),
+                    &format!("Model number {index:03}"),
+                    &["low", "high"],
+                )
+            })
+            .collect();
+        let snapshot = snapshot_with_catalogs(&store, true, &[copilot_catalog(models)]);
+        let line = snapshot
+            .lines()
+            .find(|line| line.starts_with("github-copilot: "))
+            .expect(&snapshot);
+        assert!(line.ends_with('…'), "{line}");
+        assert!(
+            line.len() <= MODELS_ITEM_MAX_BYTES + '…'.len_utf8(),
+            "{} bytes",
+            line.len()
+        );
+        assert!(line.starts_with("github-copilot: model-000"), "{line}");
+    }
+
+    #[test]
+    fn the_models_are_not_listed_when_the_session_did_not_negotiate_actions() {
+        let (_directory, store) = store();
+        let catalog = copilot_catalog(vec![model("gpt-x", "GPT X", &[])]);
+        let snapshot = snapshot_with_catalogs(&store, false, &[catalog]);
+        assert!(!snapshot.contains("github-copilot: "), "{snapshot}");
+        assert!(!snapshot.contains("not read yet"), "{snapshot}");
+    }
+
     fn store() -> (tempfile::TempDir, SqliteStore) {
         let directory = tempfile::tempdir().unwrap();
         let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
@@ -1260,7 +1475,14 @@ mod tests {
                 .to_owned()
         };
         let global = ConversationTarget::Global;
-        let user = line(&build_snapshot_from(&store, &global, true, &load, true));
+        let user = line(&build_snapshot_from(
+            &store,
+            &global,
+            true,
+            &load,
+            true,
+            &[],
+        ));
         for kind in [
             "workstream.create",
             "task.propose",
@@ -1278,7 +1500,14 @@ mod tests {
         ] {
             assert!(!user.contains(&format!("{kind},")), "{user}");
         }
-        let wake = line(&build_snapshot_from(&store, &global, true, &load, false));
+        let wake = line(&build_snapshot_from(
+            &store,
+            &global,
+            true,
+            &load,
+            false,
+            &[],
+        ));
         assert!(
             wake.starts_with("Run at once: task.retry, decision.ask, task.message, at most 5"),
             "{wake}"
@@ -1289,7 +1518,14 @@ mod tests {
         assert!(user.contains("coordinator.route"), "{user}");
         assert!(!user.contains("coordinator.report"), "{user}");
         let project = ConversationTarget::Project("p1".to_owned());
-        let coordinator_user = line(&build_snapshot_from(&store, &project, true, &load, true));
+        let coordinator_user = line(&build_snapshot_from(
+            &store,
+            &project,
+            true,
+            &load,
+            true,
+            &[],
+        ));
         assert!(
             coordinator_user.contains("coordinator.report"),
             "{coordinator_user}"
@@ -1302,7 +1538,14 @@ mod tests {
             !coordinator_user.contains("workstream.create"),
             "{coordinator_user}"
         );
-        let coordinator_wake = line(&build_snapshot_from(&store, &project, true, &load, false));
+        let coordinator_wake = line(&build_snapshot_from(
+            &store,
+            &project,
+            true,
+            &load,
+            false,
+            &[],
+        ));
         assert!(
             coordinator_wake.starts_with(
                 "Run at once: task.retry, decision.ask, task.message, coordinator.report, \
@@ -1316,7 +1559,14 @@ mod tests {
                 ..orchestrator_store::SettingsPatch::default()
             })
             .unwrap();
-        let off = line(&build_snapshot_from(&store, &global, true, &load, true));
+        let off = line(&build_snapshot_from(
+            &store,
+            &global,
+            true,
+            &load,
+            true,
+            &[],
+        ));
         assert_eq!(
             off,
             "Run at once: none. Every action waits for the user's approval."
@@ -1396,6 +1646,69 @@ mod tests {
         assert!(!snapshot.lines().any(|line| line.starts_with("```")));
         assert!(!snapshot.contains("proposal-"), "{snapshot}");
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES);
+    }
+
+    #[test]
+    fn the_next_snapshot_lists_the_actions_the_last_reply_refused_by_code() {
+        let (_directory, store) = store();
+        make_workstream(&store, "ws-1", "Alpha", "");
+        let target = ConversationTarget::Workstream("ws-1".to_owned());
+        store
+            .begin_conversation_turn(&target, "t1", "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        let held = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"memory.set\", \"document\": \"local\", \"key\": \"Bad Key\", \
+             \"text\": \"Freeze on Monday.\"}]}\n```";
+        let block = parse_block(held, BlockScope::Workstream("ws-1")).unwrap();
+        store
+            .complete_conversation_turn("t1", TurnBlock::Accepted(block))
+            .unwrap();
+
+        let snapshot = build_snapshot(&store, &target, true, &open_load());
+
+        assert!(
+            snapshot
+                .lines()
+                .any(|line| line == "- action 0 memory.set: invalid_field:key"),
+            "{snapshot}"
+        );
+        assert!(
+            snapshot.contains("Refused in your last reply:"),
+            "{snapshot}"
+        );
+        assert!(!snapshot.contains("Freeze on Monday."), "{snapshot}");
+    }
+
+    #[test]
+    fn refusals_stop_showing_once_a_later_turn_completes_without_any() {
+        let (_directory, store) = store();
+        make_workstream(&store, "ws-1", "Alpha", "");
+        let target = ConversationTarget::Workstream("ws-1".to_owned());
+        store
+            .begin_conversation_turn(&target, "t1", "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        let refused = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"memory.set\", \"document\": \"local\", \"key\": \"Bad Key\", \
+             \"text\": \"fine\"}]}\n```";
+        store
+            .complete_conversation_turn(
+                "t1",
+                TurnBlock::Accepted(parse_block(refused, BlockScope::Workstream("ws-1")).unwrap()),
+            )
+            .unwrap();
+        store
+            .begin_conversation_turn(&target, "t2", "again", "test-runtime", "1.0.0")
+            .unwrap();
+        store
+            .complete_conversation_turn("t2", TurnBlock::None)
+            .unwrap();
+
+        let snapshot = build_snapshot(&store, &target, true, &open_load());
+
+        assert!(
+            !snapshot.contains("Refused in your last reply:"),
+            "{snapshot}"
+        );
     }
 
     /// A workstream conversation's write to the shared preferences is stored failed with its
@@ -2100,6 +2413,47 @@ mod tests {
             "{wake}"
         );
         assert_eq!(wake.lines().last(), Some("END APP STATE"), "{wake}");
+    }
+
+    #[test]
+    fn a_user_turn_snapshot_shows_a_remembered_path_and_hides_a_token_in_memory() {
+        let (_directory, store) = store();
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &[
+                ("repo", "the repo is at ~/code/x"),
+                ("cred", "token abcdefghij-klmnopqrst-uvwxyzabcdefg here"),
+            ],
+        );
+
+        let snapshot = snapshot_for_global(&store);
+
+        assert!(
+            snapshot.contains("- repo: the repo is at ~/code/x"),
+            "{snapshot}"
+        );
+        assert!(!snapshot.contains("abcdefghij-klmnopqrst"), "{snapshot}");
+    }
+
+    #[test]
+    fn a_wake_turn_snapshot_shows_a_path_in_memory_as_a_marker_and_hides_a_token() {
+        let (_directory, store) = store();
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &[
+                ("repo", "the repo is at ~/code/x"),
+                ("cred", "token abcdefghij-klmnopqrst-uvwxyzabcdefg here"),
+            ],
+        );
+
+        let wake = super::super::wake_events::redact_snapshot(&snapshot_for_global(&store));
+
+        assert!(wake.contains("- repo: the repo is at [path]"), "{wake}");
+        assert!(!wake.contains("abcdefghij-klmnopqrst"), "{wake}");
     }
 
     #[test]

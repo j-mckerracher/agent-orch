@@ -1767,6 +1767,7 @@ impl DaemonApi {
                 .to_owned()
         };
         let project_id = project?;
+        let model_selection = propose.selection();
         // A promotion is checked again here, at execution: the scout and its report are
         // read as they are now.
         if let Some(source) = &propose.promote_from {
@@ -1812,7 +1813,7 @@ impl DaemonApi {
                     autonomy: envelope.autonomy,
                     max_retries: CHAT_TASK_MAX_RETRIES,
                     max_repairs: CHAT_TASK_MAX_REPAIRS,
-                    model_selection: None,
+                    model_selection,
                     permission: Some(TASK_DEFAULT_PERMISSION),
                     work_item: None,
                     work_class: None,

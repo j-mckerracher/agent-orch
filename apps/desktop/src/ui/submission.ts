@@ -23,13 +23,16 @@ function limit(text: string, label: string, errors: string[]): number {
 }
 
 /** Accept display capitalization, but send only identifiers with a daemon launcher. */
-function canonicalAgentId(value: string): "codex" | "claude-code" | null {
+function canonicalAgentId(value: string): "codex" | "claude-code" | "github-copilot" | null {
   switch (value.trim().toLowerCase()) {
     case "codex":
       return "codex";
     case "claude-code":
     case "claude code":
       return "claude-code";
+    case "github-copilot":
+    case "github copilot":
+      return "github-copilot";
     default:
       return null;
   }
@@ -40,7 +43,7 @@ export function buildSubmission(projectId: string, draft: SubmitDraft, permissio
   const errors: string[] = [];
   if (draft.objective.trim() === "") errors.push("Objective is required.");
   const agent = canonicalAgentId(draft.agent);
-  if (draft.agent.trim() !== "" && agent === null) errors.push("Agent must be codex or claude-code.");
+  if (draft.agent.trim() !== "" && agent === null) errors.push("Agent must be codex, claude-code or github-copilot.");
   const dependencies = ids(draft.dependencies);
   const parent = draft.parentId.trim();
   if (dependencies.some(isFixtureId) || isFixtureId(parent)) {

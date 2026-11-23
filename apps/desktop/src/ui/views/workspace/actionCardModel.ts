@@ -118,7 +118,7 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
   "memory.set": {
     over_budget: "The document is over its byte budget. Nothing was saved.",
     invalid:
-      "The app refused this entry: the key or the text is not allowed, for example it looks like a password, a token or a file path. Nothing was saved.",
+      "The app refused this entry: the key or the text is not allowed, for example it looks like a password or a token. Nothing was saved.",
     not_found: "The project or workstream of this conversation is gone. Nothing was saved.",
   },
   "coordinator.route": {
@@ -394,6 +394,8 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Project", name ? `${name} (${project})` : project),
         field("Task", linesOf(text(x.objective))),
         field("Agent", text(x.agent)),
+        ...(text(x.model) !== "" ? [field("Model", text(x.model))] : []),
+        ...(text(x.effort) !== "" ? [field("Effort", text(x.effort))] : []),
         field("Task kind", text(x.task_kind)),
         field("Delivery", text(x.delivery)),
         ...(p.target?.belowProjectDefault ? [field("Below this project's default", belowDefaultText(p.target.projectMode, text(x.delivery)))] : []),

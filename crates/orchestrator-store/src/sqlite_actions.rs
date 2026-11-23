@@ -38,10 +38,11 @@ macro_rules! proposal_columns {
 /// What became of a turn's action block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionBlockOutcome {
-    /// The block parsed, and its actions are pending proposals.
+    /// The block parsed and at least one action is a pending proposal. Any refused action is
+    /// recorded on the turn.
     Accepted,
-    /// The block was malformed, out of scope, or would have left the conversation over
-    /// its limit of pending proposals, so nothing was stored.
+    /// The block was malformed, every action was refused, or the kept actions would have left
+    /// the conversation over its limit of pending proposals, so nothing was stored.
     Rejected,
     /// The session did not negotiate actions, so the block was dropped unparsed.
     Stripped,
@@ -75,9 +76,10 @@ pub enum TurnBlock {
     Stripped,
     /// A block was present and refused. Nothing is stored.
     Rejected,
-    /// A block was present and valid. Its actions become pending proposals, unless that
-    /// would leave the conversation over its limit: then nothing is stored and the turn
-    /// records [`ActionBlockOutcome::Rejected`].
+    /// A block was present. Its kept actions become pending proposals and its refused ones are
+    /// recorded on the turn. If every action was refused, or the kept ones would leave the
+    /// conversation over its limit, nothing is stored and the turn records
+    /// [`ActionBlockOutcome::Rejected`].
     Accepted(ActionBlock),
 }
 

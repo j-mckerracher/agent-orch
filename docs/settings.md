@@ -40,7 +40,7 @@ Each entry has a short key and one line of text. Saving a key that already exist
 
 The orchestrator can propose a new preference. You see the key and the text on the card and approve it like any other action; a preference is never saved on its own. A learning the orchestrator records after your message is saved at once while "Let the orchestrator act on its own" is on, and the card says it was done on its own; a learning from an automatic update waits for your approval. Nothing is deleted without you: a removed or replaced entry moves to Removed entries, and you can restore it from there.
 
-Do not put passwords, tokens, or file paths in an entry. The daemon refuses entries that look like these.
+Do not put passwords or tokens in an entry. The daemon refuses entries that look like these. A file path is allowed.
 
 ## Notifications
 
