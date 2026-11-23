@@ -348,6 +348,25 @@ describe("task card copy", () => {
     expect(actionPhrase(exact, NAMES)).toBe(`create task ${"y".repeat(60)}`);
   });
 
+  it("shows the model and effort a proposed task names, and only those", () => {
+    const named = proposal({
+      id: "proposal-9",
+      kind: "task.propose",
+      params: { ...TASK_PARAMS, agent: "github-copilot", model: "gemini-4-neon", effort: "high" },
+      target: { projectName: "alpha" },
+    });
+    expect(fieldsOf(named, NAMES, null)).toEqual(
+      expect.arrayContaining([
+        { label: "Agent", value: "github-copilot" },
+        { label: "Model", value: "gemini-4-neon" },
+        { label: "Effort", value: "high" },
+      ]),
+    );
+    const labels = fieldsOf(propose, NAMES, null).map((row) => row.label);
+    expect(labels).not.toContain("Model");
+    expect(labels).not.toContain("Effort");
+  });
+
   it("shows a proposed task's exact parameters and the two fixed policy rows", () => {
     expect(fieldsOf(propose, NAMES, null)).toEqual([
       { label: "Project", value: "alpha (p-3fa9c1d2)" },

@@ -44,6 +44,7 @@ use orchestrator_agents::{
     CatalogState, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn,
     McpWiring, SelectionReason, SignInState, COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
+use orchestrator_core::orchestrator_action::TASK_AGENTS;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_ipc::RpcError;
 use orchestrator_runtime::command_line::windows_command_line_units;
@@ -719,6 +720,13 @@ impl AgentRuntime {
 }
 
 impl ConversationRuntime for AgentRuntime {
+    fn last_known_catalogs(&self) -> Vec<AgentCatalog> {
+        TASK_AGENTS
+            .iter()
+            .filter_map(|agent| self.cache.last_known(agent))
+            .collect()
+    }
+
     fn shutdown(&self) {
         self.closing.store(true, Ordering::Release);
         self.versions.wait_idle(VERSION_SHUTDOWN_GRACE);
@@ -1338,7 +1346,7 @@ Action block: end the reply with one fenced block. Kinds the app state lists und
 ]
 }
 ```
-Kinds: workstream.create (title, summary, ref); workstream.update (workstream_id, expected_revision, title, summary, state); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (task_id, question, options, key); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); coordinator.route (project, work; global only); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Projects list's p-xxxxxxxx code; agent: omit for Settings, codex or claude-code if no default or user override. task_kind is Implement or Investigate; delivery is ReportOnly or LocalReview (default). At most 10 actions. Unknown kinds or fields reject the block."#
+Kinds: workstream.create (title, summary, ref); workstream.update (workstream_id, expected_revision, title, summary, state); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (task_id, question, options, key); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); coordinator.route (project, work; global only); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Projects list's p-xxxxxxxx code; agent: omit for Settings, else codex, claude-code or github-copilot. model and effort need that explicit agent: take ids from the Models lines in app state. task_kind is Implement or Investigate; delivery is ReportOnly or LocalReview (default). At most 10 actions. Unknown kinds or fields reject the block."#
 );
 
 /// The preamble cap. DPES-1105 set 3 KiB; DPES-1108 phase 4 raised it to 4 KiB when
@@ -2800,6 +2808,13 @@ mod tests {
         assert!(bare
             .content
             .starts_with("Scope: the global orchestrator.\n"));
+    }
+
+    #[test]
+    fn the_actions_preamble_names_the_copilot_agent_and_the_model_and_effort_fields() {
+        assert!(INSTRUCTIONS_WITH_ACTIONS.contains("github-copilot"));
+        assert!(INSTRUCTIONS_WITH_ACTIONS.contains("model, effort"));
+        assert!(INSTRUCTIONS_WITH_ACTIONS.contains("Models line"));
     }
 
     /// The block format is given only to a turn whose session negotiated

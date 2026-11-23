@@ -329,6 +329,11 @@ impl CatalogCache {
             )
         }
     }
+    /// The last definitive catalog of `agent`, whenever it was read. Never starts a read, and
+    /// ignores the TTL: the store keeps the last definitive entry of each key.
+    pub(crate) fn last_known(&self, agent: &str) -> Option<AgentCatalog> {
+        self.reads.snapshot().remove(agent)
+    }
 }
 
 fn persist_catalog_cache(path: &std::path::Path, snapshot: &HashMap<String, AgentCatalog>) {
@@ -535,4 +540,37 @@ pub(super) fn effective_configuration(contract: &TaskContract) -> Value {
         "model": field(selected.and_then(|s| s.model.as_ref())),
         "effort": field(selected.and_then(|s| s.effort.as_ref())),
     })
+}
+
+#[cfg(test)]
+mod last_known_tests {
+    use super::*;
+
+    fn settle(cache: &CatalogCache, catalog: AgentCatalog) {
+        let agent = catalog.agent.clone();
+        let failed = AgentCatalog::unknown(&agent, "the catalog read did not complete");
+        if let Source::Reading(flight) = cache.reads.source(
+            agent,
+            Duration::ZERO,
+            AgentCatalog::is_definitive,
+            failed,
+            move || catalog,
+        ) {
+            flight.wait_until(Instant::now() + Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn an_unknown_read_never_replaces_the_last_definitive_catalog_of_its_agent() {
+        let cache = CatalogCache::default();
+        assert_eq!(cache.last_known("codex"), None);
+        let definitive = AgentCatalog::unsupported_agent("codex", "no launcher for a test");
+        settle(&cache, definitive.clone());
+        assert_eq!(cache.last_known("codex"), Some(definitive.clone()));
+        settle(
+            &cache,
+            AgentCatalog::unknown("codex", "the catalog read did not complete"),
+        );
+        assert_eq!(cache.last_known("codex"), Some(definitive));
+    }
 }

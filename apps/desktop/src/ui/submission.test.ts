@@ -24,6 +24,8 @@ describe("buildSubmission agent identifiers", () => {
     ["Codex", "codex"],
     ["CLAUDE-CODE", "claude-code"],
     ["Claude Code", "claude-code"],
+    ["github-copilot", "github-copilot"],
+    ["GitHub Copilot", "github-copilot"],
   ])("normalizes %s to %s", (input, expected) => {
     const result = buildSubmission("/repo", {
       ...emptySubmitDraft(),
@@ -33,12 +35,21 @@ describe("buildSubmission agent identifiers", () => {
     expect(result.ok && result.submission.agent).toBe(expected);
   });
 
+  it("rejects the bare copilot alias, which the daemon also refuses", () => {
+    const result = buildSubmission("/repo", {
+      ...emptySubmitDraft(),
+      objective: "Implement the task",
+      agent: "copilot",
+    });
+    expect(result.ok).toBe(false);
+  });
+
   it("rejects an agent without a daemon launcher", () => {
     const result = buildSubmission("/repo", {
       ...emptySubmitDraft(),
       objective: "Implement the task",
       agent: "Pi",
     });
-    expect(result).toEqual({ ok: false, errors: ["Agent must be codex or claude-code."] });
+    expect(result).toEqual({ ok: false, errors: ["Agent must be codex, claude-code or github-copilot."] });
   });
 });

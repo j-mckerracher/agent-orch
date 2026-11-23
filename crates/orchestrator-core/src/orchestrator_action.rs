@@ -13,7 +13,7 @@
 
 use crate::approval::ParameterDigest;
 use crate::authorization::Authorization;
-use crate::contract::{DeliveryPolicy, TaskKind};
+use crate::contract::{ContractError, DeliveryPolicy, ModelSelection, TaskKind};
 use crate::project_mode::MergeMethod;
 use crate::task_envelope::{check_task, Denial};
 use crate::workstream::{
@@ -43,7 +43,7 @@ pub const MAX_ADDED_INTENT_BYTES: usize = 2 * 1024;
 pub const MAX_PULL_REQUEST_NUMBER: u64 = 999_999;
 /// Agents a chat proposal may name. Mirrors `canonicalAgentId` in
 /// `apps/desktop/src/ui/submission.ts`.
-pub const TASK_AGENTS: [&str; 2] = ["codex", "claude-code"];
+pub const TASK_AGENTS: [&str; 3] = ["codex", "claude-code", "github-copilot"];
 /// Wire names of the kinds no grant may ever cover. Names, not [`ActionKind`]
 /// values, so a kind that is planned but not parsed yet is already refused.
 /// `delivery.merge` is not here: only a merge grant covers it (see `standing_grant`), and
@@ -389,6 +389,23 @@ pub struct ProposeTask {
     /// form when absent, so a stored digest stays valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// The model the task runs on, as the agent's catalog names it. Needs an explicit agent.
+    /// Left out of the canonical form when absent, so a stored digest stays valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort the task runs at. Needs an explicit agent. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl ProposeTask {
+    /// The model and effort the proposal names, or `None` when it names neither.
+    pub fn selection(&self) -> Option<ModelSelection> {
+        (self.model.is_some() || self.effort.is_some()).then(|| ModelSelection {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        })
+    }
 }
 
 /// `task.cancel`.
@@ -949,6 +966,17 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
     if propose.agent != "default" && !TASK_AGENTS.contains(&propose.agent.as_str()) {
         return Err(BlockError::InvalidField("agent"));
     }
+    if let Some(selection) = propose.selection() {
+        // The Settings default agent is not named in the proposal, so the model would land on
+        // whichever agent the user later chose. Only an explicit agent can carry one.
+        if propose.agent == "default" {
+            return Err(BlockError::InvalidField("agent"));
+        }
+        selection.validate().map_err(|error| match error {
+            ContractError::InvalidEffort => BlockError::InvalidField("effort"),
+            _ => BlockError::InvalidField("model"),
+        })?;
+    }
     if let Some(workstream_id) = &propose.workstream_id {
         check(validate_id("workstream_id", workstream_id), "workstream_id")?;
     }
@@ -1287,6 +1315,14 @@ impl Action {
                     hash.update(part.as_bytes());
                     hash.update(b"\0");
                 }
+                // Tagged, so a model and an effort with the same text are different cards. Added
+                // only when named, so a proposal without them keeps its subject.
+                for (tag, value) in [("model", &propose.model), ("effort", &propose.effort)] {
+                    if let Some(value) = value {
+                        hash.update(format!("{tag}={value}").as_bytes());
+                        hash.update(b"\0");
+                    }
+                }
                 format!("{}/{}", propose.project, hex(&hash.finalize()))
             }
             Self::TaskCancel(cancel) => cancel.task_id.clone(),
@@ -1483,7 +1519,7 @@ pub enum HeldBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{validate_proposal, Validation};
+    use crate::contract::{validate_proposal, ModelSelection, Validation};
     use crate::task_envelope::{chat_task_envelope, task_proposal};
     use serde_json::json;
 
@@ -2116,6 +2152,9 @@ mod tests {
             ("agent", "Codex"),
             ("agent", "claude"),
             ("agent", "codex claude-code"),
+            ("agent", "pi"),
+            ("agent", "copilot"),
+            ("agent", "GitHub Copilot"),
         ];
         for (field, value) in rejected {
             let text = propose(&[(field, json!(value))]);
@@ -2132,11 +2171,150 @@ mod tests {
             ("objective", exactly_full.as_str()),
             ("objective", "Line one.\n\tLine two.\r\nLine three."),
             ("agent", "claude-code"),
+            ("agent", "github-copilot"),
         ];
         for (field, value) in accepted {
             let text = propose(&[(field, json!(value))]);
             assert!(parse(&block(&text)).is_ok(), "{field}: {value:.40?}");
         }
+    }
+
+    #[test]
+    fn task_propose_canonical_form_names_the_model_and_effort_it_was_given() {
+        let explicit = propose(&[
+            ("agent", json!("github-copilot")),
+            ("model", json!("gemini-4-neon")),
+            ("effort", json!("high")),
+        ]);
+        let parsed = parse(&block(&explicit)).expect("valid block");
+        assert_eq!(
+            parsed.actions()[0].canonical(None).json,
+            r#"{"agent":"github-copilot","delivery":"LocalReview","effort":"high","kind":"task.propose","model":"gemini-4-neon","objective":"Add unit tests for the retry module.","project":"p-3fa9c1d2","task_kind":"Implement"}"#
+        );
+    }
+
+    #[test]
+    fn task_propose_refuses_a_model_or_effort_when_the_agent_is_the_settings_default() {
+        for fields in [
+            vec![("agent", json!("default")), ("model", json!("gpt-6-luna"))],
+            vec![("agent", json!("default")), ("effort", json!("high"))],
+        ] {
+            assert_eq!(
+                parse(&block(&propose(&fields))),
+                Err(BlockError::InvalidField("agent"))
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_refuses_a_model_id_the_selection_rules_refuse_at_its_length_limit() {
+        let longest = "m".repeat(128);
+        let too_long = "m".repeat(129);
+        for model in ["", "-gemini", "gemini 4", "gemini\n4", too_long.as_str()] {
+            let text = propose(&[("agent", json!("github-copilot")), ("model", json!(model))]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("model")),
+                "{model:.40?}"
+            );
+        }
+        let text = propose(&[
+            ("agent", json!("github-copilot")),
+            ("model", json!(longest.as_str())),
+        ]);
+        assert!(parse(&block(&text)).is_ok());
+    }
+
+    #[test]
+    fn task_propose_refuses_an_effort_the_selection_rules_refuse_at_its_length_limit() {
+        let longest = "h".repeat(32);
+        let too_long = "h".repeat(33);
+        for effort in ["", "-high", "High", "very high", too_long.as_str()] {
+            let text = propose(&[
+                ("agent", json!("github-copilot")),
+                ("effort", json!(effort)),
+            ]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("effort")),
+                "{effort:.40?}"
+            );
+        }
+        let text = propose(&[
+            ("agent", json!("github-copilot")),
+            ("effort", json!(longest.as_str())),
+        ]);
+        assert!(parse(&block(&text)).is_ok());
+    }
+
+    #[test]
+    fn task_propose_accepts_a_model_and_effort_exactly_when_the_contract_validates_them() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let valid_chars: Vec<char> = "abzAZ09-._:/@+".chars().collect();
+        let stray_chars: Vec<char> = "abz09 \t\n\u{e9}\u{200b}\u{0}".chars().collect();
+        let (mut accepted, mut refused) = (0, 0);
+        for _ in 0..2_000 {
+            let length = (if next() % 2 == 0 {
+                next() % 12
+            } else {
+                next() % 140
+            }) as usize;
+            let alphabet = if next() % 4 == 0 {
+                &stray_chars
+            } else {
+                &valid_chars
+            };
+            let text: String = (0..length)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            for field in ["model", "effort"] {
+                let selection = if field == "model" {
+                    ModelSelection {
+                        model: Some(text.clone()),
+                        effort: None,
+                    }
+                } else {
+                    ModelSelection {
+                        model: None,
+                        effort: Some(text.clone()),
+                    }
+                };
+                let text_block =
+                    propose(&[("agent", json!("github-copilot")), (field, json!(text))]);
+                let parsed = parse(&block(&text_block)).is_ok();
+                assert_eq!(parsed, selection.validate().is_ok(), "{field}: {text:.60?}");
+                if parsed {
+                    accepted += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(
+            accepted > 0 && refused > 0,
+            "{accepted} accepted, {refused} refused"
+        );
+    }
+
+    #[test]
+    fn task_propose_subject_tells_a_model_from_an_effort_with_the_same_text() {
+        let subject_of = |fields: &[(&str, Value)]| {
+            let parsed = parse(&block(&propose(fields))).expect("valid block");
+            parsed.actions()[0].canonical(None).subject
+        };
+        let agent = ("agent", json!("github-copilot"));
+        let bare = subject_of(std::slice::from_ref(&agent));
+        let model = subject_of(&[agent.clone(), ("model", json!("high"))]);
+        let effort = subject_of(&[agent.clone(), ("effort", json!("high"))]);
+        assert_ne!(bare, model);
+        assert_ne!(bare, effort);
+        assert_ne!(model, effort);
     }
 
     #[test]

@@ -394,6 +394,8 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Project", name ? `${name} (${project})` : project),
         field("Task", linesOf(text(x.objective))),
         field("Agent", text(x.agent)),
+        ...(text(x.model) !== "" ? [field("Model", text(x.model))] : []),
+        ...(text(x.effort) !== "" ? [field("Effort", text(x.effort))] : []),
         field("Task kind", text(x.task_kind)),
         field("Delivery", text(x.delivery)),
         ...(p.target?.belowProjectDefault ? [field("Below this project's default", belowDefaultText(p.target.projectMode, text(x.delivery)))] : []),

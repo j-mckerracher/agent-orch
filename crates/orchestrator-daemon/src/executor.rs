@@ -1882,6 +1882,20 @@ async fn launch_channel(
     Ok(support)
 }
 
+/// Checks a launch's model selection against a fresh catalog read. The catalog may have changed
+/// since submission (signed out, CLI replaced), so this runs before any CLI is started.
+async fn check_launch_selection(inner: &Inner, job: &Job) -> Result<(), String> {
+    let Some(selection) = job.model_selection.as_ref() else {
+        return Ok(());
+    };
+    inner
+        .config
+        .read_catalog(&job.agent, &job.worktree, LAUNCH_CATALOG_TIMEOUT)
+        .await
+        .validate(selection.model.as_deref(), selection.effort.as_deref())
+        .map_err(|error| format!("model selection refused: {}", log_safe(&error.to_string())))
+}
+
 /// Launches a Copilot task. The run directory lives in the handle, so it is
 /// removed when the run ends. A model or effort choice goes on the command line.
 async fn spawn_copilot(
@@ -1897,6 +1911,7 @@ async fn spawn_copilot(
         .locate()
         .ok_or("the copilot executable was not found")?;
     let executable = Executable::read(&program).map_err(|_| CompatibilityError::Unconfirmed)?;
+    check_launch_selection(inner, job).await?;
     let (workflow_agent, missing) = inner
         .config
         .offered_workflow_agent(&job.agent, &program, &executable, workflow_agent)
@@ -2017,18 +2032,7 @@ async fn spawn_agent(
         )
         .into());
     };
-    if let Some(selection) = selection {
-        // The catalog may have changed since submission (signed out, CLI
-        // replaced), so the selection is checked again against a fresh read.
-        inner
-            .config
-            .read_catalog(&job.agent, &job.worktree, LAUNCH_CATALOG_TIMEOUT)
-            .await
-            .validate(selection.model.as_deref(), selection.effort.as_deref())
-            .map_err(|error| {
-                format!("model selection refused: {}", log_safe(&error.to_string()))
-            })?;
-    }
+    check_launch_selection(inner, job).await?;
     let detect = match job.agent.as_str() {
         CODEX_AGENT => {
             let adapter = CodexAdapter::new().with_program(program.clone());
