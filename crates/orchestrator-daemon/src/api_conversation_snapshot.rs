@@ -204,6 +204,7 @@ pub(crate) fn build_snapshot_from(
         blocks.push(Block::text(format!("Action kinds: {}", kinds.join(", "))));
         blocks.push(Block::text(run_at_once(store, target, from_user)));
         blocks.push(proposals(store, target));
+        blocks.extend(refused_actions(store, target));
         blocks.extend(pull_requests(store));
     } else {
         blocks.push(Block::text("Actions: none yet"));
@@ -713,6 +714,24 @@ fn tasks(store: &SqliteStore) -> Vec<Block> {
             Block::text("Tasks: unavailable"),
             Block::unavailable("Open tasks"),
         ],
+    }
+}
+
+/// The actions the newest completed turn refused, one code line each, so the agent learns why
+/// and does not repeat them unchanged. Absent when that turn refused none.
+fn refused_actions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
+    match store.last_turn_action_rejections(target) {
+        Ok(Some(lines)) => {
+            let items: Vec<String> = lines.lines().map(|line| format!("- {line}")).collect();
+            Some(Block {
+                head: "Refused in your last reply:".to_owned(),
+                total: items.len(),
+                items,
+                rank: RANK_PROPOSALS,
+            })
+        }
+        Ok(None) => None,
+        Err(_) => Some(Block::unavailable("Refused in your last reply")),
     }
 }
 
@@ -1616,6 +1635,69 @@ mod tests {
         assert!(!snapshot.lines().any(|line| line.starts_with("```")));
         assert!(!snapshot.contains("proposal-"), "{snapshot}");
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES);
+    }
+
+    #[test]
+    fn the_next_snapshot_lists_the_actions_the_last_reply_refused_by_code() {
+        let (_directory, store) = store();
+        make_workstream(&store, "ws-1", "Alpha", "");
+        let target = ConversationTarget::Workstream("ws-1".to_owned());
+        store
+            .begin_conversation_turn(&target, "t1", "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        let held = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"memory.set\", \"document\": \"local\", \"key\": \"Bad Key\", \
+             \"text\": \"Freeze on Monday.\"}]}\n```";
+        let block = parse_block(held, BlockScope::Workstream("ws-1")).unwrap();
+        store
+            .complete_conversation_turn("t1", TurnBlock::Accepted(block))
+            .unwrap();
+
+        let snapshot = build_snapshot(&store, &target, true, &open_load());
+
+        assert!(
+            snapshot
+                .lines()
+                .any(|line| line == "- action 0 memory.set: invalid_field:key"),
+            "{snapshot}"
+        );
+        assert!(
+            snapshot.contains("Refused in your last reply:"),
+            "{snapshot}"
+        );
+        assert!(!snapshot.contains("Freeze on Monday."), "{snapshot}");
+    }
+
+    #[test]
+    fn refusals_stop_showing_once_a_later_turn_completes_without_any() {
+        let (_directory, store) = store();
+        make_workstream(&store, "ws-1", "Alpha", "");
+        let target = ConversationTarget::Workstream("ws-1".to_owned());
+        store
+            .begin_conversation_turn(&target, "t1", "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        let refused = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"memory.set\", \"document\": \"local\", \"key\": \"Bad Key\", \
+             \"text\": \"fine\"}]}\n```";
+        store
+            .complete_conversation_turn(
+                "t1",
+                TurnBlock::Accepted(parse_block(refused, BlockScope::Workstream("ws-1")).unwrap()),
+            )
+            .unwrap();
+        store
+            .begin_conversation_turn(&target, "t2", "again", "test-runtime", "1.0.0")
+            .unwrap();
+        store
+            .complete_conversation_turn("t2", TurnBlock::None)
+            .unwrap();
+
+        let snapshot = build_snapshot(&store, &target, true, &open_load());
+
+        assert!(
+            !snapshot.contains("Refused in your last reply:"),
+            "{snapshot}"
+        );
     }
 
     /// A workstream conversation's write to the shared preferences is stored failed with its

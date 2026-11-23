@@ -397,7 +397,7 @@ fn project_coordinator_replies_keep_history_selection_and_lifecycle() {
     let page = chat.settled(&target);
     assert_eq!(reply(&page), "A discussion reply.\n");
     // A coordinator's block is parsed (DPES-1108 phase 7), but it acts only inside its project:
-    // a workstream is out of its scope, so the whole block is rejected and nothing is proposed.
+    // a workstream is out of its scope, so that action is refused and, as it is the only one, no action is kept.
     assert_eq!(page["turn"]["action_block"], "rejected");
     assert_eq!(page["proposals"], json!([]));
     assert_eq!(
