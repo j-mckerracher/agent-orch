@@ -662,6 +662,14 @@ mod tests {
                 "mcao(session_events)".to_owned(),
                 "--allow-tool".to_owned(),
                 "mcao(task_report)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(tasks_list)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(projects_list)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(workstreams_list)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(reports_list)".to_owned(),
             ]
         );
     }
