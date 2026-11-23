@@ -173,12 +173,14 @@ fn the_migration_turns_an_off_row_on_and_keeps_every_other_setting() {
     assert_eq!(default_of(&path), "1");
     assert_eq!(settings_row_without_mcp(&path), before);
     assert!(try_sql(&path, "DELETE FROM orchestrator_settings").is_err());
-    assert!(SqliteStore::new(&path)
-        .unwrap()
-        .orchestrator_settings()
-        .unwrap()
-        .mcp
-        .enabled);
+    assert!(
+        SqliteStore::new(&path)
+            .unwrap()
+            .orchestrator_settings()
+            .unwrap()
+            .mcp
+            .enabled
+    );
 }
 
 #[test]
