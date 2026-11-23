@@ -90,6 +90,7 @@ fn main() {
                 turns_started += 1;
                 out.flush().expect("flush emit");
             }
+            "turn/interrupt" | "turn/steer" => reply(&mut out, &line, "{}"),
             _ => {}
         }
     }

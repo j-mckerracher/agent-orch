@@ -4,7 +4,8 @@
 
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
-    CopilotAcpAdapter, CopilotAcpHandle, InteractiveAgentHandle, TurnOutcome,
+    CopilotAcpAdapter, CopilotAcpHandle, InteractiveAgentHandle, SteerOutcome, TurnControlSupport,
+    TurnOutcome,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -282,6 +283,12 @@ async fn ac6_stop_reason_decides_turn_outcome() {
         }
     );
     assert_eq!(
+        turn_outcome_for(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"cancelled"}}"#).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted,
+        }
+    );
+    assert_eq!(
         turn_outcome_for(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"refusal"}}"#).await,
         AgentEvent::TurnFinished {
             outcome: TurnOutcome::Failure,
@@ -400,4 +407,56 @@ async fn permission_request_without_an_integer_id_fails_the_exit_after_a_complet
         }
     );
     assert!(matches!(handle.wait().await, Ok(AgentExit::Failed { .. })));
+}
+
+#[tokio::test]
+async fn interrupt_sends_cancel_notification_and_steer_is_unsupported() {
+    let dir = workdir(&[
+        INITIALIZE,
+        SESSION_NEW,
+        SET_CONFIG_ACK,
+        r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}"#,
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    assert_eq!(handle.turn_control(), TurnControlSupport::NativeInterrupt);
+    started(&mut handle).await;
+    assert!(matches!(
+        handle.interrupt_turn().await,
+        Err(AgentError::Protocol(_))
+    ));
+    assert!(matches!(
+        handle.steer_turn("idle").await,
+        Err(AgentError::Protocol(_))
+    ));
+
+    handle.send_turn("start").await.expect("send_turn");
+    assert_eq!(
+        handle.steer_turn("redirect").await.expect("steer"),
+        SteerOutcome::Unsupported
+    );
+    handle.interrupt_turn().await.expect("interrupt");
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted,
+        }
+    );
+    assert!(matches!(
+        handle.interrupt_turn().await,
+        Err(AgentError::Protocol(_))
+    ));
+    let frames = finish(handle, &dir).await;
+    let cancel = frames
+        .iter()
+        .find(|frame| frame["method"] == "session/cancel")
+        .expect("session/cancel notification");
+    assert!(cancel.get("id").is_none());
+    assert_eq!(
+        *cancel,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": SESSION},
+        })
+    );
 }

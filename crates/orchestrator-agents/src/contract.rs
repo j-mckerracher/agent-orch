@@ -125,6 +125,23 @@ pub enum ApprovalDecision {
 pub enum TurnOutcome {
     Success,
     Failure,
+    Interrupted,
+}
+
+/// Level of mid-turn control supported by a live `InteractiveAgentHandle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TurnControlSupport {
+    NativeSteer,
+    NativeInterrupt,
+    #[default]
+    CancelAndResume,
+}
+
+/// Result of attempting to steer a running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerOutcome {
+    Native,
+    Unsupported,
 }
 
 /// Terminal agent outcome. `Completed` means the protocol reached a
@@ -207,4 +224,18 @@ pub trait InteractiveAgentHandle: AgentHandle {
         approval_id: Uuid,
         decision: ApprovalDecision,
     ) -> Result<()>;
+
+    /// What level of mid-turn control this live handle supports.
+    fn turn_control(&self) -> TurnControlSupport {
+        TurnControlSupport::CancelAndResume
+    }
+
+    /// Interrupt the currently running turn without killing the session process.
+    /// Returns `Err(AgentError::Protocol(_))` if exited or no turn is running.
+    async fn interrupt_turn(&mut self) -> Result<()>;
+
+    /// Steer the currently running turn with `prompt`.
+    /// Returns `Ok(SteerOutcome::Native)` if injected into the live turn, or
+    /// `Ok(SteerOutcome::Unsupported)` if the caller should fall back to interrupt + new turn.
+    async fn steer_turn(&mut self, prompt: &str) -> Result<SteerOutcome>;
 }

@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use crate::contract::{
     AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest,
-    ApprovalDecision, InteractiveAgentHandle, Result, TurnOutcome,
+    ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
+    TurnOutcome,
 };
 
 /// Starts Copilot in ACP mode. Stateless; each spawn owns its own child.
@@ -295,14 +296,13 @@ impl CopilotAcpHandle {
         }
         self.prompt_id = None;
         // A JSON-RPC error has no result, so it fails the turn instead of hanging the caller.
-        let end_turn = message
+        let outcome = match message
             .pointer("/result/stopReason")
             .and_then(Value::as_str)
-            == Some("end_turn");
-        let outcome = if end_turn {
-            TurnOutcome::Success
-        } else {
-            TurnOutcome::Failure
+        {
+            Some("end_turn") => TurnOutcome::Success,
+            Some("cancelled") => TurnOutcome::Interrupted,
+            _ => TurnOutcome::Failure,
         };
         self.turn_outcome = Some(outcome);
         Some(AgentEvent::TurnFinished { outcome })
@@ -462,6 +462,40 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
             "result": {"outcome": {"outcome": "selected", "optionId": option_id}},
         }))
         .await
+    }
+
+    fn turn_control(&self) -> TurnControlSupport {
+        TurnControlSupport::NativeInterrupt
+    }
+
+    async fn interrupt_turn(&mut self) -> Result<()> {
+        if self.exited || self.supervisor.try_exited().unwrap_or(false) {
+            return Err(AgentError::Protocol(
+                "copilot --acp session already exited".to_owned(),
+            ));
+        }
+        if self.prompt_id.is_none() {
+            return Err(AgentError::Protocol("no turn is running".to_owned()));
+        }
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": self.session_id},
+        });
+        self.send(frame).await?;
+        Ok(())
+    }
+
+    async fn steer_turn(&mut self, _prompt: &str) -> Result<SteerOutcome> {
+        if self.exited || self.supervisor.try_exited().unwrap_or(false) {
+            return Err(AgentError::Protocol(
+                "copilot --acp session already exited".to_owned(),
+            ));
+        }
+        if self.prompt_id.is_none() {
+            return Err(AgentError::Protocol("no turn is running".to_owned()));
+        }
+        Ok(SteerOutcome::Unsupported)
     }
 }
 
