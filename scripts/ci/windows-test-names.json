@@ -991,7 +991,12 @@
    "api::authority_tests::a_turn_that_fetched_the_web_keeps_its_proposals_from_running_on_their_own",
    "a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending",
    "api::authority_tests::a_pull_request_task_stays_a_card_when_chat_pr_delivery_is_on_by_default",
-   "api::projects_defaults_tests::settings_carry_chat_pr_delivery_and_it_is_on_by_default"
+   "api::projects_defaults_tests::settings_carry_chat_pr_delivery_and_it_is_on_by_default",
+   "api::conversation_agent::tests::every_permission_word_the_preamble_advertises_parses",
+   "api::grant_matcher_tests::a_grant_approved_full_task_is_refused_when_it_runs",
+   "api::grant_matcher_tests::a_grant_never_confirms_a_work_items_criteria_without_the_user",
+   "api::grant_matcher_tests::a_grant_never_starts_a_task_above_auto_without_the_user",
+   "api::grant_matcher_tests::a_grant_still_approves_a_task_that_names_the_auto_level"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
