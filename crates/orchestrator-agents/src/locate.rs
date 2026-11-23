@@ -19,58 +19,64 @@ fn candidates(dir: &Path, program: &Path, windows: bool) -> Vec<PathBuf> {
     ]
 }
 
-/// Standard install directories searched after `PATH` so GUI launches with a
-/// minimal `PATH` still find Homebrew, user-local, npm, and WinGet binaries.
+/// Standard install folders checked after `PATH`, because a desktop app
+/// launched from Finder or the Start menu inherits a minimal `PATH`.
 fn fallback_dirs() -> Vec<PathBuf> {
-    #[cfg(not(windows))]
-    {
-        let mut dirs = vec![
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ];
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join(".local/bin"));
-        }
-        dirs
-    }
-    #[cfg(windows)]
-    {
-        let mut dirs = Vec::new();
-        if let Some(appdata) = std::env::var_os("APPDATA") {
+    let mut dirs = Vec::new();
+    if cfg!(windows) {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
             dirs.push(PathBuf::from(appdata).join("npm"));
         }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join("Microsoft\\WinGet\\Links"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(local).join(r"Microsoft\WinGet\Links"));
         }
-        dirs
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            let home = PathBuf::from(profile);
+            dirs.push(home.join(".local").join("bin"));
+            dirs.push(home.join(".bun").join("bin"));
+        }
+    } else {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let home = PathBuf::from(home);
+            dirs.push(home.join(".local/bin"));
+            dirs.push(home.join(".bun/bin"));
+        }
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
     }
+    dirs
 }
 
-fn locate_in_dirs(
+fn locate_in(
     program: &Path,
-    dirs: impl IntoIterator<Item = PathBuf>,
+    pathvar: Option<&std::ffi::OsStr>,
+    fallback: &[PathBuf],
     windows: bool,
 ) -> Option<PathBuf> {
     if program.is_file() {
         return Some(program.to_path_buf());
     }
-    if program.components().count() > 1 || program.is_absolute() {
+    // A path with directory components is explicit; never fall back to PATH or install folders.
+    if program.components().count() > 1 {
         return None;
     }
-    dirs.into_iter()
+    let path_dirs = pathvar
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten();
+    path_dirs
+        .chain(fallback.iter().cloned())
         .flat_map(|dir| candidates(&dir, program, windows))
         .find(|candidate| candidate.is_file())
 }
 
 /// An explicit path is used as-is; a bare name is resolved against `PATH`,
-/// then standard platform install directories.
+/// then standard install folders for desktop-launched daemons.
 pub fn locate_program(program: &Path) -> Option<PathBuf> {
-    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|pathvar| std::env::split_paths(&pathvar).collect())
-        .unwrap_or_default();
-    locate_in_dirs(
+    locate_in(
         program,
-        path_dirs.into_iter().chain(fallback_dirs()),
+        std::env::var_os("PATH").as_deref(),
+        &fallback_dirs(),
         cfg!(windows),
     )
 }
@@ -104,49 +110,51 @@ mod tests {
     }
 
     #[test]
-    fn bare_name_is_found_in_fallback_dir_when_absent_from_path() {
+    fn bare_name_falls_back_to_install_folders_when_path_is_minimal() {
         let root = tempfile::tempdir().unwrap();
-        let path_dir = root.path().join("path");
-        let fallback = root.path().join("fallback");
-        std::fs::create_dir_all(&path_dir).unwrap();
-        std::fs::create_dir_all(&fallback).unwrap();
-        let expected = fallback.join("copilot");
-        std::fs::write(&expected, b"").unwrap();
+        let minimal = root.path().join("minimal");
+        let homebrew = root.path().join("homebrew");
+        std::fs::create_dir_all(&minimal).unwrap();
+        std::fs::create_dir_all(&homebrew).unwrap();
+        let claude = homebrew.join("claude");
+        std::fs::write(&claude, "").unwrap();
 
-        assert_eq!(
-            locate_in_dirs(Path::new("copilot"), [path_dir, fallback], false),
-            Some(expected)
+        let found = locate_in(
+            Path::new("claude"),
+            Some(minimal.as_os_str()),
+            std::slice::from_ref(&homebrew),
+            false,
         );
+        assert_eq!(found, Some(claude));
+
+        // Explicit missing path must not match a bare name in fallback folders.
+        let missing = locate_in(
+            &root.path().join("missing/claude"),
+            Some(minimal.as_os_str()),
+            &[homebrew],
+            false,
+        );
+        assert_eq!(missing, None);
     }
 
     #[test]
-    fn path_entry_takes_precedence_over_fallback_dir() {
+    fn path_takes_precedence_over_fallback_folders() {
         let root = tempfile::tempdir().unwrap();
-        let path_dir = root.path().join("path");
+        let first = root.path().join("first");
         let fallback = root.path().join("fallback");
-        std::fs::create_dir_all(&path_dir).unwrap();
+        std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&fallback).unwrap();
-        let in_path = path_dir.join("copilot");
-        let in_fallback = fallback.join("copilot");
-        std::fs::write(&in_path, b"").unwrap();
-        std::fs::write(&in_fallback, b"").unwrap();
+        let from_path = first.join("claude");
+        let from_fallback = fallback.join("claude");
+        std::fs::write(&from_path, "").unwrap();
+        std::fs::write(&from_fallback, "").unwrap();
 
-        assert_eq!(
-            locate_in_dirs(Path::new("copilot"), [path_dir, fallback], false),
-            Some(in_path)
+        let found = locate_in(
+            Path::new("claude"),
+            Some(first.as_os_str()),
+            &[fallback],
+            false,
         );
-    }
-
-    #[test]
-    fn explicit_missing_path_never_falls_back_to_search_dirs() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("bin");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("copilot"), b"").unwrap();
-        let missing_abs = root.path().join("no-such-dir").join("copilot");
-        let missing_rel = Path::new("no-such-dir/copilot");
-
-        assert_eq!(locate_in_dirs(&missing_abs, [dir.clone()], false), None);
-        assert_eq!(locate_in_dirs(missing_rel, [dir], false), None);
+        assert_eq!(found, Some(from_path));
     }
 }
