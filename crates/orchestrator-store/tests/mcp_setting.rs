@@ -1,4 +1,4 @@
-//! The read-only MCP server setting (DPES-1105 phase 6b, migration 0049).
+//! The read-only MCP server setting (DPES-1105 phase 6b, migrations 0049 and 0077).
 //!
 //! The store's public API does the reads and writes. A second raw connection reads the column
 //! back and tries the write the database itself must refuse.
@@ -6,8 +6,10 @@
 use std::path::Path;
 
 use orchestrator_store::{LoadPatch, McpPatch, SettingsPatch, SqliteStore};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::Connection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
+use sqlx::{Column, Connection, Row};
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -81,54 +83,102 @@ fn default_of(path: &Path) -> String {
     })
 }
 
-/// Runs the migration file on a store that already has the old values, as an upgrade does.
-fn run_migration_0077(path: &Path) {
+async fn connect(path: &Path) -> sqlx::SqliteConnection {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap()
+}
+
+/// Migrates the way the store does on open, but stops after `target`, so an older schema can be kept.
+fn migrate_to(path: &Path, target: i64) {
     runtime().block_on(async {
-        let options = SqliteConnectOptions::new().filename(path);
-        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+        let mut connection = connect(path).await;
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut connection)
             .await
             .unwrap();
-        sqlx::raw_sql(include_str!(
-            "../migrations/0077_mcp_server_on_by_default.sql"
-        ))
+        MIGRATOR.run_to(target, &mut connection).await.unwrap();
+    });
+}
+
+/// Values the 0077 rebuild must carry over. Defaults would hide a column the rebuild dropped.
+fn set_non_default_settings(path: &Path) {
+    runtime().block_on(async {
+        let mut connection = connect(path).await;
+        sqlx::query(
+            r#"UPDATE orchestrator_settings SET
+                mcp_server_enabled = 0,
+                chat_pr_delivery = 1,
+                autonomous_actions = 0,
+                home_directory = '/opt/orchestrator/home',
+                dispatch_defaults = '{"default_agent":"codex","providers":{}}',
+                wake_hourly_cap = 9,
+                wake_daily_cap = 99,
+                wake_daily_token_budget = 5000,
+                wake_cursor = 7
+               WHERE id = 1"#,
+        )
         .execute(&mut connection)
         .await
         .unwrap();
     });
 }
 
+/// A cell as text, whether it holds an integer, text or NULL.
+fn cell(row: &SqliteRow, index: usize) -> String {
+    match row.try_get::<Option<i64>, _>(index) {
+        Ok(value) => format!("{value:?}"),
+        Err(_) => format!("{:?}", row.try_get::<Option<String>, _>(index).unwrap()),
+    }
+}
+
+/// Every column of the settings row as `name=value`, except the MCP switch the migration changes.
+fn settings_row_without_mcp(path: &Path) -> Vec<String> {
+    runtime().block_on(async {
+        let mut connection = connect(path).await;
+        let rows = sqlx::query("SELECT * FROM orchestrator_settings")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+        rows.iter()
+            .flat_map(|row| {
+                row.columns()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, column)| column.name() != "mcp_server_enabled")
+                    .map(|(index, column)| format!("{}={}", column.name(), cell(row, index)))
+            })
+            .collect()
+    })
+}
+
 #[test]
 fn the_migration_turns_an_off_row_on_and_keeps_every_other_setting() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
-    let store = SqliteStore::new(&path).unwrap();
-    store
-        .update_orchestrator_settings(&SettingsPatch {
-            load: LoadPatch {
-                cpu: Some(70),
-                ..LoadPatch::default()
-            },
-            chat_pr_delivery: Some(true),
-            ..SettingsPatch::default()
-        })
-        .unwrap();
-    store.update_orchestrator_settings(&mcp(false)).unwrap();
-    let before = store.orchestrator_settings().unwrap();
-    assert!(!before.mcp.enabled);
-    drop(store);
+    migrate_to(&path, 76);
+    assert_eq!(default_of(&path), "0");
+    set_non_default_settings(&path);
+    assert_eq!(column(&path), "0");
+    let before = settings_row_without_mcp(&path);
+    assert!(before.contains(&"wake_cursor=Some(7)".to_owned()));
+    assert!(before.contains(&"autonomous_actions=Some(0)".to_owned()));
 
-    run_migration_0077(&path);
+    migrate_to(&path, 77);
 
     assert_eq!(column(&path), "1");
     assert_eq!(default_of(&path), "1");
+    assert_eq!(settings_row_without_mcp(&path), before);
     assert!(try_sql(&path, "DELETE FROM orchestrator_settings").is_err());
-    let after = SqliteStore::new(&path)
+    assert!(SqliteStore::new(&path)
         .unwrap()
         .orchestrator_settings()
-        .unwrap();
-    let mut expected = before.clone();
-    expected.mcp.enabled = true;
-    assert_eq!(after, expected);
+        .unwrap()
+        .mcp
+        .enabled);
 }
 
 #[test]
