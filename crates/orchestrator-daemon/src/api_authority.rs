@@ -129,7 +129,7 @@ impl DaemonApi {
             // The re-checks a user approval makes. A refusal leaves the card to the user, whose
             // approval meets the same check.
             let denied = match self.recheck_task_denial(&proposal) {
-                Ok(None) => self.recheck_promotion(&proposal),
+                Ok(None) => self.recheck_proposal_contract(&proposal),
                 other => other,
             };
             if !matches!(denied, Ok(None)) {
