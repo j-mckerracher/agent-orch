@@ -274,7 +274,8 @@ no flag.
   the pending delivery approval count. A project id is its root path, so a
   project is named by its folder name and a short hash of the id. The snapshot
   never holds a project path, settings, tokens, environment, diffs or session
-  output; every snapshot field and every earlier turn is one line. Claude
+  output, except a path in a memory entry, a preference or a learning (see "Preferences and learnings"); every
+  snapshot field and every earlier turn is one line. Claude
   gets the instructions through `--append-system-prompt` and the content
   through `-p`. Codex and Copilot have no system prompt flag, so the
   instructions lead their one prompt argument between fixed delimiters. When the
@@ -991,9 +992,10 @@ kind and scope. The scope is the conversation's own: `global`, `workstream:<id>`
   a provider token prefix, or a run of 32 or more base64 characters. A path is allowed. A
   run with a `/` counts as a path, not a token, unless it also has a capital, a `+` or a `=`,
   so a long lowercase path is accepted and a path with a capital in such a run is refused.
-  The snapshot redactor is a second layer. It still shows a remembered path as `[path]` (a
-  word with a leading `~` or `/`, or two slashes), so an agent can write a path but reads
-  `[path]` back until the snapshot is changed.
+  A path in a memory entry (a preference or a learning) is kept on a user turn, such as a
+  repository's location, because the model needs it to act. A wake turn is redacted as a
+  whole, so it sees the same path as `[path]`. Token-like words stay hidden on both kinds of
+  turn.
 - **Budgets.** A budget counts the key and text bytes of every entry: 2,048 for the shared
   preferences, 2,048 for one workstream's or project's, and 1,024 for one scope's learnings. A
   write that would grow a document past its budget writes nothing and reports the size it

@@ -840,7 +840,7 @@ fn memory(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
                     format!(
                         "- {}{stale}: {}",
                         entry.key,
-                        defang(&redacted_field(&entry.text, MAX_TEXT_BYTES))
+                        defang(&memory_text(&entry.text, MAX_TEXT_BYTES))
                     )
                 })
                 .collect();
@@ -1290,6 +1290,17 @@ fn field(text: &str, max_bytes: usize) -> String {
 fn redacted_field(text: &str, max_bytes: usize) -> String {
     field(
         &super::wake_events::redact(&sanitize(&text.replace('\r', " "))),
+        max_bytes,
+    )
+}
+
+/// A memory entry's text on a snapshot, a preference or a learning alike. A token is hidden, and a
+/// path is kept, such as a repository's location: the write guard refuses a token, so only a path
+/// can reach here. A wake turn still sees the path as `[path]`, because the whole snapshot is
+/// redacted for it.
+fn memory_text(text: &str, max_bytes: usize) -> String {
+    field(
+        &super::wake_events::redact_tokens_only(&sanitize(&text.replace('\r', " "))),
         max_bytes,
     )
 }
@@ -2402,6 +2413,47 @@ mod tests {
             "{wake}"
         );
         assert_eq!(wake.lines().last(), Some("END APP STATE"), "{wake}");
+    }
+
+    #[test]
+    fn a_user_turn_snapshot_shows_a_remembered_path_and_hides_a_token_in_memory() {
+        let (_directory, store) = store();
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &[
+                ("repo", "the repo is at ~/code/x"),
+                ("cred", "token abcdefghij-klmnopqrst-uvwxyzabcdefg here"),
+            ],
+        );
+
+        let snapshot = snapshot_for_global(&store);
+
+        assert!(
+            snapshot.contains("- repo: the repo is at ~/code/x"),
+            "{snapshot}"
+        );
+        assert!(!snapshot.contains("abcdefghij-klmnopqrst"), "{snapshot}");
+    }
+
+    #[test]
+    fn a_wake_turn_snapshot_shows_a_path_in_memory_as_a_marker_and_hides_a_token() {
+        let (_directory, store) = store();
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &[
+                ("repo", "the repo is at ~/code/x"),
+                ("cred", "token abcdefghij-klmnopqrst-uvwxyzabcdefg here"),
+            ],
+        );
+
+        let wake = super::super::wake_events::redact_snapshot(&snapshot_for_global(&store));
+
+        assert!(wake.contains("- repo: the repo is at [path]"), "{wake}");
+        assert!(!wake.contains("abcdefghij-klmnopqrst"), "{wake}");
     }
 
     #[test]

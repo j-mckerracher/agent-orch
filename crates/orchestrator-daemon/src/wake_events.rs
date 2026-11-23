@@ -48,7 +48,14 @@ fn safe_id(id: &str) -> String {
 /// Replaces every word that looks like a path, a URL or a token with a fixed marker. Runs on
 /// user text: a task title.
 pub(crate) fn redact(text: &str) -> String {
-    redact_with(text, true)
+    redact_with(text, true, true)
+}
+
+/// Replaces every word that looks like a token, and leaves a path alone. For a memory entry (a
+/// preference or a learning), whose write guard already keeps tokens out: a path, such as a
+/// repository's location, reaches the model on a user turn, while a token is still hidden.
+pub(crate) fn redact_tokens_only(text: &str) -> String {
+    redact_with(text, true, false)
 }
 
 /// Redacts the snapshot a wake turn is shown. Titles get the full [`redact`] treatment, so a
@@ -64,7 +71,7 @@ pub(crate) fn redact_snapshot(text: &str) -> String {
             for (index, word) in words.iter().enumerate() {
                 let after_marker = index > 0 && matches!(words[index - 1], "[id" | "workstream");
                 let is_id = after_marker || (task_line && index == 1);
-                out.push(redact_word(word, !is_id));
+                out.push(redact_word(word, !is_id, true));
             }
             out.join(" ")
         })
@@ -72,17 +79,17 @@ pub(crate) fn redact_snapshot(text: &str) -> String {
         .join("\n")
 }
 
-fn redact_with(text: &str, tokens: bool) -> String {
+fn redact_with(text: &str, tokens: bool, paths: bool) -> String {
     text.split_inclusive(char::is_whitespace)
         .map(|piece| {
             let word = piece.trim_end();
             let rest = &piece[word.len()..];
-            format!("{}{rest}", redact_word(word, tokens))
+            format!("{}{rest}", redact_word(word, tokens, paths))
         })
         .collect()
 }
 
-fn redact_word(word: &str, tokens: bool) -> String {
+fn redact_word(word: &str, tokens: bool, paths: bool) -> String {
     let core = word.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '/' | '\\' | '~')));
     let drive =
         core.len() > 2 && core.as_bytes()[1] == b':' && core.as_bytes()[0].is_ascii_alphabetic();
@@ -97,7 +104,7 @@ fn redact_word(word: &str, tokens: bool) -> String {
         && core
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '='));
-    if pathlike {
+    if paths && pathlike {
         "[path]".to_owned()
     } else if tokenlike {
         "[redacted]".to_owned()
