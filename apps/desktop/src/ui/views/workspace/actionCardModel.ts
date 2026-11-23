@@ -118,7 +118,7 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
   "memory.set": {
     over_budget: "The document is over its byte budget. Nothing was saved.",
     invalid:
-      "The app refused this entry: the key or the text is not allowed, for example it looks like a password, a token or a file path. Nothing was saved.",
+      "The app refused this entry: the key or the text is not allowed, for example it looks like a password or a token. Nothing was saved.",
     not_found: "The project or workstream of this conversation is gone. Nothing was saved.",
   },
   "coordinator.route": {

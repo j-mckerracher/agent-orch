@@ -750,7 +750,7 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 5. In **Preferences for**, choose `manual-test-project` and read the list. Then choose `Auto stream` and read the list.
 6. Leave **Learnings for** on **Global**. Open **Add learning**. Type the key `st-learn` and the text `Checks run on save`. Click **Add learning**.
 7. In **Learnings for**, choose `manual-test-project`. Read the list.
-8. In **Shared preferences**, open **Add shared preference**. Type the key `repo` and the text `the repo is at /Users/someone/code`. Click **Add shared preference**. Read the result. Then clear both fields.
+8. In **Shared preferences**, open **Add shared preference**. Type the key `api` and the text `key sk-abcdefghijkl`. Click **Add shared preference**. Read the result. Then clear both fields.
 9. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Memory**. In **Preferences for**, choose `manual-test-project`. In **Learnings for**, leave **Global**. Read both lists.
 
 **Expected:**
@@ -762,7 +762,7 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 - Step 5: `manual-test-project` lists `pm-note` only. `Auto stream` lists `ws-note` only.
 - Step 6: the result line reads "Added st-learn." **Learnings for** on Global lists `st-learn` with "Written by the user."
 - Step 7: the list shows "No entries here yet." The Global learning does not appear for this project.
-- Step 8: the result line for shared preferences reads "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password, a token or a file path. Nothing was changed." The list does not change. This is the same check as TC-P-02.
+- Step 8: the result line for shared preferences reads "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password or a token. Nothing was changed." The list does not change. This is the same check as TC-P-02.
 - Step 9: after the restart, `manual-test-project` lists `pm-note`. **Learnings for** on Global lists `st-learn`.
 
 **Reset:** Click **Remove** on `pm-note`, `ws-note` and `st-learn`. Each removal shows its "Removed" line. The workstream `Auto stream` stays, because Settings has no control to remove it. Setup section 9 clears it.

@@ -109,8 +109,6 @@ fn memory_set_refuses_sensitive_text_and_bad_keys() {
     let url = format!("clone https://user:{}@example.com/repo", "secret");
     let too_long = "x ".repeat(141);
     let cases = [
-        ("keep", "see /Users/someone/code"),
-        ("keep", "keep it in ~/code"),
         ("keep", "token ghp_abcdefghijklmnop"),
         ("keep", url.as_str()),
         ("keep", "hash 0123456789abcdef0123456789abcdef"),
@@ -133,6 +131,27 @@ fn memory_set_refuses_sensitive_text_and_bad_keys() {
         );
     }
     assert_eq!(texts(&list(&api, "preference", "global")), ["keep=keep me"]);
+}
+
+#[test]
+fn memory_set_stores_a_path_as_entry_text() {
+    let (_directory, api) = new_api();
+    call(
+        &api,
+        "memory.set",
+        set(
+            "preference",
+            "global",
+            "repo",
+            "see /Users/someone/code",
+            "k-path",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        texts(&list(&api, "preference", "global")),
+        ["repo=see /Users/someone/code"]
+    );
 }
 
 #[test]

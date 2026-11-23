@@ -55,8 +55,6 @@ const TOKEN_PREFIXES: [&str; 13] = [
     "npm_",
     "eyJ",
 ];
-/// Word starts that name a relative or home-relative path, or a UNC share.
-const PATH_PREFIXES: [&str; 5] = ["./", "../", "$HOME", "%USERPROFILE%", "\\\\"];
 
 /// What a document holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,7 +203,7 @@ pub enum EntryRefusal {
     TooLong,
     /// A newline, tab or other control character, or a bidi or zero-width character.
     ControlCharacter,
-    /// Looks like a path, a URL with credentials or a token.
+    /// A URL with credentials, or a token.
     LooksSensitive,
 }
 
@@ -234,7 +232,7 @@ pub fn check_key(key: &str) -> Result<(), EntryRefusal> {
 }
 
 /// Validates one entry's text: one line, not blank, at most [`MAX_TEXT_BYTES`] bytes, and
-/// nothing that reads as a path or a secret.
+/// nothing that reads as a secret. Paths are allowed.
 pub fn check_text(text: &str) -> Result<(), EntryRefusal> {
     if text.trim().is_empty() {
         return Err(EntryRefusal::Empty);
@@ -306,9 +304,8 @@ pub const fn is_stale(kind: MemoryKind, confirmed_at_ms: u64, now_ms: u64) -> bo
     }
 }
 
-/// True when `text` reads as a path, a URL with credentials or a token, after removing the
-/// characters that render as nothing (so a zero-width or bidi character inside a token cannot
-/// hide it).
+/// True when `text` reads as a URL with credentials or a token, after removing the characters
+/// that render as nothing (so a zero-width or bidi character inside a token cannot hide it).
 pub fn looks_sensitive(text: &str) -> bool {
     looks_sensitive_visible(&strip_invisible(text))
 }
@@ -333,30 +330,17 @@ fn strip_invisible(text: &str) -> String {
         .collect()
 }
 
-/// True for an absolute path (`/Users/`, `/home/`, any word that starts with `/`, a drive
-/// letter), `~/`, a relative or home path (`./`, `../`, `$HOME`, `%USERPROFILE%`, `\\host`), a
-/// URL with credentials, or a token-shaped string (`ghp_`, `github_pat_`, `sk-`, `glpat-`,
-/// `AIza`, `npm_`, `eyJ`, `xox` plus a letter and `-`, `AKIA`, a 32 or longer hex or base64
-/// run).
+/// True for a URL with credentials, a token-shaped string (`ghp_`, `github_pat_`, `sk-`,
+/// `glpat-`, `AIza`, `npm_`, `eyJ`, `xox` plus a letter and `-`, `AKIA`), or a 32 or longer
+/// base64 run that is not a path.
 fn looks_sensitive_visible(text: &str) -> bool {
-    if text.contains("~/") || text.contains("/Users/") || text.contains("/home/") {
-        return true;
-    }
     if has_url_credentials(text) || has_token_run(text) {
         return true;
     }
     text.split_whitespace().any(|word| {
         let word =
             word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | ',' | ';'));
-        let mut chars = word.chars();
-        let drive = matches!(
-            (chars.next(), chars.next(), chars.next()),
-            (Some(letter), Some(':'), Some('/' | '\\')) if letter.is_ascii_alphabetic()
-        );
-        drive
-            || (word.len() > 1 && word.starts_with('/'))
-            || TOKEN_PREFIXES.iter().any(|prefix| word.starts_with(prefix))
-            || PATH_PREFIXES.iter().any(|prefix| word.starts_with(prefix))
+        TOKEN_PREFIXES.iter().any(|prefix| word.starts_with(prefix))
             || is_slack_token_start(word)
             || (word.starts_with("AKIA") && word.len() >= 16)
     })
@@ -377,17 +361,25 @@ fn has_url_credentials(text: &str) -> bool {
     })
 }
 
-/// A run of [`TOKEN_RUN_CHARS`] or more base64 characters.
+/// A run of [`TOKEN_RUN_CHARS`] or more base64 characters. A run with a `/` is a path, such as
+/// `src/components/dashboard/widgets`, unless it also has a capital, a `+` or a `=`: a base64
+/// secret almost always does, and a path of lowercase words does not.
 fn has_token_run(text: &str) -> bool {
     let mut run = 0;
+    let mut has_slash = false;
+    let mut has_secret_mark = false;
     for character in text.chars() {
         if character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '=') {
             run += 1;
-            if run >= TOKEN_RUN_CHARS {
+            has_slash |= character == '/';
+            has_secret_mark |= character.is_ascii_uppercase() || matches!(character, '+' | '=');
+            if run >= TOKEN_RUN_CHARS && (!has_slash || has_secret_mark) {
                 return true;
             }
         } else {
             run = 0;
+            has_slash = false;
+            has_secret_mark = false;
         }
     }
     false
@@ -412,12 +404,6 @@ mod tests {
         let url_with_credentials = format!("clone https://user:{}@example.com/repo", "secret");
         assert_eq!(check_text(&aws_shaped), Err(EntryRefusal::LooksSensitive));
         for sensitive in [
-            "the repo is at /Users/someone/code",
-            "see /home/build/out",
-            "C:\\work\\repo",
-            "d:/work/repo",
-            "keep it in ~/code",
-            "use /etc/hosts",
             &url_with_credentials,
             "token ghp_abcdefghijklmnop",
             "token github_pat_abcdefghijk",
@@ -442,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_with_a_provider_token_prefix_or_a_relative_path_is_refused() {
+    fn a_text_with_a_provider_token_prefix_is_refused() {
         for sensitive in [
             "token glpat-abcdefgh",
             "key AIzaSyABCDEF",
@@ -450,12 +436,6 @@ mod tests {
             "jwt eyJhbGciOi",
             "slack xoxa-12345",
             "slack xoxs-12345",
-            "see ./config/local",
-            "see ../secrets",
-            "in $HOME/work",
-            "in %USERPROFILE%\\work",
-            "share \\\\host\\x",
-            "quoted \"./here\"",
         ] {
             assert_eq!(
                 check_text(sensitive),
@@ -471,6 +451,108 @@ mod tests {
             "Fox is a fox, not xox",
         ] {
             assert_eq!(check_text(plain), Ok(()), "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_accepted_as_entry_text() {
+        for path in [
+            "the repo is at /Users/someone/code",
+            "see /home/build/out",
+            "C:\\work\\repo",
+            "d:/work/repo",
+            "keep it in ~/code",
+            "use /etc/hosts",
+            "see ./config/local",
+            "see ../secrets",
+            "in $HOME/work",
+            "in %USERPROFILE%\\work",
+            "share \\\\host\\x",
+            "quoted \"./here\"",
+        ] {
+            assert_eq!(check_text(path), Ok(()), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_run_of_thirty_two_token_characters_is_refused_and_thirty_one_is_not() {
+        let thirty_one = "a".repeat(TOKEN_RUN_CHARS - 1);
+        let thirty_two = "a".repeat(TOKEN_RUN_CHARS);
+        assert_eq!(check_text(&format!("id {thirty_one}")), Ok(()));
+        assert_eq!(
+            check_text(&format!("id {thirty_two}")),
+            Err(EntryRefusal::LooksSensitive)
+        );
+    }
+
+    #[test]
+    fn a_long_lowercase_slash_joined_run_is_a_path_not_a_token() {
+        let path = "crates/orchestrator/daemon/src/memory/tests/fixtures/repo";
+        assert!(path.len() > TOKEN_RUN_CHARS);
+        assert_eq!(check_text(path), Ok(()));
+    }
+
+    #[test]
+    fn a_long_slash_joined_run_with_a_capital_or_a_plus_is_a_token() {
+        assert_eq!(
+            check_text("src/components/Dashboard/widgets/panel/row"),
+            Err(EntryRefusal::LooksSensitive)
+        );
+        assert_eq!(
+            check_text("src/components/dashboard+widgets/panel/row"),
+            Err(EntryRefusal::LooksSensitive)
+        );
+    }
+
+    fn next_random(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    fn random_text(state: &mut u64, alphabet: &[u8], length: usize) -> String {
+        (0..length)
+            .map(|_| char::from(alphabet[(next_random(state) % alphabet.len() as u64) as usize]))
+            .collect()
+    }
+
+    #[test]
+    fn random_path_shaped_entry_text_is_accepted() {
+        let mut state = 0x2545_F491_4F6C_DD1D;
+        let segment_alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789-_.";
+        let prefixes = ["", "/", "~/", "./", "../", "C:\\"];
+        for _ in 0..2_000 {
+            let prefix = prefixes[(next_random(&mut state) % prefixes.len() as u64) as usize];
+            let segments = 1 + next_random(&mut state) % 6;
+            let mut path = prefix.to_owned();
+            for index in 0..segments {
+                if index > 0 {
+                    path.push(if next_random(&mut state) % 2 == 0 {
+                        '/'
+                    } else {
+                        '\\'
+                    });
+                }
+                let length = 1 + (next_random(&mut state) % 12) as usize;
+                path.push_str(&random_text(&mut state, segment_alphabet, length));
+            }
+            assert_eq!(check_text(&path), Ok(()), "{path}");
+        }
+    }
+
+    #[test]
+    fn random_high_entropy_tokens_are_refused() {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let base64_alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for _ in 0..2_000 {
+            let length = TOKEN_RUN_CHARS + (next_random(&mut state) % 33) as usize;
+            let token = random_text(&mut state, base64_alphabet, length);
+            assert_eq!(
+                check_text(&format!("key {token}")),
+                Err(EntryRefusal::LooksSensitive),
+                "{token}"
+            );
         }
     }
 

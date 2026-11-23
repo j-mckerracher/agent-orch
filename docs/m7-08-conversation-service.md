@@ -983,8 +983,13 @@ kind and scope. The scope is the conversation's own: `global`, `workstream:<id>`
   text (at most 280 bytes). Writing a known key updates the entry in place: the old text goes
   to the archive. Writing the same text only moves the entry's last-confirmed time.
 - **Refusals.** An entry is refused, not stripped, when it is blank, too long, or has a
-  control, bidi or zero-width character, or when it looks sensitive (the old notes pattern
-  list). The snapshot redactor is a second layer.
+  control, bidi or zero-width character, or when it looks sensitive: a URL with credentials,
+  a provider token prefix, or a run of 32 or more base64 characters. A path is allowed. A
+  run with a `/` counts as a path, not a token, unless it also has a capital, a `+` or a `=`,
+  so a long lowercase path is accepted and a path with a capital in such a run is refused.
+  The snapshot redactor is a second layer. It still shows a remembered path as `[path]` (a
+  word with a leading `~` or `/`, or two slashes), so an agent can write a path but reads
+  `[path]` back until the snapshot is changed.
 - **Budgets.** A budget counts the key and text bytes of every entry: 2,048 for the shared
   preferences, 2,048 for one workstream's or project's, and 1,024 for one scope's learnings. A
   write that would grow a document past its budget writes nothing and reports the size it

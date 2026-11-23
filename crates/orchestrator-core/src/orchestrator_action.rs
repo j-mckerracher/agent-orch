@@ -3206,7 +3206,7 @@ mod tests {
                 "text",
             ),
             (
-                json!({"document": "local", "key": "k", "text": "see /etc/hosts"}),
+                json!({"document": "local", "key": "k", "text": "token ghp_abcdefghijklmnop"}),
                 "text",
             ),
             (
