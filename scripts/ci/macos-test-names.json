@@ -1767,7 +1767,8 @@
    "migration_0075_applies_to_a_0074_database_and_keeps_every_message",
    "mcp_setting_is_on_by_default_for_a_fresh_install_and_the_database_keeps_it_zero_or_one",
    "a_disable_persists_across_a_restart_and_later_patches",
-   "the_migration_turns_an_off_row_on_and_keeps_every_other_setting"
+   "the_migration_turns_an_off_row_on_and_keeps_every_other_setting",
+   "sqlite_conversations::tests::conversation_queue_preserves_fifo_idempotency_cap_pop_and_clear"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
