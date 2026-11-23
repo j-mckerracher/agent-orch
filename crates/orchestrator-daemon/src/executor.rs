@@ -89,6 +89,7 @@ pub(crate) struct ExecutorConfig {
     pub(crate) data_dir: PathBuf,
     pub(crate) codex_program: Option<PathBuf>,
     pub(crate) claude_program: Option<PathBuf>,
+    #[allow(dead_code)]
     pub(crate) pi_program: Option<PathBuf>,
     pub(crate) copilot_program: Option<PathBuf>,
     /// The bundled treehouse program that leases each task's worktree.

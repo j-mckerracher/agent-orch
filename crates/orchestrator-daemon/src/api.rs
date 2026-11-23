@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
-    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, PiRpcAdapter, SignInRecord,
+    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
     COPILOT_AGENT,
 };
 use orchestrator_core::approval::{
@@ -1141,26 +1141,21 @@ impl DaemonApi {
         if let Some(program) = &self.config.claude_program {
             claude = claude.with_program(program);
         }
-        // Probes can run real agent binaries (Pi's RPC probe), so they run
-        // together and each is bounded. Dropping an unfinished probe drops its
-        // `ChildSupervisor`, which SIGKILLs the child's process group by PID
-        // (Job Object termination on Windows), so a wedged binary neither
+        // Probes can run real agent binaries (Copilot's version probe), so they
+        // run together and each is bounded. Dropping an unfinished probe drops
+        // its `ChildSupervisor`, which SIGKILLs the child's process group by
+        // PID (Job Object termination on Windows), so a wedged binary neither
         // blocks the reply nor outlives it.
-        let mut pi = PiRpcAdapter::new();
-        if let Some(program) = &self.config.pi_program {
-            pi = pi.with_program(program);
-        }
         let mut copilot = CopilotAdapter::new();
         if let Some(program) = &self.config.copilot_program {
             copilot = copilot.with_program(program);
         }
         let limit = self.config.probe_timeout;
-        let (codex, claude, pi, copilot, codex_chat, claude_chat, copilot_chat) =
+        let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat) =
             runtime.block_on(async {
                 tokio::join!(
                     probe(limit, codex.detect()),
                     probe(limit, claude.detect()),
-                    probe(limit, pi.detect()),
                     probe(limit, copilot.detect()),
                     conversation_agent::check_chat_provider(&self.config, "codex"),
                     conversation_agent::check_chat_provider(&self.config, "claude-code"),
@@ -1175,8 +1170,6 @@ impl DaemonApi {
                 "claude-code",
                 claude_chat,
             ),
-            // The daemon has no stdin RPC launcher for Pi yet.
-            agent_entry("pi", false, pi),
             with_chat_compatibility(
                 copilot_entry(copilot, &sign_in),
                 COPILOT_AGENT,

@@ -4,8 +4,8 @@
  * installed and launchable flags the catalog does not carry.
  *
  * - Models and efforts come from the daemon only. Codex reports efforts per
- *   model (on each option); Claude reports adapter-wide efforts; Pi is
- *   unsupported. Nothing is invented to fill a gap.
+ *   model (on each option); Claude reports adapter-wide efforts. Nothing is
+ *   invented to fill a gap.
  * - A cold or slow catalog read is `unknown` with the daemon's "retry shortly"
  *   hint, not an error. A refused catalog read (`Conflict`) is treated the same.
  * - A daemon without `agents.catalog` keeps the earlier behavior: providers
