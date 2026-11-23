@@ -593,13 +593,15 @@ impl DaemonApi {
                 },
             );
         };
-        // Defense in depth, as `resolve_as` checks it: only a Restricted turn carries a merge.
+        // Defense in depth, as `resolve_as` checks it: a merge card may come from any level that
+        // may propose actions (DPES-1105).
         let turn = self
             .store
             .conversation_turn(&proposal.turn_id)
             .map_err(super::conversations::map_conversation_error)?;
-        if turn.and_then(|turn| turn.permission_level)
-            != Some(orchestrator_core::permission::PermissionLevel::Restricted)
+        if !turn
+            .and_then(|turn| turn.permission_level)
+            .is_some_and(super::conversation_runtime::level_may_propose_actions)
         {
             return self.finish_merge(
                 Some(proposal),

@@ -987,20 +987,15 @@ impl DaemonApi {
                 if current.digest != request.digest {
                     return Err(RpcError::ProposalInvalid);
                 }
-                // Defense in depth: a proposal may come from any level, and a merge card only from a
-                // Restricted turn (DPES-1105).
+                // Defense in depth: a proposal may come from any level that may propose actions,
+                // including merge cards (DPES-1105).
                 let turn = self
                     .store
                     .conversation_turn(&current.turn_id)
                     .map_err(|error| internal("actions", &format!("{error:?}")))?;
                 let level = turn.and_then(|turn| turn.permission_level);
-                let allowed = if current.kind
-                    == orchestrator_core::orchestrator_action::ActionKind::DeliveryMerge
-                {
-                    level == Some(orchestrator_core::permission::PermissionLevel::Restricted)
-                } else {
-                    level.is_some_and(super::conversation_runtime::level_may_propose_actions)
-                };
+                let allowed =
+                    level.is_some_and(super::conversation_runtime::level_may_propose_actions);
                 if !allowed {
                     return Err(RpcError::ProposalInvalid);
                 }

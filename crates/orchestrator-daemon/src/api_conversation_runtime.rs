@@ -19,7 +19,8 @@
 //! was given (an exact name and version); a runtime that does not match never
 //! receives a message.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -148,6 +149,10 @@ pub(crate) struct TurnRequest {
     /// The coordinator charter (DPES-1108 phase 7), set only for a project coordinator's turn.
     /// It is instructions, so the prompt places it outside the app state.
     pub charter: Option<String>,
+    /// Working directory for a Full-tier turn (DPES-1105): the project's folder for a project or
+    /// single-project workstream chat, or the configured `home_directory` for a global chat.
+    /// `None` (and any non-Full tier) runs in the per-turn scratch directory.
+    pub working_dir: Option<PathBuf>,
 }
 
 /// Why a turn could not be answered. Maps to a stable code; runtime-supplied
@@ -463,10 +468,11 @@ pub(crate) fn turn_actions(negotiated: bool, level: PermissionLevel) -> bool {
     negotiated && level_may_propose_actions(level)
 }
 
-/// Every level's turns may propose actions, and the user may resolve the stored proposals of
-/// any of them. A proposal is a card the user approves, so the level never withholds it. Merge
-/// cards and standing approvals stay Restricted-only (`api_landing`, `grant_matcher`). The
-/// match is exhaustive, so a new level must decide this too.
+/// Every level's turns may propose actions (including merge cards), and the user may resolve the
+/// stored proposals of any of them. A proposal is a card the user approves, so the level never
+/// withholds it. Merge cards stay always-a-card (never autonomous). Standing grants cover any
+/// level that may propose actions, while never covering `NEVER_GRANTABLE` kinds and keeping merge
+/// grants explicit. The match is exhaustive, so a new level must decide this too.
 pub(crate) fn level_may_propose_actions(level: PermissionLevel) -> bool {
     match level {
         PermissionLevel::Restricted
@@ -493,6 +499,36 @@ pub(crate) fn turn_mcp(enabled: bool, wake: bool) -> bool {
     enabled && !wake
 }
 
+/// Working directory for a Full-tier chat turn (DPES-1105):
+/// - Project / coordinator chat: the project's registered folder.
+/// - Workstream chat: if its linked tasks all belong to one project, that project's folder;
+///   otherwise `None` (falls back to the per-turn scratch directory).
+/// - Global chat: the configured `home_directory`, if set and present on disk.
+/// Missing directories fall back to `None` (scratch) so a removed path never breaks chat.
+pub(crate) fn full_turn_working_dir(
+    store: &SqliteStore,
+    target: &ConversationTarget,
+) -> Option<PathBuf> {
+    let candidate = match target {
+        ConversationTarget::Project(project_id) => Some(PathBuf::from(project_id)),
+        ConversationTarget::Workstream(workstream_id) => {
+            let tasks = store.list_workstream_tasks(workstream_id).ok()?;
+            let projects: BTreeSet<&str> = tasks.iter().map(|t| t.project_id.as_str()).collect();
+            if projects.len() == 1 {
+                projects.into_iter().next().map(PathBuf::from)
+            } else {
+                None
+            }
+        }
+        ConversationTarget::Global => store
+            .orchestrator_settings()
+            .ok()
+            .and_then(|settings| settings.home_directory)
+            .map(PathBuf::from),
+    };
+    candidate.filter(|path| path.is_dir())
+}
+
 /// The reply channel for one turn. Cloneable and safe to use from any thread.
 #[derive(Clone)]
 pub(crate) struct ReplySink {
@@ -502,9 +538,9 @@ pub(crate) struct ReplySink {
     /// The session negotiated `orchestrator_actions`. Without it a held block is
     /// stripped, never parsed.
     actions: bool,
-    /// The level the turn ran at. A merge card is approvable only from a Restricted turn.
+    /// The level the turn ran at.
+    #[allow(dead_code)]
     level: PermissionLevel,
-    /// What opened the turn. Recorded on each usage receipt.
     trigger: TurnTrigger,
     /// Holds back an action block as it streams in. Shared by clones, so the
     /// order of output is the order of the lock.
@@ -689,12 +725,10 @@ impl ReplySink {
                             denial_of(store, propose).or_else(|| promotion_denial(store, propose))
                         }
                         Action::TaskRevise(revise) => revise_denial(store, revise),
-                        // A merge from a turn above Restricted, for a pull request the app has not
-                        // read, at another head, or that would be refused now is stored already
-                        // `failed`, never approvable.
-                        Action::DeliveryMerge(_) if self.level != PermissionLevel::Restricted => {
-                            Some(orchestrator_core::task_envelope::Denial::Delivery)
-                        }
+                        // A merge for a pull request the app has not read, at another head, or
+                        // that would be refused now is stored already `failed`, never approvable.
+                        // Any level that may propose actions may propose a merge card; the user
+                        // still approves every merge card (never autonomous).
                         Action::DeliveryMerge(merge) => merge_denial(
                             store,
                             merge,
@@ -1211,6 +1245,9 @@ impl ConversationService {
                 }
                 _ => None,
             },
+            working_dir: (tier == PermissionLevel::Full)
+                .then(|| full_turn_working_dir(&self.shared.store, target))
+                .flatten(),
         };
         let sink = ReplySink {
             shared: self.shared.clone(),
@@ -1522,5 +1559,93 @@ mod mcp_gate_tests {
     fn a_wake_turn_is_never_offered_the_mcp_server() {
         assert!(!turn_mcp(true, true));
         assert!(!turn_mcp(false, true));
+    }
+
+    #[test]
+    fn full_turn_working_dir_resolves_project_workstream_and_global_home() {
+        use orchestrator_core::workstream::Workstream;
+        use orchestrator_core::{
+            AutonomyPolicy, DeliveryPolicy, Project, TaskContract, TaskKind, VerificationPolicy,
+        };
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&temp.path().join("store.sqlite")).unwrap();
+        let repo_a = temp.path().join("repo-a");
+        let repo_b = temp.path().join("repo-b");
+        let home = temp.path().join("home");
+        std::fs::create_dir(&repo_a).unwrap();
+        std::fs::create_dir(&repo_b).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let a = repo_a.to_str().unwrap().to_owned();
+        let b = repo_b.to_str().unwrap().to_owned();
+        let h = home.to_str().unwrap().to_owned();
+
+        assert_eq!(full_turn_working_dir(&store, &ConversationTarget::Global), None);
+        store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                home_directory: Some(Some(h.clone())),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Global),
+            Some(home.clone())
+        );
+
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Project(a.clone())),
+            Some(repo_a.clone())
+        );
+        let missing = temp.path().join("does-not-exist").to_str().unwrap().to_owned();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Project(missing)),
+            None
+        );
+
+        for root in [&a, &b] {
+            store
+                .register_project(&Project {
+                    id: root.clone(),
+                    root_path: root.clone(),
+                    settings: json!({}),
+                })
+                .unwrap();
+        }
+        let ws = Workstream::new("ws-1", "One project", "s").unwrap();
+        store.create_workstream(&ws, "user").unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id.clone())),
+            None
+        );
+        let make_task = |id: &str, project_id: &str| TaskContract {
+            id: id.into(),
+            project_id: project_id.into(),
+            parent_id: None,
+            objective: id.into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 1,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
+        store.create(&make_task("task-1", &a)).unwrap();
+        store.link_task(&ws.id, "task-1", None).unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id.clone())),
+            Some(repo_a.clone())
+        );
+        store.create(&make_task("task-2", &b)).unwrap();
+        store.link_task(&ws.id, "task-2", None).unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id)),
+            None
+        );
     }
 }

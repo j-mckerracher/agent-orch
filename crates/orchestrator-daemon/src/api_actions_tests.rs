@@ -584,6 +584,7 @@ fn every_level_gets_the_block_format_only_when_the_session_negotiated_it() {
                 wake: None,
                 mcp: None,
                 charter: None,
+                working_dir: None,
             };
             let prompt = build_prompt(&request);
             assert_eq!(

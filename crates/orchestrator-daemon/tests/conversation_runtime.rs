@@ -2336,9 +2336,10 @@ fn the_same_request_twice_gives_one_pending_proposal() {
     assert_ne!(first_id, second_id);
 }
 
-/// Only a Restricted or Auto turn carries proposals. Auto is the default chat level, so the
-/// Global orchestrator must propose there. A Full turn in a session that negotiated the
-/// capability gets the block stripped: no card, and nothing to approve.
+/// Every level carries proposals, including merge cards. An Auto turn's merge card is no longer
+/// refused because of its permission level; here it fails with `delivery_not_authorized` only
+/// because the referenced pull request is unread (see `api_landing_merge_tests` for an approved
+/// Auto merge card executing).
 #[test]
 fn every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused() {
     let layout = Layout::new();
@@ -2375,7 +2376,8 @@ fn every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused() {
         turns.push((level, turn_id));
     }
 
-    // Every turn's cards exist. The Auto turn's merge card is stored failed: merge is Restricted-only.
+    // Every turn's cards exist. The Auto turn's merge card is stored failed only because the
+    // referenced pull request has not been read (not because of the Auto level).
     let page = chat.get(&global(), 0);
     assert_eq!(page["proposals"].as_array().unwrap().len(), 7, "{page}");
     let merge = page["proposals"]

@@ -277,12 +277,15 @@ impl DaemonApi {
         {
             return Ok(false);
         }
-        // Only a Restricted turn carries a proposal a grant may approve.
+        // Only a turn whose level may propose actions carries a proposal a grant may approve.
         let turn = self
             .store
             .conversation_turn(&proposal.turn_id)
             .map_err(|_| ())?;
-        if turn.and_then(|turn| turn.permission_level) != Some(PermissionLevel::Restricted) {
+        if !turn
+            .and_then(|turn| turn.permission_level)
+            .is_some_and(super::conversation_runtime::level_may_propose_actions)
+        {
             return Ok(false);
         }
         if check_kind(proposal.kind).is_err() {
