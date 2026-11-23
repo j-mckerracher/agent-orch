@@ -1003,6 +1003,8 @@ export interface ActionProposalWire {
   grant_id?: string | null;
   /** True when the orchestrator approved and ran it itself after the user's message (DPES-1108). Absent from older daemons. */
   autonomous?: boolean;
+  /** True when the turn that made the card started a web fetch or search, so the card never ran on its own (DPES-1105 part 3b). Absent from older daemons. */
+  after_web?: boolean;
   /** On an executed `task.propose`: what this one task changes from the project default, at the user's request. Absent from older daemons. */
   overrides?: ProposalOverrideWire[];
   created_at: string;

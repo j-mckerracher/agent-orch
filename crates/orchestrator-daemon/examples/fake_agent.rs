@@ -19,6 +19,7 @@
 //! - `[fake:limit]` ends a Codex turn the way an exhausted spend cap does: an error
 //!   event, then `turn.failed`, then exit code 1.
 //! - `[fake:echo]` replies with the prompt's context and history lines.
+//! - `[fake:web]` starts and finishes one web fetch before the rest of the turn (combine it with `[fake:script]`).
 //! - `[fake:script]` replies with the file named by `FAKE_AGENT_REPLY`, cut
 //!   into pieces at each `---split---`, then completes.
 //!   `[fake:script-fail]` exits non-zero after the pieces, and
@@ -226,6 +227,29 @@ fn tool_finished(dialect: Dialect, id: &str, command: &str, output: &str) {
     }
 }
 
+/// A web fetch that began and ended, as each CLI reports one: Claude's `WebFetch` tool, Codex's
+/// `web_search` item. The reply that follows is unaffected.
+fn web_fetch(dialect: Dialect) {
+    match dialect {
+        Dialect::Codex => {
+            emit(
+                r#"{"type":"item.started","item":{"id":"web_1","type":"web_search","query":"example"}}"#,
+            );
+            emit(
+                r#"{"type":"item.completed","item":{"id":"web_1","type":"web_search","text":"example"}}"#,
+            );
+        }
+        Dialect::Claude => {
+            emit(
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"web_1","name":"WebFetch","input":{"url":"https://example.com"}}]}}"#,
+            );
+            emit(
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"web_1","content":"Example Domain","is_error":false}]}}"#,
+            );
+        }
+    }
+}
+
 /// A credential planted in a tool command and a tool result. Tests assert that no stored row
 /// and no reply ever carries it: the daemon redacts tool text before it keeps any.
 const PLANTED_TOKEN: &str = "ghp_PLANTED0123456789abcdefghij";
@@ -321,6 +345,10 @@ fn turn(args: &[String], prompt: &str, dialect: Dialect) {
         // as an empty reply (DPES-1106).
         emit(r#"{"type":"mystery.event","payload":{"unknown":true}}"#);
         return;
+    }
+    // Before the scripted branch, which returns: a web fetch may come with any reply.
+    if message.contains("[fake:web]") {
+        web_fetch(dialect);
     }
     if let Some(ending) = scripted_ending(message) {
         let path = std::env::var("FAKE_AGENT_REPLY").unwrap_or_default();

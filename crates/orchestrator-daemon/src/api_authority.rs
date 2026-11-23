@@ -28,7 +28,7 @@
 //! [`ActionAuthority::Autonomous`]: orchestrator_core::orchestrator_action::ActionAuthority
 
 use orchestrator_core::orchestrator_action::{
-    autonomy_check, Action, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
+    autonomy_check, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger,
@@ -79,6 +79,14 @@ impl DaemonApi {
                 return 0;
             }
         };
+        // A turn that fetched web content acts on nothing on its own, even the kinds a report-read
+        // turn may still retry, message or ask about (DPES-1105 part 3b).
+        let Ok(web_read) = self.store.turn_read_web(turn_id) else {
+            self.config
+                .diagnostics
+                .warn(LOG, "autonomy_turn_unread", &[]);
+            return 0;
+        };
         let mut ran = 0;
         for id in proposals {
             let proposal = match self.store.action_proposal(id) {
@@ -101,7 +109,7 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
                 continue;
             };
-            if autonomy_check(&action, from_user, ran).is_err() {
+            if web_read || autonomy_check(&action, from_user, ran).is_err() {
                 continue;
             }
             match self.inside_bounds(&action) {
@@ -159,8 +167,8 @@ impl DaemonApi {
         self.user_origin_of(turn_id, &turn)
     }
 
-    /// Whether a completed turn is one a user message opened that read no agent report
-    /// (`Some(true)`), independent of the level. `None` for a turn that did not complete.
+    /// Whether a completed turn is one a user message opened that read no agent report and fetched
+    /// no web content (`Some(true)`), independent of the level. `None` for a turn that did not complete.
     fn user_origin_of(
         &self,
         turn_id: &str,
@@ -170,7 +178,10 @@ impl DaemonApi {
             return Ok(None);
         }
         let read_report = self.store.turn_read_report(turn_id).map_err(|_| ())?;
-        Ok(Some(turn.trigger == TurnTrigger::User && !read_report))
+        let read_web = self.store.turn_read_web(turn_id).map_err(|_| ())?;
+        Ok(Some(
+            turn.trigger == TurnTrigger::User && !read_report && !read_web,
+        ))
     }
 
     /// The project bound: a task's project is registered and not removed, and a task the action
@@ -260,6 +271,13 @@ impl DaemonApi {
             Ok(None) => return Ok(Some("user_word_required")),
             Err(()) => return Err(RpcError::Internal),
         };
+        let web_read = self
+            .store
+            .turn_read_web(&proposal.turn_id)
+            .map_err(|_| RpcError::Internal)?;
+        if web_read && action.authority() != ActionAuthority::UserWord {
+            return Ok(Some(AutonomyRefusal::WebContentRead.code()));
+        }
         Ok(autonomy_check(&action, from_user, 0)
             .err()
             .map(|refusal| refusal.code()))

@@ -40,9 +40,9 @@ use orchestrator_agents::cli_compat::{CliHelp, CompatibilityError, Executable};
 use orchestrator_agents::copilot_adapter::parse_copilot_version;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::{
-    AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest,
-    CatalogState, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn,
-    McpWiring, SelectionReason, SignInState, COPILOT_PINNED_VERSION, MCP_TOOLS,
+    is_web_tool, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentHandle,
+    AgentLaunchRequest, CatalogState, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, CopilotRun,
+    CopilotSignIn, McpWiring, SelectionReason, SignInState, COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
 use orchestrator_core::orchestrator_action::TASK_AGENTS;
 use orchestrator_core::permission::PermissionLevel;
@@ -1361,8 +1361,10 @@ Kinds: workstream.create (title, summary, ref); workstream.update (workstream_id
 );
 
 /// The preamble cap. DPES-1105 set 3 KiB; DPES-1108 phase 4 raised it to 4 KiB when
-/// `task.message` no longer fit. The prompt budget below still holds every agent's command line.
-const MAX_INSTRUCTIONS_BYTES: usize = 4 * 1024;
+/// `task.message` no longer fit; DPES-1105 part 3b raised it to 6 KiB for the new action kinds
+/// (see docs/design/firstmate-behavior-decisions.md). The prompt budget below still holds every
+/// agent's command line.
+const MAX_INSTRUCTIONS_BYTES: usize = 6 * 1024;
 const _: () = assert!(INSTRUCTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 const _: () = assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 
@@ -1950,10 +1952,19 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
                 tool_id,
                 name,
                 summary,
-            } => match ToolStart::bounded(&tool_id, &name, &summary) {
-                Some(tool) => sink.tool_started(tool),
-                None => sink.touch(),
-            },
+            } => {
+                // Marked before the tool row is stored, which the event cap can refuse.
+                if is_web_tool(&name) && sink.mark_web_read().is_err() {
+                    sink.fail(RuntimeFailure::Failed);
+                    let _ = handle.cancel().await;
+                    drain(&mut *handle, sink);
+                    return;
+                }
+                match ToolStart::bounded(&tool_id, &name, &summary) {
+                    Some(tool) => sink.tool_started(tool),
+                    None => sink.touch(),
+                }
+            }
             AgentEvent::ToolFinished {
                 tool_id,
                 success,

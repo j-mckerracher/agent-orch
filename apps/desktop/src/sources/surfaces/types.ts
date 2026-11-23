@@ -289,6 +289,8 @@ export interface ActionProposal {
   approvedBy?: { kind: "user" } | { kind: "grant"; grantId: string } | null;
   /** Set only when the orchestrator approved and ran it itself after the user's message. Absent reads as false. */
   autonomous?: boolean;
+  /** Set only when the turn that made the card started a web fetch or search, so the card says why it waits. Absent reads as false. */
+  afterWeb?: boolean;
   /** Set only when the task departs from its project's default for this one task. Absent reads as none. */
   overrides?: ProposalOverride[];
   /** Display facts the daemon read live; null for kinds that need none. No paths. */
