@@ -62,7 +62,7 @@ export function WorkItemIntake({
             <legend>
               Acceptance criteria: {confirmed} of {criteria.length} confirmed
             </legend>
-            <ul className="ps-steps">
+            <ol className="ps-steps">
               {criteria.map((criterion, index) => (
                 <li key={index}>
                   <label>
@@ -76,7 +76,7 @@ export function WorkItemIntake({
                   </label>
                 </li>
               ))}
-            </ul>
+            </ol>
           </fieldset>
           <Button onClick={() => onChange(null)}>Discard work item</Button>
         </section>

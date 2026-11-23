@@ -50,6 +50,7 @@ describe("work item intake on the new task form", () => {
     expect(fake.callsTo("intake.normalize")[0]!.params).toEqual({ input: "Add a login page" });
     expect(within(review).getByText("Source: Pasted text")).toBeInTheDocument();
     expect(within(review).getByText("Add a login page")).toBeInTheDocument();
+    expect(within(review).getByRole("list").tagName).toBe("OL");
 
     const submit = screen.getByRole("button", { name: "Create task" });
     expect(submit).toBeDisabled();
