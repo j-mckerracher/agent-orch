@@ -1,6 +1,6 @@
 # Security Architecture and Threat Model
 
-Updated: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
+Updated: 2026-11-23 (DPES-1105 task.propose fields: section 6 not-autonomous list). Earlier: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
 5 to 8: preferences, coordinators and wake caps in section 6).
 
 Status: M0-04 candidate. This document defines the v1 threat model for the
@@ -158,8 +158,10 @@ or a conversation's own: preferences are the user's standing instructions that l
 follow, so the orchestrator may only propose them), discarding committed work
 (`tasks.discard`, a user-only method, never an action), the user's own message to a waiting
 task (`tasks.message`, a user-only method, never an action), forcing a queued task past the
-worker caps and the load gate (`tasks.force_start`, a user-only method, never an action), and
-every settings, grant,
+worker caps and the load gate (`tasks.force_start`, a user-only method, never an action), a
+`task.propose` whose permission is Extended or Full (the user sees a level above Auto before it runs,
+and Codex has no Extended task, so that case is refused when stored), a `task.propose` with a work
+item (its criteria are confirmed only by the user's approval), and every settings, grant,
 credential, permission-level and approval write (user-only methods, never actions).
 
 **Containment.**
@@ -202,8 +204,9 @@ credential, permission-level and approval write (user-only methods, never action
   tasks are bounded by the capacity caps.
 - Unchanged gates. The merge gate (approval bound to the commit, merge grant the only
   relaxation), the never-grantable list, delivery approvals of each task (chat tasks still run
-  with `ApprovalRequired`), and the chat envelope (no autonomy, verification or permission set
-  by a proposal).
+  with `ApprovalRequired`), and the chat envelope (no autonomy or verification set by a
+  proposal). A proposal may name a permission, but only for an agent that maps the level, and
+  an Extended or Full one waits for the user.
 - Audit. An action the orchestrator ran is approved with the actor `agent` in
   `action_proposal_events`, and its proposal names the turn. The card shows "Done on its own".
 - Unlanded work. Archive and slot return refuse while a task has a committed candidate that is

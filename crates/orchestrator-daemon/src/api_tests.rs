@@ -289,6 +289,20 @@ fn task_submission_rejects_a_missing_parent_before_creating_a_task() {
 }
 
 #[test]
+fn task_submission_rejects_a_missing_dependency_before_creating_a_task() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let mut params = submit_params("missing-dependency", "Task with a missing dependency");
+    params["contract"]["dependencies"] = json!(["not-a-task"]);
+
+    assert_eq!(
+        api.dispatch("tasks.submit", params),
+        Err(RpcError::InvalidParams)
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
 fn task_submission_accepts_an_existing_parent() {
     use orchestrator_core::contract::{
         AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,

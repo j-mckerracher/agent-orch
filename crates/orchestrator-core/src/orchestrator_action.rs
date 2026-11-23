@@ -13,9 +13,11 @@
 
 use crate::approval::ParameterDigest;
 use crate::authorization::Authorization;
-use crate::contract::{ContractError, DeliveryPolicy, ModelSelection, TaskKind};
+use crate::contract::{limits, ContractError, DeliveryPolicy, ModelSelection, TaskKind};
+use crate::permission::PermissionLevel;
 use crate::project_mode::MergeMethod;
 use crate::task_envelope::{check_task, Denial};
+use crate::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
 use crate::workstream::{
     validate_id, validate_text, validate_title, WorkstreamRuleError, WorkstreamState,
     INITIAL_REVISION, MAX_GATES,
@@ -78,6 +80,10 @@ pub enum AutonomyRefusal {
     NoUserOrigin,
     /// A task that would end in a pull request, which publishes to a remote.
     PullRequest,
+    /// A task at Extended or Full. Its permission is above Auto, so the user sees it first.
+    ElevatedPermission,
+    /// A task with a work item. The user's approval confirms its criteria, so it is a card.
+    WorkItem,
     /// The turn already ran [`MAX_AUTONOMOUS_PER_TURN`] actions.
     TurnCap,
 }
@@ -89,6 +95,8 @@ impl AutonomyRefusal {
             Self::UserWord => "user_word_required",
             Self::NoUserOrigin => "no_user_origin",
             Self::PullRequest => "pull_request_needs_user",
+            Self::ElevatedPermission => "elevated_permission_needs_user",
+            Self::WorkItem => "work_item_needs_user",
             Self::TurnCap => "autonomy_turn_cap",
         }
     }
@@ -112,11 +120,26 @@ pub fn autonomy_check(action: &Action, from_user: bool, ran: usize) -> Result<()
         if propose.delivery == DeliveryPolicy::PullRequest {
             return Err(AutonomyRefusal::PullRequest);
         }
+        if propose.permission.is_some_and(permission_above_auto) {
+            return Err(AutonomyRefusal::ElevatedPermission);
+        }
+        if propose.work_item.is_some() {
+            return Err(AutonomyRefusal::WorkItem);
+        }
     }
     if ran >= MAX_AUTONOMOUS_PER_TURN {
         return Err(AutonomyRefusal::TurnCap);
     }
     Ok(())
+}
+
+/// Whether a task at `level` may run without the user's click. Extended and Full are above
+/// Auto, so the user sees them first. The match is exhaustive, so a new level must be classed.
+const fn permission_above_auto(level: PermissionLevel) -> bool {
+    match level {
+        PermissionLevel::Restricted | PermissionLevel::Auto => false,
+        PermissionLevel::Extended | PermissionLevel::Full => true,
+    }
 }
 
 /// Whether `action` is a task a coordinator proposes for a routed request. Only a coordinator's
@@ -266,8 +289,10 @@ pub enum Action {
     ObjectiveAdd(AddObjective),
     #[serde(rename = "objective.revise")]
     ObjectiveRevise(ReviseObjective),
+    // Boxed: the proposal's fields make it far larger than the other kinds, and the enum is copied
+    // through every block.
     #[serde(rename = "task.propose")]
-    TaskPropose(ProposeTask),
+    TaskPropose(Box<ProposeTask>),
     #[serde(rename = "task.cancel")]
     TaskCancel(CancelTask),
     #[serde(rename = "task.retry")]
@@ -360,8 +385,8 @@ fn default_delivery() -> DeliveryPolicy {
 /// `task.propose`. At most one of `workstream_id` or `workstream_ref` is set;
 /// `objective_id` needs `workstream_id`. Both defaults are written into the
 /// canonical form, so the card shows what would run. A proposal never names
-/// autonomy, verification, permission, or attempt limits: the envelope and the
-/// daemon fix them.
+/// autonomy or verification: the envelope fixes them. It may name a permission,
+/// dependencies, a parent and attempt limits, each checked by the contract.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProposeTask {
@@ -396,6 +421,68 @@ pub struct ProposeTask {
     /// The reasoning effort the task runs at. Needs an explicit agent. Left out when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The permission level the task runs at. Needs an explicit agent. Left out when absent,
+    /// and then the task takes [`crate::permission::TASK_DEFAULT_PERMISSION`]. Extended and Full always wait for
+    /// the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionLevel>,
+    /// Tasks that must succeed first. Each must already exist. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
+    /// The task this one is a child of. It must already exist. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// The work item the task serves (DPES-673). Its criteria are sent unconfirmed; the user's
+    /// approval of the card confirms them. Always a card. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_item: Option<ProposedWorkItem>,
+    /// A named work class whose defaults fill the agent, model and effort the proposal leaves
+    /// unset. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_class: Option<String>,
+    /// Retries after a failed run, at most [`crate::contract::limits::MAX_RETRIES`]. Left out when absent, and
+    /// then the chat default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    /// Repairs after failed verification, at most [`crate::contract::limits::MAX_REPAIRS`]. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_repairs: Option<u32>,
+}
+
+/// A work item a `task.propose` carries. Its criteria are plain text, so a proposal cannot mark
+/// one confirmed. The user's approval of the card confirms every criterion ([`Self::confirmed`]).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedWorkItem {
+    pub title: String,
+    pub ask: String,
+    pub acceptance_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<WorkSource>,
+}
+
+impl ProposedWorkItem {
+    /// The work item once the user's approval confirms each criterion. The source is text when
+    /// the proposal names none.
+    pub fn confirmed(&self) -> WorkItem {
+        WorkItem {
+            source: self.source.clone().unwrap_or(WorkSource {
+                kind: SourceKind::Text,
+                reference: None,
+            }),
+            title: self.title.clone(),
+            ask: self.ask.clone(),
+            acceptance_criteria: self
+                .acceptance_criteria
+                .iter()
+                .map(|text| Criterion {
+                    text: text.clone(),
+                    drafted: false,
+                    confirmed: true,
+                })
+                .collect(),
+        }
+    }
 }
 
 impl ProposeTask {
@@ -1079,6 +1166,31 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
             _ => BlockError::InvalidField("model"),
         })?;
     }
+    // The same rule as a model: a permission on the Settings agent would apply to whichever agent
+    // the user later chose.
+    if propose.permission.is_some() && propose.agent == "default" {
+        return Err(BlockError::InvalidField("agent"));
+    }
+    check_dependencies(&propose.dependencies)?;
+    if let Some(parent_id) = &propose.parent_id {
+        check(validate_id("parent_id", parent_id), "parent_id")?;
+    }
+    if let Some(item) = &propose.work_item {
+        let item = item.confirmed();
+        crate::contract::validate_work_item(&item)
+            .map_err(|_| BlockError::InvalidField("work_item"))?;
+    }
+    if let Some(name) = &propose.work_class {
+        if !is_work_class_name(name) {
+            return Err(BlockError::InvalidField("work_class"));
+        }
+    }
+    if propose.max_retries.is_some_and(|n| n > limits::MAX_RETRIES) {
+        return Err(BlockError::InvalidField("max_retries"));
+    }
+    if propose.max_repairs.is_some_and(|n| n > limits::MAX_REPAIRS) {
+        return Err(BlockError::InvalidField("max_repairs"));
+    }
     if let Some(workstream_id) = &propose.workstream_id {
         check(validate_id("workstream_id", workstream_id), "workstream_id")?;
     }
@@ -1111,6 +1223,31 @@ fn is_date_shape(text: &str) -> bool {
             4 | 7 => byte == b'-',
             _ => byte.is_ascii_digit(),
         })
+}
+
+/// Dependencies are task ids, distinct, and no more than the contract allows. A missing one is
+/// caught at submit, where the scheduler would otherwise wait on it forever.
+fn check_dependencies(dependencies: &[String]) -> Result<(), BlockError> {
+    if dependencies.len() > limits::MAX_DEPENDENCIES {
+        return Err(BlockError::InvalidField("dependencies"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for dependency in dependencies {
+        if validate_id("dependencies", dependency).is_err() || !seen.insert(dependency) {
+            return Err(BlockError::InvalidField("dependencies"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `name` is a work class name: lowercase letters, digits and hyphens, at most 32 bytes.
+/// Mirrors `is_valid_name` in the daemon's `api_work_classes`, which saves the class.
+fn is_work_class_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
 /// Whether `code` is `p-` and exactly eight lowercase hex digits.
@@ -1424,6 +1561,15 @@ impl Action {
                         hash.update(format!("{tag}={value}").as_bytes());
                         hash.update(b"\0");
                     }
+                }
+                // Ordering and parent change what the task waits for, so they are a different card.
+                for dependency in &propose.dependencies {
+                    hash.update(format!("dependency={dependency}").as_bytes());
+                    hash.update(b"\0");
+                }
+                if let Some(parent_id) = &propose.parent_id {
+                    hash.update(format!("parent={parent_id}").as_bytes());
+                    hash.update(b"\0");
                 }
                 format!("{}/{}", propose.project, hex(&hash.finalize()))
             }
@@ -2426,6 +2572,257 @@ mod tests {
     }
 
     #[test]
+    fn task_propose_canonical_form_names_each_order_field_it_was_given() {
+        let text = propose(&[
+            ("agent", json!("claude-code")),
+            ("permission", json!("auto")),
+            ("dependencies", json!(["task-1", "task-2"])),
+            ("parent_id", json!("task-0")),
+            ("work_class", json!("quick")),
+            ("max_retries", json!(3)),
+            ("max_repairs", json!(2)),
+        ]);
+        let canonical = parse(&block(&text)).expect("valid block").actions()[0]
+            .canonical(None)
+            .json;
+        for part in [
+            r#""dependencies":["task-1","task-2"]"#,
+            r#""max_repairs":2"#,
+            r#""max_retries":3"#,
+            r#""parent_id":"task-0""#,
+            r#""permission":"auto""#,
+            r#""work_class":"quick""#,
+        ] {
+            assert!(canonical.contains(part), "{part} missing from {canonical}");
+        }
+    }
+
+    #[test]
+    fn task_propose_refuses_a_permission_when_the_agent_is_the_settings_default() {
+        let text = propose(&[("agent", json!("default")), ("permission", json!("auto"))]);
+        assert_eq!(parse(&block(&text)), Err(BlockError::InvalidField("agent")));
+    }
+
+    #[test]
+    fn task_propose_refuses_a_permission_level_the_schema_does_not_name() {
+        for level in ["root", "Full", ""] {
+            let text = propose(&[("permission", json!(level))]);
+            assert!(parse(&block(&text)).is_err(), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn an_extended_or_full_task_stays_a_card_even_when_a_user_turn_proposes_it() {
+        for level in ["extended", "full"] {
+            let text = propose(&[
+                ("agent", json!("claude-code")),
+                ("permission", json!(level)),
+            ]);
+            assert_eq!(
+                autonomy_check(&action(&text), true, 0),
+                Err(AutonomyRefusal::ElevatedPermission),
+                "{level}"
+            );
+        }
+        for level in ["restricted", "auto"] {
+            let text = propose(&[
+                ("agent", json!("claude-code")),
+                ("permission", json!(level)),
+            ]);
+            assert_eq!(autonomy_check(&action(&text), true, 0), Ok(()), "{level}");
+        }
+    }
+
+    #[test]
+    fn a_task_with_a_work_item_stays_a_card_and_cannot_confirm_its_own_criteria() {
+        let text = propose(&[("work_item", work_item(&["Login stays signed in"]))]);
+        assert_eq!(
+            autonomy_check(&action(&text), true, 0),
+            Err(AutonomyRefusal::WorkItem)
+        );
+        let confirmed = propose(&[(
+            "work_item",
+            json!({
+                "title": "Fix login",
+                "ask": "Stop the crash on sign-in.",
+                "acceptance_criteria": [
+                    {"text": "Login stays signed in", "drafted": false, "confirmed": true}
+                ],
+            }),
+        )]);
+        assert!(parse(&block(&confirmed)).is_err());
+    }
+
+    fn work_item(criteria: &[&str]) -> Value {
+        json!({
+            "title": "Fix login",
+            "ask": "Stop the crash on sign-in.",
+            "acceptance_criteria": criteria,
+        })
+    }
+
+    #[test]
+    fn task_propose_refuses_a_work_item_the_intake_bounds_refuse() {
+        let too_many: Vec<String> = (0..21).map(|n| format!("criterion {n}")).collect();
+        let cases = [
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": []}),
+            json!({"title": " ", "ask": "Ask.", "acceptance_criteria": ["Works"]}),
+            json!({"title": "Fix", "ask": " ", "acceptance_criteria": ["Works"]}),
+            json!({"title": "t".repeat(201), "ask": "Ask.", "acceptance_criteria": ["Works"]}),
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": ["c".repeat(501)]}),
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": too_many}),
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": ["  "]}),
+        ];
+        for item in cases {
+            let text = propose(&[("work_item", item.clone())]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("work_item")),
+                "{item}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_refuses_dependencies_that_are_not_task_ids_repeated_or_too_many() {
+        let too_many: Vec<String> = (0..257).map(|n| format!("task-{n}")).collect();
+        let cases = [
+            json!([""]),
+            json!(["task 1"]),
+            json!(["t".repeat(129)]),
+            json!(["task-1", "task-1"]),
+            json!(too_many),
+        ];
+        for dependencies in cases {
+            let text = propose(&[("dependencies", dependencies.clone())]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("dependencies")),
+                "{dependencies}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_accepts_dependency_lists_and_ids_at_their_limits() {
+        let most: Vec<String> = (0..256).map(|n| format!("task-{n}")).collect();
+        for dependencies in [json!(most), json!(["t".repeat(128)])] {
+            let text = propose(&[("dependencies", dependencies)]);
+            assert!(parse(&block(&text)).is_ok());
+        }
+    }
+
+    #[test]
+    fn task_propose_accepts_dependencies_exactly_when_each_is_a_task_id_and_none_repeats() {
+        let mut state = 0xD1B5_4A32_D192_ED03_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let alphabet: Vec<char> = "ab9-_ \t\u{e9}".chars().collect();
+        let (mut accepted, mut refused) = (0, 0);
+        for _ in 0..2_000 {
+            let count = (next() % 4) as usize;
+            let dependencies: Vec<String> = (0..count)
+                .map(|_| {
+                    let length = if next() % 2 == 0 {
+                        next() % 4
+                    } else {
+                        next() % 140
+                    };
+                    (0..length)
+                        .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                        .collect()
+                })
+                .collect();
+            let each_is_an_id = dependencies.iter().all(|id| {
+                !id.is_empty()
+                    && id.chars().count() <= 128
+                    && id.chars().all(|c| c.is_ascii_graphic())
+            });
+            let distinct = dependencies
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let expected = each_is_an_id && distinct == dependencies.len();
+            let text = propose(&[("dependencies", json!(dependencies))]);
+            let parsed = parse(&block(&text)).is_ok();
+            assert_eq!(parsed, expected, "{dependencies:?}");
+            if parsed {
+                accepted += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(
+            accepted > 0 && refused > 0,
+            "{accepted} accepted, {refused} refused"
+        );
+    }
+
+    #[test]
+    fn task_propose_limits_retries_and_repairs_to_zero_through_ten() {
+        for field in ["max_retries", "max_repairs"] {
+            for count in [0, 10] {
+                let text = propose(&[(field, json!(count))]);
+                assert!(parse(&block(&text)).is_ok(), "{field} {count}");
+            }
+            let too_many = propose(&[(field, json!(11))]);
+            assert_eq!(
+                parse(&block(&too_many)),
+                Err(BlockError::InvalidField(field)),
+                "{field}"
+            );
+            assert!(
+                parse(&block(&propose(&[(field, json!(-1))]))).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_accepts_a_work_class_name_only_as_lowercase_letters_digits_and_hyphens() {
+        for name in ["quick", "code-review-2", &"a".repeat(32)] {
+            let text = propose(&[("work_class", json!(name))]);
+            assert!(parse(&block(&text)).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "Quick",
+            "a b",
+            "quick_x",
+            &"a".repeat(33),
+            "quick\u{e9}",
+        ] {
+            let text = propose(&[("work_class", json!(name))]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("work_class")),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_subject_tells_dependencies_and_parent_apart_only_when_named() {
+        let subject_of = |fields: &[(&str, Value)]| {
+            let parsed = parse(&block(&propose(fields))).expect("valid block");
+            parsed.actions()[0].canonical(None).subject
+        };
+        let bare = subject_of(&[]);
+        let depends_on_one = subject_of(&[("dependencies", json!(["task-1"]))]);
+        let depends_on_two = subject_of(&[("dependencies", json!(["task-2"]))]);
+        let child_of_one = subject_of(&[("parent_id", json!("task-1"))]);
+        assert_ne!(bare, depends_on_one);
+        assert_ne!(depends_on_one, depends_on_two);
+        assert_ne!(bare, child_of_one);
+        assert_eq!(bare, subject_of(&[("permission", json!("full"))]));
+        assert_eq!(bare, subject_of(&[("max_retries", json!(3))]));
+    }
+
+    #[test]
     fn task_propose_subject_tells_a_model_from_an_effort_with_the_same_text() {
         let subject_of = |fields: &[(&str, Value)]| {
             let parsed = parse(&block(&propose(fields))).expect("valid block");
@@ -2541,17 +2938,8 @@ mod tests {
             let extra = text.replace('}', r#","force":true}"#);
             assert_eq!(parse(&block(&extra)), Err(BlockError::Malformed), "{extra}");
         }
-        // A proposal never carries policy, limits, dependencies, or a parent.
-        for field in [
-            "autonomy",
-            "verification",
-            "permission",
-            "max_retries",
-            "max_repairs",
-            "dependencies",
-            "parent_id",
-            "model_selection",
-        ] {
+        // A proposal never carries autonomy or verification: the envelope fixes both.
+        for field in ["autonomy", "verification", "model_selection"] {
             let text = propose(&[(field, json!("x"))]);
             assert_eq!(parse(&block(&text)), Err(BlockError::Malformed), "{field}");
         }
@@ -2783,7 +3171,7 @@ mod tests {
         for c in (0..=0xFFFF).filter_map(char::from_u32) {
             let action = ProposeTask {
                 objective: format!("a{c}b"),
-                ..base.clone()
+                ..(*base).clone()
             };
             let verdict = validate_proposal(&task_proposal(&action, &envelope), &envelope);
             // Apart from the invisible characters, which the contract accepts and the

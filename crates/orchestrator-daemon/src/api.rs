@@ -1054,6 +1054,17 @@ impl DaemonApi {
                 Err(error) => return Err(map_store_error(error)),
             }
         }
+        // A dependency that names no task would wait forever: the store's foreign key refuses
+        // it at write, so refuse it here as a parameter error rather than an internal one.
+        for dependency in &contract.dependencies {
+            match self.store.get(dependency) {
+                Ok(_) => {}
+                Err(StoreError::NotFound(_) | StoreError::InvalidTaskId(_)) => {
+                    return Err(RpcError::InvalidParams);
+                }
+                Err(error) => return Err(map_store_error(error)),
+            }
+        }
         self.check_agent_command_line(&contract)?;
         self.validate_scheduler(&contract)?;
         Ok(contract)

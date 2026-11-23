@@ -38,7 +38,7 @@ use orchestrator_store::{
     TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
 };
 
-use super::actions::promotion_denial;
+use super::actions::task_denial;
 use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
@@ -677,7 +677,7 @@ impl ReplySink {
                 TurnBlock::Accepted(block.checked_with(|action| {
                     match action {
                         Action::TaskPropose(propose) => {
-                            denial_of(store, propose).or_else(|| promotion_denial(store, propose))
+                            denial_of(store, propose).or_else(|| task_denial(store, propose))
                         }
                         Action::TaskRevise(revise) => revise_denial(store, revise),
                         // A merge from a turn above Restricted, for a pull request the app has not

@@ -1,11 +1,13 @@
 //! The envelope a task proposed from chat is checked against (DPES-1105).
 //!
 //! A `task.propose` action asks the app to create a task. The agent chooses the
-//! objective, kind, agent and delivery. Autonomy and verification never come
-//! from the agent: [`task_proposal`] takes both from the envelope, and the
-//! proposal sets no permission, so chat can never raise any of them. The
-//! envelope is least-authority; [`task_envelope_for`] widens it only from a
-//! project's defaults and the `chat_pr_delivery` setting.
+//! objective, kind, agent, delivery, dependencies and attempt limits, and each is
+//! checked by the contract. Autonomy and verification never come from the agent:
+//! [`task_proposal`] takes both from the envelope, so chat can never raise them.
+//! The envelope is least-authority; [`task_envelope_for`] widens it only from a
+//! project's defaults and the `chat_pr_delivery` setting. A permission above Auto
+//! is not an envelope field; it is refused from autonomous runs by
+//! `autonomy_check` and shown on the card.
 //! A refused proposal gets a [`Denial`] key and never reaches the user as an
 //! approvable card.
 //!
@@ -29,7 +31,8 @@ pub const CHAT_TASK_MAX_REPAIRS: u32 = 1;
 
 /// What a task proposed from chat may ask for: approval required, report-only
 /// or local-review delivery, and no verification commands. Pull-request
-/// delivery stays a by-hand choice in the Agents view.
+/// delivery is added by [`task_envelope_for`] only, for a pull-request project
+/// with `chat_pr_delivery` on.
 pub fn chat_task_envelope() -> Authorization {
     Authorization {
         autonomy: AutonomyPolicy::ApprovalRequired,
@@ -92,19 +95,19 @@ fn report_only(envelope: Authorization) -> Authorization {
 }
 
 /// The proposal [`validate_proposal`] checks. The agent chooses the objective,
-/// kind, agent and delivery. Autonomy and verification come from `envelope`,
-/// the attempt limits are fixed, and there are no dependencies.
+/// kind, agent, delivery, dependencies and attempt limits; the chat defaults stand
+/// in for limits it leaves out. Autonomy and verification come from `envelope`.
 pub fn task_proposal(action: &ProposeTask, envelope: &Authorization) -> TaskProposal {
     TaskProposal {
         objective: action.objective.clone(),
         kind: action.task_kind,
         agent: action.agent.clone(),
-        dependencies: Vec::new(),
+        dependencies: action.dependencies.clone(),
         verification: envelope.verification.clone(),
         delivery: action.delivery,
         autonomy: envelope.autonomy,
-        max_retries: CHAT_TASK_MAX_RETRIES,
-        max_repairs: CHAT_TASK_MAX_REPAIRS,
+        max_retries: action.max_retries.unwrap_or(CHAT_TASK_MAX_RETRIES),
+        max_repairs: action.max_repairs.unwrap_or(CHAT_TASK_MAX_REPAIRS),
     }
 }
 
@@ -189,6 +192,13 @@ mod tests {
             request: None,
             model: None,
             effort: None,
+            permission: None,
+            dependencies: Vec::new(),
+            parent_id: None,
+            work_item: None,
+            work_class: None,
+            max_retries: None,
+            max_repairs: None,
         }
     }
 
@@ -364,6 +374,39 @@ mod tests {
             );
         }
         assert_eq!(Denial::Contract.as_str(), "contract_invalid");
+    }
+
+    #[test]
+    fn a_proposal_carries_its_dependencies_and_attempt_limits_into_the_contract_check() {
+        let envelope = chat_task_envelope();
+        let self_dependent = ProposeTask {
+            dependencies: vec!["task-1".to_owned(), "task-1".to_owned()],
+            ..propose(DeliveryPolicy::LocalReview)
+        };
+        assert_eq!(
+            check_task(&self_dependent, &envelope),
+            Err(Denial::Contract)
+        );
+        let too_many_retries = ProposeTask {
+            max_retries: Some(11),
+            ..propose(DeliveryPolicy::LocalReview)
+        };
+        assert_eq!(
+            check_task(&too_many_retries, &envelope),
+            Err(Denial::Contract)
+        );
+        let task_proposal_limits = task_proposal(
+            &ProposeTask {
+                max_retries: Some(3),
+                max_repairs: Some(2),
+                dependencies: vec!["task-9".to_owned()],
+                ..propose(DeliveryPolicy::LocalReview)
+            },
+            &envelope,
+        );
+        assert_eq!(task_proposal_limits.max_retries, 3);
+        assert_eq!(task_proposal_limits.max_repairs, 2);
+        assert_eq!(task_proposal_limits.dependencies, vec!["task-9".to_owned()]);
     }
 
     #[test]

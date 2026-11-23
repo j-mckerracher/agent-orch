@@ -325,7 +325,7 @@ impl DaemonApi {
         // would for a user: `failed` with `action_denied`, and no grant approved it.
         let denial = match self.recheck_task_denial(proposal).map_err(|_| ())? {
             Some(denial) => Some(denial),
-            None => self.recheck_promotion(proposal).map_err(|_| ())?,
+            None => self.recheck_proposal_contract(proposal).map_err(|_| ())?,
         };
         if let Some(denial) = denial {
             let actor = format!("grant:{}", first.id);
