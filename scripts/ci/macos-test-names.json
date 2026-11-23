@@ -1093,7 +1093,19 @@
    "a_merge_card_from_a_full_turn_is_stored_failed_and_never_approvable",
    "a_full_user_turns_autonomous_cards_wait_for_the_user",
    "auto_and_full_turns_get_the_mcp_server_too_with_the_setting_on",
-   "every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused"
+   "every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused",
+   "api::actions_task_tests::a_proposed_copilot_task_carries_the_model_and_effort_it_names",
+   "api::actions_task_tests::a_proposed_model_does_not_take_the_saved_effort_of_another_model",
+   "api::actions_task_tests::a_proposed_task_naming_no_model_or_effort_with_no_saved_defaults_has_no_selection",
+   "api::actions_task_tests::an_effort_alone_keeps_the_saved_model_of_the_same_provider",
+   "api::conversation_agent::tests::the_actions_preamble_names_the_copilot_agent_and_the_model_and_effort_fields",
+   "api::conversation_snapshot::tests::a_model_name_from_the_cli_is_one_flat_line_with_control_text_removed",
+   "api::conversation_snapshot::tests::a_long_model_list_is_cut_to_a_bounded_line_that_keeps_its_first_models",
+   "api::conversation_snapshot::tests::an_agent_with_no_selectable_models_says_why_it_has_none",
+   "api::conversation_snapshot::tests::the_models_are_not_listed_when_the_session_did_not_negotiate_actions",
+   "api::conversation_snapshot::tests::the_snapshot_lists_each_task_agents_last_known_models_and_marks_the_unread_ones",
+   "api::models::last_known_tests::an_unknown_read_never_replaces_the_last_definitive_catalog_of_its_agent",
+   "executor::tests::a_copilot_launch_checks_its_selection_against_a_fresh_sign_in_before_the_cli_starts"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
