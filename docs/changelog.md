@@ -5,6 +5,30 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.51](https://github.com/mc-innersource/motif-mcao/compare/v0.1.50...v0.1.51) (2026-11-24)
+
+
+### Features
+
+* **permissions:** DPES-1126 - Add time-bound external CLI permissions ([a3bcca6](https://github.com/mc-innersource/motif-mcao/commit/a3bcca62790dcf6797707c3ecb942780f3d45bdf))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1106 - Keep Check for updates visible when background check fails ([8093324](https://github.com/mc-innersource/motif-mcao/commit/809332423cac3ff46909ccb72d2c60011f90b95b))
+* **desktop:** DPES-1106 - Keep Check for updates visible when background check fails ([5263e73](https://github.com/mc-innersource/motif-mcao/commit/5263e73bf9a25aa9d6168f74643072a556dd01cc))
+* **desktop:** DPES-1126 - Fix desktop tsc build and daemon Auto argv expectations ([db2cfa5](https://github.com/mc-innersource/motif-mcao/commit/db2cfa53e9ffb35a08577adf38067ff9f1b7c878))
+
+
+### Tests
+
+* **desktop:** DPES-1106 - Reproduce missing Check for updates button after background failure ([291ddad](https://github.com/mc-innersource/motif-mcao/commit/291ddad1ff1f4ff9a4e2caa7bf0899b6db5972ca))
+
+
+### CI
+
+* **gates:** DPES-1126 - Regenerate gate pins after CLI permission tests ([2575d3c](https://github.com/mc-innersource/motif-mcao/commit/2575d3c0ea44fc99051167f171329d2000bdf634))
+
 ## [0.1.50](https://github.com/mc-innersource/motif-mcao/compare/v0.1.49...v0.1.50) (2026-11-24)
 
 
