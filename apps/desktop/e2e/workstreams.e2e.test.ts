@@ -22,6 +22,7 @@ const submission = (projectId: string, objective: string, dependencies: string[]
   objective,
   kind: "Implement",
   agent: "codex",
+  profile: "standard",
   dependencies,
   verification: "None",
   delivery: "LocalReview",

@@ -8,6 +8,7 @@ import { ActionStatus, useAction } from "./action";
 import { Crumbs } from "./ConnectionStrip";
 import { Dialog } from "./Dialog";
 import { useLastingAction } from "./lastingAction";
+import { AssignmentFacts } from "./AssignmentFacts";
 import { basename, canArchive, canCancel, pendingApprovals, stateLabel, verificationText } from "./format";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
 import { useGate, useServices, useSource, useStore } from "./services";
@@ -454,6 +455,7 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
             <dd>{record.contract.delivery} / {record.contract.autonomy}</dd>
             <dt>Limits</dt>
             <dd>retries {record.contract.max_retries}, repairs {record.contract.max_repairs}</dd>
+            {record.assignment && <AssignmentFacts assignment={record.assignment} />}
             <dt>Verification</dt>
             <dd><code>{JSON.stringify(record.contract.verification)}</code></dd>
             <dt>Dependencies</dt>

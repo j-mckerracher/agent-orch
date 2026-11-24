@@ -1,3 +1,4 @@
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -8,6 +9,15 @@ use orchestrator_core::workstream::{
 };
 use orchestrator_store::{SqliteStore, Store, WorkstreamStoreError};
 use serde_json::json;
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn gate(id: &str) -> AcceptanceGate {
     AcceptanceGate {
@@ -50,8 +60,18 @@ fn new_store() -> (tempfile::TempDir, SqliteStore) {
             })
             .unwrap();
     }
-    store.create(&contract("t1", "p1")).unwrap();
-    store.create(&contract("t2", "p2")).unwrap();
+    store
+        .create(
+            &contract("t1", "p1"),
+            &assignment_for(&contract("t1", "p1")),
+        )
+        .unwrap();
+    store
+        .create(
+            &contract("t2", "p2"),
+            &assignment_for(&contract("t2", "p2")),
+        )
+        .unwrap();
     (directory, store)
 }
 
@@ -445,7 +465,12 @@ fn state_survives_reopening_the_database() {
                 settings: json!({}),
             })
             .unwrap();
-        store.create(&contract("t1", "p1")).unwrap();
+        store
+            .create(
+                &contract("t1", "p1"),
+                &assignment_for(&contract("t1", "p1")),
+            )
+            .unwrap();
         store
             .create_workstream(&Workstream::new("w1", "Initiative", "s").unwrap(), "user")
             .unwrap();
@@ -501,7 +526,9 @@ fn concurrent_writers_cannot_both_win_the_same_revision() {
 fn workstream_task_overview_lists_only_linked_tasks_newest_first_with_terminal_ones() {
     let (_directory, store) = seeded();
     for id in ["t3", "t4"] {
-        store.create(&contract(id, "p1")).unwrap();
+        store
+            .create(&contract(id, "p1"), &assignment_for(&contract(id, "p1")))
+            .unwrap();
     }
     store.link_task("w1", "t1", None).unwrap();
     store.link_task("w1", "t3", None).unwrap();

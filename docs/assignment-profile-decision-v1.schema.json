@@ -55,7 +55,8 @@
         "commit": { "anyOf": [{ "$ref": "#/$defs/commit" }, { "type": "null" }] },
         "selected_from": { "anyOf": [{ "const": "trusted-admission-record" }, { "type": "null" }] },
         "selection_ref": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^\\S.*$" }, { "type": "null" }] },
-        "selected_before_work": { "anyOf": [{ "const": true }, { "type": "null" }] }
+        "selected_before_work": { "anyOf": [{ "const": true }, { "type": "null" }] },
+        "in_place": { "type": "boolean" }
       }
     },
     "intent": { "type": "string", "minLength": 1, "maxLength": 2000, "pattern": "^\\S[\\s\\S]*$" },
@@ -589,7 +590,13 @@
       "then": {
         "properties": {
           "policy_provenance": { "properties": { "sha256": { "$ref": "#/$defs/sha256" }, "trusted_by": { "enum": ["immutable-task-contract", "trusted-admission-record"] }, "trust_anchor_ref": { "type": "string" } } },
-          "change_base": { "properties": { "commit": { "$ref": "#/$defs/commit" }, "selected_from": { "const": "trusted-admission-record" }, "selection_ref": { "type": "string" }, "selected_before_work": { "const": true } } }
+          "change_base": {
+            "properties": { "selected_from": { "const": "trusted-admission-record" }, "selection_ref": { "type": "string" }, "selected_before_work": { "const": true } },
+            "anyOf": [
+              { "properties": { "in_place": { "const": true }, "commit": { "type": "null" } }, "required": ["in_place"] },
+              { "properties": { "in_place": { "not": { "const": true } }, "commit": { "$ref": "#/$defs/commit" } }, "required": ["commit"] }
+            ]
+          }
         }
       }
     },
@@ -602,7 +609,7 @@
     },
     {
       "if": { "properties": { "change_base": { "anyOf": [
-        { "properties": { "commit": { "type": "null" } }, "required": ["commit"] },
+        { "properties": { "commit": { "type": "null" }, "in_place": { "not": { "const": true } } }, "required": ["commit"] },
         { "properties": { "selected_from": { "type": "null" } }, "required": ["selected_from"] },
         { "properties": { "selection_ref": { "type": "null" } }, "required": ["selection_ref"] },
         { "properties": { "selected_before_work": { "type": "null" } }, "required": ["selected_before_work"] }

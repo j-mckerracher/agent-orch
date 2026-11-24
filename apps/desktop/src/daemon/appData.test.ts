@@ -10,6 +10,7 @@ const submission: TaskSubmission = {
   parent_id: null,
   objective: "do it",
   kind: "Implement",
+  profile: "standard",
   agent: "fake-agent",
   dependencies: [],
   verification: "None",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptySubmitDraft } from "./drafts";
 import { buildSubmission } from "./submission";
+import type { AssignmentProfile } from "../daemon/types";
 
 describe("buildSubmission permission", () => {
   it("sends the chosen level, and leaves it out when the daemon cannot take one", () => {
@@ -86,5 +87,18 @@ describe("buildSubmission policy picks", () => {
       commands: "  ",
     });
     expect(result).toEqual({ ok: false, errors: ["Add at least one verification command, or choose None."] });
+  });
+});
+
+describe("buildSubmission profile", () => {
+  it("defaults the form to standard and sends the profile the form holds", () => {
+    expect(emptySubmitDraft().profile).toBe("standard");
+    const result = buildSubmission("/repo", { ...emptySubmitDraft(), objective: "Use profile", profile: "docs-only" });
+    expect(result.ok && result.submission.profile).toBe("docs-only");
+  });
+
+  it("refuses a profile the daemon does not know", () => {
+    const result = buildSubmission("/repo", { ...emptySubmitDraft(), objective: "Use profile", profile: "huge" as AssignmentProfile });
+    expect(result).toEqual({ ok: false, errors: ["Profile must be docs-only, small, standard or high-risk."] });
   });
 });

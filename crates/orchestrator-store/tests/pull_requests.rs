@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -25,6 +26,15 @@ use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
 
 const NOW: i64 = 1_794_901_798_000;
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn head(digit: char) -> String {
     digit.to_string().repeat(40)
@@ -100,7 +110,12 @@ fn seeded(directory: &Path) -> (SqliteStore, PathBuf) {
             .unwrap();
     }
     for (task, project) in [("t1", "p1"), ("t2", "p1"), ("t3", "p2")] {
-        store.create(&contract(task, project)).unwrap();
+        store
+            .create(
+                &contract(task, project),
+                &assignment_for(&contract(task, project)),
+            )
+            .unwrap();
     }
     (store, path)
 }
@@ -744,7 +759,12 @@ fn pr_the_merge_state_machine_has_only_the_plan_edges() {
             index += 1;
             // One task and pull request per pair, so open attempts never block each other.
             let task = format!("edge-{index}");
-            store.create(&contract(&task, "p1")).unwrap();
+            store
+                .create(
+                    &contract(&task, "p1"),
+                    &assignment_for(&contract(&task, "p1")),
+                )
+                .unwrap();
             store
                 .observe_pull_request(&seen(&task, "p1", 100 + index), NOW)
                 .unwrap();

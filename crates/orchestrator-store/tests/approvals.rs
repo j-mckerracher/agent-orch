@@ -2,6 +2,7 @@ use orchestrator_core::approval::{
     ActionMismatch, Actor, ApprovalAction, ApprovalActionKind, ApprovalError, ApprovalEvent,
     ApprovalState, ApprovalStateKind, ApproverAllowlist, ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -12,11 +13,22 @@ use orchestrator_store::{SqliteStore, Store};
 const COMMIT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const COMMIT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
+
 fn new_store() -> (tempfile::TempDir, SqliteStore) {
     let directory = tempfile::tempdir().unwrap();
     let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
     store.register_project(&project()).unwrap();
-    store.create(&contract()).unwrap();
+    store
+        .create(&contract(), &assignment_for(&contract()))
+        .unwrap();
     (directory, store)
 }
 

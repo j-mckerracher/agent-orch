@@ -18,6 +18,8 @@ import type {
   TaskRecord,
   TaskState,
 } from "../daemon/types";
+import { isAssignmentProfile } from "../daemon/types";
+import { assignmentFixture } from "../review/testing";
 import { DEFAULT_QUEUE_SETTINGS, fakeQueueSnapshot, type FakeQueueSettings } from "./queueSnapshot";
 
 export type Failure = { code: number; message: string } | "hang";
@@ -362,9 +364,11 @@ export class FakeDaemon implements DaemonConnector {
         const key = String(params.idempotency_key);
         const existing = this.submitted.get(key);
         if (existing) return reply(existing);
-        const contract = params.contract as Record<string, unknown>;
-        const task = mkTask(`task-${this.nextTask++}`, String(contract.project_id), {
-          contract: contract as Partial<TaskRecord["contract"]>,
+        const { profile, ...fields } = params.contract as Record<string, unknown>;
+        if (!isAssignmentProfile(profile)) return fail(-32602, "profile must be docs-only, small, standard or high-risk");
+        const task = mkTask(`task-${this.nextTask++}`, String(fields.project_id), {
+          contract: fields as Partial<TaskRecord["contract"]>,
+          assignment: assignmentFixture(profile),
         });
         this.tasks.push(task);
         this.submitted.set(key, task);

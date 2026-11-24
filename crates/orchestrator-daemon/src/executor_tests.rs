@@ -5,6 +5,7 @@
 use super::*;
 use crate::api::admission::AdmissionConfig;
 use crate::api::DaemonApi;
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -87,6 +88,21 @@ impl Fixture {
 
     pub(crate) fn marker(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
+    }
+
+    /// Provisional Standard assignment of `contract` on this repo's real HEAD, the commit
+    /// every launch of the task branches from.
+    fn assignment(&self, contract: &TaskContract) -> TaskAssignment {
+        let head = Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(head.status.success(), "git rev-parse HEAD failed");
+        let base = String::from_utf8(head.stdout).unwrap();
+        TaskAssignment::provisional(AssignmentProfile::Standard, contract, base.trim())
+            .expect("provisional standard assignment")
     }
 
     fn config(&self, data: &Path, program: &Path) -> ExecutorConfig {
@@ -209,6 +225,7 @@ impl Fixture {
                         "autonomy": "WorkspaceWrites",
                         "max_retries": max_retries,
                         "max_repairs": 0,
+                        "profile": "standard",
                         "permission": permission
                     }
                 }),
@@ -477,7 +494,8 @@ fn submit_kind(fixture: &Fixture, api: &DaemonApi, key: &str, kind: &str) -> Str
                     "delivery": "ReportOnly",
                     "autonomy": "WorkspaceWrites",
                     "max_retries": 0,
-                    "max_repairs": 0
+                    "max_repairs": 0,
+                    "profile": "standard"
                 }
             }),
         )
@@ -1111,9 +1129,16 @@ fn sh_check(script: &str) -> Vec<String> {
     vec!["/bin/sh".into(), "-c".into(), script.into()]
 }
 
+/// Creates `contract` with the standard assignment its fixture repository's HEAD gives it.
+fn create_task(store: &SqliteStore, fixture: &Fixture, contract: &TaskContract) {
+    store
+        .create(contract, &fixture.assignment(contract))
+        .unwrap();
+}
+
 /// Stores `contract` and admits it, as the API does, so the executor picks it up.
-fn admit(store: &SqliteStore, contract: &TaskContract) {
-    store.create(contract).unwrap();
+fn admit(store: &SqliteStore, fixture: &Fixture, contract: &TaskContract) {
+    create_task(store, fixture, contract);
     store.transition(&contract.id, TaskEvent::Admit).unwrap();
 }
 
@@ -1128,7 +1153,7 @@ fn candidate_that_passes_its_checks_succeeds_with_a_passed_run() {
         "checked-pass",
         vec![sh_check("test -f agent-output.txt")],
     );
-    admit(&store, &contract);
+    admit(&store, &fixture, &contract);
     let executor = Executor::start(
         store.clone(),
         fixture.config(&data, &succeeding_agent(&fixture)),
@@ -1153,7 +1178,7 @@ fn candidate_that_fails_its_checks_is_verification_failed_with_the_reason() {
     let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
     fixture.register(&store);
     let contract = checked_contract(&fixture, "checked-fail", vec![sh_check("exit 3")]);
-    admit(&store, &contract);
+    admit(&store, &fixture, &contract);
     let executor = Executor::start(
         store.clone(),
         fixture.config(&data, &succeeding_agent(&fixture)),
@@ -1186,6 +1211,7 @@ fn cancelling_a_slow_verification_kills_its_check_and_cancels_the_task() {
     ));
     admit(
         &store,
+        &fixture,
         &checked_contract(&fixture, "checked-cancel", vec![slow]),
     );
     let executor = Executor::start(
@@ -1906,7 +1932,8 @@ fn launch_contract(fixture: &Fixture, agent: &str) -> Value {
         "delivery": "ReportOnly",
         "autonomy": "WorkspaceWrites",
         "max_retries": 0,
-        "max_repairs": 0
+        "max_repairs": 0,
+        "profile": "standard"
     })
 }
 
@@ -2362,7 +2389,7 @@ fn launch_event_and_task_record_report_the_level() {
 /// Leaves `task_id` Running with a Running session, as a daemon that died
 /// mid-run would. `identity` is the recorded agent process, if any.
 fn seed_interrupted_run(store: &SqliteStore, fixture: &Fixture, task_id: &str, pid: Option<u32>) {
-    store.create(&queued_contract(fixture, task_id)).unwrap();
+    create_task(store, fixture, &queued_contract(fixture, task_id));
     store.transition(task_id, TaskEvent::Admit).unwrap();
     let worktrees = fixture.data().join("worktrees");
     fs::create_dir_all(&worktrees).unwrap();
@@ -2447,7 +2474,7 @@ fn restart_terminates_an_orphaned_agent_then_fails_its_task_and_resumes_scheduli
     let (exited_tx, exited_rx) = std::sync::mpsc::channel();
     let reaper = thread::spawn(move || exited_tx.send(orphan.wait().unwrap()).unwrap());
     seed_interrupted_run(&store, &fixture, "orphaned", Some(orphan_pid));
-    store.create(&queued_contract(&fixture, "waiting")).unwrap();
+    create_task(&store, &fixture, &queued_contract(&fixture, "waiting"));
     store.transition("waiting", TaskEvent::Admit).unwrap();
 
     let executor = Executor::start(
@@ -2517,9 +2544,7 @@ fn restart_gate_blocks_launches_while_a_run_cannot_be_proven_dead() {
     fixture.register(&store);
     // Running with no recorded process identity: nothing can prove it exited.
     seed_interrupted_run(&store, &fixture, "unknown", None);
-    store
-        .create(&queued_contract(&fixture, "held-back"))
-        .unwrap();
+    create_task(&store, &fixture, &queued_contract(&fixture, "held-back"));
     store.transition("held-back", TaskEvent::Admit).unwrap();
 
     let executor = Executor::start(
@@ -2638,7 +2663,8 @@ fn task_launch_refuses_a_replaced_cli_without_required_permission_options() {
                     "delivery": "ReportOnly",
                     "autonomy": "WorkspaceWrites",
                     "max_retries": 0,
-                    "max_repairs": 0
+                    "max_repairs": 0,
+                    "profile": "standard"
                 }
             }),
         ),
@@ -2682,15 +2708,13 @@ fn launch_failure_is_reported_without_leaking_the_credential_in_the_program_path
 }
 
 #[test]
-fn launch_failures_are_stored_on_their_attempt_and_survive_retry() {
+fn an_empty_repository_is_refused_at_admission_until_it_has_a_commit() {
     let fixture = Fixture::new();
     let empty_repo = fixture.root.path().join("empty-repo");
     fs::create_dir_all(&empty_repo).unwrap();
     run_git(&empty_repo, &["init", "--initial-branch=main"]);
     let project_id = fs::canonicalize(&empty_repo).unwrap().display().to_string();
-
-    let data = fixture.data();
-    let store = SqliteStore::new(&data.join("store.sqlite")).unwrap();
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     store
         .register_project(&Project {
             id: project_id.clone(),
@@ -2699,36 +2723,22 @@ fn launch_failures_are_stored_on_their_attempt_and_survive_retry() {
         })
         .unwrap();
     drop(store);
-    let missing_agent = fixture.root.path().join("missing-codex");
-    let api = fixture.api_with(&missing_agent, |_| {});
-    let submitted = api
-        .dispatch(
+    let api = fixture.api(&fixture.root.path().join("missing-codex"));
+    let mut contract = launch_contract(&fixture, "codex");
+    contract["project_id"] = json!(project_id);
+    let submit = |key: &str| {
+        api.dispatch(
             "tasks.submit",
-            json!({
-                "idempotency_key": "empty-head-launch",
-                "contract": {
-                    "project_id": project_id,
-                    "parent_id": null,
-                    "objective": "Fail before launching in an empty repository",
-                    "kind": "Implement",
-                    "agent": "codex",
-                    "dependencies": [],
-                    "verification": "None",
-                    "delivery": "ReportOnly",
-                    "autonomy": "WorkspaceWrites",
-                    "max_retries": 1,
-                    "max_repairs": 0
-                }
-            }),
+            json!({"idempotency_key": key, "contract": contract.clone()}),
         )
-        .unwrap();
-    let task_id = submitted["contract"]["id"].as_str().unwrap();
-    let first = wait_state(&api, task_id, "Failed");
+    };
     assert_eq!(
-        first["attempts"][0]["failure_reason"],
-        "The repository has no commit at HEAD. Create an initial commit in the registered repository, then retry."
+        submit("empty-head-1"),
+        Err(RpcError::InvalidParamsDetail(
+            crate::base_resolver::BASE_UNSELECTABLE.to_owned()
+        ))
     );
-    assert_eq!(first["sessions"], json!([]));
+    assert_eq!(api.dispatch("tasks.list", Value::Null).unwrap(), json!([]));
 
     run_git(&empty_repo, &["config", "user.name", "executor test"]);
     run_git(
@@ -2739,25 +2749,53 @@ fn launch_failures_are_stored_on_their_attempt_and_survive_retry() {
     run_git(&empty_repo, &["add", "initial.txt"]);
     run_git(&empty_repo, &["commit", "-m", "initial"]);
 
+    submit("empty-head-2").unwrap();
+    assert_eq!(
+        api.dispatch("tasks.list", Value::Null)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    api.shutdown();
+}
+
+#[test]
+fn launch_failures_are_stored_on_their_attempt_and_survive_retry() {
+    let fixture = Fixture::new();
+    let api = fixture.api(&fixture.root.path().join("missing-codex"));
+    let task_id = fixture.submit(&api, "launch-failure-1", 1);
+    let first = wait_state(&api, &task_id, "Failed");
+    let first_sessions = first["sessions"].as_array().unwrap();
+    assert_eq!(first_sessions.len(), 1);
+    assert_eq!(first_sessions[0]["state"], "Aborted");
+    assert_eq!(first_sessions[0]["attempt_id"], first["attempts"][0]["id"]);
+
     api.dispatch(
         "tasks.retry",
-        json!({"task_id": task_id, "idempotency_key": "empty-head-retry"}),
+        json!({"task_id": task_id, "idempotency_key": "launch-failure-retry-1"}),
     )
     .unwrap();
     wait_until("second launch failure", || {
-        let record = task(&api, task_id);
+        let record = task(&api, &task_id);
         record["state"] == "Failed" && record["attempts"].as_array().unwrap().len() == 2
     });
-    let retried = task(&api, task_id);
+    let retried = task(&api, &task_id);
     let attempts = retried["attempts"].as_array().unwrap();
     assert_eq!(attempts[0]["state"], "Failed");
     assert_eq!(attempts[1]["state"], "Failed");
-    assert_eq!(
-        attempts[1]["failure_reason"],
-        "The daemon could not start the selected agent. Check that its CLI is installed and signed in, then retry; see the daemon log for details."
-    );
-    assert_ne!(attempts[0]["failure_reason"], attempts[1]["failure_reason"]);
-    assert_eq!(retried["sessions"][0]["attempt_id"], attempts[1]["id"]);
+    for attempt in attempts {
+        assert_eq!(
+            attempt["failure_reason"],
+            "The daemon could not start the selected agent. Check that its CLI is installed and signed in, then retry; see the daemon log for details."
+        );
+    }
+    let sessions = retried["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions
+        .iter()
+        .any(|session| session["attempt_id"] == attempts[1]["id"]));
     api.shutdown();
 }
 
@@ -2936,24 +2974,6 @@ fn a_missing_treehouse_fails_the_attempt_with_a_stable_reason() {
 }
 
 #[test]
-fn a_missing_base_branch_fails_the_attempt_with_a_stable_reason() {
-    let fixture = Fixture::new();
-    // No agent can start: the worktree fails first.
-    let api = fixture.api(&fixture.root.path().join("missing-codex"));
-    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
-    store
-        .set_project_defaults(&project_defaults_row(&fixture, "deleted-branch"))
-        .unwrap();
-    let task_id = fixture.submit(&api, "base-2", 0);
-
-    let failed = wait_state(&api, &task_id, "Failed");
-    assert_eq!(failed["attempts"][0]["failure_reason"], BASE_BRANCH_MISSING);
-    assert!(!BASE_BRANCH_MISSING.contains("deleted-branch"));
-    assert_eq!(failed["sessions"], json!([]));
-    api.shutdown();
-}
-
-#[test]
 fn a_tag_with_the_base_branchs_name_never_decides_the_base() {
     let fixture = Fixture::new();
     run_git(&fixture.repo, &["checkout", "-q", "-b", "release-1"]);
@@ -2991,19 +3011,32 @@ fn a_tag_with_the_base_branchs_name_never_decides_the_base() {
 }
 
 #[test]
-fn an_unsafe_stored_base_branch_fails_the_attempt_with_a_stable_reason() {
+fn an_unsafe_base_branch_is_refused_at_admission() {
     let fixture = Fixture::new();
     let api = fixture.api(&fixture.root.path().join("missing-codex"));
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     store
         .set_project_defaults(&project_defaults_row(&fixture, "main~1"))
         .unwrap();
-    let task_id = fixture.submit(&api, "base-4", 0);
-
-    let failed = wait_state(&api, &task_id, "Failed");
-    assert_eq!(failed["attempts"][0]["failure_reason"], BASE_BRANCH_MISSING);
-    assert_eq!(failed["sessions"], json!([]));
+    let refused = api.dispatch(
+        "tasks.submit",
+        json!({
+            "idempotency_key": "unsafe-base-1",
+            "contract": launch_contract(&fixture, "codex"),
+        }),
+    );
+    assert!(matches!(refused, Err(RpcError::InvalidParamsDetail(_))));
+    assert_eq!(api.dispatch("tasks.list", Value::Null).unwrap(), json!([]));
     api.shutdown();
+}
+
+#[test]
+fn an_unresolvable_base_ref_reports_the_base_branch_missing_reason() {
+    let error = GitError::InvalidBaseRef {
+        refspec: "refs/heads/feat/gone".to_owned(),
+        detail: "not a valid object name".to_owned(),
+    };
+    assert_eq!(worktree_failure_reason(&error), BASE_BRANCH_MISSING);
 }
 
 #[test]
@@ -3073,7 +3106,8 @@ fn update_idle_waits_for_a_running_agent_and_its_supervisor_then_accepts() {
                 "delivery": "ReportOnly",
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 0,
-                "max_repairs": 0
+                "max_repairs": 0,
+                "profile": "standard"
             }
         }),
     );
@@ -3087,25 +3121,24 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
     let data = fixture.data();
     let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
     fixture.register(&store);
-    store
-        .create(&TaskContract {
-            id: "queued-task".into(),
-            project_id: fixture.project_id(),
-            parent_id: None,
-            objective: "wait for the gate".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
-        .unwrap();
+    let contract = TaskContract {
+        id: "queued-task".into(),
+        project_id: fixture.project_id(),
+        parent_id: None,
+        objective: "wait for the gate".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
+    create_task(&store, &fixture, &contract);
     store
         .transition("queued-task", orchestrator_core::task::TaskEvent::Admit)
         .unwrap();
@@ -3324,9 +3357,7 @@ fn queue_snapshot_reports_a_closed_restart_gate_from_the_running_executor() {
         fixture.register(&store);
         // Running with no recorded process identity: the gate cannot open.
         seed_interrupted_run(&store, &fixture, "unknown", None);
-        store
-            .create(&queued_contract(&fixture, "held-back"))
-            .unwrap();
+        create_task(&store, &fixture, &queued_contract(&fixture, "held-back"));
         store.transition("held-back", TaskEvent::Admit).unwrap();
     }
     let api = DaemonApi::with_executor(&data, fixture.config(&data, &succeeding_agent(&fixture)))
@@ -3366,7 +3397,7 @@ fn queue_snapshot_orders_the_queue_from_the_executors_fairness_cursor() {
             if let Some(project) = project {
                 contract.project_id = project.into();
             }
-            store.create(&contract).unwrap();
+            create_task(&store, &fixture, &contract);
             store.transition(id, TaskEvent::Admit).unwrap();
         }
     }
@@ -4872,7 +4903,9 @@ mod steer_paths {
         let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
         fixture.register(&store);
         // No worktree: the monitor never reads one, and leasing one needs the treehouse sidecar.
-        store.create(&queued_contract(&fixture, task_id)).unwrap();
+        let contract = queued_contract(&fixture, task_id);
+        let assignment = crate::base_resolver::test_assignment(&contract);
+        store.create(&contract, &assignment).unwrap();
         store.transition(task_id, TaskEvent::Admit).unwrap();
         let attempt_id = format!("{task_id}-attempt-1");
         let session_id = format!("{task_id}-session-1");
@@ -5156,5 +5189,48 @@ fn tasks_steer_queues_message_and_interrupts_running_task_to_resume() {
     wait_state(&api, &task_id, "Succeeded");
     let task = store.get(&task_id).unwrap();
     assert!(task.sessions.len() >= 2);
+    api.shutdown();
+}
+
+#[test]
+fn a_retry_launches_from_the_base_the_task_was_admitted_on() {
+    let fixture = Fixture::new();
+    let first_ran = fixture.marker("first-ran");
+    let agent = fixture.script(
+        "flaky-agent",
+        &format!(
+            "{THREAD_STARTED}if [ -f '{0}' ]; then echo produced > agent-output.txt; {TURN_COMPLETED} exit 0; fi\ntouch '{0}'\nexit 3\n",
+            first_ran.display()
+        ),
+    );
+    let api = fixture.api(&agent);
+    let task_id = fixture.submit(&api, "pinned-base-1", 1);
+    let admitted = wait_state(&api, &task_id, "Failed")["assignment"].clone();
+    let admitted_base = admitted["base_commit"].as_str().unwrap().to_owned();
+
+    fs::write(fixture.repo.join("moved-on.txt"), "later\n").unwrap();
+    run_git(&fixture.repo, &["add", "moved-on.txt"]);
+    run_git(&fixture.repo, &["commit", "-q", "-m", "moved on"]);
+
+    api.dispatch(
+        "tasks.retry",
+        json!({"task_id": task_id, "idempotency_key": "retry-pinned-1"}),
+    )
+    .unwrap();
+    assert_eq!(
+        wait_state(&api, &task_id, "Succeeded")["assignment"],
+        admitted
+    );
+
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let bases: Vec<String> = store
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .filter(|workspace| workspace.task_id == task_id)
+        .map(|workspace| workspace.base_commit)
+        .collect();
+    assert_eq!(bases.len(), 2);
+    assert!(bases.iter().all(|base| *base == admitted_base));
     api.shutdown();
 }

@@ -81,24 +81,25 @@ pub(super) fn succeeded_task(
     branch: &str,
     delivery: DeliveryPolicy,
 ) {
+    let contract = TaskContract {
+        id: id.to_owned(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: format!("Add tests ({id})"),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.to_owned(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: format!("Add tests ({id})"),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery,
-            autonomy: AutonomyPolicy::ApprovalRequired,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: PermissionLevel::Restricted,
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(id, TaskEvent::Admit).unwrap();
     api.store
@@ -141,24 +142,25 @@ pub(super) fn succeeded_task(
 
 /// A task that delivers by pull request and failed.
 pub(super) fn failed_pr_task(api: &DaemonApi, id: &str, project: &str) {
+    let contract = TaskContract {
+        id: id.to_owned(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: format!("Add tests ({id})"),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::PullRequest,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.to_owned(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: format!("Add tests ({id})"),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::PullRequest,
-            autonomy: AutonomyPolicy::ApprovalRequired,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: PermissionLevel::Restricted,
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(id, TaskEvent::Admit).unwrap();
     api.store
@@ -442,24 +444,25 @@ fn landing_poller_ignores_tasks_that_do_not_deliver_by_pull_request_or_have_not_
 /// A task that delivers by pull request and is still `Created`.
 pub(super) fn submit_pr_task_not_finished(api: &DaemonApi, project: &str) -> String {
     let id = "task-queued".to_owned();
+    let contract = TaskContract {
+        id: id.clone(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: "Not finished".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::PullRequest,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.clone(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: "Not finished".to_owned(),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::PullRequest,
-            autonomy: AutonomyPolicy::ApprovalRequired,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: PermissionLevel::Restricted,
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(&id, TaskEvent::Admit).unwrap();
     id

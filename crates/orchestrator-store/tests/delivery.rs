@@ -2,6 +2,7 @@ use orchestrator_core::approval::{
     ActionMismatch, Actor, ApprovalAction, ApprovalActionKind, ApprovalError, ApproverAllowlist,
     ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -14,6 +15,15 @@ use tempfile::TempDir;
 
 const CANDIDATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
+
 fn new_store() -> (TempDir, SqliteStore) {
     let directory = tempfile::tempdir().expect("temporary SQLite directory");
     let store =
@@ -25,24 +35,25 @@ fn new_store() -> (TempDir, SqliteStore) {
             settings: json!({}),
         })
         .expect("register project");
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "deliver verified candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "deliver verified candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "test-agent".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &assignment_for(&contract))
         .expect("create task");
     (directory, store)
 }
@@ -350,24 +361,25 @@ fn all_delivery_steps_survive_reopen() {
         "delivery-1",
         &action(ActionKind::LocalReviewMerge, 7, CANDIDATE),
     );
+    let contract = TaskContract {
+        id: "task-2".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "deliver second candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     store
-        .create(&TaskContract {
-            id: "task-2".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "deliver second candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "test-agent".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &assignment_for(&contract))
         .expect("create second task");
     let second_action = ApprovalAction::new(
         ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),

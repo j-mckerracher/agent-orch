@@ -660,9 +660,9 @@ impl ProposeExec {
                 };
                 // Actions run under the mutation gate: do not probe a CLI here. These
                 // defaults were checked on save; the executor rechecks before launching.
-                let contract =
+                let checked =
                     api.checked_contract_without_catalog(&submit, &submit.idempotency_key)?;
-                api.store.create(&contract)?;
+                api.store.create(&checked.contract, &checked.assignment)?;
                 true
             }
         };
@@ -1886,6 +1886,7 @@ impl DaemonApi {
                 submit: TaskSubmitParams {
                     idempotency_key: key,
                     contract: TaskSubmission {
+                        profile: Some(profile_for_copy(old.assignment.as_ref())),
                         project_id: old.contract.project_id,
                         parent_id: old.contract.parent_id,
                         objective,
@@ -2014,6 +2015,7 @@ impl DaemonApi {
                     permission: Some(propose.permission.unwrap_or(TASK_DEFAULT_PERMISSION)),
                     work_item: propose.work_item.map(|item| item.confirmed()),
                     work_class: propose.work_class,
+                    profile: Some(propose.profile.unwrap_or(AssignmentProfile::Standard)),
                 },
             },
             link,

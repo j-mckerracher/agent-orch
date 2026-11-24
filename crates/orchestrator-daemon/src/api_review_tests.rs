@@ -106,12 +106,9 @@ fn fixture() -> Fixture {
         })
         .unwrap();
     api.store.restore_coordinator("project-1").unwrap();
+    let task = contract("task-1", "project-1", DeliveryPolicy::LocalReview);
     api.store
-        .create(&contract(
-            "task-1",
-            "project-1",
-            DeliveryPolicy::LocalReview,
-        ))
+        .create(&task, &crate::base_resolver::test_assignment(&task))
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     api.store
@@ -1126,7 +1123,9 @@ fn attempts_api(
         .unwrap();
     let mut task = contract("task-1", "project-1", DeliveryPolicy::LocalReview);
     task.model_selection = selection;
-    api.store.create(&task).unwrap();
+    api.store
+        .create(&task, &crate::base_resolver::test_assignment(&task))
+        .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     for (index, id) in sessions.iter().enumerate() {
         let attempt_id = format!("attempt-{index}");

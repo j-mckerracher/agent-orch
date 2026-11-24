@@ -148,6 +148,7 @@ describe("live workstreams adapter", () => {
           objective: "Add a REPL",
           kind: "Investigate",
           agent: "codex",
+          profile: "standard",
           dependencies: [],
           verification: "None",
           delivery: "LocalReview",

@@ -11,9 +11,9 @@ import {
   type ChangeRequestSource,
   type ReviewEvidenceSource,
 } from "./sources";
-import { DIFF, approval, evidenceFor, evidenceSource, fail, makeClient, taskRecord, type TestClient } from "./testing";
+import { DIFF, approval, assignmentFixture, evidenceFor, evidenceSource, fail, makeClient, taskRecord, type TestClient } from "./testing";
 import { APPROVER_REQUIRED_NOTICE } from "../daemon/errors";
-import type { Approval } from "../daemon/types";
+import type { Approval, TaskAssignmentWire } from "../daemon/types";
 
 interface Setup {
   client: TestClient;
@@ -23,13 +23,13 @@ interface Setup {
   evidence: ReviewEvidenceSource;
 }
 
-function setup(opts: { approvals?: Approval[]; scope?: { taskId?: string }; fixtureEvidence?: boolean; changeSource?: ChangeRequestSource; record?: ReviewScreenProps["record"]; workstreamOf?: ReviewScreenProps["workstreamOf"] } = {}) {
+function setup(opts: { approvals?: Approval[]; scope?: { taskId?: string }; fixtureEvidence?: boolean; changeSource?: ChangeRequestSource; record?: ReviewScreenProps["record"]; workstreamOf?: ReviewScreenProps["workstreamOf"]; assignment?: TaskAssignmentWire | null } = {}) {
   const approvals = opts.approvals ?? [approval()];
   const state = { list: [...approvals] };
   const client = makeClient({
     "approvals.list": () => state.list.filter((a) => a.state.state === "requested"),
     "tasks.list": () => [taskRecord("task-1", "project-1"), taskRecord("task-2", "project-2")],
-    "tasks.get": (p) => taskRecord(String(p.task_id), p.task_id === "task-2" ? "project-2" : "project-1"),
+    "tasks.get": (p) => taskRecord(String(p.task_id), p.task_id === "task-2" ? "project-2" : "project-1", "LocalReview", opts.assignment ?? null),
     "workspaces.diff": (p) => ({ task_id: p.task_id, workspace_id: "ws-1", diff: p.path ? `diff for ${String(p.path)}\n+x` : DIFF }),
     "approvals.resolve": (p) => {
       const target = state.list.find((a) => a.id === p.approval_id)!;
@@ -130,6 +130,33 @@ describe("S6 identity, diff and navigation", () => {
     expect(details.open).toBe(false);
     expect(within(details).getByRole("region", { name: "Candidate identity" })).toBeTruthy();
     expect(within(details).getByRole("region", { name: "Record probe" })).toBeTruthy();
+  });
+
+  it("shows the stored assignment in the identity facts, with the base commit shortened to 12 characters", async () => {
+    setup({ assignment: { ...assignmentFixture("high-risk"), reason_codes: ["PROVISIONAL_ASSIGNMENT", "ORDINARY_PROSE_ONLY"] } });
+    await ready();
+    const identity = screen.getByRole("region", { name: "Candidate identity" });
+    expect(within(identity).getByText("Assignment")).toBeTruthy();
+    expect(identity.textContent).toContain("high-risk · provisional · reasons: PROVISIONAL_ASSIGNMENT, ORDINARY_PROSE_ONLY · base bbbbbbbbbbbb");
+    expect(identity.textContent).not.toContain("b".repeat(13));
+  });
+
+  it("shows the evidence obligations, policy version and shortened digests with the full digests on hover", async () => {
+    setup({ assignment: assignmentFixture("standard") });
+    await ready();
+    const identity = screen.getByRole("region", { name: "Candidate identity" });
+    expect(within(identity).getByText("verification-run")).toBeTruthy();
+    expect(within(identity).getByText("assignment-profile-policy-v1")).toBeTruthy();
+    const policy = within(identity).getByText(`sha256:${"c".repeat(12)}`);
+    expect(policy.getAttribute("title")).toBe(`sha256:${"c".repeat(64)}`);
+    const contract = within(identity).getByText(`sha256:${"d".repeat(12)}`);
+    expect(contract.getAttribute("title")).toBe(`sha256:${"d".repeat(64)}`);
+  });
+
+  it("renders no assignment line for a legacy task whose assignment is null", async () => {
+    setup({ assignment: null });
+    await ready();
+    expect(within(screen.getByRole("region", { name: "Candidate identity" })).queryByText("Assignment")).toBeNull();
   });
 
   it("offers Changes, Evidence, Request changes and History as tabs, with the file count on Changes", async () => {

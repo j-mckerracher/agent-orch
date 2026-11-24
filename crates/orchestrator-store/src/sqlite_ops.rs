@@ -3,6 +3,7 @@
 //! Task transitions use the core state table and commit state plus audit event
 //! in one transaction. Other records are append-only. Updated: 2026-11-08T18:09:45+00:00.
 
+use orchestrator_core::assignment_profile::TaskAssignment;
 use orchestrator_core::authorization::Approval;
 use orchestrator_core::contract::{validate as validate_contract, TaskContract};
 use orchestrator_core::identity::{ExactProcessIdentity, ProcessClassification, ProcessIdentity};
@@ -353,7 +354,10 @@ impl SqliteStore {
 
     /// The task's newest workspace. Each attempt adds its own as it starts, so this is the running
     /// attempt's. Insertion order (`rowid`) is used because identifiers sort wrongly past nine.
-    pub fn latest_workspace_for_task(&self, task_id: &str) -> Result<Option<Workspace>, StoreError> {
+    pub fn latest_workspace_for_task(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<Workspace>, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             let row = sqlx::query(
@@ -1846,19 +1850,23 @@ async fn close_cancellation_owner(
 pub(crate) async fn create_in(
     transaction: &mut Transaction<'_, Sqlite>,
     contract: &TaskContract,
+    assignment: &TaskAssignment,
 ) -> Result<(), StoreError> {
     validate_contract(contract)?;
     validate_task_id(&contract.id)?;
+    assignment.validate_for(contract)?;
     let state = encode(&TaskState::Created)?;
     let contract_json = encode(contract)?;
+    let assignment_json = encode(assignment)?;
     let inserted = sqlx::query(
-        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(id) DO NOTHING",
+        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, assignment_json) VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO NOTHING",
     )
     .bind(&contract.id)
     .bind(&contract.project_id)
     .bind(contract.parent_id.as_deref())
     .bind(state)
     .bind(contract_json)
+    .bind(assignment_json)
     .execute(&mut **transaction)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -1913,11 +1921,16 @@ pub(crate) async fn update_attempt_state_in(
 }
 
 impl Store for SqliteStore {
-    fn create(&self, contract: &TaskContract) -> Result<(), StoreError> {
+    fn create(
+        &self,
+        contract: &TaskContract,
+        assignment: &TaskAssignment,
+    ) -> Result<(), StoreError> {
         let contract = contract.clone();
+        let assignment = assignment.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            create_in(&mut transaction, &contract).await?;
+            create_in(&mut transaction, &contract, &assignment).await?;
             transaction.commit().await?;
             Ok(())
         })
@@ -2290,13 +2303,19 @@ pub(crate) async fn load_record(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
 ) -> Result<TaskRecord, StoreError> {
-    let row = sqlx::query("SELECT state, contract_json, version FROM tasks WHERE id = ?")
-        .bind(task_id)
-        .fetch_optional(&mut **transaction)
-        .await?
-        .ok_or_else(|| StoreError::NotFound(task_id.to_owned()))?;
+    let row = sqlx::query(
+        "SELECT state, contract_json, assignment_json, version FROM tasks WHERE id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?
+    .ok_or_else(|| StoreError::NotFound(task_id.to_owned()))?;
     let state: TaskState = decode(&row.try_get::<String, _>("state")?)?;
     let contract: TaskContract = decode(&row.try_get::<String, _>("contract_json")?)?;
+    let assignment = row
+        .try_get::<Option<String>, _>("assignment_json")?
+        .map(|json| decode::<TaskAssignment>(&json))
+        .transpose()?;
     let version =
         u64::try_from(row.try_get::<i64, _>("version")?).map_err(|_| StoreError::Corrupt {
             task_id: task_id.to_owned(),
@@ -2344,6 +2363,7 @@ pub(crate) async fn load_record(
 
     Ok(TaskRecord {
         contract,
+        assignment,
         state,
         attempts,
         sessions,
@@ -2542,7 +2562,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
         store.register_project(&project()).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store
             .call(|pool| async move {
                 sqlx::query(
@@ -2609,7 +2631,9 @@ mod tests {
         {
             let store = SqliteStore::new(&path).unwrap();
             store.register_project(&project).unwrap();
-            store.create(&contract("t1")).unwrap();
+            store
+                .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+                .unwrap();
             assert!(matches!(
                 store.transition("t1", TaskEvent::ExecutionStarted),
                 Err(StoreError::IllegalTransition(_))
@@ -2673,12 +2697,12 @@ mod tests {
         let first_start = Arc::clone(&start);
         let first_thread = std::thread::spawn(move || {
             first_start.wait();
-            first.create(&contract("t1"))
+            first.create(&contract("t1"), &crate::test_assignment(&contract("t1")))
         });
         let second_start = Arc::clone(&start);
         let second_thread = std::thread::spawn(move || {
             second_start.wait();
-            second.create(&contract("t2"))
+            second.create(&contract("t2"), &crate::test_assignment(&contract("t2")))
         });
         start.wait();
 
@@ -2706,7 +2730,9 @@ mod tests {
         let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
         store.register_project(&project()).unwrap();
         for id in ["t1", "t2", "t3", "t4"] {
-            store.create(&contract(id)).unwrap();
+            store
+                .create(&contract(id), &crate::test_assignment(&contract(id)))
+                .unwrap();
         }
         store.transition("t2", TaskEvent::Admit).unwrap();
         store.transition("t4", TaskEvent::CancelRequested).unwrap();

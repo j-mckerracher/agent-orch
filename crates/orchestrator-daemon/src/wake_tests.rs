@@ -255,7 +255,11 @@ fn contract(id: &str, objective: &str) -> TaskContract {
 
 /// A task held Queued: no attempt, no session.
 fn queue_task(f: &Fixture, id: &str, objective: &str) {
-    f.api.store.create(&contract(id, objective)).unwrap();
+    let task = contract(id, objective);
+    f.api
+        .store
+        .create(&task, &crate::base_resolver::test_assignment(&task))
+        .unwrap();
     f.api.store.transition(id, TaskEvent::Admit).unwrap();
 }
 
@@ -266,7 +270,10 @@ fn run_task(f: &Fixture, id: &str, objective: &str) {
 
 fn run_contract(f: &Fixture, contract: TaskContract) {
     let id = contract.id.as_str();
-    f.api.store.create(&contract).unwrap();
+    f.api
+        .store
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
+        .unwrap();
     f.api.store.transition(id, TaskEvent::Admit).unwrap();
     let attempt = format!("{id}-a1");
     let store = &f.api.store;
@@ -1931,7 +1938,8 @@ fn a_stall_never_costs_a_wake_turn_or_a_cap() {
 }
 
 #[test]
-fn a_quiet_unchanged_task_stays_on_the_board_and_journals_its_silence_after_crossing_its_wall_time() {
+fn a_quiet_unchanged_task_stays_on_the_board_and_journals_its_silence_after_crossing_its_wall_time()
+{
     let f = fixture();
     let worktree = git_worktree(f._directory.path());
     run_task_in_worktree(&f, &worktree);
@@ -1945,14 +1953,21 @@ fn a_quiet_unchanged_task_stays_on_the_board_and_journals_its_silence_after_cros
     }
     let stalled = records_of(&f, WakeKind::TaskStalled);
     assert!(
-        stalled.iter().any(|record| record.dedupe_key.ends_with(":wall_time")),
+        stalled
+            .iter()
+            .any(|record| record.dedupe_key.ends_with(":wall_time")),
         "the wall-time overrun is journaled"
     );
     assert!(
-        stalled.iter().any(|record| record.dedupe_key.ends_with(":no_events")),
+        stalled
+            .iter()
+            .any(|record| record.dedupe_key.ends_with(":no_events")),
         "the silence is journaled too, though the wall-time record came first"
     );
-    assert!(f.api.stalls.get("t-1").is_some(), "the quiet task is still on the board");
+    assert!(
+        f.api.stalls.get("t-1").is_some(),
+        "the quiet task is still on the board"
+    );
 }
 
 #[test]
@@ -1965,7 +1980,12 @@ fn a_removed_worktree_of_an_earlier_attempt_does_not_block_the_running_attempts_
         .add_workspace(&orchestrator_core::records::Workspace {
             id: "t-1-w0".into(),
             task_id: "t-1".into(),
-            path: f._directory.path().join("removed").to_string_lossy().into_owned(),
+            path: f
+                ._directory
+                .path()
+                .join("removed")
+                .to_string_lossy()
+                .into_owned(),
             branch: "main".into(),
             base_commit: "0".repeat(40),
         })
@@ -2168,12 +2188,20 @@ fn a_finding_never_cancels_or_revises_a_task() {
 fn git_worktree(root: &std::path::Path) -> std::path::PathBuf {
     let path = root.join("worktree");
     std::fs::create_dir_all(&path).unwrap();
-    for args in [&["init", "-b", "main"][..], &["commit", "--allow-empty", "-m", "base"][..]] {
+    for args in [
+        &["init", "-b", "main"][..],
+        &["commit", "--allow-empty", "-m", "base"][..],
+    ] {
         let status = std::process::Command::new("git")
             .current_dir(&path)
             .env("GIT_CONFIG_GLOBAL", "/nonexistent-git-global")
             .env("GIT_CONFIG_SYSTEM", "/nonexistent-git-system")
-            .args(["-c", "user.name=Wake Test", "-c", "user.email=wake@example.invalid"])
+            .args([
+                "-c",
+                "user.name=Wake Test",
+                "-c",
+                "user.email=wake@example.invalid",
+            ])
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .status()
@@ -2259,7 +2287,10 @@ fn a_failed_worktree_read_keeps_the_last_mark_and_is_read_again_on_the_next_tick
     hide_git_dir(&worktree);
     advance(&f, 10 * MINUTE + SLACK);
     tick(&f);
-    assert!(f.api.stalls.get("t-1").is_none(), "the failed check neither stalls nor journals");
+    assert!(
+        f.api.stalls.get("t-1").is_none(),
+        "the failed check neither stalls nor journals"
+    );
     assert!(records_of(&f, WakeKind::TaskStalled).is_empty());
     restore_git_dir(&worktree);
     tick(&f);
@@ -2278,11 +2309,17 @@ fn set_workspaces_table_offline(directory: &std::path::Path, offline: bool) {
     } else {
         "ALTER TABLE workspaces_offline RENAME TO workspaces"
     };
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     runtime.block_on(async {
         let url = format!("sqlite://{}", directory.join("store.sqlite").display());
         let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
-        sqlx::query(statement).execute(&mut connection).await.unwrap();
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
     });
 }
 
@@ -2296,7 +2333,9 @@ fn a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls() {
     tick(&f);
     set_workspaces_table_offline(f._directory.path(), true);
     advance(&f, 10 * MINUTE + SLACK);
-    f.wake.tick().expect("a store error on the worktree read does not fail the scan");
+    f.wake
+        .tick()
+        .expect("a store error on the worktree read does not fail the scan");
     assert!(f.api.stalls.get("t-1").is_none());
     assert!(records_of(&f, WakeKind::TaskStalled).is_empty());
     set_workspaces_table_offline(f._directory.path(), false);
@@ -2359,7 +2398,11 @@ fn a_stalled_task_is_on_the_board_until_its_work_resumes() {
     tick(&f);
     advance(&f, 10 * MINUTE + SLACK);
     tick(&f);
-    let stall = f.api.stalls.get("t-1").expect("the quiet task is on the board");
+    let stall = f
+        .api
+        .stalls
+        .get("t-1")
+        .expect("the quiet task is on the board");
     assert!(stall.for_ms >= 10 * MINUTE);
     let queue = f.api.dispatch("queue.snapshot", json!({})).unwrap();
     assert_eq!(queue["running"][0]["stalled"]["for_ms"], stall.for_ms);
@@ -2370,7 +2413,10 @@ fn a_stalled_task_is_on_the_board_until_its_work_resumes() {
     f.pulse.touch_at("t-1-s1", f.clock.now_ms());
     advance(&f, 9 * MINUTE + SLACK);
     tick(&f);
-    assert!(f.api.stalls.get("t-1").is_none(), "work resumed, so the board clears");
+    assert!(
+        f.api.stalls.get("t-1").is_none(),
+        "work resumed, so the board clears"
+    );
     let queue = f.api.dispatch("queue.snapshot", json!({})).unwrap();
     assert!(queue["running"][0].get("stalled").is_none());
 }

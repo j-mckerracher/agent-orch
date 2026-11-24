@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -16,6 +17,9 @@ use tempfile::TempDir;
 
 const TASK: &str = "task-1";
 const ATTEMPT: &str = "a1";
+
+/// Base for tasks that never launch a worktree; any valid commit id will do.
+const UNLAUNCHED_BASE: &str = "1111111111111111111111111111111111111111";
 
 /// The treehouse binary from `AGENT_ORCH_TREEHOUSE_PROGRAM`, with its private home under `data_dir`.
 fn bundled_treehouse(data_dir: &Path) -> Treehouse {
@@ -51,7 +55,8 @@ fn candidate(verification: VerificationPolicy) -> Candidate {
     let worktrees_root = root.path().join("worktrees");
     fs::create_dir_all(&worktrees_root).expect("create worktree root");
     let store = SqliteStore::new(&root.path().join("store.sqlite")).expect("open store");
-    create_task(&store, &project(&primary, json!({})), verification);
+    let base = git(&primary, &["rev-parse", "HEAD"]);
+    create_task(&store, &project(&primary, json!({})), verification, &base);
     let treehouse = bundled_treehouse(root.path());
     let worktree = create_task_worktree(
         &repository,
@@ -88,6 +93,7 @@ fn in_place(verification: VerificationPolicy) -> (TempDir, SqliteStore) {
         &store,
         &project(root.path(), json!({"in_place": true})),
         verification,
+        UNLAUNCHED_BASE,
     );
     (root, store)
 }
@@ -100,28 +106,39 @@ fn project(root_path: &Path, settings: Value) -> Project {
     }
 }
 
+fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
+    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
+        .expect("provisional standard assignment")
+}
+
 /// Registers the project, creates the task, and drives it to `Verifying` with
 /// a `CandidateReady` attempt.
-fn create_task(store: &SqliteStore, project: &Project, verification: VerificationPolicy) {
+fn create_task(
+    store: &SqliteStore,
+    project: &Project,
+    verification: VerificationPolicy,
+    base: &str,
+) {
     store.register_project(project).expect("register project");
+    let contract = TaskContract {
+        id: TASK.into(),
+        project_id: project.id.clone(),
+        parent_id: None,
+        objective: "verify candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 1,
+        max_repairs: 1,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     store
-        .create(&TaskContract {
-            id: TASK.into(),
-            project_id: project.id.clone(),
-            parent_id: None,
-            objective: "verify candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "test-agent".into(),
-            dependencies: Vec::new(),
-            verification,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 1,
-            max_repairs: 1,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &assignment_for(&contract, base))
         .expect("create task");
     store
         .transition(TASK, TaskEvent::Admit)
@@ -283,6 +300,7 @@ fn cancel_flag_records_nothing_even_when_the_candidate_is_unusable() {
         &store,
         &project(root.path(), json!({})),
         VerificationPolicy::None,
+        UNLAUNCHED_BASE,
     );
     let cancel = AtomicBool::new(true);
 
@@ -304,6 +322,7 @@ fn unusable_candidate_fails_the_attempt_so_it_can_be_retried() {
         &store,
         &project(root.path(), json!({})),
         VerificationPolicy::None,
+        UNLAUNCHED_BASE,
     );
     let cancel = AtomicBool::new(false);
 

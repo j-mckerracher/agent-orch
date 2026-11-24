@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -21,6 +22,15 @@ use orchestrator_store::{
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -73,25 +83,24 @@ fn open(directory: &Path) -> SqliteStore {
 /// A task with a Running attempt `{id}-a1` and a Running session `{id}-s1`, as the executor
 /// leaves a live run.
 fn run_task(store: &SqliteStore, id: &str) {
-    store
-        .create(&TaskContract {
-            id: id.into(),
-            project_id: "p".into(),
-            parent_id: None,
-            objective: "Pick a database".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            work_item: None,
-            permission: Default::default(),
-        })
-        .unwrap();
+    let contract = TaskContract {
+        id: id.into(),
+        project_id: "p".into(),
+        parent_id: None,
+        objective: "Pick a database".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        work_item: None,
+        permission: Default::default(),
+    };
+    store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition(id, TaskEvent::Admit).unwrap();
     let attempt = format!("{id}-a1");
     store
@@ -899,25 +908,24 @@ fn a_busy_task_takes_no_message_and_one_not_started_queues_it_for_the_launch() {
     assert_eq!(target.attempt_id, "busy-a1");
     assert_eq!(target.agent_session_id.as_deref(), Some("agent-busy-1"));
     assert!(store.tasks_ready_to_resume().unwrap().contains("busy"));
-    store
-        .create(&TaskContract {
-            id: "early".into(),
-            project_id: "p".into(),
-            parent_id: None,
-            objective: "Pick a database".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            work_item: None,
-            permission: Default::default(),
-        })
-        .unwrap();
+    let contract = TaskContract {
+        id: "early".into(),
+        project_id: "p".into(),
+        parent_id: None,
+        objective: "Pick a database".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        work_item: None,
+        permission: Default::default(),
+    };
+    store.create(&contract, &assignment_for(&contract)).unwrap();
     // Created: the user's message waits for the launch; the orchestrator's is refused.
     assert_eq!(
         WaitError::of(

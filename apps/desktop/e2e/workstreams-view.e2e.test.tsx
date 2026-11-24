@@ -32,6 +32,7 @@ describe("WorkstreamsView over the real daemon", () => {
         objective: "Prove the view",
         kind: "Implement",
         agent: "codex",
+        profile: "standard",
         dependencies: [],
         verification: "None",
         delivery: "LocalReview",

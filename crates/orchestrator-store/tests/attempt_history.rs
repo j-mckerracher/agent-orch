@@ -1,9 +1,19 @@
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
 use orchestrator_store::{SqliteStore, Store, StoreError};
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn contract() -> TaskContract {
     TaskContract {
@@ -35,7 +45,9 @@ fn prepare_task(store: &SqliteStore) {
             settings: serde_json::json!({}),
         })
         .unwrap();
-    store.create(&contract()).unwrap();
+    store
+        .create(&contract(), &assignment_for(&contract()))
+        .unwrap();
     store.transition("task-1", TaskEvent::Admit).unwrap();
 }
 

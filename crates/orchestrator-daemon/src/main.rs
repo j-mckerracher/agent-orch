@@ -10,6 +10,7 @@
 //! Without the flag the daemon never reads stdin and no session can approve.
 mod activity;
 mod api;
+mod base_resolver;
 mod executor;
 mod idempotency;
 // Nothing starts a turn server until the turn wiring lands, so it is dead code until then.

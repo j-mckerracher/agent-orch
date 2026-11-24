@@ -1,3 +1,4 @@
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -5,6 +6,15 @@ use orchestrator_core::records::Project;
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
 use orchestrator_store::{IdempotencyStart, SqliteStore, Store, StoreError};
 use serde_json::json;
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn project() -> Project {
     Project {
@@ -36,7 +46,9 @@ fn contract() -> TaskContract {
 
 fn add_session_history(store: &SqliteStore) {
     store.register_project(&project()).unwrap();
-    store.create(&contract()).unwrap();
+    store
+        .create(&contract(), &assignment_for(&contract()))
+        .unwrap();
     store.transition("task-1", TaskEvent::Admit).unwrap();
     store
         .add_attempt(

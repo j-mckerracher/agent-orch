@@ -14,11 +14,20 @@ Open a project and use the New task form. Fill in Objective, pick the Agent (`co
 | Verification | Inherit, None, Commands | Inherit is the default and takes the project's or machine's checks. With Commands, one command per line runs against the finished work. |
 | Delivery | Inherit, ReportOnly, LocalReview, PullRequest | Inherit is the default and takes the project's or machine's delivery. ReportOnly never merges code. LocalReview waits for your authorization. PullRequest pushes a branch and opens a pull request. |
 | Autonomy | WorkspaceWrites, ApprovalRequired | WorkspaceWrites lets the agent write inside the worktree. ApprovalRequired needs approval for consequential actions. |
+| Profile | Docs only, Small, Standard, High risk | The verification profile the task is admitted with. The form proposes Standard. See [Verification profile](#verification-profile). |
 | Max retries, Max repairs | numbers | Bounds on re-running a failed task and repairing a failed verification. |
 
 Parent task and Dependencies are optional task IDs. A task waits until its dependencies finish.
 
 See [Project defaults](project-defaults.md#which-default-a-task-gets) for which layer decides an Inherit field.
+
+## Verification profile
+
+Every task is admitted with a verification profile, and a task submitted without a valid one is refused. MCAO records the decision with the task: the profile, its stage, the reason codes, the evidence the profile requires, the policy version, and the digests of the policy and the task contract. It also pins the base commit that the work is measured against, resolved when the task is admitted. A task in the [home directory](settings.md#home-directory) runs in place and has no base commit; a task in a project whose base cannot be resolved is refused.
+
+The task page and Review candidate show the stored decision under Assignment, Evidence required, Policy and Digests. Hover a digest to see its full value. A retry or relaunch keeps the stored profile and the pinned base, even if the project's branch has moved on. Revising, reassigning, splitting, or combining tasks copies the decision; combined tasks take the strictest profile of their sources. A task admitted before decisions were recorded has none, and its copies are admitted as a provisional Standard decision.
+
+The classification rules are in the [assignment profile policy](assignment-profile-policy-v1.md).
 
 ## Attach a work item
 

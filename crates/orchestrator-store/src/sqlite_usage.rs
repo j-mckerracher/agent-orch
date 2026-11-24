@@ -647,26 +647,27 @@ mod tests {
                 settings: serde_json::json!({}),
             })
             .unwrap();
+        let contract = TaskContract {
+            id: "t1".into(),
+            project_id: "p".into(),
+            parent_id: None,
+            objective: "x".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::Commands {
+                commands: vec![vec!["true".into()]],
+            },
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 1,
+            max_repairs: 1,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
         store
-            .create(&TaskContract {
-                id: "t1".into(),
-                project_id: "p".into(),
-                parent_id: None,
-                objective: "x".into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::Commands {
-                    commands: vec![vec!["true".into()]],
-                },
-                delivery: DeliveryPolicy::LocalReview,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 1,
-                max_repairs: 1,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-            })
+            .create(&contract, &crate::test_assignment(&contract))
             .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store

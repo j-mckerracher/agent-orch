@@ -56,7 +56,8 @@ fn submit_codex(client: &mut Client, project_id: &str) -> String {
                 "delivery": "ReportOnly",
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 0,
-                "max_repairs": 0
+                "max_repairs": 0,
+                "profile": "standard"
             }
         }))
         .unwrap();

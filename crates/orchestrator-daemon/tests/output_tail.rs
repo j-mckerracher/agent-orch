@@ -75,7 +75,8 @@ fn task_stderr_reaches_output_tail_and_limit_applies() {
                 "delivery": "ReportOnly",
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 0,
-                "max_repairs": 0
+                "max_repairs": 0,
+                "profile": "standard"
             }
         }))
         .unwrap();

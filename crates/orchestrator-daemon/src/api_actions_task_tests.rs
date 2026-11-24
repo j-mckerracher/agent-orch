@@ -6,6 +6,7 @@
 //! prepares the worktree, before any agent process starts. Keep it that way: a test that needs
 //! a real repository belongs in `tests/conversation_runtime.rs`, which runs the fake agent.
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::task::{Attempt, AuditEvent};
 use orchestrator_store::{ConversationTarget, ProposalState};
 
@@ -247,6 +248,7 @@ pub(super) fn chat_submit(key: &str, objective: &str) -> TaskSubmitParams {
             permission: Some(TASK_DEFAULT_PERMISSION),
             work_item: None,
             work_class: None,
+            profile: Some(AssignmentProfile::Standard),
         },
     }
 }
@@ -306,6 +308,7 @@ pub(super) fn submit_queued_at(
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 1,
                 "max_repairs": 1,
+                "profile": "standard",
                 "permission": permission
             }
         }),
@@ -388,6 +391,44 @@ fn link_task(api: &DaemonApi, workstream: &str, task_id: &str, key: &str) {
         json!({"workstream_id": workstream, "task_id": task_id, "idempotency_key": key}),
     )
     .unwrap();
+}
+
+/// Makes `task_id` a task admitted before migration 0087: its stored decision is gone.
+pub(super) fn clear_assignment(directory: &std::path::Path, task_id: &str) {
+    use sqlx::Connection;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query("UPDATE tasks SET assignment_json = NULL WHERE id = ?")
+            .bind(task_id)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    });
+}
+
+/// A task whose stored decision is the provisional Standard one, pinned to the base that
+/// admission resolves, as a copy of a pre-0087 task gets.
+pub(super) fn assert_provisional_standard(api: &DaemonApi, task_id: &str) {
+    let assignment = api
+        .store
+        .get(task_id)
+        .unwrap()
+        .assignment
+        .expect("the copy of a legacy task is admitted with a decision");
+    assert_eq!(assignment.profile(), AssignmentProfile::Standard);
+    assert_eq!(
+        assignment.decision.stage,
+        orchestrator_core::assignment_profile::DecisionStage::Provisional
+    );
+    assert_eq!(
+        assignment.base_commit.as_deref(),
+        Some(crate::base_resolver::FAKE_BASE_COMMIT)
+    );
 }
 
 pub(super) fn task_count(api: &DaemonApi) -> usize {
@@ -860,8 +901,9 @@ fn a_reconcile_after_create_before_admit_admits_the_task_once() {
         let held = api.idempotency_gate.lock().unwrap();
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             idempotency::run_locked(&held, &api.store, "tasks.submit", &key, &params, || {
+                let task = chat_contract(&task_id, OBJECTIVE);
                 api.store
-                    .create(&chat_contract(&task_id, OBJECTIVE))
+                    .create(&task, &crate::base_resolver::test_assignment(&task))
                     .unwrap();
                 panic!("stopped before the task was admitted")
             })
@@ -974,18 +1016,60 @@ fn approving_task_retry_on_a_failed_task_queues_one_attempt() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let task_id = failed_task(&api, "s-1");
+    let assignment_before = api.store.get(&task_id).unwrap().assignment;
     let ids = propose(&api, "t1", &task_action("task.retry", &task_id));
 
     let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
     assert_executed(&result, &task_id);
     assert_eq!(api.store.get(&task_id).unwrap().state, TaskState::Queued);
     assert_eq!(retries_scheduled(&api, &task_id), 1);
+    assert_eq!(
+        api.store.get(&task_id).unwrap().assignment,
+        assignment_before
+    );
 
     // The task no longer failed, so asking again changes nothing.
     let again = propose(&api, "t2", &task_action("task.retry", &task_id));
     let result = resolve(&api, &again[0], "approve", "k-2").unwrap();
     assert_failed(&result, "conflict");
     assert_eq!(retries_scheduled(&api, &task_id), 1);
+}
+
+#[test]
+fn approving_a_proposal_admits_the_profile_it_names() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let block = task_block(
+        &project_code(ALPHA),
+        OBJECTIVE,
+        r#", "profile": "high-risk""#,
+    );
+    let ids = propose(&api, "t1", &block);
+
+    let approved = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    let task_id = proposed_task_id(&ids[0]);
+    assert_executed(&approved, &task_id);
+    let task = api.store.get(&task_id).unwrap();
+    assert_eq!(
+        task.assignment.as_ref().map(TaskAssignment::profile),
+        Some(AssignmentProfile::HighRisk)
+    );
+}
+
+#[test]
+fn approving_a_proposal_that_names_no_profile_admits_the_provisional_standard_profile() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let ids = propose(&api, "t1", &task_block(&project_code(ALPHA), OBJECTIVE, ""));
+
+    let approved = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    let task_id = proposed_task_id(&ids[0]);
+    assert_executed(&approved, &task_id);
+    let task = api.store.get(&task_id).unwrap();
+    assert_eq!(
+        task.assignment.as_ref().map(TaskAssignment::profile),
+        Some(AssignmentProfile::Standard)
+    );
 }
 
 #[test]
@@ -1446,24 +1530,25 @@ fn a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names() {
     let parent = proposed_task_id("parent-proposal");
     let dependency = proposed_task_id("dependency-proposal");
     for id in [&parent, &dependency] {
+        let contract = orchestrator_core::contract::TaskContract {
+            id: id.clone(),
+            project_id: ALPHA.to_owned(),
+            parent_id: None,
+            objective: OBJECTIVE.to_owned(),
+            kind: TaskKind::Implement,
+            agent: "codex".to_owned(),
+            dependencies: Vec::new(),
+            verification: orchestrator_core::contract::VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: orchestrator_core::contract::AutonomyPolicy::ApprovalRequired,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
         api.store
-            .create(&orchestrator_core::contract::TaskContract {
-                id: id.clone(),
-                project_id: ALPHA.to_owned(),
-                parent_id: None,
-                objective: OBJECTIVE.to_owned(),
-                kind: TaskKind::Implement,
-                agent: "codex".to_owned(),
-                dependencies: Vec::new(),
-                verification: orchestrator_core::contract::VerificationPolicy::None,
-                delivery: DeliveryPolicy::LocalReview,
-                autonomy: orchestrator_core::contract::AutonomyPolicy::ApprovalRequired,
-                max_retries: 0,
-                max_repairs: 0,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-            })
+            .create(&contract, &crate::base_resolver::test_assignment(&contract))
             .unwrap();
     }
     let code = project_code(ALPHA);

@@ -1,5 +1,6 @@
 import type { SubmitDraft } from "./drafts";
 import type { PermissionLevelWire, TaskPolicyChoice, TaskSubmission, WorkItemWire } from "../daemon/types";
+import { isAssignmentProfile } from "../daemon/types";
 import { isFixtureId } from "../daemon/api";
 import { intakeBlock } from "./intake";
 
@@ -58,6 +59,7 @@ export function policyChoiceOf(draft: SubmitDraft): { choice: TaskPolicyChoice; 
 export function buildSubmission(projectId: string, draft: SubmitDraft, workItem: WorkItemWire | null = null, permission?: PermissionLevelWire): SubmissionResult {
   const errors: string[] = [];
   if (draft.objective.trim() === "") errors.push("Objective is required.");
+  if (!isAssignmentProfile(draft.profile)) errors.push("Profile must be docs-only, small, standard or high-risk.");
   const block = intakeBlock(workItem);
   if (block !== null) errors.push(block);
   const agent = canonicalAgentId(draft.agent);
@@ -80,6 +82,7 @@ export function buildSubmission(projectId: string, draft: SubmitDraft, workItem:
       parent_id: parent === "" ? null : parent,
       objective: draft.objective.trim(),
       kind: draft.kind,
+      profile: draft.profile,
       ...(agent === null ? {} : { agent }),
       dependencies,
       ...policy.choice,

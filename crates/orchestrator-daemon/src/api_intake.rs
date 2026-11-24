@@ -165,7 +165,8 @@ mod tests {
             "delivery": "ReportOnly",
             "autonomy": "WorkspaceWrites",
             "max_retries": 0,
-            "max_repairs": 0
+            "max_repairs": 0,
+            "profile": "standard"
         });
         if let Some(item) = work_item {
             contract["work_item"] = item;

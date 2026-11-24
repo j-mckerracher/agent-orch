@@ -11,6 +11,7 @@ use ed25519_dalek::SigningKey;
 use orchestrator_core::approval::{
     Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -50,6 +51,15 @@ const PREV_HASH_0123: &str =
     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const PREV_HASH_FEDCBA: &str =
     "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn task_contract(id: &str) -> TaskContract {
     TaskContract {
@@ -102,7 +112,9 @@ fn allowlist() -> ApproverAllowlist {
 /// Drives dispatch, session, approval, and delivery through the store API and returns
 /// task-1's journal. A second task is written afterwards to prove the query isolates tasks.
 fn record_task_stream(store: &SqliteStore) -> Vec<TaskDurableEvent> {
-    store.create(&task_contract(TASK)).expect("create task");
+    store
+        .create(&task_contract(TASK), &assignment_for(&task_contract(TASK)))
+        .expect("create task");
     store
         .transition(TASK, TaskEvent::Admit)
         .expect("admit task");
@@ -165,7 +177,10 @@ fn record_task_stream(store: &SqliteStore) -> Vec<TaskDurableEvent> {
         })
         .expect("record delivery step");
     store
-        .create(&task_contract("task-2"))
+        .create(
+            &task_contract("task-2"),
+            &assignment_for(&task_contract("task-2")),
+        )
         .expect("create second task");
     store
         .transition("task-2", TaskEvent::Admit)
@@ -546,6 +561,7 @@ fn replace_task_by_policy(store: &SqliteStore, source: &str, replacement: &str) 
             objective_id: None,
             cancel: Vec::new(),
             replacements: vec![ReplacementTask {
+                assignment: assignment_for(&task_contract(replacement)),
                 contract: task_contract(replacement),
                 source_task_id: source.into(),
                 note: "execution policy changed".into(),
@@ -767,7 +783,10 @@ const CANCELLED_DURING_VERIFICATION: [TaskEvent; 4] = [
 
 fn drive_lifecycle(store: &SqliteStore, task: &str, events: &[TaskEvent]) {
     let (admit, rest) = events.split_first().expect("path starts with admission");
-    store.create(&task_contract(task)).expect("create task");
+    let contract = task_contract(task);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
     store.transition(task, *admit).expect("admit task");
     store
         .add_attempt(

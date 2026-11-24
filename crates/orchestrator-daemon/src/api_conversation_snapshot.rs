@@ -1792,24 +1792,25 @@ mod tests {
     }
 
     fn make_task_in(store: &SqliteStore, project_id: &str, id: &str, objective: &str) {
+        let contract = TaskContract {
+            id: id.into(),
+            project_id: project_id.into(),
+            parent_id: None,
+            objective: objective.into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::ReportOnly,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
         store
-            .create(&TaskContract {
-                id: id.into(),
-                project_id: project_id.into(),
-                parent_id: None,
-                objective: objective.into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::None,
-                delivery: DeliveryPolicy::ReportOnly,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 0,
-                max_repairs: 0,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-            })
+            .create(&contract, &crate::base_resolver::test_assignment(&contract))
             .unwrap();
     }
 

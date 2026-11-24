@@ -228,6 +228,7 @@ fn dispatch_defaults_respect_explicit_choices_and_work_classes_without_mixing_mo
                 "project_id":fixture.project_id(), "objective":"Review changes", "kind":"Investigate",
                 "dependencies":[], "verification":"None", "delivery":"ReportOnly",
                 "autonomy":"WorkspaceWrites", "max_retries":0, "max_repairs":0, "work_class":class,
+                "profile": "standard",
             }
         })).unwrap();
         let record = task(&api, created["created"][0].as_str().unwrap());
@@ -289,6 +290,7 @@ fn submit_with(
         "autonomy": "WorkspaceWrites",
         "max_retries": 0,
         "max_repairs": 0,
+        "profile": "standard",
         // Codex keeps the Restricted launch argv these tests assert. Claude refuses an
         // implementation task at Restricted (no shell), so it runs at Auto.
         "permission": if agent == "claude-code" { "auto" } else { "restricted" }
@@ -1306,4 +1308,50 @@ fn logged_text_cannot_carry_control_characters() {
         "agent?FORGED: line?[31m?"
     );
     assert_eq!(log_safe("codex"), "codex");
+}
+
+#[test]
+fn admission_refuses_a_base_branch_that_names_no_commit() {
+    let fixture = Fixture::new();
+    let agents = agents(&fixture);
+    let api = api_for(&fixture, &agents);
+    SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+            project_id: fixture.project_id(),
+            mode: "local-only".to_owned(),
+            base_branch: Some("no-such-branch".to_owned()),
+            branch_prefix: Some("team/".to_owned()),
+            checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+    let contract = orchestrator_core::contract::TaskContract {
+        id: "missing-base".into(),
+        project_id: fixture.project_id(),
+        parent_id: None,
+        objective: "objective of missing-base".into(),
+        kind: orchestrator_core::contract::TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: orchestrator_core::contract::VerificationPolicy::None,
+        delivery: orchestrator_core::contract::DeliveryPolicy::ReportOnly,
+        autonomy: orchestrator_core::contract::AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
+    let refused = api.admitted_assignment(
+        &contract,
+        Some(orchestrator_core::assignment_profile::AssignmentProfile::Standard),
+        false,
+    );
+    assert!(matches!(
+        refused,
+        Err(RpcError::InvalidParamsDetail(detail)) if detail == crate::base_resolver::BASE_UNSELECTABLE
+    ));
 }
