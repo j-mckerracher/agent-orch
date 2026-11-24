@@ -5,6 +5,19 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.48](https://github.com/mc-innersource/motif-mcao/compare/v0.1.47...v0.1.48) (2026-11-24)
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1133 - Align composer model pill beside send actions ([e856722](https://github.com/mc-innersource/motif-mcao/commit/e856722554977985f9ed1dc09a8d6a283638cd7e))
+* **desktop:** DPES-1133 - Align composer model pill beside send actions ([dae1fb2](https://github.com/mc-innersource/motif-mcao/commit/dae1fb20a6606450000b310188cc14353bb2de73))
+
+
+### Tests
+
+* **desktop:** DPES-1133 - Add failing repro for composer model pill alignment ([1474362](https://github.com/mc-innersource/motif-mcao/commit/14743626dd88d5d86b1a80dd0972ca5f000b11d1))
+
 ## [0.1.47](https://github.com/mc-innersource/motif-mcao/compare/v0.1.46...v0.1.47) (2026-11-24)
 
 
