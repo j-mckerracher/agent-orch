@@ -23,6 +23,7 @@ import { wallClockMs, zoneDayStart } from "./localDay";
 import { mapLocalTools, parseLocalTools } from "./localToolsLive";
 import { createSearchSource } from "./search";
 import { createFixtureGrants } from "./grants";
+import { createFixtureCliPermissions } from "./cliPermissions";
 import { createFixtureMemory } from "./memory";
 import { createFixturePulls } from "./pulls";
 import { createFixtureHolds } from "./holds";
@@ -751,6 +752,7 @@ export function createFixtureSurfaces(options: SurfaceFixtureOptions = {}): Surf
     pulls: createFixturePulls(ctx.scenario, ctx.now),
     projectDefaults: projectDefaultsSource(ctx),
     grants: createFixtureGrants(ctx.scenario, ctx.now),
+    cliPermissions: createFixtureCliPermissions(ctx.scenario, ctx.now),
     memory: createFixtureMemory(ctx.scenario, ctx.now),
   };
 }

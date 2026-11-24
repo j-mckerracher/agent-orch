@@ -339,10 +339,12 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
                 )}
                 <TaskConversation
                   taskId={taskId}
+                  projectId={projectId}
                   state={record.state}
                   sessionId={sessionId}
                   running={running}
                   agent={agentDisplayName(record.contract.agent)}
+                  onRetry={canRetry ? retryTask : undefined}
                 />
               </>
             ),

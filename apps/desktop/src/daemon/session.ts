@@ -131,6 +131,9 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "memory.set": "standing_approvals",
   "memory.remove": "standing_approvals",
   "memory.restore": "standing_approvals",
+  "cli_permissions.list": "cli_permissions",
+  "cli_permissions.grant": "cli_permissions",
+  "cli_permissions.revoke": "cli_permissions",
 };
 
 interface Pending {

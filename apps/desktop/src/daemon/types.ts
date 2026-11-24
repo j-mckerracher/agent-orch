@@ -32,7 +32,8 @@ export type Capability =
   | "monitoring"
   | "holds"
   | "landing"
-  | "standing_approvals";
+  | "standing_approvals"
+  | "cli_permissions";
 
 export const ALL_CAPABILITIES: readonly Capability[] = [
   "health",
@@ -60,6 +61,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "holds",
   "landing",
   "standing_approvals",
+  "cli_permissions",
 ];
 
 /** The capabilities the UI requests: every capability the daemon offers (M5-02, M5-02b, M5-02c). */
@@ -85,6 +87,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "holds",
   "landing",
   "standing_approvals",
+  "cli_permissions",
 ];
 
 export interface Welcome {
@@ -1395,6 +1398,60 @@ export interface GrantCreateResultWire {
 export interface GrantRevokeResultWire {
   grant: GrantWire;
   stopped: number;
+}
+
+/** Time-bound CLI permission duration code (capability `cli_permissions`). */
+export type CliDurationCode = "1h" | "1d" | "30d" | "6m" | "1y" | "forever";
+
+/** Status of a CLI permission grant. */
+export type CliGrantStatus = "active" | "expired" | "revoked";
+
+/** Scope of a CLI permission grant: machine-wide or a single project code. */
+export type CliGrantScopeWire =
+  | { kind: "machine" }
+  | { kind: "project"; id: string; label?: string };
+
+/** One CLI permission grant (capability `cli_permissions`). `status` stays open so newer states survive. */
+export interface CliGrantWire {
+  id: string;
+  cli: string;
+  scope: CliGrantScopeWire;
+  duration: CliDurationCode | (string & {});
+  created_at_ms: number;
+  expires_at_ms: number | null;
+  revoked_at_ms: number | null;
+  status: CliGrantStatus | (string & {});
+}
+
+/** Guarded CLIs and allowed duration codes advertised by the daemon. */
+export interface CliGrantPolicyWire {
+  guarded_clis: string[];
+  durations: CliDurationCode[];
+}
+
+/** `cli_permissions.list` result. */
+export interface CliGrantsListWire {
+  grants: CliGrantWire[];
+  more: boolean;
+  policy: CliGrantPolicyWire;
+}
+
+/** `cli_permissions.grant` params (user-only). */
+export interface CliGrantsGrantParams {
+  cli: string;
+  scope: { kind: "machine" } | { kind: "project"; id: string };
+  duration: CliDurationCode;
+  idempotency_key: string;
+}
+
+/** `cli_permissions.grant` result. */
+export interface CliGrantsGrantResultWire {
+  grant: CliGrantWire;
+}
+
+/** `cli_permissions.revoke` result (user-only). */
+export interface CliGrantsRevokeResultWire {
+  grant: CliGrantWire;
 }
 
 /** A memory document's kind (capability `standing_approvals`, DPES-1108 phase 6). */

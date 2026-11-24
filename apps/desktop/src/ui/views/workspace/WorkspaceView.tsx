@@ -2,9 +2,11 @@ import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
 import { PROJECT_CONVERSATIONS_REQUIRED } from "../../../sources/surfaces/conversationLive";
+import { notOk, observation } from "../../../sources/surfaces/result";
 import type { ProjectRow } from "../../../daemon/types";
 import type {
   ActionBlock,
+  CliGrantsSnapshot,
   ActionProposal,
   ConversationEntry,
   ConversationTranscript,
@@ -28,6 +30,9 @@ import { PullRequestLinks } from "./PullRequestLinks";
 import { ErrorNotice, Notice } from "../../widgets";
 import { useWorkstreamsVersion } from "../workstreams/model";
 import { ActionCard } from "./ActionCard";
+import { CliPermissionCard } from "./CliPermissionCard";
+import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "../settings/cliPermissionsModel";
+import { projectCode } from "../settings/projectCode";
 import { AddCoordinatorDialog, ConversationActions, historyActionReason } from "./ConversationActions";
 import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { MonitoringChip } from "./MonitoringChip";
@@ -426,6 +431,28 @@ function Conversation({
 
   // Approval cards: live ones need the capability and the approver role; fixture ones always show (DPES-1105).
   const actionsShown = live ? gate.connection.capabilities.includes("orchestrator_actions") : true;
+  const cliPermissionsSupported = !live || gate.connection.capabilities.includes("cli_permissions");
+  const [cliGrantsNonce, setCliGrantsNonce] = useState(0);
+  const [dismissedCliCards, setDismissedCliCards] = useState<ReadonlySet<string>>(() => new Set());
+  const cliGrantsLoaded = useSurface(
+    () =>
+      cliPermissionsSupported
+        ? surfaces.cliPermissions.list(false)
+        : Promise.resolve(
+            notOk<CliGrantsSnapshot>(
+              surfaces.cliPermissions.provenance,
+              "unsupported",
+              "This daemon has no CLI permissions.",
+              observation(Date.now()),
+            ),
+          ),
+    `ws-cli-grants#${cliGrantsNonce}`,
+    surfaces.cliPermissions.provenance,
+  );
+  const cliGrants = cliGrantsLoaded.status === "ok" ? cliGrantsLoaded.data.grants : [];
+  const cliPolicy = cliGrantsLoaded.status === "ok" ? cliGrantsLoaded.data.policy : null;
+  const targetProjectCode = target.kind === "project" ? projectCode(target.projectId) : null;
+  const targetProjectLabel = target.kind === "project" ? option.label : null;
   const canDecide = !live || (gate.can("orchestrator_actions") && gate.connection.approver);
   const decisions = useActionDecisions({
     scope: option.key,
@@ -738,11 +765,44 @@ function Conversation({
     return actionBlocks?.[turnId] ?? (latest?.id === turnId ? (latest.actionBlock ?? null) : null);
   };
   // The cards of one turn follow its last entry. A reply the daemon could not read says so, once, above them.
+  const sendContinuation = async (cli: string) => {
+    if (blocked !== null || busy) return;
+    const key = option.key;
+    const text = `Retry the previous \`${cli}\` command now that CLI access is allowed.`;
+    const delivery = userRunning ? "queue" : undefined;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const receipt = await surfaces.conversation.send(target, text, choiceOnWire, permissionOnWire, modeOnWire, delivery);
+      if (receipt.simulated) {
+        onSimulated({ id: receipt.entryId, text, at: receipt.at });
+        setFeedback({ key, notice: "SIMULATED: this message was not sent or recorded anywhere.", error: null });
+      } else {
+        setFeedback({ key, notice: receipt.notice, error: null, ...(receipt.turn ? { turnId: receipt.turn.id } : {}) });
+        setNonce((value) => value + 1);
+      }
+    } catch (thrown) {
+      setFeedback({ key, notice: null, error: asDaemonError(thrown) });
+    } finally {
+      setBusy(false);
+    }
+  };
   const afterTurn = (turnId: string): ReactNode => {
     const cards = shownProposals
       .filter((p) => p.turnId === turnId)
       .sort((a, b) => a.index - b.index)
       .map(cardOf);
+    const turnEntries =
+      cliPermissionsSupported && transcript.status === "ok"
+        ? transcript.data.entries.filter((entry) => entry.turnId === turnId)
+        : [];
+    const blockedClis =
+      cliPermissionsSupported && turnEntries.length > 0
+        ? detectBlockedClisInEntries(turnEntries, cliGrants, {
+            projectId: targetProjectCode,
+            guardedClis: cliPolicy?.guardedClis ?? GUARDED_CLIS_DEFAULT,
+          }).filter((cli) => !dismissedCliCards.has(`${turnId}:${cli}`))
+        : [];
     return (
       <>
         {blockOf(turnId) === "rejected" && (
@@ -751,6 +811,29 @@ function Conversation({
           </Notice>
         )}
         {cards}
+        {blockedClis.map((cli) => (
+          <CliPermissionCard
+            key={`cli:${turnId}:${cli}`}
+            cli={cli}
+            projectId={targetProjectCode}
+            projectLabel={targetProjectLabel}
+            connected={!live || gate.connected}
+            approver={!live || gate.connection.approver}
+            durations={cliPolicy?.durations}
+            onGrant={async (input) => {
+              await surfaces.cliPermissions.grant(input);
+              setCliGrantsNonce((value) => value + 1);
+            }}
+            onRetry={blocked === null ? () => sendContinuation(cli) : undefined}
+            onDismiss={() =>
+              setDismissedCliCards((current) => {
+                const next = new Set(current);
+                next.add(`${turnId}:${cli}`);
+                return next;
+              })
+            }
+          />
+        ))}
       </>
     );
   };
