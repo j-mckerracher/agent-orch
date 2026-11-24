@@ -5,6 +5,25 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.47](https://github.com/mc-innersource/motif-mcao/compare/v0.1.46...v0.1.47) (2026-11-24)
+
+
+### Bug Fixes
+
+* **windows:** DPES-1106 - Add CREATE_NO_WINDOW to remaining runtime child spawns ([d7da036](https://github.com/mc-innersource/motif-mcao/commit/d7da036465f57c7bdda069f363191301662eff3c))
+* **windows:** DPES-1106 - Add CREATE_NO_WINDOW to remaining runtime child spawns ([33bd92a](https://github.com/mc-innersource/motif-mcao/commit/33bd92ace1bd7e1dc64a63f757c2c77dbff14bdb))
+
+
+### Tests
+
+* **git:** DPES-1106 - Give Windows PowerShell console tests 45s timeout ([25705da](https://github.com/mc-innersource/motif-mcao/commit/25705dafadd734681d0650eba422c9300d22edc3))
+
+
+### CI
+
+* DPES-1106 - Regenerate gate pins after Windows console tests ([e7d735b](https://github.com/mc-innersource/motif-mcao/commit/e7d735bae79b9cd2ef7f162f3a6a2231e1d18e29))
+* **workflows:** DPES-1106 - Fix pr-review-orchestrator policy and linter findings ([34728fe](https://github.com/mc-innersource/motif-mcao/commit/34728fe90ceb5ba5a7d155b41bc4488ef9e4c7fa))
+
 ## [0.1.46](https://github.com/mc-innersource/motif-mcao/compare/v0.1.45...v0.1.46) (2026-11-24)
 
 
