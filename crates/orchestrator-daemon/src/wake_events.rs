@@ -373,7 +373,9 @@ pub(crate) fn stall_candidate(
     Candidate {
         task_id: safe_id(task_id),
         kind: WakeKind::TaskStalled,
-        subject: safe_id(task_id),
+        // The raw id, as the other task records carry it: the stall's journal row takes it as
+        // its task id, and `safe_id` cuts past 64 bytes, which would fail the task foreign key.
+        subject: task_id.to_owned(),
         dedupe_key: format!("stall:{attempt}:{rule}"),
         notice,
     }

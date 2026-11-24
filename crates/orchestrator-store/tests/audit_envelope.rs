@@ -16,7 +16,11 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
-use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
+use orchestrator_core::supervision::MonitoringMode;
+use orchestrator_core::task::{
+    Attempt, AttemptState, AuditEvent, Session, SessionState, TaskEvent, WaitReason,
+};
+use orchestrator_core::workstream::Workstream;
 use orchestrator_store::audit_batch::{
     build_signed_batch, verify_signed_batch, BatchError, BatchHeader,
 };
@@ -24,21 +28,24 @@ use orchestrator_store::audit_envelope::{
     project_session_activity, ActorType, AgentRole, AuditActivity, IdentitySource, ProjectionError,
     ResolvedIdentity, TrustedContext, WriterFields,
 };
+use orchestrator_store::audit_identity::resolve_local_identity;
 use orchestrator_store::{
-    CancellationOwner, DeliveryLineage, DeliveryOutcome, DeliveryStepRecord, SqliteStore, Store,
-    TaskDurableEvent,
+    CancellationOwner, DeliveryLineage, DeliveryOutcome, DeliveryStepRecord, NewWakeRecord,
+    ReplacementTask, SqliteStore, Store, TaskDurableEvent, TaskReplacement, WakeKind,
 };
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
 const TASK: &str = "task-1";
 const SESSION: &str = "session-1";
+const WORKSTREAM: &str = "w1";
 const CANDIDATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HOME_ID: &str = "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6";
 const USER_ID: &str =
     "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const SESSION_CREATED_EVENT_ID: &str = "0190a6f0-7c1d-7e2a-9b3c-0a1b2c3d4e5f";
 const CANCELLATION_EVENT_ID: &str = "0190a6f0-7c1d-7e2a-9b3c-0a1b2c3d4e61";
+const RELAUNCH_EVENT_ID: &str = "0190a6f0-7c1d-7e2a-9b3c-0a1b2c3d4e62";
 const PREV_HASH_0123: &str =
     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const PREV_HASH_FEDCBA: &str =
@@ -523,6 +530,403 @@ fn unmapped_kind_and_empty_session_refuse_without_a_partial_event() {
         Err(ProjectionError::SessionRequired {
             kind: "session.created".into(),
         })
+    );
+}
+
+fn replace_task_by_policy(store: &SqliteStore, source: &str, replacement: &str) {
+    store
+        .create_workstream(
+            &Workstream::new(WORKSTREAM, "Initiative", "").expect("valid workstream"),
+            "user",
+        )
+        .expect("create workstream");
+    store
+        .replace_tasks(TaskReplacement {
+            workstream_id: WORKSTREAM.into(),
+            objective_id: None,
+            cancel: Vec::new(),
+            replacements: vec![ReplacementTask {
+                contract: task_contract(replacement),
+                source_task_id: source.into(),
+                note: "execution policy changed".into(),
+            }],
+            journal_policy_change: true,
+        })
+        .expect("replace task policy");
+}
+
+fn retried_store_journal(store: &SqliteStore) -> Vec<TaskDurableEvent> {
+    record_task_stream(store);
+    store
+        .transition(TASK, TaskEvent::ExecutionFailed)
+        .expect("fail execution");
+    store
+        .transition(TASK, TaskEvent::RetryRequested)
+        .expect("retry task");
+    replace_task_by_policy(store, TASK, "task-3");
+    store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task journal")
+}
+
+#[test]
+fn relaunch_projects_as_supervision_with_the_local_account_as_requester() {
+    let (_directory, store) = new_store();
+    let rows = retried_store_journal(&store);
+    let relaunch = rows
+        .iter()
+        .find(|row| row.kind == "session.relaunch_requested")
+        .expect("relaunch row");
+    let home = TempDir::new().expect("create home");
+    let identity =
+        resolve_local_identity(home.path(), "local-user").expect("resolve local account identity");
+    let user_id = identity.user_id.clone();
+    let context = TrustedContext {
+        identity: Some(identity),
+        ..trusted_context()
+    };
+    let requester = WriterFields {
+        event_id: RELAUNCH_EVENT_ID.into(),
+        seq: 0,
+        prev_hash: None,
+        ts: "2026-01-03T04:05:06.789Z".into(),
+        actor_type: ActorType::User,
+        actor_id: user_id.clone(),
+    };
+    let activity = project_session_activity(relaunch, &task_contract(TASK), &context, &requester)
+        .expect("project relaunch");
+    let activity = to_json(activity);
+    assert_eq!(activity["data"]["session_id"], SESSION);
+    assert_eq!(activity["data"]["category"], "supervision");
+    assert_eq!(
+        activity["data"]["actor"],
+        json!({"type": "user", "id": user_id})
+    );
+    assert_eq!(activity["data"]["user"]["id"], user_id);
+    assert_eq!(activity["data"]["user"]["identity_source"], "local_account");
+    assert!(!activity.to_string().contains("local-user"));
+}
+
+#[test]
+fn policy_change_is_journaled_on_the_replaced_task_and_refuses_projection() {
+    let (_directory, store) = new_store();
+    record_task_stream(&store);
+    replace_task_by_policy(&store, TASK, "task-3");
+    let rows = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task journal");
+    let change = rows.last().expect("policy change row");
+    assert_eq!(change.kind, "policy.changed");
+    assert_eq!(change.session_id, None);
+    assert_eq!(change.payload, json!({"replacement_task_id": "task-3"}));
+    let fields = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    assert_eq!(
+        project_session_activity(change, &task_contract(TASK), &trusted_context(), &fields),
+        Err(ProjectionError::SessionRequired {
+            kind: "policy.changed".into()
+        })
+    );
+}
+
+/// Every journal kind the driven lifecycle flows write, in sorted order, with its reviewed
+/// projection: `Some` is the released category of a session-scoped row, `None` marks a task-only
+/// fact that projection refuses with `SessionRequired`.
+const REVIEWED_KINDS: &[(&str, Option<&str>)] = &[
+    ("approval.approved", None),
+    ("approval.rejected", None),
+    ("approval.requested", None),
+    ("approval.superseded", None),
+    ("attempt.created", None),
+    ("attempt.state_changed", None),
+    ("cancellation.owner_manually_released", Some("supervision")),
+    ("delivery.review_ref_created", None),
+    ("policy.changed", None),
+    ("session.created", Some("lifecycle")),
+    ("session.relaunch_requested", Some("supervision")),
+    ("session.state_changed", Some("lifecycle")),
+    ("task.created", None),
+    ("task.stalled", None),
+    ("task.transition", None),
+];
+
+#[test]
+fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
+    let (_recorded_directory, recorded) = new_store();
+    let (_retried_directory, retried) = new_store();
+    let (_cancelled_directory, cancelled) = new_store();
+    let (_stalled_directory, stalled) = new_store();
+    record_task_stream(&recorded);
+    supersede_and_reject_approvals(&recorded);
+    replace_task_by_policy(&recorded, TASK, "task-3");
+    let mut rows = recorded
+        .task_events_after(TASK, 0, 100)
+        .expect("query recorded journal");
+    rows.extend(retried_store_journal(&retried));
+    record_released_cancellation(&cancelled, "operator confirmed exit");
+    rows.extend(
+        cancelled
+            .task_events_after(TASK, 0, 100)
+            .expect("query cancelled journal"),
+    );
+    drive_lifecycle(&stalled, TASK, &[TaskEvent::Admit]);
+    stalled
+        .record_wake_events(&[stall_wake_record(TASK)], MonitoringMode::On, 1)
+        .expect("record stall wake");
+    rows.extend(
+        stalled
+            .task_events_after(TASK, 0, 100)
+            .expect("query stalled journal"),
+    );
+    let mut kinds: Vec<&str> = rows.iter().map(|row| row.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let reviewed: Vec<&str> = REVIEWED_KINDS.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(kinds, reviewed);
+    let contract = task_contract(TASK);
+    let context = trusted_context();
+    let fields = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    for row in &rows {
+        let (_, expected) = REVIEWED_KINDS
+            .iter()
+            .find(|(kind, _)| *kind == row.kind)
+            .expect("journal kind is reviewed");
+        match (
+            expected,
+            project_session_activity(row, &contract, &context, &fields),
+        ) {
+            (Some(category), Ok(activity)) => assert_eq!(activity.data.category, *category),
+            (None, Err(ProjectionError::SessionRequired { kind })) => assert_eq!(kind, row.kind),
+            (expected, actual) => panic!("{} expected {expected:?}, got {actual:?}", row.kind),
+        }
+    }
+}
+
+const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 13] = [
+    AuditEvent::TaskAdmitted,
+    AuditEvent::ExecutionStarted,
+    AuditEvent::CandidateRecorded,
+    AuditEvent::VerificationPassed,
+    AuditEvent::VerificationFailed,
+    AuditEvent::ExecutionFailed,
+    AuditEvent::RetryScheduled,
+    AuditEvent::TaskCancelled,
+    AuditEvent::VerificationCancelled,
+    AuditEvent::WorkerNeedsDecision,
+    AuditEvent::WorkerBlocked,
+    AuditEvent::ExecutionResumed,
+    AuditEvent::FollowUpQueued,
+];
+
+const VERIFICATION_FAILS_THEN_RETRY: [TaskEvent; 5] = [
+    TaskEvent::Admit,
+    TaskEvent::ExecutionStarted,
+    TaskEvent::CandidateReady,
+    TaskEvent::VerificationOutcome { passed: false },
+    TaskEvent::RetryRequested,
+];
+
+const VERIFICATION_PASSES_THEN_FOLLOW_UP: [TaskEvent; 5] = [
+    TaskEvent::Admit,
+    TaskEvent::ExecutionStarted,
+    TaskEvent::CandidateReady,
+    TaskEvent::VerificationOutcome { passed: true },
+    TaskEvent::FollowUpRequested,
+];
+
+const WAITS_FAIL_FOLLOW_UP_THEN_CANCEL: [TaskEvent; 8] = [
+    TaskEvent::Admit,
+    TaskEvent::ExecutionStarted,
+    TaskEvent::WorkerWaiting {
+        reason: WaitReason::Decision,
+    },
+    TaskEvent::ResumeStarted,
+    TaskEvent::WorkerWaiting {
+        reason: WaitReason::Blocker,
+    },
+    TaskEvent::ExecutionFailed,
+    TaskEvent::FollowUpRequested,
+    TaskEvent::CancelRequested,
+];
+
+const CANCELLED_DURING_VERIFICATION: [TaskEvent; 4] = [
+    TaskEvent::Admit,
+    TaskEvent::ExecutionStarted,
+    TaskEvent::CandidateReady,
+    TaskEvent::CancelRequested,
+];
+
+fn drive_lifecycle(store: &SqliteStore, task: &str, events: &[TaskEvent]) {
+    let (admit, rest) = events.split_first().expect("path starts with admission");
+    store.create(&task_contract(task)).expect("create task");
+    store.transition(task, *admit).expect("admit task");
+    store
+        .add_attempt(
+            task,
+            &Attempt {
+                id: format!("{task}-attempt-1"),
+                task_id: task.into(),
+                attempt_number: 1,
+                state: AttemptState::Pending,
+                failure_reason: None,
+                summary: None,
+                changed_files: None,
+            },
+        )
+        .expect("add attempt");
+    for event in rest {
+        store
+            .transition(task, *event)
+            .expect("apply lifecycle event");
+    }
+}
+
+#[test]
+fn every_lifecycle_transition_journals_its_audit_event() {
+    let (_directory, store) = new_store();
+    drive_lifecycle(&store, "task-retry", &VERIFICATION_FAILS_THEN_RETRY);
+    drive_lifecycle(
+        &store,
+        "task-follow-up",
+        &VERIFICATION_PASSES_THEN_FOLLOW_UP,
+    );
+    drive_lifecycle(&store, "task-wait", &WAITS_FAIL_FOLLOW_UP_THEN_CANCEL);
+    drive_lifecycle(&store, "task-verify", &CANCELLED_DURING_VERIFICATION);
+    let journaled: Vec<AuditEvent> = ["task-retry", "task-follow-up", "task-wait", "task-verify"]
+        .into_iter()
+        .flat_map(|task| {
+            store
+                .task_events_after(task, 0, 100)
+                .expect("query task journal")
+        })
+        .filter(|row| row.kind == "task.transition")
+        .map(|row| serde_json::from_value(row.payload["audit"].clone()).expect("audit payload"))
+        .collect();
+    for event in LIFECYCLE_AUDIT_EVENTS {
+        assert!(
+            journaled.contains(&event),
+            "{event:?} has no task.transition row"
+        );
+    }
+}
+
+fn stall_wake_record(task: &str) -> NewWakeRecord {
+    NewWakeRecord {
+        scope: "global".into(),
+        kind: WakeKind::TaskStalled,
+        subject: task.into(),
+        dedupe_key: format!("stall:{task}-attempt-1:wall_time"),
+        notice: format!("{task} has run for 3 minutes, over its time limit."),
+        needs_model: false,
+    }
+}
+
+fn supersede_and_reject_approvals(store: &SqliteStore) {
+    let replacement = ApprovalAction::new(
+        ApprovalActionKind::Delivery(ActionKind::ReportPublish),
+        ParameterDigest::from_sha256([9; 32]),
+        CANDIDATE,
+        TASK,
+    )
+    .expect("valid replacement action");
+    store
+        .request_approval(
+            "approval-2",
+            &replacement,
+            &Actor::Agent("agent-1".into()),
+            &allowlist(),
+        )
+        .expect("request replacement approval");
+    store
+        .reject_approval("approval-2", &Actor::User("user-1".into()), &allowlist())
+        .expect("reject replacement approval");
+}
+
+#[test]
+fn approval_journal_rows_name_the_action_kind_each_decision_concerns() {
+    let (_directory, store) = new_store();
+    record_task_stream(&store);
+    supersede_and_reject_approvals(&store);
+    let labelled: Vec<(String, String)> = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task journal")
+        .into_iter()
+        .filter(|row| row.kind.starts_with("approval."))
+        .map(|row| {
+            let label = row.payload["action_kind"]
+                .as_str()
+                .expect("approval row names its action kind");
+            (row.kind, label.to_owned())
+        })
+        .collect();
+    let expected: Vec<(String, String)> = [
+        ("approval.requested", "delivery.local_review_merge"),
+        ("approval.approved", "delivery.local_review_merge"),
+        ("approval.superseded", "delivery.local_review_merge"),
+        ("approval.requested", "delivery.report_publish"),
+        ("approval.rejected", "delivery.report_publish"),
+    ]
+    .into_iter()
+    .map(|(kind, label)| (kind.to_owned(), label.to_owned()))
+    .collect();
+    assert_eq!(labelled, expected);
+}
+
+#[test]
+fn a_stall_journals_one_task_row_across_replays_and_ignores_other_wake_kinds() {
+    let (_directory, store) = new_store();
+    drive_lifecycle(&store, TASK, &[TaskEvent::Admit]);
+    let first = store
+        .record_wake_events(&[stall_wake_record(TASK)], MonitoringMode::On, 1)
+        .expect("record stall");
+    let replay = store
+        .record_wake_events(&[stall_wake_record(TASK)], MonitoringMode::On, 1)
+        .expect("replay stall");
+    let other = NewWakeRecord {
+        kind: WakeKind::WorkerBlocked,
+        dedupe_key: format!("blocked:{TASK}"),
+        ..stall_wake_record(TASK)
+    };
+    store
+        .record_wake_events(&[other], MonitoringMode::On, 2)
+        .expect("record blocked wake");
+    assert_eq!(first.len(), 1);
+    assert!(replay.is_empty());
+    let stalls: Vec<Value> = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task journal")
+        .into_iter()
+        .filter(|row| row.kind == "task.stalled")
+        .map(|row| row.payload)
+        .collect();
+    assert_eq!(
+        stalls,
+        vec![json!({"dedupe_key": format!("stall:{TASK}-attempt-1:wall_time")})]
+    );
+}
+
+#[test]
+fn a_stall_for_a_missing_task_rolls_back_its_wake_record_and_the_cursor() {
+    let (_directory, store) = new_store();
+    let cursor_before = store.wake_cursor().expect("read wake cursor");
+    let result = store.record_wake_events(
+        &[stall_wake_record("no-such-task")],
+        MonitoringMode::On,
+        cursor_before + 7,
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        store.wake_cursor().expect("read wake cursor"),
+        cursor_before
     );
 }
 

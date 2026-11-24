@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 /// Ids, kinds, states, flags, counts and hashes, plus `reason`: the operator's own
 /// free text, kept with credentials masked.
 const KEPT_KEYS: &[&str] = &[
+    "action_kind",
     "approval_id",
     "attempt_id",
     "attempt_number",
@@ -19,6 +20,7 @@ const KEPT_KEYS: &[&str] = &[
     "by",
     "candidate_commit",
     "change_request_id",
+    "dedupe_key",
     "event",
     "failure_code",
     "failure_reason_available",
@@ -28,6 +30,7 @@ const KEPT_KEYS: &[&str] = &[
     "outcome",
     "process_exit_confirmed_by_operator",
     "reason",
+    "replacement_task_id",
     "request_status",
     "session_id",
     "session_process_classification",

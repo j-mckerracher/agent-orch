@@ -23,6 +23,18 @@ pub enum ApprovalActionKind {
     PolicyChange,
 }
 
+impl ApprovalActionKind {
+    /// Flat journal label: the tagged serde form nests, which the audit sanitizer drops.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Delivery(ActionKind::LocalReviewMerge) => "delivery.local_review_merge",
+            Self::Delivery(ActionKind::PullRequestCreate) => "delivery.pull_request_create",
+            Self::Delivery(ActionKind::ReportPublish) => "delivery.report_publish",
+            Self::PolicyChange => "policy_change",
+        }
+    }
+}
+
 /// SHA-256 digest of canonical action-parameter bytes.
 ///
 /// The caller owns parameter canonicalization and hashing. The approval store

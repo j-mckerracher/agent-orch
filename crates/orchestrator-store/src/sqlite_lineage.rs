@@ -12,7 +12,7 @@ use std::fmt;
 use std::io;
 
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 use crate::sqlite_conversations::corrupt;
 use crate::{SqliteStore, StoreError};
@@ -111,55 +111,19 @@ impl SqliteStore {
         relation: LineageRelation,
         added_intent: Option<&str>,
     ) -> Result<TaskLineage, StoreError> {
-        if task_id == parent_task_id {
-            return Err(LineageError::SelfParent.into());
-        }
-        if added_intent.is_some_and(|intent| intent.chars().count() > MAX_INTENT_CHARS) {
-            return Err(LineageError::IntentTooLong.into());
-        }
         let task_id = task_id.to_owned();
         let parent_task_id = parent_task_id.to_owned();
         let added_intent = added_intent.map(str::to_owned);
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            for id in [&task_id, &parent_task_id] {
-                let found = sqlx::query_scalar::<_, i64>("SELECT 1 FROM tasks WHERE id = ?")
-                    .bind(id)
-                    .fetch_optional(&mut *transaction)
-                    .await?;
-                if found.is_none() {
-                    return Err(StoreError::RecordNotFound {
-                        entity: "task",
-                        id: id.clone(),
-                    });
-                }
-            }
-            if let Some(existing) = read_lineage(&mut transaction, &task_id).await? {
-                let same = existing.parent_task_id == parent_task_id
-                    && existing.relation == relation
-                    && existing.added_intent == added_intent;
-                return if same {
-                    Ok(existing)
-                } else {
-                    Err(StoreError::from(LineageError::AlreadyLinked))
-                };
-            }
-            if is_ancestor(&mut transaction, &task_id, &parent_task_id).await? {
-                return Err(StoreError::from(LineageError::Cycle));
-            }
-            sqlx::query(
-                "INSERT INTO task_lineage (task_id, parent_task_id, relation, added_intent) \
-                 VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO NOTHING",
+            let saved = add_task_lineage_in(
+                &mut transaction,
+                &task_id,
+                &parent_task_id,
+                relation,
+                added_intent.as_deref(),
             )
-            .bind(&task_id)
-            .bind(&parent_task_id)
-            .bind(relation.as_str())
-            .bind(&added_intent)
-            .execute(&mut *transaction)
             .await?;
-            let saved = read_lineage(&mut transaction, &task_id)
-                .await?
-                .ok_or_else(|| corrupt("the task lineage just written is missing".to_owned()))?;
             transaction.commit().await?;
             Ok(saved)
         })
@@ -191,6 +155,62 @@ impl SqliteStore {
             rows.iter().map(lineage_from_row).collect()
         })
     }
+}
+
+/// Links `task_id` to `parent_task_id` inside the caller's transaction. Applies the rules of
+/// [`SqliteStore::add_task_lineage`]: both tasks exist, a repeated link is a no-op, and a cycle
+/// is refused.
+pub(crate) async fn add_task_lineage_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    parent_task_id: &str,
+    relation: LineageRelation,
+    added_intent: Option<&str>,
+) -> Result<TaskLineage, StoreError> {
+    if task_id == parent_task_id {
+        return Err(LineageError::SelfParent.into());
+    }
+    if added_intent.is_some_and(|intent| intent.chars().count() > MAX_INTENT_CHARS) {
+        return Err(LineageError::IntentTooLong.into());
+    }
+    for id in [task_id, parent_task_id] {
+        let found = sqlx::query_scalar::<_, i64>("SELECT 1 FROM tasks WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+        if found.is_none() {
+            return Err(StoreError::RecordNotFound {
+                entity: "task",
+                id: id.to_owned(),
+            });
+        }
+    }
+    if let Some(existing) = read_lineage(transaction, task_id).await? {
+        let same = existing.parent_task_id == parent_task_id
+            && existing.relation == relation
+            && existing.added_intent.as_deref() == added_intent;
+        return if same {
+            Ok(existing)
+        } else {
+            Err(StoreError::from(LineageError::AlreadyLinked))
+        };
+    }
+    if is_ancestor(transaction, task_id, parent_task_id).await? {
+        return Err(StoreError::from(LineageError::Cycle));
+    }
+    sqlx::query(
+        "INSERT INTO task_lineage (task_id, parent_task_id, relation, added_intent) \
+         VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO NOTHING",
+    )
+    .bind(task_id)
+    .bind(parent_task_id)
+    .bind(relation.as_str())
+    .bind(added_intent)
+    .execute(&mut **transaction)
+    .await?;
+    read_lineage(transaction, task_id)
+        .await?
+        .ok_or_else(|| corrupt("the task lineage just written is missing".to_owned()))
 }
 
 /// Whether `task_id` is `candidate` or one of its ancestors.

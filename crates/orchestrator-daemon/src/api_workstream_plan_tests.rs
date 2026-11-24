@@ -477,5 +477,9 @@ fn set_task_policy_replaces_the_task_and_refuses_an_empty_or_unchanged_patch() {
     assert_eq!(record.contract.max_repairs, 3);
     assert_eq!(record.contract.max_retries, 1);
     assert_eq!(api.store.get(&task).unwrap().state, TaskState::Cancelled);
+    let journal = api.store.task_events_after(&task, 0, 100).unwrap();
+    assert!(journal.iter().any(|row| {
+        row.kind == "policy.changed" && row.payload["replacement_task_id"] == created[0]
+    }));
     assert_eq!(task_count(&api), 2);
 }
