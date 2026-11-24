@@ -449,7 +449,7 @@ mod tests {
         );
         assert!(brief.contains("run `pwd -P` and `git rev-parse --show-toplevel`"));
         assert!(brief.contains("Run the relevant tests before you finish."));
-        assert!(brief.contains("`git push` and `gh` are denied"));
+        assert!(brief.contains("`git push` is denied"));
         assert!(!brief.contains("- Workflow agent plugin"));
         assert!(!brief.contains("- Input files"));
     }

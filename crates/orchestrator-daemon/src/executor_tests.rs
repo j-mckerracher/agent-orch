@@ -2100,7 +2100,6 @@ fn claude_task_argv_per_level_is_exact() {
         "Bash(git remote *)",
         "Bash(git credential *)",
         "Bash(git config *)",
-        "Bash(gh *)",
     ];
     assert_eq!(
         strs(&claude(Some("auto"), |_| {})),
@@ -2219,8 +2218,6 @@ fn copilot_task_argv_per_level_is_exact() {
         "shell(git credential)",
         "--deny-tool",
         "shell(git config)",
-        "--deny-tool",
-        "shell(gh:*)",
     ]);
     assert_eq!(
         strs(&launched_argv(COPILOT_AGENT, Some("auto"), |_| {})),

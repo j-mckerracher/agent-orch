@@ -184,8 +184,6 @@ fn copilot_task_argv_per_level_is_exact() {
                 "shell(git credential)",
                 "--deny-tool",
                 "shell(git config)",
-                "--deny-tool",
-                "shell(gh:*)",
             ],
         ),
         (PermissionLevel::Full, vec!["--allow-all"]),

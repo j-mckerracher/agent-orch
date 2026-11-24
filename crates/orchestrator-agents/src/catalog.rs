@@ -2199,7 +2199,7 @@ mod tests {
         );
     }
 
-    /// Auto's deny list names every path by which a worker could publish or re-point git, and `gh`.
+    /// Auto's deny list names every path by which a worker could publish or re-point git, while allowing `gh`.
     #[test]
     fn claude_task_auto_denies_push_remote_credential_config_and_gh() {
         let argv =
@@ -2216,7 +2216,6 @@ mod tests {
                 "Bash(git remote *)",
                 "Bash(git credential *)",
                 "Bash(git config *)",
-                "Bash(gh *)",
             ]
         );
     }
