@@ -205,7 +205,7 @@ fn permission(
 ) -> ModeOption {
     ModeOption {
         tier: Some(tier),
-        allows_actions: matches!(tier, PermissionLevel::Restricted | PermissionLevel::Auto),
+        allows_actions: true,
         ..plain(id, label, description)
     }
 }
@@ -236,8 +236,9 @@ fn claude_groups() -> Vec<ModeGroup> {
                 ),
                 ModeOption {
                     default: true,
-                    // Auto pre-approves Read, Edit and Write, so they run without asking.
-                    flags: &["--allowedTools", "Read,Edit,Write"],
+                    // Auto pre-approves Read, Edit and Write, so they run without asking. Web fetch and
+                    // search are pre-approved too: at Auto the user chose them (DPES-1105 part 3b).
+                    flags: &["--allowedTools", "Read,Edit,Write,WebFetch,WebSearch"],
                     ..permission(
                         Auto,
                         "auto",
@@ -442,6 +443,20 @@ mod tests {
                     .map(move |option| (group.id, option))
             })
             .collect()
+    }
+
+    #[test]
+    fn every_permission_option_allows_actions_at_every_tier() {
+        for agent in AGENTS {
+            let permissions: Vec<_> = all_options(agent)
+                .into_iter()
+                .filter(|(_, option)| option.tier.is_some())
+                .collect();
+            assert!(!permissions.is_empty(), "{agent}");
+            for (group, option) in permissions {
+                assert!(option.allows_actions, "{agent} {group} {}", option.id);
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,81 @@
+# managed-by: agentic-workflow-pr-review central repo — do not hand-edit business logic here
+
+name: AI PR Review Orchestrator
+on:
+  workflow_run:
+    workflows: ["AI PR Review Intake", "AI PR Review Manual Request"]
+    types: [completed]
+permissions: {}
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      pr_number: ${{ steps.request.outputs.pr_number }}
+      reason: ${{ steps.request.outputs.reason }}
+      dry_run: ${{ steps.request.outputs.dry_run }}
+      force_full_panel: ${{ steps.request.outputs.force_full_panel }}
+      requested_by: ${{ steps.request.outputs.requested_by }}
+    steps:
+      - name: Read manual review request artifact if present
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_RUN_PATH: ${{ github.event.workflow_run.path }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          {
+            echo "pr_number="
+            echo "reason="
+            echo "dry_run=false"
+            echo "force_full_panel=false"
+            echo "requested_by="
+          } >> "$GITHUB_OUTPUT"
+
+          [ "$WORKFLOW_RUN_PATH" = ".github/workflows/pr-review-manual-request.yml" ] || exit 0
+
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${WORKFLOW_RUN_ID}/artifacts" \
+            -q ".artifacts[] | select(.name == \"manual-review-request-${WORKFLOW_RUN_ID}\") | .archive_download_url" \
+            | head -1 > artifact-url
+          [ -s artifact-url ] || { echo "Manual request artifact not found for triggering run." >&2; exit 1; }
+          gh api "$(cat artifact-url)" > request.zip
+          unzip -o -q request.zip -d request
+          python3 - <<'PY'
+          import json
+          import os
+
+          request = json.load(open("request/manual-review-request.json", encoding="utf-8"))
+          reason = str(request.get("reason", "")).replace("\r", " ").replace("\n", " ")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"pr_number={int(request['pr_number'])}\n")
+              output.write(f"reason={reason}\n")
+              output.write(f"dry_run={str(bool(request.get('dry_run', False))).lower()}\n")
+              output.write(f"force_full_panel={str(bool(request.get('force_full_panel', False))).lower()}\n")
+              output.write(f"requested_by={str(request.get('requested_by', ''))}\n")
+          PY
+
+  review:
+    needs: prepare
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      issues: write
+      pull-requests: write
+      copilot-requests: write
+    # Pinned to the commit SHA of the central repo's `latest` tag to satisfy
+    # repository policy and zizmor's unpinned-uses rule.
+    uses: mc-innersource/agentic-workflow-pr-review/.github/workflows/pr-review-orchestrator-reusable.yml@75f90522885ce0de85242b7e95fd003c40be40b3 # latest
+    with:
+      manual_pr_number: ${{ fromJSON(needs.prepare.outputs.pr_number || '0') }}
+      manual_reason: ${{ needs.prepare.outputs.reason || 'manual review request' }}
+      manual_dry_run: ${{ needs.prepare.outputs.dry_run == 'true' }}
+      manual_force_full_panel: ${{ needs.prepare.outputs.force_full_panel == 'true' }}
+      manual_requested_by: ${{ needs.prepare.outputs.requested_by }}
+    secrets:
+      GH_CROSS_REPO_TOKEN: ${{ secrets.GH_CROSS_REPO_TOKEN }}

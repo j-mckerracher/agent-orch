@@ -1,0 +1,70 @@
+# managed-by: agentic-workflow-pr-review central repo — do not hand-edit business logic here
+
+# Plain GitHub Actions workflow (not a gh-aw Markdown source). The only
+# automatic entry event in the PR review system: a cheap, read-only
+# `pull_request: opened` intake that captures immutable event identity as a
+# checksummed artifact. It does not check out PR code, invoke AI, read
+# secrets, or write to the repo. Later reviews are manual dispatches that
+# resolve the PR's live head SHA; branch updates never auto-start a review.
+name: AI PR Review Intake
+
+on:
+  pull_request:
+    types: [opened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ai-pr-review-intake-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Write immutable intake manifest
+        env:
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p intake
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          pr = event["pull_request"]
+          manifest = {
+              "schema_version": "1.0",
+              "event": "pull_request",
+              "action": event.get("action"),
+              "repository": os.environ["REPOSITORY"],
+              "pr": int(event["number"]),
+              "event_head_sha": pr["head"]["sha"],
+              "base_sha": pr["base"]["sha"],
+              "head_repository": pr["head"]["repo"]["full_name"],
+              "draft": bool(pr.get("draft", False)),
+              "source_run_id": os.environ["RUN_ID"],
+              "source_run_attempt": os.environ["RUN_ATTEMPT"],
+              "server_url": os.environ["SERVER_URL"],
+          }
+          raw = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+          Path("intake/manifest.json").write_bytes(raw)
+          Path("intake/manifest.sha256").write_text(hashlib.sha256(raw).hexdigest() + "\n")
+          PY
+
+      - name: Upload intake manifest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr-review-intake-${{ github.run_id }}
+          path: intake/
+          if-no-files-found: error
+          retention-days: 3

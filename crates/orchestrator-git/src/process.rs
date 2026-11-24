@@ -35,6 +35,8 @@ pub(crate) fn run_bounded(
     timeout: Duration,
     max_stdout: usize,
 ) -> Result<Output, RunError> {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -106,4 +108,23 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>, cap: usize) -> mpsc::Recei
         let _ = sender.send(Drained { bytes, overflow });
     });
     receiver
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_child_runs_without_a_console_window() {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -Name Native -Namespace Test -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'; [Test.Native]::GetConsoleWindow().ToInt64()",
+        ]);
+        let output = run_bounded(&mut command, Duration::from_secs(45), 1024).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+    }
 }

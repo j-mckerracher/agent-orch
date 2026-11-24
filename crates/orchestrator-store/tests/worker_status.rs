@@ -884,10 +884,30 @@ fn a_busy_task_takes_no_message_and_one_not_started_queues_it_for_the_launch() {
     let store = open(directory.path());
     run_task(&store, "busy");
     let refusal = store
-        .queue_task_message("busy", "k0", "Hi", MessageAuthor::User)
+        .queue_task_message("busy", "k0", "Hi", MessageAuthor::Orchestrator)
         .unwrap_err();
     assert_eq!(WaitError::of(&refusal), Some(WaitError::NotWaiting));
+    assert!(!store.has_undelivered_task_messages("busy").unwrap());
+    store
+        .queue_task_message("busy", "u0", "Change plan", MessageAuthor::User)
+        .unwrap();
+    assert!(store.has_undelivered_task_messages("busy").unwrap());
+    let queued = store.pending_replies("busy").unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].kind, ReplyKind::UserMessage);
+    assert_eq!(queued[0].text, "Change plan");
 
+    store
+        .record_agent_session_id("busy", "busy-s1", "agent-busy-1")
+        .unwrap();
+    store
+        .interrupt_running_to_waiting("busy", "busy-a1", "busy-s1")
+        .unwrap();
+    assert_eq!(store.get("busy").unwrap().state, TaskState::Waiting);
+    let target = store.resume_target("busy").unwrap().unwrap();
+    assert_eq!(target.attempt_id, "busy-a1");
+    assert_eq!(target.agent_session_id.as_deref(), Some("agent-busy-1"));
+    assert!(store.tasks_ready_to_resume().unwrap().contains("busy"));
     let contract = TaskContract {
         id: "early".into(),
         project_id: "p".into(),

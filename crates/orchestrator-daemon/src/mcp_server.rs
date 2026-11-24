@@ -1,13 +1,15 @@
-//! Read-only MCP server for one chat turn (DPES-1105 phase 6b, off by default).
+//! Read-only MCP server for one chat turn (DPES-1105 phase 6b, on by default since migration 0077).
 //!
 //! A daemon-owned loopback listener that exists for the life of one [`McpTurnServer`]. The
 //! agent CLI reaches it through the `--mcp-relay` child (`mcp_relay.rs`), which presents the
 //! per-turn secret. Newline-delimited JSON-RPC 2.0, five methods, three tools that read ids,
 //! titles, state tags, counts, times and the stored report text. The listener holds a
-//! [`McpView`], a façade with no write method, so a bug here cannot reach a write.
+//! [`McpView`]: its reads cannot write, and its one write marks the turn read before report text
+//! leaves the server, so the turn cannot later propose an action on its own.
 //!
-//! Nothing starts a server yet: the turn wiring is a later set, so the module is dead code
-//! outside tests until then.
+//! The conversation runtime starts one for each user turn while the user has turned the setting
+//! on, at every permission level, and never for a wake turn or a report relay
+//! (`api_conversation_runtime`).
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
@@ -36,7 +38,7 @@ const POLL: Duration = Duration::from_millis(50);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO_BYTES: usize = 128;
 const MAX_BAD_HELLOS: usize = 5;
-const HELLO_KEY: &str = "mcao_mcp_hello";
+pub(crate) const HELLO_KEY: &str = "mcao_mcp_hello";
 /// Newest first: the version answered when the client names none that is known.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_EVENT_LIMIT: u64 = 50;
@@ -187,15 +189,25 @@ impl Drop for McpTurnServer {
     }
 }
 
-/// Read-only reads of the store, and only the ones the three tools need. The type has no
-/// write method on purpose.
+/// Read-only reads of the store, and only the ones the three tools need. The one write it makes
+/// is [`McpView::mark_report_read`], for its own turn: the mark can only tighten what the turn may
+/// do on its own, never widen it.
 pub(crate) struct McpView {
     store: Arc<SqliteStore>,
+    turn_id: String,
 }
 
 impl McpView {
-    pub(crate) fn new(store: Arc<SqliteStore>) -> Self {
-        Self { store }
+    pub(crate) fn new(store: Arc<SqliteStore>, turn_id: String) -> Self {
+        Self { store, turn_id }
+    }
+
+    /// Marks this turn as one that read a scout report (DPES-1105 round 2). A turn that cannot be
+    /// marked must not be served the text, so a failure refuses the call.
+    fn mark_report_read(&self) -> Result<(), Fail> {
+        self.store
+            .mark_turn_read_report(&self.turn_id)
+            .map_err(|_| Fail::Internal)
     }
 
     fn task(&self, task_id: &str) -> Result<orchestrator_store::TaskRecord, Fail> {
@@ -541,6 +553,22 @@ impl Turn<'_> {
                 only_keys(arguments, &["task_id"])?;
                 self.task_report(task_id(arguments)?)?
             }
+            "tasks_list" => {
+                only_keys(arguments, &["state", "project"])?;
+                self.tasks_list(arguments)?
+            }
+            "projects_list" => {
+                only_keys(arguments, &[])?;
+                self.projects_list()?
+            }
+            "workstreams_list" => {
+                only_keys(arguments, &[])?;
+                self.workstreams_list()?
+            }
+            "reports_list" => {
+                only_keys(arguments, &[])?;
+                self.reports_list()?
+            }
             _ => return Err(Fail::Invalid),
         };
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
@@ -617,6 +645,8 @@ impl Turn<'_> {
                 json!({"task_id": task_id, "available": false, "text": null, "truncated": false})
             }
             Some(report) => {
+                // Before the text is built: a turn that read a report may not propose on its own.
+                self.view.mark_report_read()?;
                 // Redact first, then cut. The text is escaped twice on the wire (inside the
                 // body, then as the content string), so cut until that fits one response.
                 let clean = redact_text(&sanitize(&report.body));
@@ -635,6 +665,206 @@ impl Turn<'_> {
             }
         })
     }
+
+    /// Tasks in store order, filtered by `state` and `project`. A workstream conversation sees
+    /// only the tasks linked to its own workstream: a task outside it is skipped, as `task_detail`
+    /// answers it `NotFound`, while a store failure still fails the call.
+    fn tasks_list(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
+        let state = match arguments.get("state") {
+            None => None,
+            Some(value) => Some(list_state(value.as_str().ok_or(Fail::Invalid)?)?),
+        };
+        let project = match arguments.get("project") {
+            None => None,
+            Some(value) => Some(value.as_str().ok_or(Fail::Invalid)?.to_owned()),
+        };
+        // Archived tasks are left out, as `tasks.list` leaves them out.
+        let archived = self
+            .view
+            .store
+            .archived_task_ids()
+            .map_err(Fail::from_store)?;
+        let mut rows = Vec::new();
+        for record in self.view.store.list().map_err(Fail::from_store)? {
+            let task_id = record.contract.id.clone();
+            if archived.contains(&task_id) {
+                continue;
+            }
+            let workstream = match self.scope(&task_id) {
+                Ok(workstream) => workstream,
+                Err(Fail::NotFound) => continue,
+                Err(other) => return Err(other),
+            };
+            if state.is_some_and(|wanted| tag(&record.state) != wanted) {
+                continue;
+            }
+            if project
+                .as_deref()
+                .is_some_and(|code| !project_matches(&record.contract.project_id, code))
+            {
+                continue;
+            }
+            rows.push(json!({
+                "task_id": task_id,
+                "state": tag(&record.state),
+                "project": project_label(&record.contract.project_id),
+                "workstream_id": workstream,
+            }));
+        }
+        Ok(cut_list("tasks", rows))
+    }
+
+    /// The project folder names and codes, never a root path.
+    fn projects_list(&self) -> Result<Value, Fail> {
+        self.global_only()?;
+        // Archived projects are left out, as `projects.list` leaves them out by default.
+        let archived = self
+            .view
+            .store
+            .archived_project_ids()
+            .map_err(Fail::from_store)?;
+        let rows = self
+            .view
+            .store
+            .list_projects()
+            .map_err(Fail::from_store)?
+            .into_iter()
+            .filter(|project| !archived.contains(&project.id))
+            .map(|project| json!({"project": project_label(&project.id)}))
+            .collect();
+        Ok(cut_list("projects", rows))
+    }
+
+    /// Workstreams, global conversation only. A workstream conversation does not see others.
+    fn workstreams_list(&self) -> Result<Value, Fail> {
+        self.global_only()?;
+        let rows = self
+            .view
+            .store
+            .list_workstreams(None)
+            .map_err(|_| Fail::Internal)?
+            .into_iter()
+            .map(|ws| {
+                json!({
+                    "workstream_id": ws.id,
+                    "title": field(&redact_text(&ws.title), 120),
+                    "state": tag(&ws.state),
+                    "revision": ws.revision,
+                })
+            })
+            .collect();
+        Ok(cut_list("workstreams", rows))
+    }
+
+    /// Reports, names and times only. A workstream conversation sees its own workstream's, a
+    /// coordinator its project's, and the global conversation every project's, which is how the
+    /// global snapshot lists them. A report's text is read by `task_report`, which marks the turn,
+    /// so this list never carries it, and it does not mark the turn.
+    fn reports_list(&self) -> Result<Value, Fail> {
+        let store = &*self.view.store;
+        let reports = match &self.target {
+            ConversationTarget::Workstream(workstream) => store
+                .list_task_reports(
+                    orchestrator_store::ReportScope::Workstream(workstream),
+                    MAX_LISTED,
+                )
+                .map_err(Fail::from_store)?,
+            ConversationTarget::Project(project) => store
+                .list_task_reports(
+                    orchestrator_store::ReportScope::Project(project),
+                    MAX_LISTED,
+                )
+                .map_err(Fail::from_store)?,
+            ConversationTarget::Global => newest_reports_of_every_project(store)?,
+        };
+        let rows = reports
+            .into_iter()
+            .map(|report| {
+                json!({
+                    "task_id": report.task_id,
+                    "captured_at": report.captured_at,
+                    "truncated": report.truncated,
+                    "relayed": report.relayed_at.is_some(),
+                })
+            })
+            .collect();
+        Ok(cut_list("reports", rows))
+    }
+
+    fn global_only(&self) -> Result<(), Fail> {
+        match self.target {
+            ConversationTarget::Global => Ok(()),
+            _ => Err(Fail::MethodNotFound),
+        }
+    }
+}
+
+/// The task states a `tasks_list` filter accepts: each is the tag `tag()` gives a `TaskState`.
+/// `TASK_STATE_TAGS` is the schema's enum too, so the filter and its advertised values cannot drift.
+const TASK_STATE_TAGS: [&str; 9] = [
+    "created",
+    "queued",
+    "running",
+    "waiting",
+    "verifying",
+    "succeeded",
+    "verification_failed",
+    "failed",
+    "cancelled",
+];
+
+fn list_state(value: &str) -> Result<&'static str, Fail> {
+    TASK_STATE_TAGS
+        .into_iter()
+        .find(|state| *state == value)
+        .ok_or(Fail::Invalid)
+}
+
+/// The newest reports of every project, newest first, at most `MAX_LISTED`. This is the loop
+/// `api_reports::newest_matching` runs for `reports.list`, which is private to the `api` module,
+/// so it is repeated here over the same store queries.
+fn newest_reports_of_every_project(
+    store: &SqliteStore,
+) -> Result<Vec<orchestrator_store::TaskReportSummary>, Fail> {
+    let mut all = Vec::new();
+    for project in store.list_projects().map_err(Fail::from_store)? {
+        all.extend(
+            store
+                .list_task_reports(
+                    orchestrator_store::ReportScope::Project(&project.id),
+                    MAX_LISTED,
+                )
+                .map_err(Fail::from_store)?,
+        );
+    }
+    all.sort_by(|a, b| {
+        b.captured_at
+            .cmp(&a.captured_at)
+            .then_with(|| a.task_id.cmp(&b.task_id))
+    });
+    all.truncate(MAX_LISTED);
+    Ok(all)
+}
+
+/// The whole body of one list, in bytes, the same measure as the report text cap. A list keeps
+/// its leading rows while they fit, cut whole, and says `truncated` when it drops any. A row is
+/// never cut mid-field.
+const LIST_BYTES: usize = 16 * 1024;
+
+fn cut_list(name: &str, rows: Vec<Value>) -> Value {
+    let total = rows.len();
+    let mut kept = Vec::new();
+    let mut used = wire_len(name) + REPLY_OVERHEAD;
+    for row in rows {
+        let size = wire_len(&row.to_string());
+        if used + size > LIST_BYTES {
+            break;
+        }
+        used += size;
+        kept.push(row);
+    }
+    let truncated = kept.len() < total;
+    json!({name: kept, "truncated": truncated})
 }
 
 fn initialize(params: Option<&Value>) -> Value {
@@ -688,6 +918,33 @@ fn tools() -> Value {
                 "required": ["task_id"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "tasks_list",
+            "description": "List tasks with their state, project code (for example p-3fa9c1d2) and workstream. Filter by state or project code. In a workstream conversation, only that workstream's tasks. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "state": {"type": "string", "enum": TASK_STATE_TAGS},
+                    "project": {"type": "string", "minLength": 1, "maxLength": 32}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "projects_list",
+            "description": "List projects by folder name and code. Never a path. Global conversation only. Read-only.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "workstreams_list",
+            "description": "List workstreams with their title, state and revision. Global conversation only. Read-only.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "reports_list",
+            "description": "List stored task reports: task ids and times, not text. In a workstream, that workstream's tasks; in a coordinator, its project's; in the global conversation, every project's. Read-only.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         }
     ])
 }
@@ -783,6 +1040,16 @@ fn failure_code(reason: Option<&str>) -> Option<&str> {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     })
 }
+
+/// True when the project's label ends with `code`, given as the full code the labels show
+/// (`p-3fa9c1d2`) or as its eight hex digits. A caller names a project by its code, never a path.
+fn project_matches(project_id: &str, code: &str) -> bool {
+    let code = code.strip_prefix("p-").unwrap_or(code);
+    project_label(project_id).ends_with(&format!("(p-{code})"))
+}
+
+/// Rows a list reads from the store at most, before the response cap cuts it.
+const MAX_LISTED: usize = 200;
 
 /// The project's folder name and code, never its root path. Same text as the snapshot and
 /// the action block use, so a proposal can name the project by it. Copied because those

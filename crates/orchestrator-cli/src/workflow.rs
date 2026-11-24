@@ -2043,18 +2043,17 @@ fn git_output_allow_not_found(cwd: &Path, args: &[&str]) -> Result<Output, Strin
 }
 
 fn git_raw(cwd: &Path, args: &[&str]) -> Result<Output, String> {
-    ProcessCommand::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .output()
-        .map_err(|error| {
-            format!(
-                "cannot run `git -C {} {}`: {error}",
-                cwd.display(),
-                args.join(" ")
-            )
-        })
+    let mut command = ProcessCommand::new("git");
+    command.arg("-C").arg(cwd).args(args);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command.output().map_err(|error| {
+        format!(
+            "cannot run `git -C {} {}`: {error}",
+            cwd.display(),
+            args.join(" ")
+        )
+    })
 }
 
 fn git_failure(cwd: &Path, args: &[&str], output: &Output) -> String {
@@ -2110,13 +2109,15 @@ pub fn codex_capture_wrapper(args: &[OsString]) -> i32 {
             return 1;
         }
     };
-    let mut child = match ProcessCommand::new(&program)
+    let mut command = ProcessCommand::new(&program);
+    command
         .args(child_args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             eprintln!("cannot launch Codex command {}: {error}", program.display());

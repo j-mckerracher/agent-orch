@@ -1,4 +1,4 @@
-//! Migration 0080 (DPES-763): tasks admitted before verification decisions were recorded keep
+//! Migration 0087 (DPES-763): tasks admitted before verification decisions were recorded keep
 //! their rows and have no stored assignment.
 
 use std::fs;
@@ -46,7 +46,7 @@ fn scalars(path: &Path, statement: &'static str) -> Vec<String> {
 }
 
 #[test]
-fn migration_0080_keeps_existing_tasks_and_leaves_their_assignment_unset() {
+fn migration_0087_keeps_existing_tasks_and_leaves_their_assignment_unset() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
     let legacy_dir = directory.path().join("legacy-migrations");
@@ -56,7 +56,7 @@ fn migration_0080_keeps_existing_tasks_and_leaves_their_assignment_unset() {
         let entry = entry.unwrap().path();
         let name = entry.file_name().unwrap().to_str().unwrap().to_owned();
         let version: u32 = name.split('_').next().unwrap().parse().unwrap();
-        if version < 80 {
+        if version < 87 {
             fs::copy(&entry, legacy_dir.join(name)).unwrap();
         }
     }

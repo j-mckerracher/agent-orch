@@ -75,7 +75,8 @@ describe("preferences model", () => {
 
   it("failure_text_is_plain_words_for_each_failure", () => {
     expect(changeFailureText(new DaemonError("invalid-params", "invalid params", -32602))).toBe(REFUSED_TEXT);
-    expect(REFUSED_TEXT).toMatch(/password, a token or a file path/);
+    expect(REFUSED_TEXT).toMatch(/password or a token/);
+    expect(REFUSED_TEXT).not.toMatch(/file path/);
     expect(changeFailureText(new DaemonError("forbidden", "forbidden", -32012))).toMatch(/Only the app that started the service/);
     expect(changeFailureText(new DaemonError("not-found", "gone", -32010))).toMatch(/project or workstream is gone/);
     expect(changeFailureText(new DaemonError("conflict", "in use", -32011))).toMatch(/key is in use again, or it was already restored/);

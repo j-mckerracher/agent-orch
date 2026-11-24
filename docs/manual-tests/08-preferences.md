@@ -39,10 +39,10 @@ Purpose: one entry per key; nothing is deleted without a way back.
 - Step 4: "This entry cannot be restored: its key is in use again, or it was already restored. Nothing was changed."
 - Step 5: "Removed pr-size. It is under Removed entries.", then "Restored pr-size." The restored row in Removed entries has the pill "Restored".
 
-## TC-P-02 Text that looks like a secret or a path is refused
+## TC-P-02 Text that looks like a secret is refused, and a path is accepted
 
-Purpose: no credentials or paths go into text that every prompt carries.
-**Source:** `docs/settings.md` "Preferences and learnings" (quote "Do not put passwords, tokens, or file paths in an entry. The daemon refuses entries that look like these.").
+Purpose: no credentials go into text that every prompt carries. A path is allowed.
+**Source:** `docs/settings.md` "Preferences and learnings" (quote "Do not put passwords or tokens in an entry. The daemon refuses entries that look like these.").
 **Real agent:** none. Cost: low.
 **Preconditions:** None.
 
@@ -52,7 +52,8 @@ Purpose: no credentials or paths go into text that every prompt carries.
 
 **Expected:**
 
-- Steps 1 and 2: "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password, a token or a file path. Nothing was changed." The typed text stays in the form. Nothing is added.
+- Step 1: the result line reads "Added repo." The list shows `repo` with the path text.
+- Step 2: "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password or a token. Nothing was changed." The typed text stays in the form. Nothing is added.
 - Step 3: **Add shared preference** stays disabled and the key field reads "A key uses lowercase letters, digits and hyphens only, and starts with a letter or a digit."
 
 ## TC-P-03 A list cannot grow past its byte budget

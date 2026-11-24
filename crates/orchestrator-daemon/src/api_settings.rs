@@ -22,9 +22,9 @@
 //! - Phase 4b (DPES-1105) adds `chat_pr_delivery`, a boolean in both answers and an optional
 //!   field of `settings.set` (off by default). `settings.set` stays user-only. A `report_relay_auto`
 //!   setting does not exist.
-//! - Phase 6b (DPES-1105) adds `mcp: {enabled}`, always present in both answers (off by
-//!   default) and an optional group of `settings.set`: the read-only task tools for the
-//!   orchestrator chat. `enabled` is a JSON boolean; an `mcp` group with no field is
+//! - Phase 6b (DPES-1105) adds `mcp: {enabled}`, always present in both answers (on by
+//!   default for every install, migration 0077) and an optional group of `settings.set`: the
+//!   read-only task tools for the orchestrator chat. `enabled` is a JSON boolean; an `mcp` group with no field is
 //!   `InvalidParams`. No new method: `settings.set` stays user-only, so a token-only session
 //!   cannot turn it on.
 //! - DPES-1108 phase 5 adds `autonomous_actions`, a boolean in both answers (on by default) and
@@ -77,8 +77,8 @@ struct SetParams {
     /// default. A loosening, so only this user-only method sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_pr_delivery: Option<bool>,
-    /// The read-only MCP tools for the orchestrator chat (phase 6b). Off by default; a
-    /// loosening, so only the user-only method sets it.
+    /// The read-only MCP tools for the orchestrator chat (phase 6b). On by default for every
+    /// install (migration 0077); only the user-only method changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mcp: Option<McpParams>,
     /// The directory a task runs in when it is not clear which project it belongs to (a path;

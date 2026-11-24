@@ -178,6 +178,7 @@ fn a_pr_mode_without_the_chat_setting_asks_for_local_review_and_says_so() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     set_row(&api, "direct-pr");
+    chat_pr_delivery(&api, false);
     let code = project_code(ALPHA);
 
     let envelope = envelope_for(&api.store, Some(ALPHA), TaskKind::Implement).unwrap();
@@ -420,20 +421,20 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
 }
 
 #[test]
-fn settings_carry_chat_pr_delivery_and_it_is_off_by_default() {
+fn settings_carry_chat_pr_delivery_and_it_is_on_by_default() {
     let (_directory, api) = new_api();
 
     let before = call(&api, "settings.get", Value::Null).unwrap();
-    assert_eq!(before["chat_pr_delivery"], false);
+    assert_eq!(before["chat_pr_delivery"], true);
 
     let set = call(
         &api,
         "settings.set",
-        json!({"idempotency_key": "c-1", "chat_pr_delivery": true}),
+        json!({"idempotency_key": "c-1", "chat_pr_delivery": false}),
     )
     .unwrap();
-    assert_eq!(set["chat_pr_delivery"], true);
-    assert!(api.store.orchestrator_settings().unwrap().chat_pr_delivery);
+    assert_eq!(set["chat_pr_delivery"], false);
+    assert!(!api.store.orchestrator_settings().unwrap().chat_pr_delivery);
     assert_eq!(
         call(&api, "settings.set", json!({"idempotency_key": "c-2"})),
         Err(RpcError::InvalidParams)

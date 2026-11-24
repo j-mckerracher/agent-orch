@@ -10,7 +10,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:docs-ten", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Correct explanatory prose without changing behavior.",
         "expected_surfaces": [
@@ -69,7 +69,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:provisional", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Prepare explanatory prose update.",
         "expected_surfaces": [{"path": "docs/guide.md", "kind": "ordinary_prose", "rationale": "Narrative only."}],
@@ -99,7 +99,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:provisional-code", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Prepare one bounded source behavior change.",
         "expected_surfaces": [{"path": "src/format.rs", "kind": "source_code", "rationale": "Local deterministic behavior."}],
@@ -129,7 +129,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:small", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Fix one local deterministic formatting behavior.",
         "expected_surfaces": [{"path": "src/format.rs", "kind": "source_code", "rationale": "One isolated helper behavior."}],
@@ -161,7 +161,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:mixed", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Change one user-visible workflow and document its behavior.",
         "expected_surfaces": [{"path": "docs/workflow.md", "kind": "ordinary_prose", "rationale": "Explanation only."}, {"path": "src/workflow.rs", "kind": "source_code", "rationale": "Behavior implementation."}],
@@ -193,7 +193,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:auth-high", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Relax one authorization condition for a protected operation.",
         "expected_surfaces": [{"path": "src/auth.rs", "kind": "authorization_policy", "rationale": "A single permission condition controls privileged access."}],
@@ -226,7 +226,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:behavioral-md", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Change normative agent instructions for handling retries.",
         "expected_surfaces": [{"path": "docs/agent-policy.md", "kind": "behavioral_markdown", "rationale": "Normative instruction changes agent behavior."}],
@@ -259,7 +259,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:config", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Change a runtime feature setting.",
         "expected_surfaces": [{"path": "config/runtime.toml", "kind": "configuration", "rationale": "Changes runtime behavior."}],
@@ -292,7 +292,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:example", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Update a documented command example that is intended to run.",
         "expected_surfaces": [{"path": "docs/example.md", "kind": "executable_example", "rationale": "Code block is runnable."}],
@@ -325,7 +325,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:generated", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Regenerate one checked-in source artifact from known input.",
         "expected_surfaces": [{"path": "src/generated/api.rs", "kind": "generated_code", "rationale": "Generated source output."}],
@@ -358,7 +358,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:unknown", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Classify change with an unknown plugin path.",
         "expected_surfaces": [{"path": "docs/guide.md", "kind": "ordinary_prose", "rationale": "Known narrative path."}],
@@ -389,7 +389,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:incomplete", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Classify change while complete diff artifact is unavailable.",
         "expected_surfaces": [{"path": "docs/guide.md", "kind": "ordinary_prose", "rationale": "Expected narrative path."}],
@@ -455,7 +455,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:invalid-docs-mixed", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Attempt to classify mixed behavior and generated surfaces as prose-only.",
         "expected_surfaces": [{"path": "docs/policy.md", "kind": "behavioral_markdown", "rationale": "Normative instructions."}, {"path": "config/app.toml", "kind": "configuration", "rationale": "Runtime behavior."}, {"path": "docs/example.md", "kind": "executable_example", "rationale": "Runnable code."}, {"path": "src/generated.rs", "kind": "generated_code", "rationale": "Generated source."}],
@@ -490,7 +490,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:invalid-doc-tests", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Attempt to call prose-only change functional-test-required while keeping docs-only.",
         "expected_surfaces": [{"path": "docs/guide.md", "kind": "ordinary_prose", "rationale": "Narrative only."}],
@@ -523,7 +523,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:invalid-unknown-docs", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Attempt docs-only completion while path classification is unknown.",
         "expected_surfaces": [{"path": "docs/guide.md", "kind": "ordinary_prose", "rationale": "Known prose path."}],
@@ -556,7 +556,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:invalid-final-incomplete", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Claim final standard profile without full diff.",
         "expected_surfaces": [{"path": "src/feature.rs", "kind": "source_code", "rationale": "Known intended behavior surface."}],
@@ -588,7 +588,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:downgrade", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Lower profile after prior high-risk escalation without new immutable assignment.",
         "expected_surfaces": [{"path": "src/feature.rs", "kind": "source_code", "rationale": "Known behavior surface."}],
@@ -621,7 +621,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:auth-small", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Attempt small profile for one-line privilege change.",
         "expected_surfaces": [{"path": "src/auth.rs", "kind": "authorization_policy", "rationale": "Privilege boundary."}],
@@ -686,7 +686,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:bad-drive-path", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Record one narrative path using a drive-absolute path.",
         "expected_surfaces": [{"path": "C:/private/leak.md", "kind": "ordinary_prose", "rationale": "Synthetic narrative path."}],
@@ -718,7 +718,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:bad-unc-path", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Record one narrative path using a UNC path.",
         "expected_surfaces": [{"path": "\\\\server\\share\\leak.md", "kind": "ordinary_prose", "rationale": "Synthetic narrative path."}],
@@ -750,7 +750,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:bad-backslash-traversal", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Record one narrative path using backslash traversal.",
         "expected_surfaces": [{"path": "..\\leak.md", "kind": "ordinary_prose", "rationale": "Synthetic narrative path."}],
@@ -782,7 +782,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:provisional-auth", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": "d9aaef92f8cb7682c51b67c2ad85b8a1876c96ed", "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Plan a change to a protected-operation authorization condition.",
         "expected_surfaces": [{"path": "src/auth.rs", "kind": "authorization_policy", "rationale": "A permission condition controls privileged access."}],
@@ -812,7 +812,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:missing-base", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": null, "selected_from": null, "selection_ref": null, "selected_before_work": null},
         "intent": "Classify a known narrative task when admission record has no immutable base selection.",
         "expected_surfaces": [{"path": "docs/guide.md", "kind": "ordinary_prose", "rationale": "Expected narrative path is known."}],
@@ -842,7 +842,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:in-place-home-task", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": null, "in_place": true, "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Prepare one bounded source behavior change in a non-git home directory.",
         "expected_surfaces": [{"path": "src/format.rs", "kind": "source_code", "rationale": "Local deterministic behavior."}],
@@ -872,7 +872,7 @@
       "decision": {
         "schema_version": "assignment-profile-decision-v1",
         "task_contract": {"task_ref": "fixture:git-backed-null-base", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "3a4cf9a68633fe6111b848332b2f87b2454b079a2392a3b395026c2517957858", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
+        "policy_provenance": {"version": "assignment-profile-policy-v1", "source": "docs/assignment-profile-policy-v1.md", "sha256": "f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca", "trusted_by": "trusted-admission-record", "trust_anchor_ref": "fixture://policy-pin"},
         "change_base": {"commit": null, "selected_from": "trusted-admission-record", "selection_ref": "fixture://base-pin", "selected_before_work": true},
         "intent": "Prepare one bounded source behavior change.",
         "expected_surfaces": [{"path": "src/format.rs", "kind": "source_code", "rationale": "Local deterministic behavior."}],

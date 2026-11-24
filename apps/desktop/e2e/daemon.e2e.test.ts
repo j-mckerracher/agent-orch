@@ -342,7 +342,8 @@ describe("real daemon: M5-02b/M5-02c methods", () => {
     await api.projectsRegister(daemon.repo);
 
     const agents = await api.agentsCapabilities();
-    expect(agents.map((a) => a.agent)).toEqual(expect.arrayContaining(["codex", "claude-code", "pi"]));
+    expect(agents.map((a) => a.agent)).toEqual(expect.arrayContaining(["codex", "claude-code", "github-copilot"]));
+    expect(agents.map((a) => a.agent)).not.toContain("pi");
     expect(typeof agents[0]!.installed).toBe("boolean");
 
     const queued = await api.tasksSubmit("m502b-key-retry", submission({ objective: "retry me" }));

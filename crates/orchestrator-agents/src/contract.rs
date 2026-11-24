@@ -141,6 +141,23 @@ pub enum ApprovalDecision {
 pub enum TurnOutcome {
     Success,
     Failure,
+    Interrupted,
+}
+
+/// Level of mid-turn control supported by a live `InteractiveAgentHandle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TurnControlSupport {
+    NativeSteer,
+    NativeInterrupt,
+    #[default]
+    CancelAndResume,
+}
+
+/// Result of attempting to steer a running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerOutcome {
+    Native,
+    Unsupported,
 }
 
 /// Terminal agent outcome. `Completed` means the protocol reached a
@@ -264,4 +281,66 @@ pub trait InteractiveAgentHandle: AgentHandle {
         approval_id: Uuid,
         decision: ApprovalDecision,
     ) -> Result<()>;
+
+    /// What level of mid-turn control this live handle supports.
+    fn turn_control(&self) -> TurnControlSupport {
+        TurnControlSupport::CancelAndResume
+    }
+
+    /// Interrupt the currently running turn without killing the session process.
+    /// Returns `Err(AgentError::Protocol(_))` if exited or no turn is running.
+    async fn interrupt_turn(&mut self) -> Result<()>;
+
+    /// Steer the currently running turn with `prompt`.
+    /// Returns `Ok(SteerOutcome::Native)` if injected into the live turn, or
+    /// `Ok(SteerOutcome::Unsupported)` if the caller should fall back to interrupt + new turn.
+    async fn steer_turn(&mut self, prompt: &str) -> Result<SteerOutcome>;
+}
+
+/// Whether a tool an agent started fetches or searches the web. Its content is untrusted input
+/// (it can carry instructions), so a turn that used one loses autonomous actions. The names are
+/// Claude's `WebFetch` and `WebSearch` and Codex's `web_search` item; any name containing `web`
+/// or `fetch`, or named exactly `url`, counts too, because Copilot's URL tool is not verified.
+/// A shell `curl` is not a tool name, so it is not seen here: the gap is in docs/security.md.
+pub fn is_web_tool(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "url" || name.contains("web") || name.contains("fetch")
+}
+
+#[cfg(test)]
+mod web_tool_tests {
+    use super::is_web_tool;
+
+    #[test]
+    fn a_fetch_or_search_tool_by_any_agent_name_is_a_web_tool() {
+        for name in [
+            "WebFetch",
+            "WebSearch",
+            "web_search",
+            "web_fetch",
+            "fetch",
+            "url",
+            "URL",
+        ] {
+            assert!(is_web_tool(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_local_or_shell_tool_is_not_a_web_tool() {
+        for name in [
+            "Read",
+            "Edit",
+            "Write",
+            "Bash",
+            "Grep",
+            "Glob",
+            "shell",
+            "curl",
+            "TodoWrite",
+            "",
+        ] {
+            assert!(!is_web_tool(name), "{name}");
+        }
+    }
 }

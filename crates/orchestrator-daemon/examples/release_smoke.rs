@@ -186,13 +186,19 @@ fn unix_seconds() -> u64 {
 /// The fake agent: reports a started turn like codex, records its own pid and idles until
 /// killed, told to stop by the stop file, or 90 s have passed.
 fn agent(pid_file: &Path) {
-    if std::env::args().any(|arg| arg == "--version") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version") {
         println!("release-smoke-fake-agent 0.0.0");
         return;
     }
     // The daemon refuses a task until the CLI's `exec --help` advertises the options it passes.
-    if std::env::args().skip(1).eq(["exec", "--help"]) {
+    if args.iter().map(String::as_str).eq(["exec", "--help"]) {
         println!("  --json\n  --sandbox <MODE>\n  --approve-for-me\n  --add-dir <DIR>\n  --ignore-user-config\n  -c <KEY=VALUE>");
+        return;
+    }
+    // Catalog warm-up probes (`login status`, `debug models`, etc.) must not impersonate a
+    // launched task attempt by writing `pid_file` or idling.
+    if args.first().map(String::as_str) != Some("exec") {
         return;
     }
     let mut stdout = std::io::stdout();
@@ -335,6 +341,7 @@ impl Daemon {
             .env("AGENT_ORCH_CODEX_PROGRAM", &env.agent)
             .env("AGENT_ORCH_CLAUDE_PROGRAM", env.work.join("no-such-agent"))
             .env("AGENT_ORCH_PI_PROGRAM", env.work.join("no-such-agent"))
+            .env("AGENT_ORCH_COPILOT_PROGRAM", env.work.join("no-such-agent"))
             .env(AGENT_ROLE, &env.pid_file)
             .env("AGENT_ORCH_ENV_PASSTHROUGH", AGENT_ROLE)
             .stdin(if as_host {

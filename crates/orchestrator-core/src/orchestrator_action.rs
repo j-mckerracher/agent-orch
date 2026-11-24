@@ -14,9 +14,11 @@
 use crate::approval::ParameterDigest;
 use crate::assignment_profile::AssignmentProfile;
 use crate::authorization::Authorization;
-use crate::contract::{DeliveryPolicy, TaskKind};
+use crate::contract::{limits, ContractError, DeliveryPolicy, ModelSelection, TaskKind};
+use crate::permission::PermissionLevel;
 use crate::project_mode::MergeMethod;
 use crate::task_envelope::{check_task, Denial};
+use crate::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
 use crate::workstream::{
     validate_id, validate_text, validate_title, WorkstreamRuleError, WorkstreamState,
     INITIAL_REVISION, MAX_GATES,
@@ -44,12 +46,20 @@ pub const MAX_ADDED_INTENT_BYTES: usize = 2 * 1024;
 pub const MAX_PULL_REQUEST_NUMBER: u64 = 999_999;
 /// Agents a chat proposal may name. Mirrors `canonicalAgentId` in
 /// `apps/desktop/src/ui/submission.ts`.
-pub const TASK_AGENTS: [&str; 2] = ["codex", "claude-code"];
+pub const TASK_AGENTS: [&str; 3] = ["codex", "claude-code", "github-copilot"];
 /// Wire names of the kinds no grant may ever cover. Names, not [`ActionKind`]
 /// values, so a kind that is planned but not parsed yet is already refused.
 /// `delivery.merge` is not here: only a merge grant covers it (see `standing_grant`), and
 /// that grant may name no other kind.
-pub const NEVER_GRANTABLE: [&str; 3] = ["project.remove", "task.cancel", "task.revise"];
+/// Longest path a `project.register` may name.
+const MAX_REGISTER_PATH_BYTES: usize = 4096;
+
+pub const NEVER_GRANTABLE: [&str; 4] = [
+    "project.remove",
+    "task.cancel",
+    "task.revise",
+    "task.discard",
+];
 /// Most actions one turn may run on its own. The rest of its block stays cards for the user.
 pub const MAX_AUTONOMOUS_PER_TURN: usize = 5;
 /// Most tasks a coordinator may start on its own for one routed request (DPES-1108
@@ -79,8 +89,15 @@ pub enum AutonomyRefusal {
     NoUserOrigin,
     /// A task that would end in a pull request, which publishes to a remote.
     PullRequest,
+    /// A task at Extended or Full. Its permission is above Auto, so the user sees it first.
+    ElevatedPermission,
+    /// A task with a work item. The user's approval confirms its criteria, so it is a card.
+    WorkItem,
     /// The turn already ran [`MAX_AUTONOMOUS_PER_TURN`] actions.
     TurnCap,
+    /// The turn started a web fetch or search, so its content is untrusted and it may not act on
+    /// its own (DPES-1105 part 3b). Applies to every kind except one that needs the user's word.
+    WebContentRead,
 }
 
 impl AutonomyRefusal {
@@ -90,7 +107,10 @@ impl AutonomyRefusal {
             Self::UserWord => "user_word_required",
             Self::NoUserOrigin => "no_user_origin",
             Self::PullRequest => "pull_request_needs_user",
+            Self::ElevatedPermission => "elevated_permission_needs_user",
+            Self::WorkItem => "work_item_needs_user",
             Self::TurnCap => "autonomy_turn_cap",
+            Self::WebContentRead => "web_content_read",
         }
     }
 }
@@ -110,14 +130,39 @@ pub fn autonomy_check(action: &Action, from_user: bool, ran: usize) -> Result<()
         return Err(AutonomyRefusal::NoUserOrigin);
     }
     if let Action::TaskPropose(propose) = action {
-        if propose.delivery == DeliveryPolicy::PullRequest {
-            return Err(AutonomyRefusal::PullRequest);
+        if let Some(refusal) = propose.card_only_refusal() {
+            return Err(refusal);
         }
     }
     if ran >= MAX_AUTONOMOUS_PER_TURN {
         return Err(AutonomyRefusal::TurnCap);
     }
     Ok(())
+}
+
+/// Whether a task at `level` may run without the user's click. Extended and Full are above
+/// Auto, so the user sees them first. The match is exhaustive, so a new level must be classed.
+const fn permission_above_auto(level: PermissionLevel) -> bool {
+    match level {
+        PermissionLevel::Restricted | PermissionLevel::Auto => false,
+        PermissionLevel::Extended | PermissionLevel::Full => true,
+    }
+}
+
+impl ProposeTask {
+    /// The refusal that keeps this proposal a card whatever approves it: a pull request, a level
+    /// above Auto, or a work item whose criteria only the user's approval confirms. The autonomous
+    /// pass, the grant matcher and the grant run all ask this, so none starts what the user has
+    /// not seen.
+    pub fn card_only_refusal(&self) -> Option<AutonomyRefusal> {
+        if self.delivery == DeliveryPolicy::PullRequest {
+            return Some(AutonomyRefusal::PullRequest);
+        }
+        if self.permission.is_some_and(permission_above_auto) {
+            return Some(AutonomyRefusal::ElevatedPermission);
+        }
+        self.work_item.is_some().then_some(AutonomyRefusal::WorkItem)
+    }
 }
 
 /// Whether `action` is a task a coordinator proposes for a routed request. Only a coordinator's
@@ -145,6 +190,12 @@ pub enum ActionKind {
     TaskRevise,
     DeliveryMerge,
     ProjectRemove,
+    ProjectRegister,
+    TaskArchive,
+    TaskDiscard,
+    MemoryRemove,
+    WorkstreamUnlinkTask,
+    WorkstreamPrioritize,
     DecisionHold,
     DecisionAsk,
     TaskMessage,
@@ -155,7 +206,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 23] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -167,6 +218,12 @@ impl ActionKind {
         Self::TaskRevise,
         Self::DeliveryMerge,
         Self::ProjectRemove,
+        Self::ProjectRegister,
+        Self::TaskArchive,
+        Self::TaskDiscard,
+        Self::MemoryRemove,
+        Self::WorkstreamUnlinkTask,
+        Self::WorkstreamPrioritize,
         Self::DecisionHold,
         Self::DecisionAsk,
         Self::TaskMessage,
@@ -189,6 +246,12 @@ impl ActionKind {
             Self::TaskRevise => "task.revise",
             Self::DeliveryMerge => "delivery.merge",
             Self::ProjectRemove => "project.remove",
+            Self::ProjectRegister => "project.register",
+            Self::TaskArchive => "task.archive",
+            Self::TaskDiscard => "task.discard",
+            Self::MemoryRemove => "memory.remove",
+            Self::WorkstreamUnlinkTask => "workstream.unlink_task",
+            Self::WorkstreamPrioritize => "workstream.prioritize",
             Self::DecisionHold => "decision.hold",
             Self::DecisionAsk => "decision.ask",
             Self::TaskMessage => "task.message",
@@ -236,6 +299,9 @@ impl ActionKind {
             | Self::TaskPropose
             | Self::TaskRetry
             | Self::WorkstreamLinkTask
+            | Self::TaskArchive
+            | Self::WorkstreamUnlinkTask
+            | Self::WorkstreamPrioritize
             | Self::DecisionAsk
             | Self::TaskMessage
             | Self::MemorySet
@@ -245,6 +311,9 @@ impl ActionKind {
             | Self::TaskRevise
             | Self::DeliveryMerge
             | Self::ProjectRemove
+            | Self::ProjectRegister
+            | Self::TaskDiscard
+            | Self::MemoryRemove
             | Self::DecisionHold => ActionAuthority::UserWord,
         }
     }
@@ -267,8 +336,10 @@ pub enum Action {
     ObjectiveAdd(AddObjective),
     #[serde(rename = "objective.revise")]
     ObjectiveRevise(ReviseObjective),
+    // Boxed: the proposal's fields make it far larger than the other kinds, and the enum is copied
+    // through every block.
     #[serde(rename = "task.propose")]
-    TaskPropose(ProposeTask),
+    TaskPropose(Box<ProposeTask>),
     #[serde(rename = "task.cancel")]
     TaskCancel(CancelTask),
     #[serde(rename = "task.retry")]
@@ -281,6 +352,18 @@ pub enum Action {
     DeliveryMerge(MergePullRequest),
     #[serde(rename = "project.remove")]
     ProjectRemove(RemoveProject),
+    #[serde(rename = "project.register")]
+    ProjectRegister(RegisterProject),
+    #[serde(rename = "task.archive")]
+    TaskArchive(ArchiveTask),
+    #[serde(rename = "task.discard")]
+    TaskDiscard(DiscardTask),
+    #[serde(rename = "memory.remove")]
+    MemoryRemove(RemoveMemory),
+    #[serde(rename = "workstream.unlink_task")]
+    WorkstreamUnlinkTask(UnlinkTask),
+    #[serde(rename = "workstream.prioritize")]
+    WorkstreamPrioritize(PrioritizeWorkstream),
     #[serde(rename = "decision.hold")]
     DecisionHold(HoldDecision),
     #[serde(rename = "decision.ask")]
@@ -361,9 +444,9 @@ fn default_delivery() -> DeliveryPolicy {
 /// `task.propose`. At most one of `workstream_id` or `workstream_ref` is set;
 /// `objective_id` needs `workstream_id`. Both defaults are written into the
 /// canonical form, so the card shows what would run. A proposal never names
-/// autonomy, verification, permission, or attempt limits: the envelope and the daemon fix
-/// them. The one choice it does name is the verification profile, which approval admits the
-/// task under (DPES-763).
+/// autonomy or verification: the envelope fixes them. It may name a permission,
+/// dependencies, a parent and attempt limits, each checked by the contract. It may also
+/// name the verification profile, which approval admits the task under (DPES-763).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProposeTask {
@@ -391,11 +474,90 @@ pub struct ProposeTask {
     /// form when absent, so a stored digest stays valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// The model the task runs on, as the agent's catalog names it. Needs an explicit agent.
+    /// Left out of the canonical form when absent, so a stored digest stays valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort the task runs at. Needs an explicit agent. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The permission level the task runs at. Needs an explicit agent. Left out when absent,
+    /// and then the task takes [`crate::permission::TASK_DEFAULT_PERMISSION`]. Extended and Full always wait for
+    /// the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionLevel>,
+    /// Tasks that must succeed first. Each must already exist. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
+    /// The task this one is a child of. It must already exist. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// The work item the task serves (DPES-673). Its criteria are sent unconfirmed; the user's
+    /// approval of the card confirms them. Always a card. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_item: Option<ProposedWorkItem>,
+    /// A named work class whose defaults fill the agent, model and effort the proposal leaves
+    /// unset. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_class: Option<String>,
+    /// Retries after a failed run, at most [`crate::contract::limits::MAX_RETRIES`]. Left out when absent, and
+    /// then the chat default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    /// Repairs after failed verification, at most [`crate::contract::limits::MAX_REPAIRS`]. Left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_repairs: Option<u32>,
     /// The verification profile the task is admitted under (DPES-763). Left out of the
     /// canonical form when absent, so a stored digest stays valid. Absent, approval admits the
     /// task as the provisional `standard` profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<AssignmentProfile>,
+}
+
+/// A work item a `task.propose` carries. Its criteria are plain text, so a proposal cannot mark
+/// one confirmed. The user's approval of the card confirms every criterion ([`Self::confirmed`]).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedWorkItem {
+    pub title: String,
+    pub ask: String,
+    pub acceptance_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<WorkSource>,
+}
+
+impl ProposedWorkItem {
+    /// The work item once the user's approval confirms each criterion. The source is text when
+    /// the proposal names none.
+    pub fn confirmed(&self) -> WorkItem {
+        WorkItem {
+            source: self.source.clone().unwrap_or(WorkSource {
+                kind: SourceKind::Text,
+                reference: None,
+            }),
+            title: self.title.clone(),
+            ask: self.ask.clone(),
+            acceptance_criteria: self
+                .acceptance_criteria
+                .iter()
+                .map(|text| Criterion {
+                    text: text.clone(),
+                    drafted: false,
+                    confirmed: true,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl ProposeTask {
+    /// The model and effort the proposal names, or `None` when it names neither.
+    pub fn selection(&self) -> Option<ModelSelection> {
+        (self.model.is_some() || self.effort.is_some()).then(|| ModelSelection {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        })
+    }
 }
 
 /// `task.cancel`.
@@ -460,6 +622,51 @@ pub struct MergePullRequest {
 pub struct RemoveProject {
     /// The `p-xxxxxxxx` code, as in [`ProposeTask::project`]. Never a path.
     pub project: String,
+}
+
+/// `project.register`. Registers a git repository by its absolute path. The card shows the full
+/// path, because the approver decides on it. UserWord, global conversation only.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterProject {
+    pub path: String,
+}
+
+/// `task.archive`. Hides one finished task. The store refuses an unfinished one.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveTask {
+    pub task_id: String,
+}
+
+/// `task.discard`. Throws away one task's work. UserWord and never grantable.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscardTask {
+    pub task_id: String,
+}
+
+/// `memory.remove`. Archives one entry of a preference or learning document. UserWord.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveMemory {
+    pub document: crate::memory::MemoryDocument,
+    pub key: String,
+}
+
+/// `workstream.unlink_task`. Takes a task out of one workstream. Same scope as `workstream.link_task`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnlinkTask {
+    pub workstream_id: String,
+    pub task_id: String,
+}
+
+/// `workstream.prioritize`. Moves one unarchived workstream to the top of the priority order.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrioritizeWorkstream {
+    pub workstream_id: String,
 }
 
 /// `decision.hold`. Hides a task's pending approvals until a date.
@@ -546,13 +753,38 @@ pub struct ReportToOrchestrator {
 }
 
 /// A validated block. `parent(i)` is the index of the earlier
-/// `workstream.create` that action `i`'s `workstream_ref` names.
+/// `workstream.create` that action `i`'s `workstream_ref` names. Indices are positions in
+/// `actions()`, which after a rejection is shorter than the block as written.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionBlock {
     actions: Vec<Action>,
     parents: Vec<Option<usize>>,
     /// The envelope's refusal of each action. All `None` until [`Self::checked`].
     denials: Vec<Option<Denial>>,
+    /// The position each kept action had in the block as written.
+    indices: Vec<usize>,
+    rejections: Vec<Rejection>,
+}
+
+/// One action a block refused, with its position in the block as written. The rest of the
+/// block still proceeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rejection {
+    pub index: usize,
+    pub kind: ActionKind,
+    pub error: BlockError,
+}
+
+impl Rejection {
+    /// The line a turn stores and the next snapshot shows. It holds codes only, never the
+    /// refused action's text, so a refused entry or objective is not kept or repeated.
+    pub fn line(&self) -> String {
+        let code = match self.error {
+            BlockError::InvalidField(field) => format!("invalid_field:{field}"),
+            other => other.code().to_owned(),
+        };
+        format!("action {} {}: {code}", self.index, self.kind.as_str())
+    }
 }
 
 impl ActionBlock {
@@ -561,9 +793,63 @@ impl ActionBlock {
         &self.actions
     }
 
+    /// The refused actions, in block order.
+    pub fn rejections(&self) -> &[Rejection] {
+        &self.rejections
+    }
+
     /// Index of the create action that action `index` refers to, if any.
     pub fn parent(&self, index: usize) -> Option<usize> {
         self.parents.get(index).copied().flatten()
+    }
+
+    /// The block with each action `check` refuses moved to [`Self::rejections`]. `check` gets
+    /// the action's position in the block as written. An action whose `workstream_ref` names a
+    /// create that was refused is refused too, with [`BlockError::BadReference`].
+    pub fn screened(self, check: impl Fn(usize, &Action) -> Option<BlockError>) -> Self {
+        let mut screened = ActionBlock {
+            actions: Vec::with_capacity(self.actions.len()),
+            parents: Vec::with_capacity(self.actions.len()),
+            denials: Vec::with_capacity(self.actions.len()),
+            indices: Vec::with_capacity(self.actions.len()),
+            rejections: self.rejections,
+        };
+        let mut kept_position: Vec<Option<usize>> = Vec::with_capacity(self.actions.len());
+        let entries = self
+            .actions
+            .into_iter()
+            .zip(self.parents)
+            .zip(self.denials)
+            .zip(self.indices);
+        for (((action, parent), denial), index) in entries {
+            let parent_refused = parent.is_some_and(|parent| kept_position[parent].is_none());
+            let error = if parent_refused {
+                Some(BlockError::BadReference)
+            } else {
+                check(index, &action)
+            };
+            match error {
+                Some(error) => {
+                    kept_position.push(None);
+                    screened.rejections.push(Rejection {
+                        index,
+                        kind: action.kind(),
+                        error,
+                    });
+                }
+                None => {
+                    kept_position.push(Some(screened.actions.len()));
+                    screened
+                        .parents
+                        .push(parent.and_then(|parent| kept_position[parent]));
+                    screened.denials.push(denial);
+                    screened.indices.push(index);
+                    screened.actions.push(action);
+                }
+            }
+        }
+        screened.rejections.sort_by_key(|rejection| rejection.index);
+        screened
     }
 
     /// The block with each `task.propose` checked against `envelope`.
@@ -631,7 +917,8 @@ pub enum BlockScope<'a> {
     Project(&'a str),
 }
 
-/// Why a block was rejected. Diagnostics only; never stored.
+/// Why a block, or one of its actions, was refused. Only [`Rejection::line`] of a refused action
+/// is stored, as a code line; the whole-block errors are diagnostics only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockError {
     Unterminated,
@@ -700,17 +987,28 @@ pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, Blo
     if actions.len() > MAX_ACTIONS_PER_BLOCK {
         return Err(BlockError::TooManyActions);
     }
-    let parents = resolve_refs(&actions)?;
-    for action in &actions {
-        check_fields(action)?;
-    }
-    check_scope(&actions, scope)?;
-    let denials = vec![None; actions.len()];
-    Ok(ActionBlock {
+    let refs = resolve_refs(&actions);
+    let refused: Vec<Option<BlockError>> = actions
+        .iter()
+        .zip(&refs)
+        .map(|(action, reference)| {
+            reference
+                .err()
+                .or_else(|| check_fields(action).err())
+                .or_else(|| check_scope(action, scope).err())
+        })
+        .collect();
+    let block = ActionBlock {
+        parents: refs
+            .iter()
+            .map(|reference| reference.unwrap_or(None))
+            .collect(),
+        denials: vec![None; actions.len()],
+        indices: (0..actions.len()).collect(),
+        rejections: Vec::new(),
         actions,
-        parents,
-        denials,
-    })
+    };
+    Ok(block.screened(|index, _| refused[index]))
 }
 
 /// Splits the text after the fence line into the body and the text after the closing fence line.
@@ -744,8 +1042,12 @@ fn is_closed(held: &str) -> bool {
 }
 
 /// Checks `ref` names and resolves each `workstream_ref` to the create action it names.
-fn resolve_refs(actions: &[Action]) -> Result<Vec<Option<usize>>, BlockError> {
-    let mut creates = HashMap::new();
+/// The create each action's `workstream_ref` names, or the error that action alone earns. A
+/// create whose ref is malformed or repeats an earlier one is refused; a reference resolves to
+/// the first create that carries it, and only to one earlier in the block.
+fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
+    let mut creates: HashMap<&str, usize> = HashMap::new();
+    let mut own_refusal: Vec<Option<BlockError>> = vec![None; actions.len()];
     for (index, action) in actions.iter().enumerate() {
         if let Action::WorkstreamCreate(CreateWorkstream {
             reference: Some(reference),
@@ -753,8 +1055,10 @@ fn resolve_refs(actions: &[Action]) -> Result<Vec<Option<usize>>, BlockError> {
         }) = action
         {
             let valid = !reference.is_empty() && reference.chars().count() <= MAX_REF_CHARS;
-            if !valid || creates.insert(reference.as_str(), index).is_some() {
-                return Err(BlockError::BadReference);
+            if !valid || creates.contains_key(reference.as_str()) {
+                own_refusal[index] = Some(BlockError::BadReference);
+            } else {
+                creates.insert(reference.as_str(), index);
             }
         }
     }
@@ -765,19 +1069,24 @@ fn resolve_refs(actions: &[Action]) -> Result<Vec<Option<usize>>, BlockError> {
     actions
         .iter()
         .enumerate()
-        .map(|(index, action)| match action {
-            Action::ObjectiveAdd(add) => match (&add.workstream_id, &add.workstream_ref) {
-                (Some(_), None) => Ok(None),
-                (None, Some(reference)) => resolve(reference, index),
-                _ => Err(BlockError::InvalidField("workstream")),
-            },
-            // A task names no workstream, an existing one, or one created earlier in the block.
-            Action::TaskPropose(task) => match (&task.workstream_id, &task.workstream_ref) {
-                (_, None) => Ok(None),
-                (None, Some(reference)) => resolve(reference, index),
-                (Some(_), Some(_)) => Err(BlockError::BadReference),
-            },
-            _ => Ok(None),
+        .map(|(index, action)| {
+            if let Some(refusal) = own_refusal[index] {
+                return Err(refusal);
+            }
+            match action {
+                Action::ObjectiveAdd(add) => match (&add.workstream_id, &add.workstream_ref) {
+                    (Some(_), None) => Ok(None),
+                    (None, Some(reference)) => resolve(reference, index),
+                    _ => Err(BlockError::InvalidField("workstream")),
+                },
+                // A task names no workstream, an existing one, or one created earlier in the block.
+                Action::TaskPropose(task) => match (&task.workstream_id, &task.workstream_ref) {
+                    (_, None) => Ok(None),
+                    (None, Some(reference)) => resolve(reference, index),
+                    (Some(_), Some(_)) => Err(BlockError::BadReference),
+                },
+                _ => Ok(None),
+            }
         })
         .collect()
 }
@@ -870,6 +1179,33 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
                 _ => Ok(()),
             }
         }
+        Action::ProjectRegister(register) => {
+            let path = &register.path;
+            if path.is_empty()
+                || path.len() > MAX_REGISTER_PATH_BYTES
+                || path.chars().any(char::is_control)
+                || !std::path::Path::new(path).is_absolute()
+            {
+                return Err(BlockError::InvalidField("path"));
+            }
+            Ok(())
+        }
+        Action::TaskArchive(archive) => check(validate_id("task_id", &archive.task_id), "task_id"),
+        Action::TaskDiscard(discard) => check(validate_id("task_id", &discard.task_id), "task_id"),
+        Action::MemoryRemove(remove) => {
+            crate::memory::check_key(&remove.key).map_err(|_| BlockError::InvalidField("key"))
+        }
+        Action::WorkstreamUnlinkTask(unlink) => {
+            check(
+                validate_id("workstream_id", &unlink.workstream_id),
+                "workstream_id",
+            )?;
+            check(validate_id("task_id", &unlink.task_id), "task_id")
+        }
+        Action::WorkstreamPrioritize(prioritize) => check(
+            validate_id("workstream_id", &prioritize.workstream_id),
+            "workstream_id",
+        ),
         Action::ProjectRemove(remove) => {
             if is_project_code(&remove.project) {
                 Ok(())
@@ -956,6 +1292,42 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
     if propose.agent != "default" && !TASK_AGENTS.contains(&propose.agent.as_str()) {
         return Err(BlockError::InvalidField("agent"));
     }
+    if let Some(selection) = propose.selection() {
+        // The Settings default agent is not named in the proposal, so the model would land on
+        // whichever agent the user later chose. Only an explicit agent can carry one.
+        if propose.agent == "default" {
+            return Err(BlockError::InvalidField("agent"));
+        }
+        selection.validate().map_err(|error| match error {
+            ContractError::InvalidEffort => BlockError::InvalidField("effort"),
+            _ => BlockError::InvalidField("model"),
+        })?;
+    }
+    // The same rule as a model: a permission on the Settings agent would apply to whichever agent
+    // the user later chose.
+    if propose.permission.is_some() && propose.agent == "default" {
+        return Err(BlockError::InvalidField("agent"));
+    }
+    check_dependencies(&propose.dependencies)?;
+    if let Some(parent_id) = &propose.parent_id {
+        check(validate_id("parent_id", parent_id), "parent_id")?;
+    }
+    if let Some(item) = &propose.work_item {
+        let item = item.confirmed();
+        crate::contract::validate_work_item(&item)
+            .map_err(|_| BlockError::InvalidField("work_item"))?;
+    }
+    if let Some(name) = &propose.work_class {
+        if !is_work_class_name(name) {
+            return Err(BlockError::InvalidField("work_class"));
+        }
+    }
+    if propose.max_retries.is_some_and(|n| n > limits::MAX_RETRIES) {
+        return Err(BlockError::InvalidField("max_retries"));
+    }
+    if propose.max_repairs.is_some_and(|n| n > limits::MAX_REPAIRS) {
+        return Err(BlockError::InvalidField("max_repairs"));
+    }
     if let Some(workstream_id) = &propose.workstream_id {
         check(validate_id("workstream_id", workstream_id), "workstream_id")?;
     }
@@ -988,6 +1360,31 @@ fn is_date_shape(text: &str) -> bool {
             4 | 7 => byte == b'-',
             _ => byte.is_ascii_digit(),
         })
+}
+
+/// Dependencies are task ids, distinct, and no more than the contract allows. A missing one is
+/// caught at submit, where the scheduler would otherwise wait on it forever.
+fn check_dependencies(dependencies: &[String]) -> Result<(), BlockError> {
+    if dependencies.len() > limits::MAX_DEPENDENCIES {
+        return Err(BlockError::InvalidField("dependencies"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for dependency in dependencies {
+        if validate_id("dependencies", dependency).is_err() || !seen.insert(dependency) {
+            return Err(BlockError::InvalidField("dependencies"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `name` is a work class name: lowercase letters, digits and hyphens, at most 32 bytes.
+/// Mirrors `is_valid_name` in the daemon's `api_work_classes`, which saves the class.
+fn is_work_class_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
 /// Whether `code` is `p-` and exactly eight lowercase hex digits.
@@ -1049,15 +1446,15 @@ fn check_gates(gates: &[String]) -> Result<(), BlockError> {
     Ok(())
 }
 
-/// Refuses actions outside the conversation's scope. Only the global conversation routes work,
+/// Refuses an action outside the conversation's scope. Only the global conversation routes work,
 /// and only a coordinator reports to it or names a routed request.
-fn check_scope(actions: &[Action], scope: BlockScope<'_>) -> Result<(), BlockError> {
-    let inside = |action: &Action| match scope {
+fn check_scope(action: &Action, scope: BlockScope<'_>) -> Result<(), BlockError> {
+    let inside = match scope {
         BlockScope::Global => global_scope(action),
         BlockScope::Workstream(workstream) => workstream_scope(action, workstream),
         BlockScope::Project(project) => project_scope(action, project),
     };
-    if actions.iter().all(inside) {
+    if inside {
         Ok(())
     } else {
         Err(BlockError::OutOfScope)
@@ -1102,9 +1499,14 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         // agent is told to report a shared preference up (`crate::memory::resolve`).
         Action::MemorySet(_) => true,
         // A workstream conversation never removes a project, routes or reports.
-        Action::ProjectRemove(_) | Action::CoordinatorRoute(_) | Action::CoordinatorReport(_) => {
-            false
-        }
+        Action::ProjectRemove(_)
+        | Action::ProjectRegister(_)
+        | Action::CoordinatorRoute(_)
+        | Action::CoordinatorReport(_) => false,
+        // A task's archive, discard or memory removal is checked against the store, as a cancel is.
+        Action::TaskArchive(_) | Action::TaskDiscard(_) | Action::MemoryRemove(_) => true,
+        Action::WorkstreamUnlinkTask(unlink) => unlink.workstream_id == workstream,
+        Action::WorkstreamPrioritize(prioritize) => prioritize.workstream_id == workstream,
     }
 }
 
@@ -1126,7 +1528,10 @@ fn project_scope(action: &Action, project: &str) -> bool {
         | Action::DecisionHold(_)
         | Action::DecisionAsk(_)
         | Action::TaskMessage(_)
-        | Action::CoordinatorReport(_) => true,
+        | Action::CoordinatorReport(_)
+        | Action::TaskArchive(_)
+        | Action::TaskDiscard(_)
+        | Action::MemoryRemove(_) => true,
         // A coordinator writes its project's preferences and learnings; a write to the shared
         // preferences is a denial, as in a workstream (`crate::memory::resolve`).
         Action::MemorySet(_) => true,
@@ -1136,6 +1541,9 @@ fn project_scope(action: &Action, project: &str) -> bool {
         | Action::ObjectiveRevise(_)
         | Action::WorkstreamLinkTask(_)
         | Action::ProjectRemove(_)
+        | Action::ProjectRegister(_)
+        | Action::WorkstreamUnlinkTask(_)
+        | Action::WorkstreamPrioritize(_)
         | Action::CoordinatorRoute(_) => false,
     }
 }
@@ -1163,6 +1571,12 @@ impl Action {
             Self::TaskRevise(_) => ActionKind::TaskRevise,
             Self::DeliveryMerge(_) => ActionKind::DeliveryMerge,
             Self::ProjectRemove(_) => ActionKind::ProjectRemove,
+            Self::ProjectRegister(_) => ActionKind::ProjectRegister,
+            Self::TaskArchive(_) => ActionKind::TaskArchive,
+            Self::TaskDiscard(_) => ActionKind::TaskDiscard,
+            Self::MemoryRemove(_) => ActionKind::MemoryRemove,
+            Self::WorkstreamUnlinkTask(_) => ActionKind::WorkstreamUnlinkTask,
+            Self::WorkstreamPrioritize(_) => ActionKind::WorkstreamPrioritize,
             Self::DecisionHold(_) => ActionKind::DecisionHold,
             Self::DecisionAsk(_) => ActionKind::DecisionAsk,
             Self::TaskMessage(_) => ActionKind::TaskMessage,
@@ -1230,6 +1644,8 @@ impl Action {
         match self {
             Self::TaskCancel(cancel) => Some(cancel.task_id.as_str()),
             Self::TaskRetry(retry) => Some(retry.task_id.as_str()),
+            Self::TaskArchive(archive) => Some(archive.task_id.as_str()),
+            Self::TaskDiscard(discard) => Some(discard.task_id.as_str()),
             Self::TaskRevise(revise) => Some(revise.task_id.as_str()),
             Self::DeliveryMerge(merge) => Some(merge.task_id.as_str()),
             Self::DecisionHold(hold) => Some(hold.task_id.as_str()),
@@ -1294,6 +1710,23 @@ impl Action {
                     hash.update(part.as_bytes());
                     hash.update(b"\0");
                 }
+                // Tagged, so a model and an effort with the same text are different cards. Added
+                // only when named, so a proposal without them keeps its subject.
+                for (tag, value) in [("model", &propose.model), ("effort", &propose.effort)] {
+                    if let Some(value) = value {
+                        hash.update(format!("{tag}={value}").as_bytes());
+                        hash.update(b"\0");
+                    }
+                }
+                // Ordering and parent change what the task waits for, so they are a different card.
+                for dependency in &propose.dependencies {
+                    hash.update(format!("dependency={dependency}").as_bytes());
+                    hash.update(b"\0");
+                }
+                if let Some(parent_id) = &propose.parent_id {
+                    hash.update(format!("parent={parent_id}").as_bytes());
+                    hash.update(b"\0");
+                }
                 format!("{}/{}", propose.project, hex(&hash.finalize()))
             }
             Self::TaskCancel(cancel) => cancel.task_id.clone(),
@@ -1304,6 +1737,18 @@ impl Action {
                 format!("delivery.merge:{}:{}", merge.task_id, merge.pr_number)
             }
             Self::ProjectRemove(remove) => format!("project.remove:{}", remove.project),
+            Self::ProjectRegister(register) => format!("project.register:{}", register.path),
+            Self::TaskArchive(archive) => format!("task.archive:{}", archive.task_id),
+            Self::TaskDiscard(discard) => format!("task.discard:{}", discard.task_id),
+            Self::MemoryRemove(remove) => {
+                format!("memory.remove:{}:{}", remove.document.as_str(), remove.key)
+            }
+            Self::WorkstreamUnlinkTask(unlink) => {
+                format!("workstream.unlink_task:{}", unlink.task_id)
+            }
+            Self::WorkstreamPrioritize(prioritize) => {
+                format!("workstream.prioritize:{}", prioritize.workstream_id)
+            }
             Self::DecisionHold(hold) => format!("decision.hold:{}", hold.task_id),
             // A keyed question is one decision whatever its wording; an unkeyed one is its text.
             Self::DecisionAsk(ask) => match &ask.key {
@@ -1490,7 +1935,7 @@ pub enum HeldBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{validate_proposal, Validation};
+    use crate::contract::{validate_proposal, ModelSelection, Validation};
     use crate::task_envelope::{chat_task_envelope, task_proposal};
     use serde_json::json;
 
@@ -1525,7 +1970,28 @@ mod tests {
     }
 
     fn parse(text: &str) -> Result<ActionBlock, BlockError> {
-        parse_block(text, BlockScope::Global)
+        let block = parse_block(text, BlockScope::Global)?;
+        match block.rejections().first() {
+            Some(rejection) => Err(rejection.error),
+            None => Ok(block),
+        }
+    }
+
+    /// The reason the only action in `text` is refused, under `scope`.
+    pub(super) fn sole_refusal(text: &str, scope: BlockScope<'_>) -> Result<(), BlockError> {
+        let block = parse_block(text, scope)?;
+        match block.rejections() {
+            [only] => Err(only.error),
+            [] => Ok(()),
+            many => panic!("expected one refusal, got {many:?}"),
+        }
+    }
+
+    fn next_random(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
     }
 
     /// Feeds chunks through a filter; returns the shown text and the finish result.
@@ -1562,9 +2028,11 @@ mod tests {
                 | "memory.set"
                 // Only the global conversation may route; the daemon adds the project bound.
                 | "coordinator.route"
-                | "coordinator.report" => Autonomous,
+                | "coordinator.report"
+                // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
+                | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
                 "task.cancel" | "task.revise" | "delivery.merge" | "project.remove"
-                | "decision.hold" => UserWord,
+                | "decision.hold" | "project.register" | "task.discard" | "memory.remove" => UserWord,
                 other => panic!("{other} is not classified in this test"),
             };
             assert_eq!(kind.authority(), expected, "{}", kind.as_str());
@@ -1928,7 +2396,7 @@ mod tests {
         ];
         for action in refused {
             assert_eq!(
-                parse_block(&block(&action), scope),
+                sole_refusal(&block(&action), scope),
                 Err(BlockError::OutOfScope),
                 "{action}"
             );
@@ -1993,7 +2461,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_seventeen_kinds() {
+    fn the_action_kind_list_names_all_twenty_three_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -2009,6 +2477,12 @@ mod tests {
                 "task.revise",
                 "delivery.merge",
                 "project.remove",
+                "project.register",
+                "task.archive",
+                "task.discard",
+                "memory.remove",
+                "workstream.unlink_task",
+                "workstream.prioritize",
                 "decision.hold",
                 "decision.ask",
                 "task.message",
@@ -2123,6 +2597,9 @@ mod tests {
             ("agent", "Codex"),
             ("agent", "claude"),
             ("agent", "codex claude-code"),
+            ("agent", "pi"),
+            ("agent", "copilot"),
+            ("agent", "GitHub Copilot"),
         ];
         for (field, value) in rejected {
             let text = propose(&[(field, json!(value))]);
@@ -2139,11 +2616,410 @@ mod tests {
             ("objective", exactly_full.as_str()),
             ("objective", "Line one.\n\tLine two.\r\nLine three."),
             ("agent", "claude-code"),
+            ("agent", "github-copilot"),
         ];
         for (field, value) in accepted {
             let text = propose(&[(field, json!(value))]);
             assert!(parse(&block(&text)).is_ok(), "{field}: {value:.40?}");
         }
+    }
+
+    #[test]
+    fn task_propose_canonical_form_names_the_model_and_effort_it_was_given() {
+        let explicit = propose(&[
+            ("agent", json!("github-copilot")),
+            ("model", json!("gemini-4-neon")),
+            ("effort", json!("high")),
+        ]);
+        let parsed = parse(&block(&explicit)).expect("valid block");
+        assert_eq!(
+            parsed.actions()[0].canonical(None).json,
+            r#"{"agent":"github-copilot","delivery":"LocalReview","effort":"high","kind":"task.propose","model":"gemini-4-neon","objective":"Add unit tests for the retry module.","project":"p-3fa9c1d2","task_kind":"Implement"}"#
+        );
+    }
+
+    #[test]
+    fn task_propose_refuses_a_model_or_effort_when_the_agent_is_the_settings_default() {
+        for fields in [
+            vec![("agent", json!("default")), ("model", json!("gpt-6-luna"))],
+            vec![("agent", json!("default")), ("effort", json!("high"))],
+        ] {
+            assert_eq!(
+                parse(&block(&propose(&fields))),
+                Err(BlockError::InvalidField("agent"))
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_refuses_a_model_id_the_selection_rules_refuse_at_its_length_limit() {
+        let longest = "m".repeat(128);
+        let too_long = "m".repeat(129);
+        for model in ["", "-gemini", "gemini 4", "gemini\n4", too_long.as_str()] {
+            let text = propose(&[("agent", json!("github-copilot")), ("model", json!(model))]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("model")),
+                "{model:.40?}"
+            );
+        }
+        let text = propose(&[
+            ("agent", json!("github-copilot")),
+            ("model", json!(longest.as_str())),
+        ]);
+        assert!(parse(&block(&text)).is_ok());
+    }
+
+    #[test]
+    fn task_propose_refuses_an_effort_the_selection_rules_refuse_at_its_length_limit() {
+        let longest = "h".repeat(32);
+        let too_long = "h".repeat(33);
+        for effort in ["", "-high", "High", "very high", too_long.as_str()] {
+            let text = propose(&[
+                ("agent", json!("github-copilot")),
+                ("effort", json!(effort)),
+            ]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("effort")),
+                "{effort:.40?}"
+            );
+        }
+        let text = propose(&[
+            ("agent", json!("github-copilot")),
+            ("effort", json!(longest.as_str())),
+        ]);
+        assert!(parse(&block(&text)).is_ok());
+    }
+
+    #[test]
+    fn task_propose_accepts_a_model_and_effort_exactly_when_the_contract_validates_them() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let valid_chars: Vec<char> = "abzAZ09-._:/@+".chars().collect();
+        let stray_chars: Vec<char> = "abz09 \t\n\u{e9}\u{200b}\u{0}".chars().collect();
+        let (mut accepted, mut refused) = (0, 0);
+        for _ in 0..2_000 {
+            let length = (if next() % 2 == 0 {
+                next() % 12
+            } else {
+                next() % 140
+            }) as usize;
+            let alphabet = if next() % 4 == 0 {
+                &stray_chars
+            } else {
+                &valid_chars
+            };
+            let text: String = (0..length)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            for field in ["model", "effort"] {
+                let selection = if field == "model" {
+                    ModelSelection {
+                        model: Some(text.clone()),
+                        effort: None,
+                    }
+                } else {
+                    ModelSelection {
+                        model: None,
+                        effort: Some(text.clone()),
+                    }
+                };
+                let text_block =
+                    propose(&[("agent", json!("github-copilot")), (field, json!(text))]);
+                let parsed = parse(&block(&text_block)).is_ok();
+                assert_eq!(parsed, selection.validate().is_ok(), "{field}: {text:.60?}");
+                if parsed {
+                    accepted += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(
+            accepted > 0 && refused > 0,
+            "{accepted} accepted, {refused} refused"
+        );
+    }
+
+    #[test]
+    fn task_propose_canonical_form_names_each_order_field_it_was_given() {
+        let text = propose(&[
+            ("agent", json!("claude-code")),
+            ("permission", json!("auto")),
+            ("dependencies", json!(["task-1", "task-2"])),
+            ("parent_id", json!("task-0")),
+            ("work_class", json!("quick")),
+            ("max_retries", json!(3)),
+            ("max_repairs", json!(2)),
+        ]);
+        let canonical = parse(&block(&text)).expect("valid block").actions()[0]
+            .canonical(None)
+            .json;
+        for part in [
+            r#""dependencies":["task-1","task-2"]"#,
+            r#""max_repairs":2"#,
+            r#""max_retries":3"#,
+            r#""parent_id":"task-0""#,
+            r#""permission":"auto""#,
+            r#""work_class":"quick""#,
+        ] {
+            assert!(canonical.contains(part), "{part} missing from {canonical}");
+        }
+    }
+
+    #[test]
+    fn task_propose_refuses_a_permission_when_the_agent_is_the_settings_default() {
+        let text = propose(&[("agent", json!("default")), ("permission", json!("auto"))]);
+        assert_eq!(parse(&block(&text)), Err(BlockError::InvalidField("agent")));
+    }
+
+    #[test]
+    fn task_propose_refuses_a_permission_level_the_schema_does_not_name() {
+        for level in ["root", "Full", ""] {
+            let text = propose(&[("permission", json!(level))]);
+            assert!(parse(&block(&text)).is_err(), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn an_extended_or_full_task_stays_a_card_even_when_a_user_turn_proposes_it() {
+        for level in ["extended", "full"] {
+            let text = propose(&[
+                ("agent", json!("claude-code")),
+                ("permission", json!(level)),
+            ]);
+            assert_eq!(
+                autonomy_check(&action(&text), true, 0),
+                Err(AutonomyRefusal::ElevatedPermission),
+                "{level}"
+            );
+        }
+        for level in ["restricted", "auto"] {
+            let text = propose(&[
+                ("agent", json!("claude-code")),
+                ("permission", json!(level)),
+            ]);
+            assert_eq!(autonomy_check(&action(&text), true, 0), Ok(()), "{level}");
+        }
+    }
+
+    #[test]
+    fn a_task_with_a_work_item_stays_a_card_and_cannot_confirm_its_own_criteria() {
+        let text = propose(&[("work_item", work_item(&["Login stays signed in"]))]);
+        assert_eq!(
+            autonomy_check(&action(&text), true, 0),
+            Err(AutonomyRefusal::WorkItem)
+        );
+        let confirmed = propose(&[(
+            "work_item",
+            json!({
+                "title": "Fix login",
+                "ask": "Stop the crash on sign-in.",
+                "acceptance_criteria": [
+                    {"text": "Login stays signed in", "drafted": false, "confirmed": true}
+                ],
+            }),
+        )]);
+        assert!(parse(&block(&confirmed)).is_err());
+    }
+
+    fn work_item(criteria: &[&str]) -> Value {
+        json!({
+            "title": "Fix login",
+            "ask": "Stop the crash on sign-in.",
+            "acceptance_criteria": criteria,
+        })
+    }
+
+    #[test]
+    fn a_block_with_one_capitalized_permission_word_is_refused_whole() {
+        let text = block(&format!("{CREATE},{}", propose(&[("permission", json!("Auto"))])));
+        assert_eq!(
+            parse_block(&text, BlockScope::Global).map(|_| ()),
+            Err(BlockError::Malformed)
+        );
+    }
+
+    #[test]
+    fn task_propose_refuses_a_work_item_the_intake_bounds_refuse() {
+        let too_many: Vec<String> = (0..21).map(|n| format!("criterion {n}")).collect();
+        let cases = [
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": []}),
+            json!({"title": " ", "ask": "Ask.", "acceptance_criteria": ["Works"]}),
+            json!({"title": "Fix", "ask": " ", "acceptance_criteria": ["Works"]}),
+            json!({"title": "t".repeat(201), "ask": "Ask.", "acceptance_criteria": ["Works"]}),
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": ["c".repeat(501)]}),
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": too_many}),
+            json!({"title": "Fix", "ask": "Ask.", "acceptance_criteria": ["  "]}),
+        ];
+        for item in cases {
+            let text = propose(&[("work_item", item.clone())]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("work_item")),
+                "{item}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_refuses_dependencies_that_are_not_task_ids_repeated_or_too_many() {
+        let too_many: Vec<String> = (0..257).map(|n| format!("task-{n}")).collect();
+        let cases = [
+            json!([""]),
+            json!(["task 1"]),
+            json!(["t".repeat(129)]),
+            json!(["task-1", "task-1"]),
+            json!(too_many),
+        ];
+        for dependencies in cases {
+            let text = propose(&[("dependencies", dependencies.clone())]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("dependencies")),
+                "{dependencies}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_accepts_dependency_lists_and_ids_at_their_limits() {
+        let most: Vec<String> = (0..256).map(|n| format!("task-{n}")).collect();
+        for dependencies in [json!(most), json!(["t".repeat(128)])] {
+            let text = propose(&[("dependencies", dependencies)]);
+            assert!(parse(&block(&text)).is_ok());
+        }
+    }
+
+    #[test]
+    fn task_propose_accepts_dependencies_exactly_when_each_is_a_task_id_and_none_repeats() {
+        let mut state = 0xD1B5_4A32_D192_ED03_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let alphabet: Vec<char> = "ab9-_ \t\u{e9}".chars().collect();
+        let (mut accepted, mut refused) = (0, 0);
+        for _ in 0..2_000 {
+            let count = (next() % 4) as usize;
+            let dependencies: Vec<String> = (0..count)
+                .map(|_| {
+                    let length = if next() % 2 == 0 {
+                        next() % 4
+                    } else {
+                        next() % 140
+                    };
+                    (0..length)
+                        .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                        .collect()
+                })
+                .collect();
+            let each_is_an_id = dependencies.iter().all(|id| {
+                !id.is_empty()
+                    && id.chars().count() <= 128
+                    && id.chars().all(|c| c.is_ascii_graphic())
+            });
+            let distinct = dependencies
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let expected = each_is_an_id && distinct == dependencies.len();
+            let text = propose(&[("dependencies", json!(dependencies))]);
+            let parsed = parse(&block(&text)).is_ok();
+            assert_eq!(parsed, expected, "{dependencies:?}");
+            if parsed {
+                accepted += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(
+            accepted > 0 && refused > 0,
+            "{accepted} accepted, {refused} refused"
+        );
+    }
+
+    #[test]
+    fn task_propose_limits_retries_and_repairs_to_zero_through_ten() {
+        for field in ["max_retries", "max_repairs"] {
+            for count in [0, 10] {
+                let text = propose(&[(field, json!(count))]);
+                assert!(parse(&block(&text)).is_ok(), "{field} {count}");
+            }
+            let too_many = propose(&[(field, json!(11))]);
+            assert_eq!(
+                parse(&block(&too_many)),
+                Err(BlockError::InvalidField(field)),
+                "{field}"
+            );
+            assert!(
+                parse(&block(&propose(&[(field, json!(-1))]))).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_accepts_a_work_class_name_only_as_lowercase_letters_digits_and_hyphens() {
+        for name in ["quick", "code-review-2", &"a".repeat(32)] {
+            let text = propose(&[("work_class", json!(name))]);
+            assert!(parse(&block(&text)).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "Quick",
+            "a b",
+            "quick_x",
+            &"a".repeat(33),
+            "quick\u{e9}",
+        ] {
+            let text = propose(&[("work_class", json!(name))]);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("work_class")),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_propose_subject_tells_dependencies_and_parent_apart_only_when_named() {
+        let subject_of = |fields: &[(&str, Value)]| {
+            let parsed = parse(&block(&propose(fields))).expect("valid block");
+            parsed.actions()[0].canonical(None).subject
+        };
+        let bare = subject_of(&[]);
+        let depends_on_one = subject_of(&[("dependencies", json!(["task-1"]))]);
+        let depends_on_two = subject_of(&[("dependencies", json!(["task-2"]))]);
+        let child_of_one = subject_of(&[("parent_id", json!("task-1"))]);
+        assert_ne!(bare, depends_on_one);
+        assert_ne!(depends_on_one, depends_on_two);
+        assert_ne!(bare, child_of_one);
+        assert_eq!(bare, subject_of(&[("permission", json!("full"))]));
+        assert_eq!(bare, subject_of(&[("max_retries", json!(3))]));
+    }
+
+    #[test]
+    fn task_propose_subject_tells_a_model_from_an_effort_with_the_same_text() {
+        let subject_of = |fields: &[(&str, Value)]| {
+            let parsed = parse(&block(&propose(fields))).expect("valid block");
+            parsed.actions()[0].canonical(None).subject
+        };
+        let agent = ("agent", json!("github-copilot"));
+        let bare = subject_of(std::slice::from_ref(&agent));
+        let model = subject_of(&[agent.clone(), ("model", json!("high"))]);
+        let effort = subject_of(&[agent.clone(), ("effort", json!("high"))]);
+        assert_ne!(bare, model);
+        assert_ne!(bare, effort);
+        assert_ne!(model, effort);
     }
 
     #[test]
@@ -2247,17 +3123,8 @@ mod tests {
             let extra = text.replace('}', r#","force":true}"#);
             assert_eq!(parse(&block(&extra)), Err(BlockError::Malformed), "{extra}");
         }
-        // A proposal never carries policy, limits, dependencies, or a parent.
-        for field in [
-            "autonomy",
-            "verification",
-            "permission",
-            "max_retries",
-            "max_repairs",
-            "dependencies",
-            "parent_id",
-            "model_selection",
-        ] {
+        // A proposal never carries autonomy or verification: the envelope fixes both.
+        for field in ["autonomy", "verification", "model_selection"] {
             let text = propose(&[(field, json!("x"))]);
             assert_eq!(parse(&block(&text)), Err(BlockError::Malformed), "{field}");
         }
@@ -2312,16 +3179,31 @@ mod tests {
         let refused = [
             PROPOSE.to_owned(),
             propose(&[("workstream_id", json!("ws-2"))]),
-            format!("{CREATE},{}", propose(&[("workstream_ref", json!("a"))])),
             LINK.replace("ws-1", "ws-2"),
         ];
         for action in refused {
             assert_eq!(
-                parse_block(&block(&action), scope),
+                sole_refusal(&block(&action), scope),
                 Err(BlockError::OutOfScope),
                 "{action}"
             );
         }
+        let cascade = parse_block(
+            &block(&format!(
+                "{CREATE},{}",
+                propose(&[("workstream_ref", json!("a"))])
+            )),
+            scope,
+        )
+        .unwrap();
+        assert_eq!(
+            cascade
+                .rejections()
+                .iter()
+                .map(|r| (r.index, r.error))
+                .collect::<Vec<_>>(),
+            [(0, BlockError::OutOfScope), (1, BlockError::BadReference),]
+        );
         let allowed = [
             propose(&[("workstream_id", json!("ws-1"))]),
             propose(&[
@@ -2474,7 +3356,7 @@ mod tests {
         for c in (0..=0xFFFF).filter_map(char::from_u32) {
             let action = ProposeTask {
                 objective: format!("a{c}b"),
-                ..base.clone()
+                ..(*base).clone()
             };
             let verdict = validate_proposal(&task_proposal(&action, &envelope), &envelope);
             // Apart from the invisible characters, which the contract accepts and the
@@ -2546,11 +3428,18 @@ mod tests {
     #[test]
     fn the_never_grantable_list_is_exactly_the_reviewed_set() {
         // Changing this list changes what runs without a per-action approval. A change to the
-        // constant fails here until a person edits this pin in the same diff.
+        // constant fails here until a person edits this pin in the same diff. `task.discard` joined
+        // in DPES-1105 part 4: discarding work must never be covered by a standing grant.
         assert_eq!(
             NEVER_GRANTABLE,
-            ["project.remove", "task.cancel", "task.revise"]
+            [
+                "project.remove",
+                "task.cancel",
+                "task.revise",
+                "task.discard"
+            ]
         );
+        assert!(!ActionKind::TaskDiscard.is_grantable());
         assert!(!ActionKind::ProjectRemove.is_grantable());
         assert!(!ActionKind::TaskCancel.is_grantable());
         assert!(!ActionKind::TaskRevise.is_grantable());
@@ -3035,7 +3924,7 @@ mod tests {
                 "text",
             ),
             (
-                json!({"document": "local", "key": "k", "text": "see /etc/hosts"}),
+                json!({"document": "local", "key": "k", "text": "token ghp_abcdefghijklmnop"}),
                 "text",
             ),
             (
@@ -3087,11 +3976,307 @@ mod tests {
         assert!(parse(&block(unknown)).is_err());
     }
 
+    const BAD_KEY_MEMORY: &str =
+        r#"{"kind":"memory.set","document":"local","key":"Bad Key","text":"fine"}"#;
+    const GOOD_MEMORY: &str =
+        r#"{"kind":"memory.set","document":"local","key":"ok","text":"fine"}"#;
+
+    fn register(path: &str) -> String {
+        json!({"kind": "project.register", "path": path}).to_string()
+    }
+
+    #[test]
+    fn project_register_takes_an_absolute_path_and_refuses_the_rest() {
+        let ok = parse_block(&block(&register("/Users/me/repo")), BlockScope::Global).unwrap();
+        assert_eq!(ok.actions().len(), 1);
+        assert_eq!(ok.actions()[0].kind(), ActionKind::ProjectRegister);
+        for refused in ["", "repo", "relative/path", "/a\nb", "/a\u{0}b"] {
+            assert_eq!(
+                sole_refusal(&block(&register(refused)), BlockScope::Global),
+                Err(BlockError::InvalidField("path")),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_register_path_length_is_bounded_at_the_limit() {
+        let at_limit = format!("/{}", "a".repeat(MAX_REGISTER_PATH_BYTES - 1));
+        let over = format!("/{}", "a".repeat(MAX_REGISTER_PATH_BYTES));
+        assert!(parse(&block(&register(&at_limit))).is_ok());
+        assert_eq!(
+            sole_refusal(&block(&register(&over)), BlockScope::Global),
+            Err(BlockError::InvalidField("path"))
+        );
+    }
+
+    #[test]
+    fn random_paths_are_refused_exactly_when_relative_empty_long_or_control_bearing() {
+        let mut state = 0x243F_6A88_85A3_08D3_u64;
+        let alphabet: Vec<char> = "abcXYZ019/._- ~\u{1}\t".chars().collect();
+        for _ in 0..500 {
+            let length = (next_random(&mut state) % 4200) as usize;
+            let body: String = (0..length)
+                .map(|_| alphabet[(next_random(&mut state) % alphabet.len() as u64) as usize])
+                .collect();
+            let path = if next_random(&mut state) % 2 == 0 {
+                format!("/{body}")
+            } else {
+                body
+            };
+            let expected_ok = path.starts_with('/')
+                && !path.is_empty()
+                && path.len() <= MAX_REGISTER_PATH_BYTES
+                && !path.chars().any(char::is_control);
+            let result = sole_refusal(&block(&register(&path)), BlockScope::Global);
+            assert_eq!(result.is_ok(), expected_ok, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn project_register_is_refused_outside_the_global_conversation() {
+        let text = register("/Users/me/repo");
+        assert_eq!(
+            sole_refusal(&block(&text), BlockScope::Workstream("ws-1")),
+            Err(BlockError::OutOfScope)
+        );
+        assert_eq!(
+            sole_refusal(&block(&text), BlockScope::Project("p-3fa9c1d2")),
+            Err(BlockError::OutOfScope)
+        );
+    }
+
+    #[test]
+    fn task_archive_and_discard_name_a_task_id_and_refuse_a_blank_one() {
+        for kind in ["task.archive", "task.discard"] {
+            let ok = json!({"kind": kind, "task_id": "task-1"}).to_string();
+            assert!(parse(&block(&ok)).is_ok(), "{kind}");
+            let blank = json!({"kind": kind, "task_id": ""}).to_string();
+            assert_eq!(
+                sole_refusal(&block(&blank), BlockScope::Global),
+                Err(BlockError::InvalidField("task_id")),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn memory_remove_names_a_valid_key_and_refuses_a_bad_one() {
+        let ok = json!({"kind": "memory.remove", "document": "local", "key": "ok"}).to_string();
+        assert!(parse(&block(&ok)).is_ok());
+        let bad =
+            json!({"kind": "memory.remove", "document": "local", "key": "Bad Key"}).to_string();
+        assert_eq!(
+            sole_refusal(&block(&bad), BlockScope::Global),
+            Err(BlockError::InvalidField("key"))
+        );
+    }
+
+    #[test]
+    fn unlink_and_prioritize_are_scoped_to_their_own_workstream() {
+        let unlink = |ws: &str| {
+            json!({"kind": "workstream.unlink_task", "workstream_id": ws, "task_id": "task-1"})
+                .to_string()
+        };
+        let prioritize =
+            |ws: &str| json!({"kind": "workstream.prioritize", "workstream_id": ws}).to_string();
+        let own = BlockScope::Workstream("ws-1");
+        assert!(parse_block(&block(&unlink("ws-1")), own).is_ok());
+        assert_eq!(
+            sole_refusal(&block(&unlink("ws-2")), own),
+            Err(BlockError::OutOfScope)
+        );
+        assert!(parse_block(&block(&prioritize("ws-1")), own).is_ok());
+        assert_eq!(
+            sole_refusal(&block(&prioritize("ws-2")), own),
+            Err(BlockError::OutOfScope)
+        );
+        assert!(
+            parse(&block(&prioritize("ws-2"))).is_ok(),
+            "the global conversation may prioritize any"
+        );
+    }
+
+    #[test]
+    fn a_bad_action_in_a_block_is_rejected_alone_and_the_others_proceed() {
+        let parsed = parse_block(
+            &block(&format!("{PROPOSE},{BAD_KEY_MEMORY},{CANCEL}")),
+            BlockScope::Global,
+        )
+        .unwrap();
+        let kinds: Vec<ActionKind> = parsed.actions().iter().map(Action::kind).collect();
+        assert_eq!(kinds, [ActionKind::TaskPropose, ActionKind::TaskCancel]);
+        assert_eq!(
+            parsed.rejections(),
+            [Rejection {
+                index: 1,
+                kind: ActionKind::MemorySet,
+                error: BlockError::InvalidField("key"),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_rejected_create_takes_each_action_that_names_its_ref_down_with_it() {
+        let bad_create = r#"{"kind":"workstream.create","ref":"a","title":" ","summary":"Work."}"#;
+        let parsed = parse_block(
+            &block(&format!("{bad_create},{ADD_REF},{PROPOSE}")),
+            BlockScope::Global,
+        )
+        .unwrap();
+        let kinds: Vec<ActionKind> = parsed.actions().iter().map(Action::kind).collect();
+        assert_eq!(kinds, [ActionKind::TaskPropose]);
+        assert_eq!(
+            parsed
+                .rejections()
+                .iter()
+                .map(|r| (r.index, r.error))
+                .collect::<Vec<_>>(),
+            [
+                (0, BlockError::InvalidField("title")),
+                (1, BlockError::BadReference),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_where_every_action_is_rejected_keeps_no_action_and_lists_each_reason() {
+        let parsed = parse_block(
+            &block(&format!("{BAD_KEY_MEMORY},{BAD_KEY_MEMORY}")),
+            BlockScope::Global,
+        )
+        .unwrap();
+        assert!(parsed.actions().is_empty());
+        assert_eq!(
+            parsed
+                .rejections()
+                .iter()
+                .map(|r| r.index)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn a_refusal_line_names_the_position_kind_and_code_and_never_the_text() {
+        let invalid = Rejection {
+            index: 3,
+            kind: ActionKind::MemorySet,
+            error: BlockError::InvalidField("key"),
+        };
+        let out_of_scope = Rejection {
+            index: 0,
+            kind: ActionKind::TaskCancel,
+            error: BlockError::OutOfScope,
+        };
+        assert_eq!(invalid.line(), "action 3 memory.set: invalid_field:key");
+        assert_eq!(out_of_scope.line(), "action 0 task.cancel: out_of_scope");
+    }
+
+    #[test]
+    fn the_archive_unlink_and_prioritize_kinds_run_on_their_own_only_from_a_user_turn() {
+        let archive = action(r#"{"kind":"task.archive","task_id":"task-1"}"#);
+        let unlink = action(
+            r#"{"kind":"workstream.unlink_task","workstream_id":"ws-1","task_id":"task-1"}"#,
+        );
+        let prioritize = action(r#"{"kind":"workstream.prioritize","workstream_id":"ws-1"}"#);
+        for kind_action in [&archive, &unlink, &prioritize] {
+            assert_eq!(
+                autonomy_check(kind_action, true, 0),
+                Ok(()),
+                "{:?}",
+                kind_action.kind()
+            );
+            assert_eq!(
+                autonomy_check(kind_action, false, 0),
+                Err(AutonomyRefusal::NoUserOrigin),
+                "{:?}",
+                kind_action.kind()
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_of_only_valid_actions_has_no_rejections() {
+        let parsed =
+            parse_block(&block(&format!("{PROPOSE},{CANCEL}")), BlockScope::Global).unwrap();
+        assert!(parsed.rejections().is_empty());
+    }
+
+    #[test]
+    fn scope_is_checked_per_action_in_a_workstream() {
+        let objective_add = r#"{"kind":"objective.add","workstream_id":"ws-1","title":"Plan","gates":["Scope approved"]}"#;
+        let parsed = parse_block(
+            &block(&format!("{CREATE},{objective_add}")),
+            BlockScope::Workstream("ws-1"),
+        )
+        .unwrap();
+        let kinds: Vec<ActionKind> = parsed.actions().iter().map(Action::kind).collect();
+        assert_eq!(kinds, [ActionKind::ObjectiveAdd]);
+        assert_eq!(
+            parsed.rejections(),
+            [Rejection {
+                index: 0,
+                kind: ActionKind::WorkstreamCreate,
+                error: BlockError::OutOfScope,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_kept_action_points_at_its_create_after_an_earlier_action_is_dropped() {
+        let parsed = parse_block(
+            &block(&format!("{BAD_KEY_MEMORY},{CREATE},{ADD_REF}")),
+            BlockScope::Global,
+        )
+        .unwrap();
+        assert_eq!(parsed.actions().len(), 2);
+        assert_eq!(parsed.parent(0), None);
+        assert_eq!(parsed.parent(1), Some(0));
+    }
+
+    #[test]
+    fn a_random_mix_of_valid_and_invalid_actions_keeps_the_valid_ones_in_order() {
+        let mut state = 0x6A09_E667_F3BC_C908_u64;
+        for _ in 0..500 {
+            let count = 1 + (next_random(&mut state) % 10) as usize;
+            let mut actions = Vec::new();
+            let mut invalid = Vec::new();
+            for index in 0..count {
+                if next_random(&mut state) % 2 == 0 {
+                    actions.push(format!(
+                        r#"{{"kind":"memory.set","document":"local","key":"k{index}","text":"ok"}}"#
+                    ));
+                } else {
+                    actions.push(BAD_KEY_MEMORY.to_owned());
+                    invalid.push(index);
+                }
+            }
+            let parsed = parse_block(&block(&actions.join(",")), BlockScope::Global).unwrap();
+            let rejected: Vec<usize> = parsed.rejections().iter().map(|r| r.index).collect();
+            assert_eq!(rejected, invalid);
+            let kept_keys: Vec<String> = parsed
+                .actions()
+                .iter()
+                .map(|action| match action {
+                    Action::MemorySet(set) => set.key.clone(),
+                    other => panic!("unexpected {other:?}"),
+                })
+                .collect();
+            let expected: Vec<String> = (0..count)
+                .filter(|index| !invalid.contains(index))
+                .map(|index| format!("k{index}"))
+                .collect();
+            assert_eq!(kept_keys, expected);
+            assert_eq!(parsed.actions().len() + rejected.len(), count);
+        }
+    }
+
     #[test]
     fn a_workstream_scope_refuses_project_remove_and_allows_revise_and_hold() {
         let scope = BlockScope::Workstream("ws-1");
         assert_eq!(
-            parse_block(&block(REMOVE), scope),
+            sole_refusal(&block(REMOVE), scope),
             Err(BlockError::OutOfScope)
         );
         for action in [REVISE, HOLD] {
@@ -3258,6 +4443,7 @@ mod tests {
 /// Project coordinators (DPES-1108 phase 7): the project scope and the two coordinator kinds.
 #[cfg(test)]
 mod coordinator_tests {
+    use super::tests::sole_refusal;
     use super::*;
 
     const CODE: &str = "p-3fa9c1d2";
@@ -3298,7 +4484,7 @@ mod coordinator_tests {
             r#"{"kind":"workstream.link_task","workstream_id":"ws-1","task_id":"task-1"}"#.to_owned(),
             r#"{"kind":"project.remove","project":"p-3fa9c1d2"}"#.to_owned(),
         ] {
-            assert_eq!(in_project(&refused).unwrap_err(), BlockError::OutOfScope, "{refused}");
+            assert_eq!(sole_refusal(&block(&refused), BlockScope::Project(CODE)), Err(BlockError::OutOfScope), "{refused}");
         }
     }
 
@@ -3306,18 +4492,18 @@ mod coordinator_tests {
     fn only_the_global_conversation_routes_and_only_a_coordinator_reports() {
         assert!(parse_block(&block(ROUTE), BlockScope::Global).is_ok());
         assert_eq!(
-            parse_block(&block(ROUTE), BlockScope::Workstream("ws-1")).unwrap_err(),
-            BlockError::OutOfScope
+            sole_refusal(&block(ROUTE), BlockScope::Workstream("ws-1")),
+            Err(BlockError::OutOfScope)
         );
         for scope in [BlockScope::Global, BlockScope::Workstream("ws-1")] {
             assert_eq!(
-                parse_block(&block(ANSWER), scope).unwrap_err(),
-                BlockError::OutOfScope
+                sole_refusal(&block(ANSWER), scope),
+                Err(BlockError::OutOfScope)
             );
             // Only a coordinator's task serves a routed request.
             assert_eq!(
-                parse_block(&block(OWN_TASK), scope).unwrap_err(),
-                BlockError::OutOfScope
+                sole_refusal(&block(OWN_TASK), scope),
+                Err(BlockError::OutOfScope)
             );
         }
     }
@@ -3361,7 +4547,7 @@ mod coordinator_tests {
                 BlockScope::Project(CODE)
             };
             assert_eq!(
-                parse_block(&block(action), scope).unwrap_err(),
+                sole_refusal(&block(action), scope).unwrap_err(),
                 BlockError::InvalidField(field),
                 "{action}"
             );

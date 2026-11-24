@@ -291,6 +291,20 @@ fn task_submission_rejects_a_missing_parent_before_creating_a_task() {
 }
 
 #[test]
+fn task_submission_rejects_a_missing_dependency_before_creating_a_task() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let mut params = submit_params("missing-dependency", "Task with a missing dependency");
+    params["contract"]["dependencies"] = json!(["not-a-task"]);
+
+    assert_eq!(
+        api.dispatch("tasks.submit", params),
+        Err(RpcError::InvalidParams)
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
 fn task_submission_accepts_an_existing_parent() {
     use orchestrator_core::contract::{
         AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -1371,6 +1385,49 @@ fn windows_submit_refuses_an_objective_that_cannot_be_passed_to_the_agent() {
         "{lines}"
     );
     assert!(lines.contains("Shorten the task objective"), "{lines}");
+}
+
+#[test]
+fn tasks_message_while_running_queues_message_and_interrupt_without_executor_conflicts() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    create_running_task(&api, "task-running-msg");
+
+    let queued = api
+        .dispatch(
+            "tasks.message",
+            json!({
+                "task_id": "task-running-msg",
+                "text": "follow up while running",
+                "idempotency_key": "msg-run-1"
+            }),
+        )
+        .unwrap();
+    assert_eq!(queued["task_id"], "task-running-msg");
+    assert_eq!(queued["queued"], true);
+    assert!(api
+        .store
+        .has_undelivered_task_messages("task-running-msg")
+        .unwrap());
+
+    let interrupt_err = api.dispatch(
+        "tasks.interrupt",
+        json!({
+            "task_id": "task-running-msg",
+            "idempotency_key": "int-run-1"
+        }),
+    );
+    assert_eq!(interrupt_err, Err(RpcError::Conflict));
+
+    let steer_err = api.dispatch(
+        "tasks.steer",
+        json!({
+            "task_id": "task-running-msg",
+            "text": "steer without runner",
+            "idempotency_key": "steer-run-1"
+        }),
+    );
+    assert_eq!(steer_err, Err(RpcError::Conflict));
 }
 
 #[test]

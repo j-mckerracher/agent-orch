@@ -447,15 +447,19 @@ describe("Agents, the task view", () => {
       expect(fake.messages).toEqual([{ task_id: taskId, text: "Check it" }]);
     });
 
-    it("disables the composer of a running task and says why, while the thread stays readable", async () => {
-      const { services } = await liveView();
+    it("keeps the composer of a running task enabled to queue, steer, or interrupt while the thread stays readable", async () => {
+      const fake = seeded();
+      fake.stub("decisions.list", { questions: [] });
+      const { user, services } = await liveView(fake);
       services.router.navigate({ name: "global", view: "agents", taskId: "t-run" });
       const detail = within(await screen.findByTestId("agents-detail"));
       const box = await detail.findByRole("textbox", { name: "Message to the agent" });
-      expect(box).toBeDisabled();
-      expect(detail.getByRole("button", { name: "Send message" })).toBeDisabled();
-      expect(detail.getByText(/use the steer panel above/)).toBeInTheDocument();
-      expect(box).toHaveAccessibleDescription(/use the steer panel above/);
+      await waitFor(() => expect(box).toBeEnabled());
+      expect(detail.getByRole("button", { name: "Interrupt turn" })).toBeInTheDocument();
+      expect(detail.getByRole("button", { name: "Steer" })).toBeDisabled();
+      await user.type(box, "Follow up{Enter}");
+      expect(await detail.findByText(/Queued\. The agent reads it when the current turn finishes\./)).toBeInTheDocument();
+      expect(fake.messages).toEqual([{ task_id: "t-run", text: "Follow up", delivery: "queue" }]);
       expect(detail.getByRole("log", { name: /^Conversation with/ })).toBeInTheDocument();
     });
 

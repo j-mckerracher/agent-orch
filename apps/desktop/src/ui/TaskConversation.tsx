@@ -4,11 +4,10 @@
  * then what was said in this window. The daemon gives activity and output separate sequences and no times, so they cannot
  * be interleaved with each other or with messages; the older entries sit first and the live status line sits last.
  * Sending goes to the task (`tasks.message`, or `decisions.answer` for an open question): the daemon refuses a message
- * while the task is running or being verified, and cannot address one session of several.
+ * while the task is being verified, queues one while it runs, and cannot address one session of several.
  */
 import { useState, type ReactNode } from "react";
 import type { OutputLine, TaskState } from "../daemon/types";
-import type { OutputTailState } from "../daemon/appData";
 import { ChatLog } from "./chat/ChatLog";
 import { Timestamp } from "./chat/Timestamp";
 import { useGate } from "./services";
@@ -16,7 +15,7 @@ import { Bubble, CopyButton, EmptyState, Markdown } from "./theme";
 import { type Turn, TaskReply, useTaskReply } from "./TaskReply";
 import { ActivityLog } from "./activity/ActivityLog";
 import { ActivityStatus } from "./activity/ActivityStatus";
-import { useOutputTail } from "./views/agents/useOutputTail";
+import { type OutputTailState, useOutputTail } from "./views/agents/useOutputTail";
 import { useSessionActivity } from "./views/agents/useSessionActivity";
 import { ErrorNotice } from "./widgets";
 

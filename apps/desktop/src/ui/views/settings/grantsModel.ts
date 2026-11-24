@@ -38,7 +38,7 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
 };
 
 /** Mirrors the core's never-grantable list: never a control, whatever the daemon lists. */
-const NEVER_GRANTABLE: readonly string[] = ["project.remove", "delivery.merge", "task.cancel", "task.revise"];
+const NEVER_GRANTABLE: readonly string[] = ["project.remove", "delivery.merge", "task.cancel", "task.revise", "task.discard"];
 
 export const kindLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
 

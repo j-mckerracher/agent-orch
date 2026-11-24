@@ -201,10 +201,26 @@ export interface TaskAssignmentWire {
   base_commit: string | null;
 }
 
-/** `tasks.message` result: the message is queued for the worker's next resume (DPES-1106). */
+/** `tasks.message` delivery mode: queue for next turn (default) or steer active turn (DPES-1133). */
+export type TaskMessageDelivery = "queue" | "steer";
+
+/** `tasks.message` result: the message is queued for the worker's next resume (DPES-1106). A steer (DPES-1133) answers `steered` instead, with no `queued`. */
 export interface TaskMessageWire {
   task_id: string;
-  queued: boolean;
+  queued?: boolean;
+  steered?: boolean;
+}
+
+/** `tasks.interrupt` result: stops the active turn and parks the task in Waiting (DPES-1133). */
+export interface TaskInterruptWire {
+  task_id: string;
+  interrupted: boolean;
+}
+
+/** `tasks.steer` result: steers the active turn (DPES-1133). */
+export interface TaskSteerWire {
+  task_id: string;
+  steered: boolean;
 }
 
 /** `projects.list` row. The id is the canonical repository root. */
@@ -962,14 +978,27 @@ export interface ConversationSelectionWire {
   effort?: string;
 }
 
-/** `conversations.send` result: the daemon recorded the message; the turn may still fail. */
+/** `conversations.send` delivery mode (DPES-1133). Default is `"send"`. */
+export type SendDelivery = "send" | "queue" | "steer";
+
+/** A message waiting in the daemon's conversation queue (DPES-1133). */
+export interface QueuedConversationMessageWire {
+  id: string;
+  text: string;
+  created_at: string;
+}
+
+/** `conversations.send` result: the daemon recorded, queued, or steered the message. */
 export interface ConversationSendResult {
   authority: "none";
   target: ConversationWireTarget;
-  entry: ConversationWireEntry | ClearedEntryReference;
+  entry?: ConversationWireEntry | ClearedEntryReference;
   /** Null when the message was cleared, because its turn was cleared with it. */
   turn: ConversationWireTurn | null;
   epoch: string;
+  queued?: boolean;
+  queued_message?: QueuedConversationMessageWire;
+  steered?: boolean;
 }
 
 /** An action proposal's kind on the wire (DPES-1105). Unknown kinds arrive as strings and render as unknown. */
@@ -988,6 +1017,12 @@ export type ActionKindWire =
   | "task.message"
   | "memory.set"
   | "project.remove"
+  | "project.register"
+  | "task.archive"
+  | "task.discard"
+  | "memory.remove"
+  | "workstream.unlink_task"
+  | "workstream.prioritize"
   | "coordinator.route"
   | "coordinator.report";
 
@@ -1043,6 +1078,8 @@ export interface ActionProposalWire {
   grant_id?: string | null;
   /** True when the orchestrator approved and ran it itself after the user's message (DPES-1108). Absent from older daemons. */
   autonomous?: boolean;
+  /** True when the turn that made the card started a web fetch or search, so the card never ran on its own (DPES-1105 part 3b). Absent from older daemons. */
+  after_web?: boolean;
   /** On an executed `task.propose`: what this one task changes from the project default, at the user's request. Absent from older daemons. */
   overrides?: ProposalOverrideWire[];
   created_at: string;
@@ -1121,7 +1158,7 @@ export interface DispatchDefaultsWire {
   providers: Record<string, ModelSelectionWire>;
 }
 
-/** `settings.get` mcp group: whether the read-only task tools are on. Off by default. */
+/** `settings.get` mcp group: whether the read-only task tools are on. On by default for every install. */
 export interface McpWire {
   enabled: boolean;
 }
@@ -1565,6 +1602,8 @@ export interface ConversationWirePage {
   routed_in?: ConversationRoutedInWire[];
   /** Project target only: the coordinator's scope, open work and parent channel. Absent from older daemons (DPES-1108). */
   coordinator?: ConversationCoordinatorWire;
+  /** Messages queued behind a running turn, oldest first (DPES-1133). Absent from older daemons. */
+  queued?: QueuedConversationMessageWire[];
 }
 
 /** `conversations.clear` result (DPES-1105). Idempotent: nothing to clear reports `cleared: false`. */
@@ -1600,5 +1639,22 @@ export interface ConversationCancelResult {
   target: ConversationWireTarget;
   turn: ConversationWireTurn;
   cancel_applied: boolean;
+  epoch: string;
+}
+
+export interface ConversationInterruptResult {
+  authority: "none";
+  target: ConversationWireTarget;
+  turn: ConversationWireTurn;
+  interrupt_applied: boolean;
+  epoch: string;
+}
+
+export interface ConversationSteerResult {
+  authority: "none";
+  target: ConversationWireTarget;
+  steered: boolean;
+  entry?: ConversationWireEntry | ClearedEntryReference;
+  turn: ConversationWireTurn | null;
   epoch: string;
 }

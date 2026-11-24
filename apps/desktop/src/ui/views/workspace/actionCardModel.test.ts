@@ -67,6 +67,25 @@ describe("memory.set card", () => {
     expect(actionPhrase(memory("learnings"), NAMES)).toBe("record a learning small-prs-with-tests");
   });
 
+  it("says why a card from a turn that fetched the web waits for the user, and still lets the user approve it", () => {
+    const view = viewOf(proposal({ kind: "workstream.create", afterWeb: true }), null, LIVE);
+    expect(view.state).toBe("pending");
+    expect(view.message.text).toContain("fetched web content");
+    expect(view.message.text).toContain("did not run it on its own");
+    expect(view.approve.enabled).toBe(true);
+    expect(viewOf(proposal({ kind: "workstream.create" }), null, LIVE).message.text).not.toContain("web");
+  });
+
+  it("explains a refused web read in plain words when the card failed on it", () => {
+    expect(failureText(proposal({ state: "failed", errorCode: "web_content_read" }))).toMatch(/web content/);
+  });
+
+  it("lets the user approve an added project and shows the full folder path, because the approver decides on it", () => {
+    const card = proposal({ kind: "project.register", params: { path: "/Users/me/code/repo" } });
+    expect(viewOf(card, null, LIVE).approve.enabled).toBe(true);
+    expect(fieldsOf(card, NAMES, null)).toContainEqual(expect.objectContaining({ value: "/Users/me/code/repo" }));
+  });
+
   it("says Saved once executed and is a normal approvable proposal", () => {
     expect(viewOf(memory("local", { state: "executed" }), null, LIVE).pill.text).toBe("Saved");
     expect(viewOf(memory("learnings", { state: "executed" }), null, LIVE).message.text).toBe("Recorded the learning “small-prs-with-tests”.");
@@ -348,11 +367,103 @@ describe("task card copy", () => {
     expect(actionPhrase(exact, NAMES)).toBe(`create task ${"y".repeat(60)}`);
   });
 
+  it("shows the permission level a proposed task runs at, Auto when it names none", () => {
+    const elevated = proposal({
+      id: "proposal-10",
+      kind: "task.propose",
+      params: { ...TASK_PARAMS, agent: "claude-code", permission: "full" },
+      target: { projectName: "alpha" },
+    });
+    expect(fieldsOf(elevated, NAMES, null)).toEqual(expect.arrayContaining([{ label: "Permission", value: "full" }]));
+    expect(fieldsOf(propose, NAMES, null)).toEqual(expect.arrayContaining([{ label: "Permission", value: "Auto (default)" }]));
+  });
+
+  it("lists the acceptance criteria of a work item, since approving the card confirms them", () => {
+    const item = proposal({
+      id: "proposal-12",
+      kind: "task.propose",
+      params: {
+        ...TASK_PARAMS,
+        work_item: {
+          title: "Fix login",
+          ask: "Stop the crash on sign-in.",
+          acceptance_criteria: ["Login stays signed in", "No crash on a stale token"],
+        },
+      },
+      target: { projectName: "alpha" },
+    });
+    expect(fieldsOf(item, NAMES, null)).toEqual(
+      expect.arrayContaining([
+        { label: "Work item", value: "Fix login" },
+        { label: "Acceptance criteria", value: ["Login stays signed in", "No crash on a stale token"] },
+      ]),
+    );
+    const labels = fieldsOf(propose, NAMES, null).map((row) => row.label);
+    expect(labels).not.toContain("Acceptance criteria");
+  });
+
+  it("shows the ask of a work item, since the worker runs on it as its intent", () => {
+    const item = proposal({
+      id: "proposal-13",
+      kind: "task.propose",
+      params: {
+        ...TASK_PARAMS,
+        work_item: {
+          title: "Fix login",
+          ask: "Stop the crash on sign-in.\nKeep the session.",
+          acceptance_criteria: ["Login stays signed in"],
+        },
+      },
+      target: { projectName: "alpha" },
+    });
+    expect(fieldsOf(item, NAMES, null)).toEqual(
+      expect.arrayContaining([{ label: "Ask", value: ["Stop the crash on sign-in.", "Keep the session."] }]),
+    );
+  });
+
+  it("shows the dependencies and parent a proposed task names, and only those", () => {
+    const linked = proposal({
+      id: "proposal-11",
+      kind: "task.propose",
+      params: { ...TASK_PARAMS, dependencies: ["task-1", "task-2"], parent_id: "task-0" },
+      target: { projectName: "alpha" },
+    });
+    expect(fieldsOf(linked, NAMES, null)).toEqual(
+      expect.arrayContaining([
+        { label: "Depends on", value: "task-1, task-2" },
+        { label: "Parent", value: "task-0" },
+      ]),
+    );
+    const labels = fieldsOf(propose, NAMES, null).map((row) => row.label);
+    expect(labels).not.toContain("Depends on");
+    expect(labels).not.toContain("Parent");
+  });
+
+  it("shows the model and effort a proposed task names, and only those", () => {
+    const named = proposal({
+      id: "proposal-9",
+      kind: "task.propose",
+      params: { ...TASK_PARAMS, agent: "github-copilot", model: "gemini-4-neon", effort: "high" },
+      target: { projectName: "alpha" },
+    });
+    expect(fieldsOf(named, NAMES, null)).toEqual(
+      expect.arrayContaining([
+        { label: "Agent", value: "github-copilot" },
+        { label: "Model", value: "gemini-4-neon" },
+        { label: "Effort", value: "high" },
+      ]),
+    );
+    const labels = fieldsOf(propose, NAMES, null).map((row) => row.label);
+    expect(labels).not.toContain("Model");
+    expect(labels).not.toContain("Effort");
+  });
+
   it("shows a proposed task's exact parameters and the two fixed policy rows", () => {
     expect(fieldsOf(propose, NAMES, null)).toEqual([
       { label: "Project", value: "alpha (p-3fa9c1d2)" },
       { label: "Task", value: ["Add unit tests for the retry module.", "Run them locally and report what failed."] },
       { label: "Agent", value: "codex" },
+      { label: "Permission", value: "Auto (default)" },
       { label: "Task kind", value: "Implement" },
       { label: "Delivery", value: "LocalReview" },
       { label: "Autonomy", value: "Approval required, fixed by the app" },

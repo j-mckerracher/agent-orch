@@ -13,7 +13,7 @@
 //! - the kind is [`ActionAuthority::Autonomous`] and [`autonomy_check`] passes: a turn without
 //!   user words (a wake, or a turn that read an agent's report) may only retry, message or ask
 //!   about existing work, no pull-request task, at most `MAX_AUTONOMOUS_PER_TURN` per turn;
-//! - the turn completed at a level that may carry actions;
+//! - the turn completed at a level that may act unattended;
 //! - a task's project is registered and not removed, and a named task exists in such a project;
 //!   work is routed only to such a project whose coordinator is active, and one routed request
 //!   starts at most `MAX_AUTONOMOUS_TASKS_PER_REQUEST` tasks on its own;
@@ -28,14 +28,14 @@
 //! [`ActionAuthority::Autonomous`]: orchestrator_core::orchestrator_action::ActionAuthority
 
 use orchestrator_core::orchestrator_action::{
-    autonomy_check, Action, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
+    autonomy_check, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger,
 };
 
 use super::actions::map_resolve_error;
-use super::conversation_runtime::level_allows_actions;
+use super::conversation_runtime::level_may_act_unattended;
 use super::projects_defaults::{envelope_for, project_id_for_code, typed};
 use super::*;
 
@@ -79,6 +79,14 @@ impl DaemonApi {
                 return 0;
             }
         };
+        // A turn that fetched web content acts on nothing on its own, even the kinds a report-read
+        // turn may still retry, message or ask about (DPES-1105 part 3b).
+        let Ok(web_read) = self.store.turn_read_web(turn_id) else {
+            self.config
+                .diagnostics
+                .warn(LOG, "autonomy_turn_unread", &[]);
+            return 0;
+        };
         let mut ran = 0;
         for id in proposals {
             let proposal = match self.store.action_proposal(id) {
@@ -101,7 +109,7 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
                 continue;
             };
-            if autonomy_check(&action, from_user, ran).is_err() {
+            if web_read || autonomy_check(&action, from_user, ran).is_err() {
                 continue;
             }
             match self.inside_bounds(&action) {
@@ -121,7 +129,7 @@ impl DaemonApi {
             // The re-checks a user approval makes. A refusal leaves the card to the user, whose
             // approval meets the same check.
             let denied = match self.recheck_task_denial(&proposal) {
-                Ok(None) => self.recheck_promotion(&proposal),
+                Ok(None) => self.recheck_proposal_contract(&proposal),
                 other => other,
             };
             if !matches!(denied, Ok(None)) {
@@ -147,18 +155,33 @@ impl DaemonApi {
 
     /// Whether the turn may run actions on its own, and if so whether it has user words to cite
     /// (`Some(true)`: a user message opened it and it read no agent report). `None` for a turn
-    /// that is gone, did not complete, or ran at a level that carries no actions.
+    /// that is gone, did not complete, or ran at a level that may not act unattended (Full and
+    /// Extended). Those levels still propose; their cards wait for the user.
     pub(super) fn turn_authority(&self, turn_id: &str) -> Result<Option<bool>, ()> {
         let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
             return Ok(None);
         };
-        if turn.state != TurnState::Completed
-            || !turn.permission_level.is_some_and(level_allows_actions)
-        {
+        if !turn.permission_level.is_some_and(level_may_act_unattended) {
+            return Ok(None);
+        }
+        self.user_origin_of(turn_id, &turn)
+    }
+
+    /// Whether a completed turn is one a user message opened that read no agent report and fetched
+    /// no web content (`Some(true)`), independent of the level. `None` for a turn that did not complete.
+    fn user_origin_of(
+        &self,
+        turn_id: &str,
+        turn: &orchestrator_store::ConversationTurn,
+    ) -> Result<Option<bool>, ()> {
+        if turn.state != TurnState::Completed {
             return Ok(None);
         }
         let read_report = self.store.turn_read_report(turn_id).map_err(|_| ())?;
-        Ok(Some(turn.trigger == TurnTrigger::User && !read_report))
+        let read_web = self.store.turn_read_web(turn_id).map_err(|_| ())?;
+        Ok(Some(
+            turn.trigger == TurnTrigger::User && !read_report && !read_web,
+        ))
     }
 
     /// The project bound: a task's project is registered and not removed, and a task the action
@@ -248,15 +271,26 @@ impl DaemonApi {
             Ok(None) => return Ok(Some("user_word_required")),
             Err(()) => return Err(RpcError::Internal),
         };
+        let web_read = self
+            .store
+            .turn_read_web(&proposal.turn_id)
+            .map_err(|_| RpcError::Internal)?;
+        if web_read && action.authority() != ActionAuthority::UserWord {
+            return Ok(Some(AutonomyRefusal::WebContentRead.code()));
+        }
         Ok(autonomy_check(&action, from_user, 0)
             .err()
             .map(|refusal| refusal.code()))
     }
 
     /// The message of the user turn `turn_id`, verbatim, when a user message opened it and it read
-    /// no agent report. `None` otherwise, or once a history clear deleted the message.
+    /// no agent report, at any level: the user's words are what a card the user approves cites.
+    /// `None` otherwise, or once a history clear deleted the message.
     pub(super) fn user_words(&self, turn_id: &str) -> Result<Option<String>, ()> {
-        if self.turn_authority(turn_id)? != Some(true) {
+        let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
+            return Ok(None);
+        };
+        if self.user_origin_of(turn_id, &turn)? != Some(true) {
             return Ok(None);
         }
         Ok(self

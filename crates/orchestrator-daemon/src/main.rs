@@ -20,6 +20,7 @@ mod mcp_relay;
 mod mcp_server;
 mod steer;
 mod task_view;
+mod turn_command;
 
 use api::{admission::AdmissionConfig, DaemonApi};
 use executor::ExecutorConfig;
@@ -97,6 +98,7 @@ fn run() -> Result<(), String> {
     handler.start_landing();
     let mut server = ServerConfig::new(data_dir, env!("CARGO_PKG_VERSION"));
     if let Some(secret) = approver {
+        handler.warm_catalog();
         server = server.with_approver(secret);
     }
     let served = Server::serve_with_handler(server, handler.clone())

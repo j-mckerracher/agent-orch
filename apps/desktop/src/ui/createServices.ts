@@ -10,6 +10,7 @@ import { createFixtureSurfaces } from "../sources/surfaces/fixtures";
 import type { SurfaceSources } from "../sources/surfaces/types";
 import type { Sources } from "../sources/types";
 import { DraftsStore, type DraftStorage } from "./drafts";
+import { HistoryStore } from "./history";
 import { RouterStore, type Route } from "./router";
 import type { Services } from "./services";
 
@@ -42,6 +43,7 @@ export function createServices(options: CreateServicesOptions = {}): Services {
     surfaces: options.surfaces ?? (options.connector ? createDerivedSurfaces(connection) : createFixtureSurfaces()),
     router: new RouterStore(options.initialRoute),
     drafts: new DraftsStore(options.draftStorage),
+    history: new HistoryStore(options.draftStorage),
     bridgeBound: options.connector !== undefined,
     notifications: options.notifications ?? decisionNotificationsClient,
   };

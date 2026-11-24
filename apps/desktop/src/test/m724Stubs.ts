@@ -35,6 +35,7 @@ export interface ConversationStub {
   clearGeneration?: number;
   /** Set by a test to send `activity` on `conversations.get` while the turn runs; left out by default, like an older daemon. */
   activity?: LiveActivityWire;
+  queued?: Array<{ id: string; text: string; created_at: string }>;
   finishRunning(code?: string | null, reply?: string): void;
   /** Records one thinking chunk on the running turn. */
   think(body: string): void;
@@ -105,6 +106,28 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
   });
 
   fake.stub("conversations.send", (params: Record<string, unknown>) => {
+    const delivery = typeof params.delivery === "string" ? params.delivery : "send";
+    if (state.turn?.state === "running") {
+      if (delivery === "queue") {
+        const queuedMessage = { id: `q-${++seq}`, text: String(params.text), created_at: at };
+        state.queued = [...(state.queued ?? []), queuedMessage];
+        return {
+          authority: "none",
+          target: conversationTarget(params),
+          queued: true,
+          queued_message: queuedMessage,
+          turn: state.turn,
+          epoch: "epoch-1",
+        };
+      }
+      if (delivery === "steer") {
+        const id = `turn-${++turns}`;
+        const sent = entry(id, "user_message", "user", String(params.text), null, "user");
+        state.entries.push(sent);
+        state.turn = base(id, "running", null);
+        return { authority: "none", target: conversationTarget(params), steered: true, entry: sent, turn: state.turn, epoch: "epoch-1" };
+      }
+    }
     const id = `turn-${++turns}`;
     const sent = entry(id, "user_message", "user", String(params.text), null, "user");
     state.entries.push(sent);
@@ -132,6 +155,7 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
       epoch: "epoch-1",
       ...(state.proposals ? { proposals: state.proposals } : {}),
       ...(state.coordinator ? { coordinator: state.coordinator } : {}),
+      ...(state.queued && state.queued.length > 0 ? { queued: state.queued } : {}),
     };
   });
   fake.stub("conversations.cancel",(params: Record<string, unknown>) => {
@@ -145,6 +169,34 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
       target: conversationTarget(params),
       turn: state.turn,
       cancel_applied: running,
+      epoch: "epoch-1",
+    };
+  });
+  fake.stub("conversations.interrupt", (params: Record<string, unknown>) => {
+    const running = state.turn?.state === "running";
+    if (state.turn && running) {
+      state.entries.push(entry(state.turn.id, "turn_cancelled", "system", "interrupted", null, "end"));
+      state.turn = { ...state.turn, state: "cancelled" };
+    }
+    return {
+      authority: "none",
+      target: conversationTarget(params),
+      turn: state.turn ?? base(String(params.turn_id), "cancelled", null),
+      interrupt_applied: running,
+      epoch: "epoch-1",
+    };
+  });
+  fake.stub("conversations.steer", (params: Record<string, unknown>) => {
+    const id = `turn-${++turns}`;
+    const sent = entry(id, "user_message", "user", String(params.text), null, "user");
+    state.entries.push(sent);
+    state.turn = base(id, "running", null);
+    return {
+      authority: "none",
+      target: conversationTarget(params),
+      steered: true,
+      entry: sent,
+      turn: state.turn,
       epoch: "epoch-1",
     };
   });
@@ -234,7 +286,7 @@ const CODEX_MODES: ModeGroupWire[] = [
     options: [
       option("read-only", "Read only"),
       option("auto", "Auto", { default: true }),
-      option("full-access", "Full access", { needs_confirmation: true, allows_actions: false }),
+      option("full-access", "Full access", { needs_confirmation: true, allows_actions: true }),
     ],
   },
   {
@@ -291,7 +343,7 @@ export const CLAUDE_CATALOG: AgentCatalogEntry = {
         option("plan", "Plan"),
         option("auto", "Auto", { default: true }),
         option("dontAsk", "Don't ask"),
-        option("bypassPermissions", "Bypass permissions", { needs_confirmation: true, allows_actions: false }),
+        option("bypassPermissions", "Bypass permissions", { needs_confirmation: true, allows_actions: true }),
       ],
     },
     {
@@ -349,7 +401,7 @@ export const COPILOT_CATALOG: AgentCatalogEntry = {
       options: [
         option("default", "Default"),
         option("assisted", "Assisted", { default: true }),
-        option("allow-all", "Allow all", { needs_confirmation: true, allows_actions: false }),
+        option("allow-all", "Allow all", { needs_confirmation: true, allows_actions: true }),
       ],
     },
   ],

@@ -34,7 +34,7 @@ use std::fmt;
 use std::future::Future;
 
 use orchestrator_core::memory::MemoryScope;
-use orchestrator_core::orchestrator_action::{Action, ActionBlock};
+use orchestrator_core::orchestrator_action::{Action, ActionBlock, Rejection};
 use orchestrator_core::permission::PermissionLevel;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -68,6 +68,8 @@ pub const MAX_THINKING_BYTES_PER_TURN: usize = 1024 * 1024;
 pub const MAX_TOOL_STARTS: usize = 400;
 /// Largest accepted workstream identifier, in bytes.
 pub const MAX_WORKSTREAM_ID_BYTES: usize = 128;
+/// Most queued follow-up messages held per conversation while a turn is running.
+pub const MAX_QUEUED_CONVERSATION_MESSAGES: usize = 10;
 
 /// Error code recorded when a restart interrupted a running turn.
 pub const INTERRUPTED_BY_RESTART: &str = "interrupted_by_restart";
@@ -235,6 +237,19 @@ pub struct ConversationPage {
     pub clear_generation: i64,
 }
 
+/// One queued follow-up message waiting for a conversation's running turn to finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedConversationMessage {
+    pub id: String,
+    pub conversation_id: String,
+    pub idempotency_key: String,
+    pub text: String,
+    pub selection_json: Option<String>,
+    pub mode_json: String,
+    pub actions: bool,
+    pub created_at: String,
+}
+
 /// A conversation mutation failed.
 #[derive(Debug)]
 pub enum ConversationError {
@@ -251,6 +266,8 @@ pub enum ConversationError {
     /// The turn's thinking reached its bound. The turn itself is unaffected.
     ThinkingFull,
     InvalidInput(&'static str),
+    /// The conversation already holds [`MAX_QUEUED_CONVERSATION_MESSAGES`] queued messages.
+    QueueFull,
 }
 
 impl fmt::Display for ConversationError {
@@ -271,6 +288,7 @@ impl fmt::Display for ConversationError {
             Self::ReplyTooLarge => formatter.write_str("reply exceeds its size bound"),
             Self::ThinkingFull => formatter.write_str("thinking exceeds its size bound"),
             Self::InvalidInput(field) => write!(formatter, "invalid {field}"),
+            Self::QueueFull => formatter.write_str("conversation queue is full"),
         }
     }
 }
@@ -787,6 +805,39 @@ impl SqliteStore {
         })
     }
 
+    /// Marks a turn as one that started a tool fetching or searching the web (DPES-1105 part 3b,
+    /// column `read_web` of migration 0080). Its content is untrusted, so the turn may not act on
+    /// its own. Safe to repeat. A turn that does not exist fails with `TurnNotFound`.
+    pub fn mark_turn_read_web(&self, turn_id: &str) -> Result<(), ConversationError> {
+        let turn_id = turn_id.to_owned();
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let result = sqlx::query("UPDATE conversation_turns SET read_web = 1 WHERE id = ?")
+                .bind(&turn_id)
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+            if result.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(ConversationError::TurnNotFound)
+            }
+        })
+    }
+
+    /// Whether the turn started a web fetch or search. `false` for a turn that does not exist.
+    pub fn turn_read_web(&self, turn_id: &str) -> Result<bool, ConversationError> {
+        let turn_id = turn_id.to_owned();
+        conversation_call(self, move |pool| async move {
+            let flag: Option<i64> =
+                sqlx::query_scalar("SELECT read_web FROM conversation_turns WHERE id = ?")
+                    .bind(&turn_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            Ok(flag.is_some_and(|flag| flag != 0))
+        })
+    }
+
     /// End a running turn. Returns the terminal entry, or `None` when the turn
     /// was already terminal (the first terminal state wins).
     pub fn finish_conversation_turn(
@@ -858,6 +909,10 @@ impl SqliteStore {
                 TurnBlock::Accepted(action_block) => block_task_ids(action_block),
                 _ => Vec::new(),
             };
+            let rejections = match &block {
+                TurnBlock::Accepted(action_block) => rejection_lines(action_block),
+                _ => None,
+            };
             let (outcome, effective) = match block {
                 TurnBlock::None => (None, Vec::new()),
                 TurnBlock::Stripped => (Some(ActionBlockOutcome::Stripped), Vec::new()),
@@ -870,21 +925,26 @@ impl SqliteStore {
                         &action_block,
                     )
                     .await?;
-                    // `None`: the block would have left the conversation over its limit of
-                    // pending proposals. Nothing of it was kept, so the turn records it as
-                    // rejected here, in the same transaction that completes the turn.
+                    // Nothing stored means the turn is rejected: either every action was refused
+                    // (`effective` is empty), or the block would have left the conversation over its
+                    // limit of pending proposals (`None`). Either way the turn keeps the reasons.
                     match stored {
-                        Some(effective) => (Some(ActionBlockOutcome::Accepted), effective),
-                        None => (Some(ActionBlockOutcome::Rejected), Vec::new()),
+                        Some(effective) if !effective.is_empty() => {
+                            (Some(ActionBlockOutcome::Accepted), effective)
+                        }
+                        _ => (Some(ActionBlockOutcome::Rejected), Vec::new()),
                     }
                 }
             };
             if let Some(outcome) = outcome {
-                sqlx::query("UPDATE conversation_turns SET action_block = ? WHERE id = ?")
-                    .bind(outcome.as_str())
-                    .bind(&turn_id)
-                    .execute(&mut *transaction)
-                    .await?;
+                sqlx::query(
+                    "UPDATE conversation_turns SET action_block = ?, action_rejections = ? WHERE id = ?",
+                )
+                .bind(outcome.as_str())
+                .bind(rejections)
+                .bind(&turn_id)
+                .execute(&mut *transaction)
+                .await?;
             }
             record_turn_links(&mut transaction, &turn_id, &block_tasks).await?;
             transaction.commit().await?;
@@ -948,6 +1008,27 @@ impl SqliteStore {
             .await?
             .map(decode_turn)
             .transpose()?)
+        })
+    }
+
+    /// The refused actions of the newest completed turn of `target`, one line each, or `None` when
+    /// that turn refused none. The next turn's snapshot shows them, so the agent learns why.
+    pub fn last_turn_action_rejections(
+        &self,
+        target: &ConversationTarget,
+    ) -> Result<Option<String>, ConversationError> {
+        target.validate()?;
+        let conversation_id = target.id();
+        conversation_call(self, move |pool| async move {
+            let mut connection = pool.acquire().await?;
+            let rejections: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT action_rejections FROM conversation_turns \
+                 WHERE conversation_id = ? AND state = 'completed' ORDER BY rowid DESC LIMIT 1",
+            )
+            .bind(&conversation_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+            Ok(rejections.flatten())
         })
     }
 
@@ -1151,7 +1232,19 @@ impl SqliteStore {
                     .bind(&conversation_id)
                     .fetch_one(&mut *transaction)
                     .await?;
-            if entries == 0 && turns == 0 && wake_records == 0 && legacy_entries == 0 && !remove {
+            let queued_messages: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM conversation_queued_messages WHERE conversation_id = ?",
+            )
+            .bind(&conversation_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if entries == 0
+                && turns == 0
+                && wake_records == 0
+                && queued_messages == 0
+                && legacy_entries == 0
+                && !remove
+            {
                 let clear_generation: Option<i64> =
                     sqlx::query_scalar("SELECT clear_generation FROM conversations WHERE id = ?")
                         .bind(&conversation_id)
@@ -1186,6 +1279,10 @@ impl SqliteStore {
                 .execute(&mut *transaction)
                 .await?;
             sqlx::query("DELETE FROM conversation_turns WHERE conversation_id = ?")
+                .bind(&conversation_id)
+                .execute(&mut *transaction)
+                .await?;
+            sqlx::query("DELETE FROM conversation_queued_messages WHERE conversation_id = ?")
                 .bind(&conversation_id)
                 .execute(&mut *transaction)
                 .await?;
@@ -1248,6 +1345,184 @@ impl SqliteStore {
             .transpose()
         })
     }
+
+    /// Queue a follow-up message for a conversation. Idempotent on `idempotency_key`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_conversation_message(
+        &self,
+        target: &ConversationTarget,
+        id: &str,
+        idempotency_key: &str,
+        text: &str,
+        selection_json: Option<&str>,
+        mode_json: &str,
+        actions: bool,
+    ) -> Result<QueuedConversationMessage, ConversationError> {
+        target.validate()?;
+        if id.is_empty() || idempotency_key.is_empty() {
+            return Err(ConversationError::InvalidInput("queued message identity"));
+        }
+        if text.trim().is_empty() || text.len() > MAX_CONVERSATION_MESSAGE_BYTES {
+            return Err(ConversationError::InvalidInput("message"));
+        }
+        let conversation_id = target.id();
+        let (kind, workstream_id, project_id) = target.parts();
+        let (workstream_id, project_id) = (
+            workstream_id.map(str::to_owned),
+            project_id.map(str::to_owned),
+        );
+        let (id, idempotency_key, text) =
+            (id.to_owned(), idempotency_key.to_owned(), text.to_owned());
+        let selection_json = selection_json.map(str::to_owned);
+        let mode_json = mode_json.to_owned();
+        let actions_flag = i64::from(actions);
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if let Some(pid) = &project_id {
+                require_project(&mut transaction, pid).await?;
+                if coordinator_removed(&mut transaction, pid).await? {
+                    return Err(StoreError::RecordNotFound {
+                        entity: "coordinator",
+                        id: pid.clone(),
+                    }
+                    .into());
+                }
+            }
+            if let Some(existing) = sqlx::query(
+                "SELECT id, conversation_id, idempotency_key, text, selection_json, mode_json, \
+                 actions, created_at FROM conversation_queued_messages WHERE idempotency_key = ?",
+            )
+            .bind(&idempotency_key)
+            .fetch_optional(&mut *transaction)
+            .await?
+            {
+                let row = decode_queued_message(existing)?;
+                transaction.commit().await?;
+                return Ok(row);
+            }
+            sqlx::query(
+                "INSERT INTO conversations (id, target_kind, workstream_id, project_id) \
+                 VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(&conversation_id)
+            .bind(kind)
+            .bind(&workstream_id)
+            .bind(&project_id)
+            .execute(&mut *transaction)
+            .await?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM conversation_queued_messages WHERE conversation_id = ?",
+            )
+            .bind(&conversation_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if count >= MAX_QUEUED_CONVERSATION_MESSAGES as i64 {
+                return Err(ConversationError::QueueFull);
+            }
+            sqlx::query(
+                "INSERT INTO conversation_queued_messages \
+                 (id, conversation_id, idempotency_key, text, selection_json, mode_json, actions) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(&conversation_id)
+            .bind(&idempotency_key)
+            .bind(&text)
+            .bind(&selection_json)
+            .bind(&mode_json)
+            .bind(actions_flag)
+            .execute(&mut *transaction)
+            .await?;
+            let inserted = sqlx::query(
+                "SELECT id, conversation_id, idempotency_key, text, selection_json, mode_json, \
+                 actions, created_at FROM conversation_queued_messages WHERE id = ?",
+            )
+            .bind(&id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let row = decode_queued_message(inserted)?;
+            transaction.commit().await?;
+            Ok(row)
+        })
+    }
+
+    /// Queued follow-up messages for a conversation in FIFO order.
+    pub fn list_queued_conversation_messages(
+        &self,
+        target: &ConversationTarget,
+    ) -> Result<Vec<QueuedConversationMessage>, ConversationError> {
+        target.validate()?;
+        let conversation_id = target.id();
+        conversation_call(self, move |pool| async move {
+            let rows = sqlx::query(
+                "SELECT id, conversation_id, idempotency_key, text, selection_json, mode_json, \
+                 actions, created_at FROM conversation_queued_messages \
+                 WHERE conversation_id = ? ORDER BY rowid ASC",
+            )
+            .bind(&conversation_id)
+            .fetch_all(&pool)
+            .await?;
+            rows.into_iter()
+                .map(decode_queued_message)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ConversationError::Store)
+        })
+    }
+
+    /// Atomically remove and return the oldest queued follow-up message for a conversation.
+    pub fn pop_next_queued_conversation_message(
+        &self,
+        target: &ConversationTarget,
+    ) -> Result<Option<QueuedConversationMessage>, ConversationError> {
+        target.validate()?;
+        let conversation_id = target.id();
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let Some(row) = sqlx::query(
+                "SELECT id, conversation_id, idempotency_key, text, selection_json, mode_json, \
+                 actions, created_at FROM conversation_queued_messages \
+                 WHERE conversation_id = ? ORDER BY rowid ASC LIMIT 1",
+            )
+            .bind(&conversation_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            else {
+                transaction.commit().await?;
+                return Ok(None);
+            };
+            let message = decode_queued_message(row)?;
+            sqlx::query("DELETE FROM conversation_queued_messages WHERE id = ?")
+                .bind(&message.id)
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+            Ok(Some(message))
+        })
+    }
+
+    /// Remove one queued follow-up message by id. Returns whether a row was deleted.
+    pub fn remove_queued_conversation_message(
+        &self,
+        target: &ConversationTarget,
+        id: &str,
+    ) -> Result<bool, ConversationError> {
+        target.validate()?;
+        let conversation_id = target.id();
+        let id = id.to_owned();
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let deleted = sqlx::query(
+                "DELETE FROM conversation_queued_messages WHERE conversation_id = ? AND id = ?",
+            )
+            .bind(&conversation_id)
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+            transaction.commit().await?;
+            Ok(deleted == 1)
+        })
+    }
 }
 
 fn conversation_call<T, F, Fut>(store: &SqliteStore, operation: F) -> Result<T, ConversationError>
@@ -1265,6 +1540,13 @@ where
 /// `workstream.link_task` links, and the routed request a `task.propose` or a
 /// `coordinator.report` names, which [`record_turn_links`] reads as the tasks serving it
 /// (DPES-1108 integration). Their recorded pull requests become the turn's links.
+/// The refused actions of a block, one line each, or `None` when it refused none. Stored on the
+/// turn so the next snapshot can say why.
+fn rejection_lines(block: &ActionBlock) -> Option<String> {
+    let lines: Vec<String> = block.rejections().iter().map(Rejection::line).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 fn block_task_ids(block: &ActionBlock) -> Vec<String> {
     block
         .actions()
@@ -1443,6 +1725,19 @@ fn decode_turn(row: SqliteRow) -> Result<ConversationTurn, StoreError> {
     })
 }
 
+fn decode_queued_message(row: SqliteRow) -> Result<QueuedConversationMessage, StoreError> {
+    Ok(QueuedConversationMessage {
+        id: row.try_get("id")?,
+        conversation_id: row.try_get("conversation_id")?,
+        idempotency_key: row.try_get("idempotency_key")?,
+        text: row.try_get("text")?,
+        selection_json: row.try_get("selection_json")?,
+        mode_json: row.try_get("mode_json")?,
+        actions: row.try_get::<i64, _>("actions")? != 0,
+        created_at: crate::instant::instant(&row, "created_at")?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1548,5 +1843,96 @@ mod tests {
              permission_profile = 'codex:extended:v1' WHERE id = 'turn-1'",
         )
         .is_ok());
+    }
+
+    #[test]
+    fn conversation_queue_preserves_fifo_idempotency_cap_pop_and_clear() {
+        let (_directory, store) = open();
+        let target = ConversationTarget::Global;
+
+        let first = store
+            .enqueue_conversation_message(
+                &target,
+                "q-1",
+                "idem-1",
+                "first",
+                Some(r#"{"agent":"codex"}"#),
+                r#"{"permission":"auto"}"#,
+                true,
+            )
+            .unwrap();
+        assert!(first.created_at.ends_with('Z'));
+        assert!(first.created_at.contains('T'));
+        assert_eq!(first.selection_json.as_deref(), Some(r#"{"agent":"codex"}"#));
+        assert!(first.actions);
+
+        let dup = store
+            .enqueue_conversation_message(
+                &target,
+                "q-dup",
+                "idem-1",
+                "ignored",
+                None,
+                r#"{"permission":"restricted"}"#,
+                false,
+            )
+            .unwrap();
+        assert_eq!(dup, first);
+
+        for i in 2..=MAX_QUEUED_CONVERSATION_MESSAGES {
+            store
+                .enqueue_conversation_message(
+                    &target,
+                    &format!("q-{i}"),
+                    &format!("idem-{i}"),
+                    &format!("msg-{i}"),
+                    None,
+                    r#"{"permission":"auto"}"#,
+                    false,
+                )
+                .unwrap();
+        }
+        let full = store.enqueue_conversation_message(
+            &target,
+            "q-overflow",
+            "idem-overflow",
+            "too many",
+            None,
+            r#"{"permission":"auto"}"#,
+            false,
+        );
+        assert!(matches!(full, Err(ConversationError::QueueFull)));
+
+        let listed = store.list_queued_conversation_messages(&target).unwrap();
+        assert_eq!(listed.len(), MAX_QUEUED_CONVERSATION_MESSAGES);
+        assert_eq!(listed[0].id, "q-1");
+        assert_eq!(listed[1].id, "q-2");
+        assert_eq!(
+            listed[MAX_QUEUED_CONVERSATION_MESSAGES - 1].id,
+            format!("q-{MAX_QUEUED_CONVERSATION_MESSAGES}")
+        );
+
+        let popped = store
+            .pop_next_queued_conversation_message(&target)
+            .unwrap()
+            .unwrap();
+        assert_eq!(popped.id, "q-1");
+        assert!(store
+            .remove_queued_conversation_message(&target, "q-2")
+            .unwrap());
+        assert!(!store
+            .remove_queued_conversation_message(&target, "q-2")
+            .unwrap());
+
+        let cleared = store.clear_conversation_history(&target).unwrap();
+        assert!(cleared.cleared);
+        assert!(store
+            .list_queued_conversation_messages(&target)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .pop_next_queued_conversation_message(&target)
+            .unwrap()
+            .is_none());
     }
 }

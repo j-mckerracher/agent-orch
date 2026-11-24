@@ -181,7 +181,7 @@ fn grants_create_replays_by_key_and_list_shows_the_policy() {
     assert_eq!(policy["merge_max_expires_in_secs"], 86400);
     assert_eq!(
         policy["never_grantable_kinds"],
-        json!(["project.remove", "task.cancel", "task.revise"])
+        json!(["project.remove", "task.cancel", "task.revise", "task.discard"])
     );
     let one = call(&api, "grants.list", json!({"limit": 1})).unwrap();
     assert_eq!(one["grants"].as_array().unwrap().len(), 1);

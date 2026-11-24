@@ -523,8 +523,8 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await screen.findByText(/Waiting for the orchestrator.s reply…/);
     await user.type(screen.getByRole("textbox", { name: "Message Global orchestrator" }), "more");
-    expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeDisabled();
-    expect(screen.getByText(/Sending is disabled\./)).toHaveTextContent(/still working/);
+    expect(screen.getByRole("button", { name: "Queue message to Global orchestrator" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
     const reads = fake.callsTo("conversations.get").length;
     await waitFor(() => expect(fake.callsTo("conversations.get").length).toBeGreaterThan(reads), { timeout: 3000 });
     // Two presses before the first answers: the second is ignored, so one cancel is sent.
@@ -1318,7 +1318,7 @@ describe("composer keys", () => {
     expect(screen.queryByText(/SIMULATED/)).toBeNull();
   });
 
-  it("does not send or add a newline on Enter while the orchestrator is still replying", async () => {
+  it("queues on Enter while the orchestrator is still replying", async () => {
     const fake = liveDaemon();
     stubConversation(fake, "running");
     const services = track(build({ fake }));
@@ -1331,8 +1331,9 @@ describe("composer keys", () => {
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     await screen.findByText(/Waiting for the orchestrator.s reply…/);
     await user.type(box, "more{Enter}");
-    expect(fake.callsTo("conversations.send")).toHaveLength(1);
-    expect(box).toHaveValue("more");
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(2));
+    expect(fake.callsTo("conversations.send")[1]!.params).toMatchObject({ text: "more", delivery: "queue" });
+    await waitFor(() => expect(box).toHaveValue(""));
   });
 
   it("sends on Enter through the daemon, as the send button does", async () => {

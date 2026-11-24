@@ -40,6 +40,104 @@ fn task_block(code: &str, objective: &str, extra: &str) -> String {
     )
 }
 
+/// Approves one `task.propose` for GitHub Copilot in the test project, with `fields` (each with
+/// a leading comma) added, and returns the task it made.
+fn approve_copilot_task(api: &DaemonApi, turn: &str, fields: &str) -> String {
+    let code = project_code(ALPHA);
+    let ids = propose(
+        api,
+        turn,
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"github-copilot"{fields}}}"#
+        ),
+    );
+    let result = resolve(api, &ids[0], "approve", &format!("{turn}-approve")).unwrap();
+    let id = proposed_task_id(&ids[0]);
+    assert_executed(&result, &id);
+    id
+}
+
+fn save_dispatch_provider(api: &DaemonApi, provider: &str, saved: Value) {
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            dispatch_defaults: Some(
+                serde_json::from_value(json!({"providers": {provider: saved}})).unwrap(),
+            ),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_proposed_copilot_task_carries_the_model_and_effort_it_names() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let id = approve_copilot_task(
+        &api,
+        "copilot-selection",
+        r#","model":"gemini-4-neon","effort":"high""#,
+    );
+    let contract = api.store.get(&id).unwrap().contract;
+    assert_eq!(contract.agent, "github-copilot");
+    assert_eq!(
+        contract.model_selection,
+        Some(orchestrator_core::contract::ModelSelection {
+            model: Some("gemini-4-neon".to_owned()),
+            effort: Some("high".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_proposed_model_does_not_take_the_saved_effort_of_another_model() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    save_dispatch_provider(
+        &api,
+        "github-copilot",
+        json!({"model": "gpt-6-luna", "effort": "low"}),
+    );
+    let id = approve_copilot_task(&api, "copilot-other-model", r#","model":"gemini-4-neon""#);
+    let selection = api
+        .store
+        .get(&id)
+        .unwrap()
+        .contract
+        .model_selection
+        .unwrap();
+    assert_eq!(selection.model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(selection.effort, None);
+}
+
+#[test]
+fn an_effort_alone_keeps_the_saved_model_of_the_same_provider() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    save_dispatch_provider(
+        &api,
+        "github-copilot",
+        json!({"model": "gpt-6-luna", "effort": "low"}),
+    );
+    let id = approve_copilot_task(&api, "copilot-effort-only", r#","effort":"high""#);
+    let selection = api
+        .store
+        .get(&id)
+        .unwrap()
+        .contract
+        .model_selection
+        .unwrap();
+    assert_eq!(selection.model.as_deref(), Some("gpt-6-luna"));
+    assert_eq!(selection.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn a_proposed_task_naming_no_model_or_effort_with_no_saved_defaults_has_no_selection() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let id = approve_copilot_task(&api, "copilot-bare", "");
+    assert_eq!(api.store.get(&id).unwrap().contract.model_selection, None);
+}
+
 #[test]
 fn proposed_tasks_use_dispatch_defaults_and_revisions_keep_recorded_choices() {
     let (_directory, api) = new_api();
@@ -295,7 +393,7 @@ fn link_task(api: &DaemonApi, workstream: &str, task_id: &str, key: &str) {
     .unwrap();
 }
 
-/// Makes `task_id` a task admitted before migration 0080: its stored decision is gone.
+/// Makes `task_id` a task admitted before migration 0087: its stored decision is gone.
 pub(super) fn clear_assignment(directory: &std::path::Path, task_id: &str) {
     use sqlx::Connection;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -314,7 +412,7 @@ pub(super) fn clear_assignment(directory: &std::path::Path, task_id: &str) {
 }
 
 /// A task whose stored decision is the provisional Standard one, pinned to the base that
-/// admission resolves, as a copy of a pre-0080 task gets.
+/// admission resolves, as a copy of a pre-0087 task gets.
 pub(super) fn assert_provisional_standard(api: &DaemonApi, task_id: &str) {
     let assignment = api
         .store
@@ -1423,4 +1521,155 @@ fn actions_pending_needs_the_capability() {
         .contains(&Capability::OrchestratorActions));
     let page = call(&api, "actions.pending", json!({})).unwrap();
     assert_eq!(page, json!({"proposals": [], "more": false}));
+}
+
+#[test]
+fn a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let parent = proposed_task_id("parent-proposal");
+    let dependency = proposed_task_id("dependency-proposal");
+    for id in [&parent, &dependency] {
+        let contract = orchestrator_core::contract::TaskContract {
+            id: id.clone(),
+            project_id: ALPHA.to_owned(),
+            parent_id: None,
+            objective: OBJECTIVE.to_owned(),
+            kind: TaskKind::Implement,
+            agent: "codex".to_owned(),
+            dependencies: Vec::new(),
+            verification: orchestrator_core::contract::VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: orchestrator_core::contract::AutonomyPolicy::ApprovalRequired,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
+        api.store
+            .create(&contract, &crate::base_resolver::test_assignment(&contract))
+            .unwrap();
+    }
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "fields-turn",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","dependencies":["{dependency}"],"parent_id":"{parent}","max_retries":3,"max_repairs":2}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "fields-approve").unwrap();
+    let id = proposed_task_id(&ids[0]);
+    assert_executed(&result, &id);
+    let contract = api.store.get(&id).unwrap().contract;
+    assert_eq!(contract.permission, PermissionLevel::Auto);
+    assert_eq!(contract.dependencies, vec![dependency]);
+    assert_eq!(contract.parent_id.as_deref(), Some(parent.as_str()));
+    assert_eq!((contract.max_retries, contract.max_repairs), (3, 2));
+}
+
+#[test]
+fn an_orchestrator_task_at_extended_or_full_is_a_card_that_runs_only_on_approval() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    for level in ["extended", "full"] {
+        let ids = propose(
+            &api,
+            &format!("elevated-{level}"),
+            &format!(
+                r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"{level}"}}"#
+            ),
+        );
+        let card = proposal(&api, &ids[0]);
+        assert_eq!(card.state, ProposalState::Pending, "{level}");
+        assert_eq!(task_count(&api), 0, "{level}");
+    }
+}
+
+#[test]
+fn a_proposed_task_with_a_missing_dependency_is_refused_before_it_is_admitted() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "missing-dependency",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","dependencies":["task-that-does-not-exist"]}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "missing-dependency-approve").unwrap();
+    assert_failed(&result, "action_denied");
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn codex_has_no_extended_task_so_the_proposal_is_refused_before_a_card_is_made() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let block = format!(
+        r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","permission":"extended"}}"#
+    );
+    let propose_action =
+        match serde_json::from_str::<orchestrator_core::orchestrator_action::Action>(&block)
+            .unwrap()
+        {
+            orchestrator_core::orchestrator_action::Action::TaskPropose(propose) => propose,
+            other => panic!("expected task.propose, got {other:?}"),
+        };
+    assert_eq!(
+        super::actions::task_denial(&api.store, &propose_action),
+        Some(orchestrator_core::task_envelope::Denial::Contract)
+    );
+}
+
+#[test]
+fn a_revision_keeps_the_permission_parent_and_attempt_limits_of_the_task_it_revises() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "revise-origin",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","max_retries":4,"max_repairs":3}}"#
+        ),
+    );
+    resolve(&api, &ids[0], "approve", "revise-origin-approve").unwrap();
+    let old = proposed_task_id(&ids[0]);
+    let revised = propose(
+        &api,
+        "revise-keeps",
+        &format!(
+            r#"{{"kind":"task.revise","task_id":"{old}","added_intent":"Add one more case"}}"#
+        ),
+    );
+    resolve(&api, &revised[0], "approve", "revise-keeps-approve").unwrap();
+    let next = api
+        .store
+        .get(&proposed_task_id(&revised[0]))
+        .unwrap()
+        .contract;
+    assert_eq!(next.permission, PermissionLevel::Auto);
+    assert_eq!((next.max_retries, next.max_repairs), (4, 3));
+}
+
+#[test]
+fn a_proposal_naming_no_saved_work_class_fails_on_approval_without_making_a_task() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "unknown-class",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","work_class":"no-such-class"}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "unknown-class-approve").unwrap();
+    assert_failed(&result, "invalid");
+    assert_eq!(task_count(&api), 0);
 }

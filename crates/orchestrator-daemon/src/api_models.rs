@@ -19,22 +19,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar};
 use std::time::{Duration, Instant};
 
-use orchestrator_agents::{provider_of, AgentCatalog, SelectionError};
+use orchestrator_agents::{modes, provider_of, AgentCatalog, SelectionError};
 use orchestrator_core::contract::ModelSelection;
 
 use super::*;
 use crate::executor::log_safe;
 
 /// Agents listed by `agents.catalog`, in display order.
-const CATALOG_AGENTS: [&str; 4] = ["codex", "claude-code", "pi", "github-copilot"];
-/// How long a definitive catalog read is reused. Launch always reads afresh.
-const CATALOG_TTL: Duration = Duration::from_secs(30);
+const CATALOG_AGENTS: [&str; 3] = ["codex", "claude-code", "github-copilot"];
 const READ_PENDING: &str = "the catalog is still being read; retry shortly";
+const CATALOG_CACHE_FILE: &str = "agent-catalog-cache.json";
 
 /// Definitive catalogs plus the reads in flight, per agent.
 #[derive(Default)]
 pub(crate) struct CatalogCache {
     reads: Arc<SharedReads<String, AgentCatalog>>,
+    cache_file: Option<PathBuf>,
 }
 
 /// One read in progress, shared by every caller that wants the same key.
@@ -124,8 +124,45 @@ where
         if let Some(value) = self.cached(&key, ttl) {
             return Source::Cached(value);
         }
+        let flight = self.start_flight(&mut flights, key, ttl, keep, failed, read);
+        Source::Reading(flight)
+    }
+
+    /// Like [`Self::source`], but when a previously kept entry is past `ttl` it
+    /// is returned immediately while a single background refresh updates it.
+    pub(crate) fn source_stale_while_refresh(
+        self: &Arc<Self>,
+        key: K,
+        ttl: Duration,
+        keep: fn(&V) -> bool,
+        failed: V,
+        read: impl FnOnce() -> V + Send + 'static,
+    ) -> Source<V> {
+        let mut flights = self
+            .flights
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some((fresh, value)) = self.entry(&key, ttl) {
+            if !fresh {
+                let _ = self.start_flight(&mut flights, key, ttl, keep, failed, read);
+            }
+            return Source::Cached(value);
+        }
+        let flight = self.start_flight(&mut flights, key, ttl, keep, failed, read);
+        Source::Reading(flight)
+    }
+
+    fn start_flight(
+        self: &Arc<Self>,
+        flights: &mut HashMap<K, Arc<Flight<V>>>,
+        key: K,
+        ttl: Duration,
+        keep: fn(&V) -> bool,
+        failed: V,
+        read: impl FnOnce() -> V + Send + 'static,
+    ) -> Arc<Flight<V>> {
         if let Some(flight) = flights.get(&key) {
-            return Source::Reading(flight.clone());
+            return flight.clone();
         }
         let flight = Arc::new(Flight::new());
         flights.insert(key.clone(), flight.clone());
@@ -144,7 +181,7 @@ where
             flights.remove(&key);
             flight.set(failed);
         }
-        Source::Reading(flight)
+        flight
     }
 
     /// Waits until no read is running, for `limit` at most.
@@ -161,31 +198,63 @@ where
         }
     }
 
-    fn cached(&self, key: &K, ttl: Duration) -> Option<V> {
+    fn entry(&self, key: &K, ttl: Duration) -> Option<(bool, V)> {
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         entries
             .get(key)
-            .filter(|(read_at, _)| read_at.elapsed() < ttl)
-            .map(|(_, value)| value.clone())
+            .map(|(read_at, value)| (read_at.elapsed() < ttl, value.clone()))
     }
 
-    fn finish(&self, key: &K, flight: &Flight<V>, value: V, ttl: Duration, keep: fn(&V) -> bool) {
+    /// Seeds stale entries loaded from disk so callers get the last known
+    /// catalog immediately while a background refresh updates it.
+    fn seed_stale(&self, seeded: HashMap<K, V>, ttl: Duration) {
+        if seeded.is_empty() {
+            return;
+        }
+        let stale_at = Instant::now()
+            .checked_sub(ttl + Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for (key, value) in seeded {
+            entries.entry(key).or_insert((stale_at, value));
+        }
+    }
+
+    fn snapshot(&self) -> HashMap<K, V> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        entries
+            .iter()
+            .map(|(key, (_, value))| (key.clone(), value.clone()))
+            .collect()
+    }
+    fn cached(&self, key: &K, ttl: Duration) -> Option<V> {
+        self.entry(key, ttl)
+            .and_then(|(fresh, value)| fresh.then_some(value))
+    }
+
+    fn finish(&self, key: &K, flight: &Flight<V>, value: V, _ttl: Duration, keep: fn(&V) -> bool) {
         {
             let mut flights = self
                 .flights
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             // A failed or partial read is not a fact worth reusing: it would
-            // refuse selections for a whole TTL after one slow probe.
+            // refuse selections after one slow probe. Keep any previously known
+            // entry intact rather than evicting it on a transient failure.
             if keep(&value) {
                 let mut entries = self
                     .entries
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                entries.retain(|_, (read_at, _)| read_at.elapsed() < ttl);
                 entries.insert(key.clone(), (Instant::now(), value.clone()));
             }
             flights.remove(key);
@@ -195,6 +264,27 @@ where
 }
 
 impl CatalogCache {
+    /// Loads any previously persisted definitive catalogs from `data_dir` as
+    /// stale entries so the first request after a daemon restart returns the
+    /// last known list immediately and triggers a background refresh.
+    pub(crate) fn for_data_dir(data_dir: &std::path::Path, ttl: Duration) -> Self {
+        let cache_file = data_dir.join(CATALOG_CACHE_FILE);
+        let cache = Self {
+            reads: Arc::default(),
+            cache_file: Some(cache_file.clone()),
+        };
+        if let Ok(bytes) = std::fs::read(&cache_file) {
+            if let Ok(mut stored) = serde_json::from_slice::<HashMap<String, AgentCatalog>>(&bytes) {
+                stored.retain(|_, catalog| catalog.is_definitive());
+                for catalog in stored.values_mut() {
+                    catalog.modes = modes::groups(&catalog.agent);
+                }
+                cache.reads.seed_stale(stored, ttl);
+            }
+        }
+        cache
+    }
+
     /// The cached catalog, or the read to wait for (started here if none is
     /// running). The read is bounded by `catalog_timeout` and runs in the
     /// background, so a slow CLI still yields a definitive catalog.
@@ -203,15 +293,64 @@ impl CatalogCache {
         agent: &str,
         config: &ExecutorConfig,
         working_dir: PathBuf,
+        allow_stale: bool,
     ) -> Source<AgentCatalog> {
+        let ttl = config.catalog_ttl;
         let (config, agent_name) = (config.clone(), agent.to_owned());
-        self.reads.source(
-            agent.to_owned(),
-            CATALOG_TTL,
-            AgentCatalog::is_definitive,
-            AgentCatalog::unknown(agent, "the catalog read did not complete"),
-            move || read_blocking(&config, &agent_name, &working_dir),
-        )
+        let reads = self.reads.clone();
+        let cache_file = self.cache_file.clone();
+        let read = move || {
+            let catalog = read_blocking(&config, &agent_name, &working_dir);
+            if catalog.is_definitive() {
+                if let Some(path) = cache_file {
+                    let mut snapshot = reads.snapshot();
+                    snapshot.insert(agent_name, catalog.clone());
+                    persist_catalog_cache(&path, &snapshot);
+                }
+            }
+            catalog
+        };
+        let failed = AgentCatalog::unknown(agent, "the catalog read did not complete");
+        if allow_stale {
+            self.reads.source_stale_while_refresh(
+                agent.to_owned(),
+                ttl,
+                AgentCatalog::is_definitive,
+                failed,
+                read,
+            )
+        } else {
+            self.reads.source(
+                agent.to_owned(),
+                ttl,
+                AgentCatalog::is_definitive,
+                failed,
+                read,
+            )
+        }
+    }
+    /// The last definitive catalog of `agent`, whenever it was read. Never starts a read, and
+    /// ignores the TTL: the store keeps the last definitive entry of each key.
+    pub(crate) fn last_known(&self, agent: &str) -> Option<AgentCatalog> {
+        self.reads.snapshot().remove(agent)
+    }
+}
+
+fn persist_catalog_cache(path: &std::path::Path, snapshot: &HashMap<String, AgentCatalog>) {
+    let Ok(bytes) = serde_json::to_vec(snapshot) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if orchestrator_private_fs::create_private_file(&tmp).is_err() {
+        return;
+    }
+    if std::fs::write(&tmp, bytes).is_ok()
+        && orchestrator_private_fs::restrict_to_owner(&tmp).is_ok()
+        && std::fs::rename(&tmp, path).is_ok()
+    {
+        let _ = orchestrator_private_fs::restrict_to_owner(path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -243,7 +382,8 @@ impl DaemonApi {
     /// Lists what each known agent offers for selection.
     pub(super) fn agents_catalog(&self, params: Value) -> Result<Value, RpcError> {
         require_empty_params(&params)?;
-        serde_json::to_value(self.catalogs(&CATALOG_AGENTS)).map_err(|_| RpcError::Internal)
+        serde_json::to_value(self.catalogs_for_display(&CATALOG_AGENTS))
+            .map_err(|_| RpcError::Internal)
     }
 
     /// Reports whether a selection would be accepted, and if not, why.
@@ -331,7 +471,7 @@ impl DaemonApi {
     }
 
     pub(super) fn catalog(&self, agent: &str) -> AgentCatalog {
-        self.catalogs(&[agent]).remove(0)
+        self.catalog_cache.read(&self.config, &[agent]).remove(0)
     }
 
     /// Reads the catalogs together, so the slowest CLI bounds the call rather
@@ -340,10 +480,32 @@ impl DaemonApi {
     pub(super) fn catalogs(&self, agents: &[&str]) -> Vec<AgentCatalog> {
         self.catalog_cache.read(&self.config, agents)
     }
+
+    /// Reads the catalogs together for display, returning any stale cached
+    /// entry immediately while a background refresh updates it.
+    fn catalogs_for_display(&self, agents: &[&str]) -> Vec<AgentCatalog> {
+        self.catalog_cache
+            .read_with_stale(&self.config, agents, true)
+    }
+
+    /// Starts background catalog reads for every known agent so the cache is
+    /// warm before the first UI or submission request arrives.
+    pub(crate) fn warm_catalog(&self) {
+        self.catalog_cache.warm(&self.config, &CATALOG_AGENTS);
+    }
 }
 
 impl CatalogCache {
     pub(crate) fn read(&self, config: &ExecutorConfig, agents: &[&str]) -> Vec<AgentCatalog> {
+        self.read_with_stale(config, agents, false)
+    }
+
+    fn read_with_stale(
+        &self,
+        config: &ExecutorConfig,
+        agents: &[&str],
+        allow_stale: bool,
+    ) -> Vec<AgentCatalog> {
         let deadline = Instant::now() + config.catalog_wait;
         let working_dir = config
             .worktrees_root
@@ -351,7 +513,7 @@ impl CatalogCache {
             .map_or_else(|| PathBuf::from("."), PathBuf::from);
         let sources: Vec<_> = agents
             .iter()
-            .map(|agent| self.source(agent, config, working_dir.clone()))
+            .map(|agent| self.source(agent, config, working_dir.clone(), allow_stale))
             .collect();
         sources
             .into_iter()
@@ -363,6 +525,16 @@ impl CatalogCache {
                     .unwrap_or_else(|| AgentCatalog::unknown(agent, READ_PENDING)),
             })
             .collect()
+    }
+
+    pub(crate) fn warm(&self, config: &ExecutorConfig, agents: &[&str]) {
+        let working_dir = config
+            .worktrees_root
+            .parent()
+            .map_or_else(|| PathBuf::from("."), PathBuf::from);
+        for agent in agents {
+            let _ = self.source(agent, config, working_dir.clone(), true);
+        }
     }
 }
 
@@ -389,4 +561,37 @@ pub(super) fn effective_configuration(contract: &TaskContract) -> Value {
         "model": field(selected.and_then(|s| s.model.as_ref())),
         "effort": field(selected.and_then(|s| s.effort.as_ref())),
     })
+}
+
+#[cfg(test)]
+mod last_known_tests {
+    use super::*;
+
+    fn settle(cache: &CatalogCache, catalog: AgentCatalog) {
+        let agent = catalog.agent.clone();
+        let failed = AgentCatalog::unknown(&agent, "the catalog read did not complete");
+        if let Source::Reading(flight) = cache.reads.source(
+            agent,
+            Duration::ZERO,
+            AgentCatalog::is_definitive,
+            failed,
+            move || catalog,
+        ) {
+            flight.wait_until(Instant::now() + Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn an_unknown_read_never_replaces_the_last_definitive_catalog_of_its_agent() {
+        let cache = CatalogCache::default();
+        assert_eq!(cache.last_known("codex"), None);
+        let definitive = AgentCatalog::unsupported_agent("codex", "no launcher for a test");
+        settle(&cache, definitive.clone());
+        assert_eq!(cache.last_known("codex"), Some(definitive.clone()));
+        settle(
+            &cache,
+            AgentCatalog::unknown("codex", "the catalog read did not complete"),
+        );
+        assert_eq!(cache.last_known("codex"), Some(definitive));
+    }
 }

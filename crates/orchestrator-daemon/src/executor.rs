@@ -25,7 +25,7 @@
 //! its task `Running` until the next daemon start reconciles it, and agent
 //! output is consumed but not persisted beyond the lifecycle events.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -74,6 +74,8 @@ use worker_status::StatusTail;
 use crate::api::harness_check::Scratch;
 use crate::api::load::LoadHandle;
 use crate::base_resolver::base_refspec;
+use crate::turn_command::TurnCommand;
+use orchestrator_ipc::RpcError;
 
 const CODEX_AGENT: &str = "codex";
 
@@ -93,6 +95,7 @@ pub(crate) struct ExecutorConfig {
     pub(crate) data_dir: PathBuf,
     pub(crate) codex_program: Option<PathBuf>,
     pub(crate) claude_program: Option<PathBuf>,
+    #[allow(dead_code)]
     pub(crate) pi_program: Option<PathBuf>,
     pub(crate) copilot_program: Option<PathBuf>,
     /// The bundled treehouse program that leases each task's worktree.
@@ -126,6 +129,10 @@ pub(crate) struct ExecutorConfig {
     /// timeout. The read itself continues in the background and fills the
     /// cache for the retry.
     pub(crate) catalog_wait: Duration,
+    /// How long a definitive catalog read is considered fresh before a
+    /// background refresh is started. Stale entries are still served while the
+    /// refresh runs.
+    pub(crate) catalog_ttl: Duration,
     /// The machine load gate the scheduler pass asks before it starts a task.
     pub(crate) load: Arc<LoadHandle>,
     /// Whether the host sampler feeds `load`. Off in unit tests, and off when the
@@ -141,7 +148,7 @@ pub(crate) struct ExecutorConfig {
 }
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
-const LAUNCH_CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
+const LAUNCH_CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A harness check's run is cancelled after this long. A trivial task finishes in minutes, so
 /// this only bounds a stuck run.
@@ -312,6 +319,7 @@ impl ExecutorConfig {
             diagnostics,
             catalog_timeout: LAUNCH_CATALOG_TIMEOUT,
             catalog_wait: Duration::from_millis(1100),
+            catalog_ttl: Duration::from_secs(5 * 60),
             load: Arc::default(),
             load_feed,
             locate_workflow_agent: workflow_agent::locate,
@@ -397,6 +405,8 @@ struct Inner {
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    /// Active mid-turn control channels for running tasks, keyed by task id.
+    turn_commands: Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>,
     /// Supervisor and resumed-verification threads that have started and not ended.
     workers: AtomicUsize,
     stop_gate: StopGate,
@@ -453,6 +463,7 @@ impl Executor {
             board,
             output: Arc::default(),
             verifying: Mutex::default(),
+            turn_commands: Mutex::default(),
             workers: AtomicUsize::new(0),
             stop_gate,
         });
@@ -534,6 +545,26 @@ impl Executor {
         if let Some(flag) = lock(&self.inner.verifying).get(task_id) {
             flag.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Sends a graceful mid-turn interrupt to a running task.
+    pub(crate) fn interrupt_task(&self, task_id: &str) -> Result<(), RpcError> {
+        let tx = lock(&self.inner.turn_commands).get(task_id).cloned();
+        let Some(tx) = tx else {
+            return Err(RpcError::Conflict);
+        };
+        tx.try_send(TurnCommand::Interrupt)
+            .map_err(|_| RpcError::Conflict)
+    }
+
+    /// Sends a steer command to a running task; caller already queued the message.
+    pub(crate) fn steer_task(&self, task_id: &str, text: String) -> Result<(), RpcError> {
+        let tx = lock(&self.inner.turn_commands).get(task_id).cloned();
+        let Some(tx) = tx else {
+            return Err(RpcError::Conflict);
+        };
+        tx.try_send(TurnCommand::Steer(text))
+            .map_err(|_| RpcError::Conflict)
     }
 
     /// True while a requested pass has not started, so the daemon cannot idle
@@ -1909,6 +1940,19 @@ async fn launch_channel(
     Ok(support)
 }
 
+/// Checks a launch's model selection against a fresh catalog read. The catalog may have changed
+/// since submission (signed out, CLI replaced), so this runs before any CLI is started.
+async fn check_launch_selection(config: &ExecutorConfig, job: &Job) -> Result<(), String> {
+    let Some(selection) = job.model_selection.as_ref() else {
+        return Ok(());
+    };
+    config
+        .read_catalog(&job.agent, &job.worktree, LAUNCH_CATALOG_TIMEOUT)
+        .await
+        .validate(selection.model.as_deref(), selection.effort.as_deref())
+        .map_err(|error| format!("model selection refused: {}", log_safe(&error.to_string())))
+}
+
 /// Launches a Copilot task. The run directory lives in the handle, so it is
 /// removed when the run ends. A model or effort choice goes on the command line.
 async fn spawn_copilot(
@@ -1924,6 +1968,7 @@ async fn spawn_copilot(
         .locate()
         .ok_or("the copilot executable was not found")?;
     let executable = Executable::read(&program).map_err(|_| CompatibilityError::Unconfirmed)?;
+    check_launch_selection(config, job).await?;
     let (workflow_agent, missing) = config
         .offered_workflow_agent(&job.agent, &program, &executable, workflow_agent)
         .await;
@@ -2040,17 +2085,7 @@ async fn spawn_agent(
         )
         .into());
     };
-    if let Some(selection) = selection {
-        // The catalog may have changed since submission (signed out, CLI
-        // replaced), so the selection is checked again against a fresh read.
-        config
-            .read_catalog(&job.agent, &job.worktree, LAUNCH_CATALOG_TIMEOUT)
-            .await
-            .validate(selection.model.as_deref(), selection.effort.as_deref())
-            .map_err(|error| {
-                format!("model selection refused: {}", log_safe(&error.to_string()))
-            })?;
-    }
+    check_launch_selection(config, job).await?;
     let detect = match job.agent.as_str() {
         CODEX_AGENT => {
             let adapter = CodexAdapter::new().with_program(program.clone());
@@ -2266,6 +2301,8 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         after,
         known_session,
     );
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(4);
+    lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx);
     let board = Some(inner.board.as_ref());
     let steers = inner
         .config
@@ -2279,9 +2316,11 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         board,
         Some(&mut tail),
         Some(steers),
+        Some(&mut cmd_rx),
     )
     .await;
     inner.config.steer.forget(&job.session_id);
+    lock(&inner.turn_commands).remove(&job.task_id);
     inner.board.forget(&job.session_id);
     tail.drain(store, job);
     if let (COPILOT_AGENT, Ok(outcome)) = (job.agent.as_str(), &monitored) {
@@ -2296,7 +2335,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let monitored = monitored.map_err(|reason| {
         format!("supervision failed, task stays Running for restart reconciliation: {reason}")
     })?;
-    finish(store, job, &owner, monitored, &tail)
+    finish(inner, store, job, &owner, monitored, &tail)
 }
 
 /// Cancels and reaps a handle that cannot be supervised further.
@@ -2323,6 +2362,7 @@ struct MonitorOutcome {
     cancellation_succeeded: bool,
     cancellation_error: Option<String>,
     supervision_error: Option<String>,
+    user_interrupted: bool,
 }
 
 /// The model a Codex run was asked for. Codex's stream names no model, so this
@@ -2394,7 +2434,7 @@ async fn monitor_agent(
     owner: &CancellationOwner,
     job: &Job,
 ) -> Result<MonitorOutcome, String> {
-    monitor_agent_with(handle, store, owner, job, None, None, None).await
+    monitor_agent_with(handle, store, owner, job, None, None, None, None).await
 }
 
 /// `board`, when given, is touched at the start and updated on every agent event. `tail`, when given,
@@ -2408,6 +2448,7 @@ async fn monitor_agent_with(
     board: Option<&ActivityBoard>,
     mut tail: Option<&mut StatusTail>,
     steers: Option<Receiver<SteerRequest>>,
+    mut cmd_rx: Option<&mut tokio::sync::mpsc::Receiver<TurnCommand>>,
 ) -> Result<MonitorOutcome, String> {
     let requested_model = requested_codex_model(job);
     let requested_model = requested_model.as_deref();
@@ -2446,6 +2487,7 @@ async fn monitor_agent_with(
                                 cancellation_succeeded: true,
                                 cancellation_error: None,
                                 supervision_error: None,
+                                user_interrupted: false,
                             });
                         }
                         Err(error) => {
@@ -2533,9 +2575,55 @@ async fn monitor_agent_with(
             // The requester may have stopped waiting; then nobody reads this answer.
             let _ = request.reply.send(answer);
         }
-        let event = tokio::select! {
-            result = handle.next_event() => Some(result),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+        enum Step {
+            Event(orchestrator_agents::Result<Option<AgentEvent>>),
+            Command(TurnCommand),
+            Tick,
+        }
+        let step = tokio::select! {
+            result = handle.next_event() => Step::Event(result),
+            cmd = async {
+                match cmd_rx.as_deref_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => match cmd {
+                Some(command) => Step::Command(command),
+                None => {
+                    cmd_rx = None;
+                    Step::Tick
+                }
+            },
+            _ = tokio::time::sleep(Duration::from_millis(100)) => Step::Tick,
+        };
+        if let Step::Command(TurnCommand::Interrupt | TurnCommand::Steer(_)) = step {
+            // A steer still queued was never delivered: refuse it so its requester is not
+            // left waiting on a reply that will never come.
+            for request in steers.iter().flat_map(|inbox| inbox.try_iter()) {
+                let _ = request.reply.send(SteerAnswer::Refused(
+                    "the turn was interrupted before the steer was delivered".to_owned(),
+                ));
+            }
+            flush_thinking(store, job, &mut thinking);
+            let _ = handle.cancel().await;
+            let exit = handle.wait().await;
+            record_usage(&mut *handle, store, owner, started_ms, requested_model);
+            let exit = exit.unwrap_or(AgentExit::Cancelled {
+                code: None,
+                last_message: None,
+            });
+            return Ok(MonitorOutcome {
+                exit,
+                cancellation_requested: false,
+                cancellation_succeeded: false,
+                cancellation_error: None,
+                supervision_error: None,
+                user_interrupted: true,
+            });
+        }
+        let event = match step {
+            Step::Event(result) => Some(result),
+            Step::Tick | Step::Command(_) => None,
         };
         if let Some(tail) = tail.as_deref_mut() {
             if let Some(Ok(Some(AgentEvent::SessionStarted { session_id }))) = &event {
@@ -2566,6 +2654,7 @@ async fn monitor_agent_with(
                     cancellation_succeeded: succeeded,
                     cancellation_error: cancel_error,
                     supervision_error,
+                    user_interrupted: false,
                 });
             }
             Some(Ok(Some(event @ AgentEvent::StderrLine { .. }))) => {
@@ -2622,6 +2711,7 @@ async fn monitor_agent_with(
         cancellation_succeeded: succeeded,
         cancellation_error: cancel_error,
         supervision_error,
+        user_interrupted: false,
     })
 }
 
@@ -2758,6 +2848,7 @@ fn describe_exit(exit: &AgentExit) -> (&'static str, String, String) {
 /// code zero leaves a candidate for verification; every other outcome fails the
 /// attempt.
 fn finish(
+    inner: &Inner,
     store: &SqliteStore,
     job: &Job,
     owner: &CancellationOwner,
@@ -2793,6 +2884,18 @@ fn finish(
             .finish_cancellation_owner(owner, status)
             .map_err(|error| format!("cannot close cancellation owner: {error}"))
     };
+    if monitored.user_interrupted {
+        store
+            .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+            .map_err(|error| format!("cannot park interrupted task: {error}"))?;
+        if store
+            .has_undelivered_task_messages(&job.task_id)
+            .unwrap_or(false)
+        {
+            inner.request_pass();
+        }
+        return close(resolution);
+    }
     if let AgentExit::Cancelled { .. } = monitored.exit {
         if monitored.cancellation_requested && monitored.cancellation_succeeded {
             let confirmed = store
@@ -2846,6 +2949,17 @@ fn finish(
             code: Some(0),
             ref last_message,
         } => {
+            if !monitored.cancellation_requested
+                && store
+                    .has_undelivered_task_messages(&job.task_id)
+                    .unwrap_or(false)
+            {
+                store
+                    .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+                    .map_err(|error| format!("cannot park task for queued messages: {error}"))?;
+                inner.request_pass();
+                return close(resolution);
+            }
             store
                 .update_session_state(&job.task_id, &job.session_id, SessionState::Exited)
                 .map_err(|error| format!("cannot mark session exited: {error}"))?;

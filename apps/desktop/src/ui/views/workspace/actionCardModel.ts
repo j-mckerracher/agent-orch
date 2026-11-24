@@ -39,6 +39,12 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   // The heading names the document: see `MEMORY_HEADINGS`.
   "memory.set": { heading: "Save a preference", done: "Saved" },
   "project.remove": { heading: "Remove project", done: "Removed" },
+  "project.register": { heading: "Add a project", done: "Added" },
+  "task.archive": { heading: "Archive task", done: "Archived" },
+  "task.discard": { heading: "Discard task", done: "Discarded" },
+  "memory.remove": { heading: "Remove a saved entry", done: "Removed" },
+  "workstream.unlink_task": { heading: "Take a task out of a workstream", done: "Taken out" },
+  "workstream.prioritize": { heading: "Move a workstream to the top", done: "Moved" },
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
   "coordinator.route": { heading: "Route work to the project coordinator", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },
@@ -71,6 +77,7 @@ const FAILURE_TEXT: Readonly<Record<string, string>> = {
   grant_revoked: "The standing approval was revoked before this ran. Nothing was changed. Ask the orchestrator to propose again, or approve it yourself.",
   autonomy_off: "Acting on its own was turned off before this ran. Nothing was changed. Ask the orchestrator to propose again.",
   no_user_origin: "The orchestrator cannot start new work on its own without a message from you. Nothing was changed.",
+  web_content_read: "The orchestrator did not run this on its own, because its turn fetched web content. Nothing was changed.",
   user_word_required: "This change needs your approval, so it did not run on its own. Nothing was changed.",
   grant_expired: "The standing approval had expired before this ran. Nothing was changed. Ask the orchestrator to propose again, or approve it yourself.",
   internal: "The app could not finish this change. Nothing else was changed. Ask the orchestrator to propose it again.",
@@ -118,7 +125,7 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
   "memory.set": {
     over_budget: "The document is over its byte budget. Nothing was saved.",
     invalid:
-      "The app refused this entry: the key or the text is not allowed, for example it looks like a password, a token or a file path. Nothing was saved.",
+      "The app refused this entry: the key or the text is not allowed, for example it looks like a password or a token. Nothing was saved.",
     not_found: "The project or workstream of this conversation is gone. Nothing was saved.",
   },
   "coordinator.route": {
@@ -130,6 +137,22 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     not_found: "This coordinator is no longer active. Nothing was reported.",
     conflict: "The routed request this names is unknown or already answered. Nothing was reported.",
     invalid: "The request is outside this conversation, or the note is not valid. Nothing was reported.",
+  },
+  "project.register": {
+    invalid: "The folder is not a git repository, or it is already a project. Nothing was added.",
+    conflict: "A project with this folder is registered already. Nothing was added.",
+  },
+  "task.archive": {
+    conflict: "The task is not finished, so it was not archived. Nothing was changed.",
+    not_found: "The task is gone. Nothing was changed.",
+  },
+  "task.discard": {
+    conflict: "The task is still running, so it was not discarded. Nothing was changed.",
+    not_found: "The task is gone. Nothing was changed.",
+  },
+  "workstream.prioritize": {
+    conflict: "The workstream is archived, so it cannot move. Nothing was changed.",
+    not_found: "The workstream is gone. Nothing was changed.",
   },
   "project.remove": {
     not_found: "The project is gone. Nothing was changed.",
@@ -251,6 +274,11 @@ function gateText(gate: unknown): string {
 
 function gatesOf(value: unknown): string[] {
   return Array.isArray(value) ? value.map(gateText) : [];
+}
+
+/** Task ids a proposal names, joined for one card row; empty when it names none. */
+function idsOf(value: unknown): string {
+  return Array.isArray(value) ? value.map(text).filter((id) => id !== "").join(", ") : "";
 }
 
 function lookup(table: Readonly<Record<string, string>>, key: string | null): string | null {
@@ -394,6 +422,16 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Project", name ? `${name} (${project})` : project),
         field("Task", linesOf(text(x.objective))),
         field("Agent", text(x.agent)),
+        ...(text(x.model) !== "" ? [field("Model", text(x.model))] : []),
+        ...(text(x.effort) !== "" ? [field("Effort", text(x.effort))] : []),
+        // A task with no level named runs at Auto, the default for a task request.
+        field("Permission", text(x.permission) !== "" ? text(x.permission) : "Auto (default)"),
+        ...(idsOf(x.dependencies) !== "" ? [field("Depends on", idsOf(x.dependencies))] : []),
+        ...(text(x.parent_id) !== "" ? [field("Parent", text(x.parent_id))] : []),
+        // The worker runs on the ask, and approving the card confirms the criteria, so the card shows both.
+        ...(isRecord(x.work_item)
+          ? [field("Work item", text(x.work_item.title)), field("Ask", linesOf(text(x.work_item.ask))), field("Acceptance criteria", gatesOf(x.work_item.acceptance_criteria))]
+          : []),
         field("Task kind", text(x.task_kind)),
         field("Delivery", text(x.delivery)),
         ...(p.target?.belowProjectDefault ? [field("Below this project's default", belowDefaultText(p.target.projectMode, text(x.delivery)))] : []),
@@ -508,6 +546,17 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Task id", text(x.task_id)),
       ];
     }
+    case "project.register":
+      return [field("Folder", text(x.path))];
+    case "task.archive":
+    case "task.discard":
+      return [field("Task id", text(x.task_id))];
+    case "memory.remove":
+      return [field("Document", text(x.document)), field("Key", text(x.key))];
+    case "workstream.unlink_task":
+      return [field("Workstream id", text(x.workstream_id)), field("Task id", text(x.task_id))];
+    case "workstream.prioritize":
+      return [field("Workstream id", text(x.workstream_id))];
     case "project.remove": {
       const project = text(x.project);
       const name = p.target?.projectName;
@@ -650,6 +699,18 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
       return `Sent the message to the waiting worker of “${subjectOf(p, names)}”. It continues with it.`;
     case "project.remove":
       return `Removed project “${subjectOf(p, names)}”. Its tasks stay in history.`;
+    case "project.register":
+      return `Added the project “${subjectOf(p, names)}”.`;
+    case "task.archive":
+      return `Archived the task “${subjectOf(p, names)}”. It leaves the task lists.`;
+    case "task.discard":
+      return `Discarded the task “${subjectOf(p, names)}”.`;
+    case "memory.remove":
+      return `Removed “${subjectOf(p, names)}” from your saved entries.`;
+    case "workstream.unlink_task":
+      return `Took the task out of the workstream “${subjectOf(p, names)}”.`;
+    case "workstream.prioritize":
+      return `Moved the workstream “${subjectOf(p, names)}” to the top.`;
     case "memory.set":
       return text(p.params.document) === "learnings"
         ? `Recorded the learning “${subjectOf(p, names)}”.`
@@ -712,14 +773,17 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
     p.kind === "task.cancel" ||
     p.kind === "task.revise" ||
     p.kind === "project.remove" ||
+    p.kind === "task.discard" ||
     p.kind === "delivery.merge"
       ? "danger"
       : "primary";
   const rejectEnabled = ctx.canDecide && ctx.approver && !ctx.deciding;
+  // A card from a turn that fetched web content waits for the user, and the card says why (DPES-1105 part 3b).
+  const webNote = p.afterWeb === true ? " This came from a turn that fetched web content, so the orchestrator did not run it on its own." : "";
   return {
     state: "pending",
     pill: { tone: "info", text: "Pending approval" },
-    message: { tone: approveBlock === null ? "info" : "warn", text: approveBlock ?? "Nothing runs until you approve." },
+    message: { tone: approveBlock === null ? "info" : "warn", text: (approveBlock ?? "Nothing runs until you approve.") + webNote },
     approve: { enabled: approveBlock === null, reason: approveBlock, variant },
     reject: { enabled: rejectEnabled, reason: rejectEnabled ? null : approveBlock },
   };

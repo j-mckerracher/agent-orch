@@ -496,6 +496,53 @@ impl SqliteStore {
         })
     }
 
+    /// Parks a running task interrupted by the user: ends the active session `Aborted`,
+    /// moves the attempt and task to `Waiting` (`WaitReason::Blocker`), preserving
+    /// `agent_session_id` and worktree for the next user message or queued message.
+    pub fn interrupt_running_to_waiting(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        session_id: &str,
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, attempt_id, session_id) = (
+            task_id.to_owned(),
+            attempt_id.to_owned(),
+            session_id.to_owned(),
+        );
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let state = current_task_state(&mut transaction, &task_id).await?;
+            let event = TaskEvent::WorkerWaiting {
+                reason: WaitReason::Blocker,
+            };
+            if state != TaskState::Running {
+                return Err(StoreError::IllegalTransition(TransitionError::Illegal {
+                    from: state,
+                    event,
+                }));
+            }
+            set_session_state(
+                &mut transaction,
+                &task_id,
+                &session_id,
+                SessionState::Aborted,
+            )
+            .await?;
+            set_attempt_state(
+                &mut transaction,
+                &task_id,
+                &attempt_id,
+                AttemptState::Waiting,
+            )
+            .await?;
+            apply_task_event_in(&mut transaction, &task_id, event).await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
     /// Queues a `task.message` for a waiting task under `key`, the execution key of the
     /// approved action or the client's key for `tasks.message`: a second call with the same key
     /// queues nothing. The text follows the reply rules. Refused unless the task waits, or when
@@ -536,6 +583,29 @@ impl SqliteStore {
             let state = current_task_state(&mut transaction, &task_id).await?;
             let attempt_id = match state {
                 TaskState::Waiting => waiting_attempt(&mut transaction, &task_id).await?,
+                TaskState::Running if author == MessageAuthor::User => {
+                    let running_state = encode(&AttemptState::Running)?;
+                    let running: Option<String> = sqlx::query_scalar(
+                        "SELECT id FROM attempts WHERE task_id = ? AND state = ? \
+                         ORDER BY attempt_number DESC LIMIT 1",
+                    )
+                    .bind(&task_id)
+                    .bind(&running_state)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+                    match running {
+                        Some(id) => Some(id),
+                        None => {
+                            sqlx::query_scalar(
+                                "SELECT id FROM attempts WHERE task_id = ? \
+                                 ORDER BY attempt_number DESC LIMIT 1",
+                            )
+                            .bind(&task_id)
+                            .fetch_optional(&mut *transaction)
+                            .await?
+                        }
+                    }
+                }
                 // Only the user reaches past a wait: the orchestrator's messages go to a waiting
                 // worker alone. A task that has not started has no attempt yet; the launch
                 // delivers the message with the brief.
@@ -598,6 +668,21 @@ impl SqliteStore {
             let queued = message_queued(&mut transaction, &key).await?;
             transaction.commit().await?;
             Ok(queued)
+        })
+    }
+
+    /// Whether a task has any undelivered `task_messages` rows.
+    pub fn has_undelivered_task_messages(&self, task_id: &str) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages \
+                 WHERE task_id = ? AND delivered_session_id IS NULL)",
+            )
+            .bind(&task_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(exists)
         })
     }
 
