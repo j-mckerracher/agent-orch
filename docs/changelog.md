@@ -5,6 +5,42 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.46](https://github.com/mc-innersource/motif-mcao/compare/v0.1.45...v0.1.46) (2026-11-24)
+
+
+### Features
+
+* **daemon:** DPES-1105 - Add project.register, task.archive, task.discard, memory.remove, workstream.unlink_task and workstream.prioritize actions ([589b8c7](https://github.com/mc-innersource/motif-mcao/commit/589b8c7a57495ee184902c87af041ab3f6385bdd))
+* **daemon:** DPES-1105 - Add project.register, task.archive/discard, memory.remove, workstream.unlink_task/prioritize ([4090f10](https://github.com/mc-innersource/motif-mcao/commit/4090f1085ce764469439f0bdd889f9de2fc2b714))
+* **daemon:** DPES-1105 - Allow merge cards and grants at any tier and start Full turns in repo ([d3ce81c](https://github.com/mc-innersource/motif-mcao/commit/d3ce81c6e2948e45639ebee08d24a128e4a3e69b))
+* **daemon:** DPES-1105 - Allow merge cards and grants at any tier and start Full turns in repo ([2bd528e](https://github.com/mc-innersource/motif-mcao/commit/2bd528e4b855bf6736778a99cec5562f7bd292aa))
+* **daemon:** DPES-1105 - Let the orchestrator set task permission, dependencies and limits ([6bd2be0](https://github.com/mc-innersource/motif-mcao/commit/6bd2be00ed6b67f4af73f2449392be68cebb4926))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1106 - Hide Windows agent catalog probe consoles ([0338614](https://github.com/mc-innersource/motif-mcao/commit/033861415459e1e31c517757e5f71e3dfa73c0a5))
+* **agents:** DPES-1106 - Hide Windows agent catalog probe consoles ([b9ff47c](https://github.com/mc-innersource/motif-mcao/commit/b9ff47ccae0d80a85c908158d9daf15012b3592b))
+* **daemon:** DPES-1105 - Enforce card-only rules on grants, show work item ask, lowercase permissions ([69aa607](https://github.com/mc-innersource/motif-mcao/commit/69aa607728c6d7e165b2ca2fe059d4e952296960))
+* **daemon:** Reset conversation turn timeout on agent activity ([470d3d3](https://github.com/mc-innersource/motif-mcao/commit/470d3d37fedf71709039ffc96d621b637fb2eff4))
+* **daemon:** Reset conversation turn timeout on agent activity ([a80e028](https://github.com/mc-innersource/motif-mcao/commit/a80e028c324f99100a47351aa93ed2fd66c76e68))
+
+
+### Tests
+
+* **daemon:** Add failing repro for active turn timeout ([15f3000](https://github.com/mc-innersource/motif-mcao/commit/15f3000ea1c73ab5113fbe95c38853a21e7fea6e))
+* **daemon:** DPES-1105 - Update conversation_runtime merge card assertions for non-Restricted tiers ([c5a0832](https://github.com/mc-innersource/motif-mcao/commit/c5a08321b02bbe98801d6850646554343341a782))
+* **daemon:** DPES-1105 - Update kind-list tests for six new action kinds and sync workspace pin ([1587054](https://github.com/mc-innersource/motif-mcao/commit/15870546d67a0e8b5d7dfb8cf556a8623d76b5ca))
+
+
+### CI
+
+* DPES-1105 - Sync macOS and Windows daemon test pins from clean CI evidence ([6710ed1](https://github.com/mc-innersource/motif-mcao/commit/6710ed10b17fb2c6cd737eee7df5fdc1bccdf83a))
+* DPES-1105 - Sync macOS and Windows daemon test pins from clean CI evidence ([a845c7b](https://github.com/mc-innersource/motif-mcao/commit/a845c7bff38283192e9446c8ebb19e4c2568617b))
+* DPES-1105 - Sync macOS daemon test pins from clean CI evidence ([ba657ae](https://github.com/mc-innersource/motif-mcao/commit/ba657aebc5e4133ebdc7381b5639e9b7570f7643))
+* DPES-1105 - Sync macOS workspace and Windows daemon test pins from CI evidence ([80ccb22](https://github.com/mc-innersource/motif-mcao/commit/80ccb228a42ef13daaf0645ba814fc16700a4fb6))
+* Regenerate gate pins after conversation inactivity timeout test ([2a8b3ef](https://github.com/mc-innersource/motif-mcao/commit/2a8b3ef98a4ee1abb4fe4ceb49d563f4dc2d1ec3))
+
 ## [0.1.45](https://github.com/mc-innersource/motif-mcao/compare/v0.1.44...v0.1.45) (2026-11-23)
 
 
