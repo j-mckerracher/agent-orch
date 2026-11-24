@@ -307,7 +307,7 @@ fn records_written_before_the_chain_stay_outside_it() {
         migrations: Cow::Owned(
             MIGRATIONS
                 .iter()
-                .filter(|m| m.version < 83)
+                .filter(|m| m.version < 84)
                 .cloned()
                 .collect(),
         ),
