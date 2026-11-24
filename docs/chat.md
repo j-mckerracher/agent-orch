@@ -66,4 +66,4 @@ The conversation header menu has Clear history and, for a project coordinator, R
 
 ## Limit how long a reply may take
 
-A chat turn times out after 180 seconds by default. Change it with `AGENT_ORCH_CONVERSATION_TIMEOUT_MS`, in milliseconds. See [Configuration](configuration.md#chat-behavior).
+A chat turn times out after 180 seconds without agent activity by default. The timer resets whenever the agent emits thinking, a tool event, or reply text. Change the inactivity limit with `AGENT_ORCH_CONVERSATION_TIMEOUT_MS`, in milliseconds. See [Configuration](configuration.md#chat-behavior).
