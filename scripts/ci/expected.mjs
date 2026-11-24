@@ -122,7 +122,7 @@ export const WINDOWS = {
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 418.
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 428 becomes 430, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 419 becomes 422.
-  store: { passed: 491, ignored: 0, sequence: [131, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 4, 14, 3, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
+  store: { passed: 516, ignored: 0, sequence: [145, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 11, 4, 14, 3, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
   // Windows lib: 68 tests compile (the 2 cfg(unix) tests are excluded), so 68 - 1 = 67 are filtered out.
   // PR #108 (CI run 43974417288): the Windows store lib has 69 tests, so 68 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 19 },
@@ -226,7 +226,7 @@ export const MACOS = {
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 422.
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 432 becomes 434, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 421 becomes 424.
-  store: { passed: 493, ignored: 0, sequence: [132, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 5, 14, 3, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
+  store: { passed: 519, ignored: 0, sequence: [146, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 12, 5, 14, 3, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
   // Measured on the same run: the store lib has 70 tests, so 69 are filtered out.
   // PR #108 (CI run 43974417288): the macOS store lib has 71 tests, so 70 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 17 },

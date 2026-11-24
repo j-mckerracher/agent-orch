@@ -24,6 +24,9 @@ thiserror = "=2.0.21"
 jiff = "=0.2.39"
 ed25519-dalek = "=3.0.0"
 base64 = "=0.22.1"
+# ureq (sync, rustls) posts signed batches; uuid mints UUIDv7 event and batch IDs.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+uuid = { version = "=1.18.1", features = ["v7"] }
 hmac = "=0.13.0"
 getrandom = "=0.3.4"
 

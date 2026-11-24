@@ -16,11 +16,12 @@ use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use orchestrator_core::contract::TaskContract;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::audit_canonical::{self, CanonicalError, Json};
 use crate::audit_envelope::{
-    project_session_activity, ProjectionError, TrustedContext, WriterFields,
+    project_session_activity, AuditActivity, ProjectionError, TrustedContext, WriterFields,
 };
 use crate::TaskDurableEvent;
 
@@ -83,13 +84,55 @@ pub fn build_signed_batch(
         let activity = project_session_activity(row, contract, context, writer)?;
         projected.push(from_value(&serde_json::to_value(&activity)?));
     }
-    let mut frame = unsigned_frame(header, projected)?;
-    let signature = key.sign(&audit_canonical::canonical_members(&frame));
+    Ok(sign_canonical_events(header, projected, key)?.frame)
+}
+
+/// A signed frame and the SHA-256 of the canonical unsigned bytes its signature covers. The
+/// receipt must echo that digest.
+pub(crate) struct SignedBatch {
+    pub(crate) frame: Vec<u8>,
+    pub(crate) batch_sha256: String,
+}
+
+/// Signs already-projected events. Each event is a canonical `mcao.siem.event/v1` object.
+pub(crate) fn sign_canonical_events(
+    header: &BatchHeader<'_>,
+    events: Vec<Json>,
+    key: &SigningKey,
+) -> Result<SignedBatch, BatchError> {
+    let mut frame = unsigned_frame(header, events)?;
+    let unsigned = audit_canonical::canonical_members(&frame);
+    let signature = key.sign(&unsigned);
     frame.insert(
         "signature".to_owned(),
         Json::String(STANDARD.encode(signature.to_bytes())),
     );
-    Ok(audit_canonical::canonical_members(&frame))
+    Ok(SignedBatch {
+        frame: audit_canonical::canonical_members(&frame),
+        batch_sha256: format!("{:x}", Sha256::digest(&unsigned)),
+    })
+}
+
+/// Signs spooled canonical events. Each entry is one event object exactly as the spool stored it.
+pub(crate) fn sign_canonical_bytes<'a>(
+    header: &BatchHeader<'_>,
+    events: impl Iterator<Item = &'a [u8]>,
+    key: &SigningKey,
+) -> Result<SignedBatch, BatchError> {
+    let members = events
+        .map(|raw| -> Result<Json, BatchError> {
+            Ok(Json::Object(audit_canonical::decode_object(raw)?))
+        })
+        .collect::<Result<Vec<Json>, BatchError>>()?;
+    sign_canonical_events(header, members, key)
+}
+
+/// Canonical bytes of one projected activity: the form the spool stores and the batch carries.
+pub(crate) fn canonical_activity(activity: &AuditActivity) -> Result<Vec<u8>, BatchError> {
+    match from_value(&serde_json::to_value(activity)?) {
+        Json::Object(members) => Ok(audit_canonical::canonical_members(&members)),
+        _ => Err(BatchError::Frame("event is not an object")),
+    }
 }
 
 /// Strictly decodes a received batch and returns the canonical unsigned bytes its signature

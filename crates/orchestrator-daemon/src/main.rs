@@ -83,6 +83,12 @@ fn run() -> Result<(), String> {
     // opens it. The daemon's own open in `with_executor` seeds nothing.
     SqliteStore::open_with_first_run_defaults(&data_dir.join("store.sqlite"))
         .map_err(|error| format!("cannot open daemon store: {error}"))?;
+    let export_store = std::sync::Arc::new(
+        SqliteStore::new(&data_dir.join("store.sqlite"))
+            .map_err(|error| format!("cannot open SIEM export store: {error}"))?,
+    );
+    orchestrator_store::siem_export::start(export_store, &data_dir, Diagnostics::stderr())
+        .map_err(|error| error.to_string())?;
     let mut config = ExecutorConfig::for_data_dir(&data_dir);
     config.admission = admission;
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);

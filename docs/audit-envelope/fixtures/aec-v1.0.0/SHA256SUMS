@@ -1,0 +1,5 @@
+# SHA-256 of vendored AEC artifacts, copied byte-exact from motif-audit-event-contracts commit 9f93a59
+ab1a6a0851cf044800b5b658ddb4dd7231d8f42aef6e4fe1cac0e7f53ad66341  schemas/v1/event.schema.json
+9991bda07e09319f1dc0c109993fc6721d98e3656d23f57bda6c621c63612aff  schemas/application-cloud/v1/event.schema.json
+5791f88d7afe03a6a7120d67794800f8a455d20267a8fb259a4ff244bb6c6646  schemas/batch/v2/batch.schema.json
+82a14093d48ec8f441159decddc7bdbc5af53e0d9187885e0129853bd37b5be8  schemas/batch/v2/receipt.schema.json

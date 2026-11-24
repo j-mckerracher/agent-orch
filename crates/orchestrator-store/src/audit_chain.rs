@@ -203,6 +203,8 @@ impl SqliteStore {
                     head: report.head_sequence,
                 });
             }
+            crate::siem_spool::refuse_rotation_past_projection(&mut transaction, through_sequence)
+                .await?;
             let boundary_hash: String =
                 sqlx::query_scalar("SELECT record_hash FROM durable_events WHERE sequence = ?")
                     .bind(through_sequence)
