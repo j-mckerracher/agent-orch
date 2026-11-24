@@ -140,7 +140,7 @@ export function CliPermissionCard({
           </Button>
         )}
         <Button
-          variant={onRetry ? "default" : "primary"}
+          variant={onRetry ? "secondary" : "primary"}
           disabled={disabled}
           pending={pendingAction === "allow"}
           onClick={() => void handleGrant(false)}

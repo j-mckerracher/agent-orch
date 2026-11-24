@@ -254,11 +254,13 @@ export function cliExpiryText(grant: CliGrant, nowMs = Date.now()): string {
 
 export function cliGrantFailureText(error: DaemonError): string {
   if (error.kind === "forbidden") return CLI_REVOKE_LOCKED_NOTE;
-  return presentError(error, "Allowing CLI");
+  const { reason, nextStep } = presentError(error);
+  return `${reason} ${nextStep}`;
 }
 
 export function cliRevokeFailureText(error: DaemonError): string {
   if (error.kind === "forbidden") return CLI_REVOKE_LOCKED_NOTE;
   if (error.kind === "grant-not-found") return "That CLI permission no longer exists.";
-  return presentError(error, "Revoking CLI permission");
+  const { reason, nextStep } = presentError(error);
+  return `${reason} ${nextStep}`;
 }
