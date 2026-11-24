@@ -443,6 +443,7 @@ impl RpcHandler for DaemonApi {
             Capability::Holds,
             Capability::StandingApprovals,
             Capability::Landing,
+            Capability::CliPermissions,
         ]
     }
 
@@ -556,6 +557,9 @@ impl RpcHandler for DaemonApi {
             "grants.create" => self.grants_create(params),
             "grants.revoke" => self.grants_revoke(params),
             "grants.list" => self.grants_list(params),
+            "cli_permissions.list" => self.cli_permissions_list(params),
+            "cli_permissions.grant" => self.cli_permissions_grant(params),
+            "cli_permissions.revoke" => self.cli_permissions_revoke(params),
             "memory.list" => self.memory_list(params),
             "memory.set" => self.memory_set(params),
             "memory.remove" => self.memory_remove(params),
@@ -831,6 +835,7 @@ impl DaemonApi {
             permission,
             None,
             submit_channel(&status_dir, ChannelSupport::ALL),
+            &[],
         )
         .is_none()
         {
@@ -872,6 +877,7 @@ impl DaemonApi {
                         permission,
                         workflow_agent.as_ref(),
                         submit_channel(&status_dir, support),
+                        &[],
                     ) else {
                         return Ok(());
                     };
@@ -1285,6 +1291,7 @@ impl DaemonApi {
             contract.permission,
             workflow_agent.as_ref(),
             submit_channel(&status_dir, ChannelSupport::ALL),
+            &[],
         ) else {
             return Ok(());
         };
@@ -2418,7 +2425,7 @@ thread_local! {
 
 #[path = "api_actions.rs"]
 mod actions;
-use actions::project_code;
+pub(crate) use actions::project_code;
 #[path = "api_activity.rs"]
 mod activity_rpc;
 #[path = "admission.rs"]
@@ -2427,6 +2434,8 @@ pub(crate) mod admission;
 mod authority;
 #[path = "api_brief.rs"]
 mod brief;
+#[path = "api_cli_grants.rs"]
+mod cli_grants;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "api_conversation_orphans.rs"]
@@ -2537,6 +2546,9 @@ mod grant_matcher_tests;
 #[cfg(test)]
 #[path = "api_grants_tests.rs"]
 mod grants_tests;
+#[cfg(test)]
+#[path = "api_cli_grants_tests.rs"]
+mod cli_grants_tests;
 #[cfg(test)]
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;

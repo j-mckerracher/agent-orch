@@ -132,6 +132,8 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "tasks.message",
     "tasks.force_start",
     "coordinator.set_scope",
+    "cli_permissions.grant",
+    "cli_permissions.revoke",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

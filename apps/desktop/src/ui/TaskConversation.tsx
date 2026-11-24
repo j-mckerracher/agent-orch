@@ -8,28 +8,36 @@
  */
 import { useState, type ReactNode } from "react";
 import type { OutputLine, TaskState } from "../daemon/types";
+import { notOk, observation } from "../sources/surfaces/result";
+import type { CliGrantsSnapshot } from "../sources/surfaces/types";
 import { ChatLog } from "./chat/ChatLog";
 import { Timestamp } from "./chat/Timestamp";
-import { useGate } from "./services";
+import { basename } from "./format";
+import { useGate, useServices, useSurface } from "./services";
 import { Bubble, CopyButton, EmptyState, Markdown } from "./theme";
 import { type Turn, TaskReply, useTaskReply } from "./TaskReply";
 import { ActivityLog } from "./activity/ActivityLog";
 import { ActivityStatus } from "./activity/ActivityStatus";
 import { type OutputTailState, useOutputTail } from "./views/agents/useOutputTail";
 import { useSessionActivity } from "./views/agents/useSessionActivity";
+import { CliPermissionCard } from "./views/workspace/CliPermissionCard";
+import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "./views/settings/cliPermissionsModel";
+import { projectCode } from "./views/settings/projectCode";
 import { ErrorNotice } from "./widgets";
 
 interface Props {
   taskId: string;
+  projectId?: string;
   state: TaskState;
   /** The session shown; null when the task has none yet. */
   sessionId: string | null;
   running: boolean;
   /** The agent's name, shown on its bubbles. */
   agent: string;
+  onRetry?: () => void;
 }
 
-export function TaskConversation({ taskId, state, sessionId, running, agent }: Props) {
+export function TaskConversation({ taskId, projectId, state, sessionId, running, agent, onRetry }: Props) {
   const reply = useTaskReply(taskId, state);
   const [turns, setTurns] = useState<Turn[]>([]);
   // An answered question stays in the thread as a turn, so the open copy of it is hidden once it is one.
@@ -64,7 +72,7 @@ export function TaskConversation({ taskId, state, sessionId, running, agent }: P
           {said}
         </ChatLog>
       ) : (
-        <SessionThread key={sessionId} taskId={taskId} sessionId={sessionId} running={running} agent={agent} label={label} scrollKey={scrollKey}>
+        <SessionThread key={sessionId} taskId={taskId} projectId={projectId} sessionId={sessionId} running={running} agent={agent} label={label} scrollKey={scrollKey} onRetry={onRetry}>
           {said}
         </SessionThread>
       )}
@@ -89,15 +97,48 @@ function TurnBubble({ turn, agent }: { turn: Turn; agent: string }) {
 /** The session's activity (thinking and tool calls) and retained output as thread entries, then `children` (what was said in this window). */
 function SessionThread({
   taskId,
+  projectId,
   sessionId,
   running,
   agent,
   label,
   scrollKey,
+  onRetry,
   children,
 }: Omit<Props, "state"> & { sessionId: string; label: string; scrollKey: string; children: ReactNode }) {
+  const { surfaces } = useServices();
+  const gate = useGate();
   const tail = useOutputTail(taskId, sessionId, running);
   const activity = useSessionActivity(sessionId, running);
+  const live = surfaces.cliPermissions.provenance.kind === "daemon";
+  const cliPermissionsSupported = !live || gate.connection.capabilities.includes("cli_permissions");
+  const [cliGrantsNonce, setCliGrantsNonce] = useState(0);
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const cliGrantsLoaded = useSurface(
+    () =>
+      cliPermissionsSupported
+        ? surfaces.cliPermissions.list(false)
+        : Promise.resolve(
+            notOk<CliGrantsSnapshot>(
+              surfaces.cliPermissions.provenance,
+              "unsupported",
+              "This daemon has no CLI permissions.",
+              observation(Date.now()),
+            ),
+          ),
+    `task-cli-grants:${sessionId}#${cliGrantsNonce}`,
+    surfaces.cliPermissions.provenance,
+  );
+  const cliGrants = cliGrantsLoaded.status === "ok" ? cliGrantsLoaded.data.grants : [];
+  const cliPolicy = cliGrantsLoaded.status === "ok" ? cliGrantsLoaded.data.policy : null;
+  const scopedProjectCode = projectId ? projectCode(projectId) : null;
+  const blockedClis =
+    cliPermissionsSupported && activity.items.length > 0
+      ? detectBlockedClisInEntries(activity.items, cliGrants, {
+          projectId: scopedProjectCode,
+          guardedClis: cliPolicy?.guardedClis ?? GUARDED_CLIS_DEFAULT,
+        }).filter((cli) => !dismissed.has(cli))
+      : [];
   const last = activity.items[activity.items.length - 1];
   // Grows with every line, with every chunk of the newest thinking, and when the newest tool call ends.
   const grown = `${activity.items.length}:${last?.kind === "thinking" ? last.text.length : last?.kind === "tool" ? last.state : ""}`;
@@ -107,6 +148,29 @@ function SessionThread({
         {activity.error && <ErrorNotice error={activity.error} action="Refreshing activity" />}
         {activity.items.length > 0 && <ActivityLog items={activity.items} streaming={running} active={running} />}
         {activity.truncated && <p className="ws-small">Thinking log hit its size limit.</p>}
+        {blockedClis.map((cli) => (
+          <CliPermissionCard
+            key={`task-cli:${sessionId}:${cli}`}
+            cli={cli}
+            projectId={scopedProjectCode}
+            projectLabel={projectId ? basename(projectId) : null}
+            connected={!live || gate.connected}
+            approver={!live || gate.connection.approver}
+            durations={cliPolicy?.durations}
+            onGrant={async (input) => {
+              await surfaces.cliPermissions.grant(input);
+              setCliGrantsNonce((value) => value + 1);
+            }}
+            onRetry={onRetry}
+            onDismiss={() =>
+              setDismissed((current) => {
+                const next = new Set(current);
+                next.add(cli);
+                return next;
+              })
+            }
+          />
+        ))}
         <Output tail={tail} running={running} agent={agent} />
         {children}
       </ChatLog>

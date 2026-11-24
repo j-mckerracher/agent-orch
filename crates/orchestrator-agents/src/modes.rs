@@ -632,6 +632,7 @@ mod tests {
                 Path::new("usage.json"),
                 Path::new("."),
                 false,
+                &[],
             )
             .unwrap();
             let has = |flag: &str| args.iter().any(|arg| arg == flag);

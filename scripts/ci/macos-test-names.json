@@ -1150,7 +1150,12 @@
    "api::grant_matcher_tests::a_grant_approves_proposals_from_auto_and_full_turns",
    "api::landing_merge_tests::landing_delivery_merge_from_an_auto_turn_is_executable_when_approved",
    "api::landing_merge_tests::merge_grant_runs_a_proposal_from_an_auto_turn",
-   "an_actively_progressing_tool_turn_completes_past_the_idle_timeout"
+   "an_actively_progressing_tool_turn_completes_past_the_idle_timeout",
+   "api::cli_grants_tests::cli_permissions_writes_are_in_user_only_methods",
+   "api::cli_grants_tests::cli_permissions_grant_rejects_invalid_cli_duration_and_unknown_project",
+   "api::cli_grants_tests::cli_permissions_grant_supports_machine_and_project_scopes_timed_and_forever_and_replays",
+   "api::cli_grants_tests::cli_permissions_list_returns_default_policy",
+   "api::cli_grants_tests::cli_permissions_revoke_revokes_once_is_idempotent_and_missing_returns_not_found"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1838,7 +1843,10 @@
    "the_migration_turns_an_off_setting_on_and_changes_no_other_column",
    "a_disable_persists_across_a_restart_and_later_patches",
    "chat_pr_delivery_is_on_by_default_and_a_settings_patch_leaves_other_columns_alone",
-   "chat_pr_delivery_is_on_by_default_and_changes_only_by_a_patch"
+   "chat_pr_delivery_is_on_by_default_and_changes_only_by_a_patch",
+   "sqlite_cli_permissions::tests::active_filtering_by_scope_and_expiry_boundary",
+   "sqlite_cli_permissions::tests::create_timed_and_forever_grants_and_idempotency",
+   "sqlite_cli_permissions::tests::revoke_is_idempotent_and_triggers_enforce_immutability"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

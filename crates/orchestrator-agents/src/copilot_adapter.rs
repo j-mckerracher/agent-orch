@@ -191,10 +191,11 @@ impl CopilotAdapter {
         usage_file: &Path,
         scratch: &Path,
         credit_cap: bool,
+        denied_clis: &[String],
     ) -> Option<Vec<String>> {
         let flags = match mode.tier {
             PermissionLevel::Restricted => restricted_flags(),
-            PermissionLevel::Auto => conversation_auto_flags(scratch),
+            PermissionLevel::Auto => conversation_auto_flags(scratch, denied_clis),
             PermissionLevel::Full => vec!["--allow-all".to_owned()],
             PermissionLevel::Extended => return None,
         };
@@ -221,6 +222,7 @@ impl CopilotAdapter {
         level: PermissionLevel,
         credit_cap: bool,
         agent: Option<&WorkflowAgent>,
+        denied_clis: &[String],
     ) -> Vec<String> {
         let write_rule = format!("write({}/**)", path_text(worktree));
         let flags = match level {
@@ -247,7 +249,7 @@ impl CopilotAdapter {
                 ("--deny-tool", "memory"),
             ]),
             PermissionLevel::Auto => {
-                let mut flags = auto_flags(worktree);
+                let mut flags = auto_flags(worktree, denied_clis);
                 flags.extend(pairs(&[
                     ("--deny-tool", "shell(git remote)"),
                     ("--deny-tool", "shell(git credential)"),
@@ -435,7 +437,7 @@ fn restricted_flags() -> Vec<String> {
 /// The Auto flags for a conversation turn. Reads, fetches a URL, and writes only under `scratch`.
 /// A shell request with no allow rule goes to the judge. A `git push` shell command is denied by
 /// rule. A task at Auto keeps the URL deny (see [`auto_flags`]).
-fn conversation_auto_flags(scratch: &Path) -> Vec<String> {
+fn conversation_auto_flags(scratch: &Path, denied_clis: &[String]) -> Vec<String> {
     let write_rule = format!("write({}/**)", path_text(scratch));
     let mut args = vec!["--assisted-approval".to_owned()];
     args.extend(pairs(&[
@@ -444,12 +446,16 @@ fn conversation_auto_flags(scratch: &Path) -> Vec<String> {
         ("--deny-tool", "memory"),
         ("--deny-tool", "shell(git push)"),
     ]));
+    for cli in denied_clis {
+        args.push("--deny-tool".to_owned());
+        args.push(format!("shell({cli}:*)"));
+    }
     args
 }
 
 /// The Auto flags for a task run. A task writes its result, so it gets no web access even at
 /// Auto: the URL deny is kept here, and the chat set ([`conversation_auto_flags`]) drops it.
-fn auto_flags(scratch: &Path) -> Vec<String> {
+fn auto_flags(scratch: &Path, denied_clis: &[String]) -> Vec<String> {
     let write_rule = format!("write({}/**)", path_text(scratch));
     let mut args = vec!["--assisted-approval".to_owned()];
     args.extend(pairs(&[
@@ -459,6 +465,10 @@ fn auto_flags(scratch: &Path) -> Vec<String> {
         ("--deny-tool", "memory"),
         ("--deny-tool", "shell(git push)"),
     ]));
+    for cli in denied_clis {
+        args.push("--deny-tool".to_owned());
+        args.push(format!("shell({cli}:*)"));
+    }
     args
 }
 

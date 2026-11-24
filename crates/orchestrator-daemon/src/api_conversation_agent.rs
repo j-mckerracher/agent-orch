@@ -864,6 +864,15 @@ impl ConversationRuntime for AgentRuntime {
             .as_ref()
             .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
         let prompt = build_prompt_reserving(&request, reserve);
+        let project_code = match &request.target {
+            ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
+            ConversationTarget::Global | ConversationTarget::Workstream(_) => None,
+        };
+        let denied_clis = crate::executor::denied_clis_for_launch(
+            &self.store,
+            mode.tier,
+            project_code.as_deref(),
+        );
         let custom_dir = (mode.tier == PermissionLevel::Full)
             .then(|| request.working_dir.clone())
             .flatten()
@@ -883,6 +892,7 @@ impl ConversationRuntime for AgentRuntime {
                 &working_dir,
                 self.exec.copilot_credit_cap,
                 mcp.as_ref().map(|(_, wiring)| wiring),
+                &denied_clis,
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
@@ -908,6 +918,7 @@ impl ConversationRuntime for AgentRuntime {
                 &mode,
                 &prompt,
                 mcp.as_ref().map(|(_, wiring)| wiring),
+                &denied_clis,
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
@@ -1064,8 +1075,10 @@ fn copilot_turn_args(
     cwd: &Path,
     credit_cap: bool,
     mcp: Option<&McpWiring>,
+    denied_clis: &[String],
 ) -> Option<Vec<String>> {
-    let mut args = CopilotAdapter::conversation_args(mode, prompt, usage_file, cwd, credit_cap)?;
+    let mut args =
+        CopilotAdapter::conversation_args(mode, prompt, usage_file, cwd, credit_cap, denied_clis)?;
     args.extend(CopilotAdapter::selection_args(
         selected.model.as_deref(),
         selected.effort.as_deref(),
@@ -1083,10 +1096,27 @@ fn conversation_args(
     mode: &ResolvedMode,
     prompt: &Prompt,
     mcp: Option<&McpWiring>,
+    denied_clis: &[String],
 ) -> Option<Vec<String>> {
     let (model, effort) = (selected.model.as_deref(), selected.effort.as_deref());
     if selected.agent == CODEX {
-        CodexAdapter::args_for_conversation_mcp(mode, &prompt.joined(), model, effort, mcp)
+        let mut joined = prompt.joined();
+        if mode.tier == PermissionLevel::Auto && !denied_clis.is_empty() {
+            let list = denied_clis
+                .iter()
+                .map(|cli| format!("`{cli}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let note = format!(
+                "\nThese CLIs are restricted by policy until the user grants them: {list}."
+            );
+            if let Some(at) = joined.find(INSTRUCTIONS_END) {
+                joined.insert_str(at, &note);
+            } else {
+                joined.push_str(&note);
+            }
+        }
+        CodexAdapter::args_for_conversation_mcp(mode, &joined, model, effort, mcp)
     } else {
         ClaudeCodeAdapter::args_for_conversation_mcp(
             mode,
@@ -1095,6 +1125,7 @@ fn conversation_args(
             model,
             effort,
             mcp,
+            denied_clis,
         )
     }
 }
@@ -1128,6 +1159,7 @@ pub(super) async fn check_chat_provider(
                     Some("instructions"),
                     None,
                     None,
+                    &[],
                 ),
                 GITHUB_COPILOT => CopilotAdapter::conversation_args(
                     &mode,
@@ -1135,6 +1167,7 @@ pub(super) async fn check_chat_provider(
                     Path::new("usage.json"),
                     Path::new("."),
                     config.copilot_credit_cap,
+                    &[],
                 ),
                 _ => None,
             };
@@ -2364,6 +2397,7 @@ mod tests {
             Path::new("cwd"),
             false,
             Some(&wiring),
+            &[],
         )
         .unwrap();
         let mcp = CopilotAdapter::mcp_args(&wiring);
@@ -2379,6 +2413,7 @@ mod tests {
             Path::new("cwd"),
             false,
             None,
+            &[],
         )
         .unwrap();
         assert!(
@@ -2410,19 +2445,21 @@ mod tests {
         let mode = |agent| {
             modes::resolve(agent, &ModeRequest::Legacy(PermissionLevel::Restricted)).unwrap()
         };
-        let plain = conversation_args(&selected, &mode(CLAUDE), &prompt, None).unwrap();
+        let plain = conversation_args(&selected, &mode(CLAUDE), &prompt, None, &[]).unwrap();
         assert!(!plain.iter().any(|arg| arg == "--mcp-config"));
         let wiring = McpWiring {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "x".into())],
         };
-        let with = conversation_args(&selected, &mode(CLAUDE), &prompt, Some(&wiring)).unwrap();
+        let with =
+            conversation_args(&selected, &mode(CLAUDE), &prompt, Some(&wiring), &[]).unwrap();
         assert!(with.iter().any(|arg| arg == "--mcp-config"));
         // Codex takes the same server as three `mcp_servers.mcao` overrides, and only when given.
         let codex = claude_selected(dir.path(), CODEX, None);
-        let plain_codex = conversation_args(&codex, &mode(CODEX), &prompt, None).unwrap();
-        let with_codex = conversation_args(&codex, &mode(CODEX), &prompt, Some(&wiring)).unwrap();
+        let plain_codex = conversation_args(&codex, &mode(CODEX), &prompt, None, &[]).unwrap();
+        let with_codex =
+            conversation_args(&codex, &mode(CODEX), &prompt, Some(&wiring), &[]).unwrap();
         assert!(!plain_codex
             .iter()
             .any(|arg| arg.starts_with("mcp_servers.")));

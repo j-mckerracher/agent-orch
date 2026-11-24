@@ -123,6 +123,13 @@ const ROWS: Row[] = [
     (a) => a.grantsCreate({ ...GRANT_PARAMS, scope: { kind: "workstream", id: FX } }, "k"),
     (a) => a.grantsCreate({ ...GRANT_PARAMS, scope: { kind: "workstream", id: "ws-1" } }, "k"),
   ),
+  row("cliPermissionsRevoke", "cli_permissions.revoke", (a) => a.cliPermissionsRevoke(FX, "k"), (a) => a.cliPermissionsRevoke(REAL, "k")),
+  row(
+    "cliPermissionsGrant",
+    "cli_permissions.grant",
+    (a) => a.cliPermissionsGrant({ cli: "gh", scope: { kind: "project", id: FX }, duration: "30d", idempotency_key: "k" }),
+    (a) => a.cliPermissionsGrant({ cli: "gh", scope: { kind: "project", id: REAL }, duration: "30d", idempotency_key: "k" }),
+  ),
   row("projectsGetDefaults", "projects.get_defaults", (a) => a.projectsGetDefaults(FX), (a) => a.projectsGetDefaults(REAL)),
   row(
     "projectsSetDefaults",
@@ -165,6 +172,7 @@ const NO_ID_METHODS = new Set<string>([
   "decisionsList",
   "pullsList",
   "grantsList",
+  "cliPermissionsList",
   // The archive id is a daemon row number; no placeholder string can stand in for it.
   "memoryRestore",
   "settingsWorkClassesGet",

@@ -1016,6 +1016,7 @@ impl Inner {
         let number = task.attempts.len() as u32 + 1;
         let job = Job {
             task_id: task_id.clone(),
+            project_id: task.contract.project_id.clone(),
             attempt_id: format!("{task_id}-attempt-{number}"),
             session_id: format!("{task_id}-session-{number}"),
             agent: task.contract.agent.clone(),
@@ -1180,6 +1181,11 @@ impl Inner {
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
         let early: Vec<_> = early.iter().map(reply_for_worker).collect();
+        let denied_clis = denied_clis_for_launch(
+            store,
+            job.permission,
+            Some(&crate::api::project_code(&job.project_id)),
+        );
         // The agent launches with the brief, never the bare objective (DPES-1108).
         job.objective = orchestrator_core::brief::render(
             &task.contract,
@@ -1189,6 +1195,8 @@ impl Inner {
                 worktree: (!in_place).then_some(checkout.path.as_path()),
                 plugin_dir: Some(&plugin_dir),
                 inputs: &launch.inputs,
+                denied_clis: &denied_clis,
+                cli_guard_enforced: job.agent != CODEX_AGENT,
             },
             &status_file,
         );
@@ -1372,6 +1380,7 @@ impl Inner {
         }
         let mut job = Job {
             task_id: task_id.clone(),
+            project_id: contract.project_id.clone(),
             attempt_id: target.attempt_id.clone(),
             session_id: format!("{task_id}-session-{number}-{}", target.sessions + 1),
             agent: contract.agent.clone(),
@@ -1487,6 +1496,7 @@ impl JobSession {
 #[derive(Clone)]
 struct Job {
     task_id: String,
+    project_id: String,
     attempt_id: String,
     session_id: String,
     agent: String,
@@ -1741,6 +1751,23 @@ impl RunChannel<'_> {
 /// cannot disagree; the selected model, effort, workflow agent, status directory and session
 /// are part of the vector, so the check measures them too. The channel flags come after the
 /// level's own, so a CLI that lacks a level flag is named for that flag first.
+pub(crate) fn denied_clis_for_launch(
+    store: &SqliteStore,
+    permission: PermissionLevel,
+    project_code: Option<&str>,
+) -> Vec<String> {
+    if permission == PermissionLevel::Full {
+        return Vec::new();
+    }
+    let now = unix_now_ms();
+    let grants = store
+        .active_cli_grants_for(project_code, now)
+        .unwrap_or_default();
+    orchestrator_core::cli_permission::CliGuardPolicy::default()
+        .project(&grants, project_code, now)
+        .denied_clis
+}
+
 pub(crate) fn agent_command(
     config: &ExecutorConfig,
     agent: &str,
@@ -1749,6 +1776,7 @@ pub(crate) fn agent_command(
     permission: PermissionLevel,
     workflow_agent: Option<&WorkflowAgent>,
     channel: RunChannel<'_>,
+    denied_clis: &[String],
 ) -> Option<(PathBuf, Vec<String>)> {
     let model = selection.and_then(|s| s.model.as_deref());
     let effort = selection.and_then(|s| s.effort.as_deref());
@@ -1794,6 +1822,7 @@ pub(crate) fn agent_command(
                 model,
                 effort,
                 workflow_agent,
+                denied_clis,
             );
             args.extend(task_session::add_dir_args(&channel.write_dirs()));
             if let Some(session) = channel.session {
@@ -1818,6 +1847,7 @@ pub(crate) fn agent_command(
                 permission,
                 config.copilot_credit_cap,
                 workflow_agent,
+                denied_clis,
             );
             args.extend(CopilotAdapter::selection_args(model, effort));
             extend_copilot_channel(&mut args, permission, channel);
@@ -1946,6 +1976,11 @@ async fn spawn_copilot(
     let support = launch_channel(inner, job, &program, &executable).await?;
     let run = CopilotRun::create(&inner.config.data_dir.join(COPILOT_RUNS_DIR))
         .map_err(|error| format!("cannot create the Copilot run directory: {error}"))?;
+    let denied_clis = denied_clis_for_launch(
+        &inner.store,
+        job.permission,
+        Some(&crate::api::project_code(&job.project_id)),
+    );
     let mut args = CopilotAdapter::task_args(
         &job.objective,
         &run.usage_file(),
@@ -1953,6 +1988,7 @@ async fn spawn_copilot(
         job.permission,
         inner.config.copilot_credit_cap,
         workflow_agent.as_ref(),
+        &denied_clis,
     );
     let selection = job.model_selection.as_ref();
     args.extend(CopilotAdapter::selection_args(
@@ -2040,6 +2076,11 @@ async fn spawn_agent(
         warn_unsupported_workflow_agent(job, flag);
     }
     let support = launch_channel(inner, job, &program, &executable).await?;
+    let denied_clis = denied_clis_for_launch(
+        &inner.store,
+        job.permission,
+        Some(&crate::api::project_code(&job.project_id)),
+    );
     let Some((_, args)) = agent_command(
         &inner.config,
         &job.agent,
@@ -2048,6 +2089,7 @@ async fn spawn_agent(
         job.permission,
         workflow_agent.as_ref(),
         job.channel(support),
+        &denied_clis,
     ) else {
         return Err(format!(
             "agent {:?} has no daemon launcher for this run at {} permission",

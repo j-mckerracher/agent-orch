@@ -38,7 +38,7 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CopilotSignInRecord, DeliveryPolicy, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
+import type { ApprovalState, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
@@ -1285,6 +1285,53 @@ export interface GrantsSource {
   revoke(grantId: string): Promise<GrantReceipt>;
 }
 
+// Time-bound CLI permissions (capability `cli_permissions`). Derived: cli_permissions.list / grant / revoke.
+export type CliGrantScope =
+  | { kind: "machine" }
+  | { kind: "project"; id: string; label: string | null };
+
+export interface CliGrant {
+  id: string;
+  cli: string;
+  scope: CliGrantScope;
+  duration: CliDurationCode | string;
+  createdAtMs: number;
+  expiresAtMs: number | null;
+  revokedAtMs: number | null;
+  status: string;
+}
+
+export interface CliGrantPolicy {
+  guardedClis: string[];
+  durations: CliDurationCode[];
+}
+
+export interface CliGrantsSnapshot {
+  grants: CliGrant[];
+  more: boolean;
+  policy: CliGrantPolicy;
+}
+
+export interface CliGrantInput {
+  cli: string;
+  scope: { kind: "machine" } | { kind: "project"; id: string };
+  duration: CliDurationCode;
+}
+
+export interface CliGrantReceipt {
+  simulated: boolean;
+  provenance: Provenance;
+  notice: string | null;
+  grant: CliGrant;
+}
+
+export interface CliPermissionsSurface {
+  readonly provenance: Provenance;
+  list(includeEnded?: boolean): Promise<SurfaceResult<CliGrantsSnapshot>>;
+  grant(input: CliGrantInput): Promise<CliGrantReceipt>;
+  revoke(grantId: string): Promise<CliGrantReceipt>;
+}
+
 // Preferences and learnings (DPES-1108 phase 6). Derived: memory.list / set / remove / restore (capability `standing_approvals`).
 export type MemoryKind = "preference" | "learning";
 export type MemoryAuthor = "user" | "orchestrator";
@@ -1375,5 +1422,6 @@ export interface SurfaceSources {
   pulls: PullsSource;
   projectDefaults: ProjectDefaultsSource;
   grants: GrantsSource;
+  cliPermissions: CliPermissionsSurface;
   memory: MemorySource;
 }

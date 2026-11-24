@@ -85,6 +85,10 @@ import type {
   GrantRevokeResultWire,
   GrantsCreateParams,
   GrantsListWire,
+  CliGrantsGrantParams,
+  CliGrantsGrantResultWire,
+  CliGrantsListWire,
+  CliGrantsRevokeResultWire,
   MemoryKindWire,
   MemoryListWire,
   MemoryRemoveWire,
@@ -919,6 +923,22 @@ export class DaemonApi {
   /** DPES-1105 Phase 5. Ends a standing approval now. User-only. */
   async grantsRevoke(grantId: string, idempotencyKey: string): Promise<GrantRevokeResultWire> {
     return this.session.request("grants.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
+  }
+
+  /** Time-bound CLI permissions and guarded CLI policy. A read; needs `cli_permissions`. */
+  async cliPermissionsList(includeEnded = true, limit = 50): Promise<CliGrantsListWire> {
+    return this.session.request("cli_permissions.list", { include_ended: includeEnded, limit });
+  }
+
+  /** Grants one guarded CLI for a duration and scope. User-only. */
+  async cliPermissionsGrant(params: CliGrantsGrantParams): Promise<CliGrantsGrantResultWire> {
+    if (params.scope.kind === "project") realId(params.scope.id);
+    return this.session.request("cli_permissions.grant", params);
+  }
+
+  /** Revokes a CLI permission grant immediately. User-only. */
+  async cliPermissionsRevoke(grantId: string, idempotencyKey: string): Promise<CliGrantsRevokeResultWire> {
+    return this.session.request("cli_permissions.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
   }
 
   /** DPES-1108 phase 6. One memory document with its archive and limits. A read; needs `standing_approvals`. */
