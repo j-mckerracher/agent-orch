@@ -253,6 +253,7 @@ fn offered(target: &ConversationTarget, kind: ActionKind) -> bool {
         ConversationTarget::Workstream(_) => !matches!(
             kind,
             ActionKind::WorkstreamCreate
+                | ActionKind::ProjectRegister
                 | ActionKind::CoordinatorRoute
                 | ActionKind::CoordinatorReport
         ),
@@ -264,6 +265,9 @@ fn offered(target: &ConversationTarget, kind: ActionKind) -> bool {
                 | ActionKind::ObjectiveRevise
                 | ActionKind::WorkstreamLinkTask
                 | ActionKind::ProjectRemove
+                | ActionKind::ProjectRegister
+                | ActionKind::WorkstreamUnlinkTask
+                | ActionKind::WorkstreamPrioritize
                 | ActionKind::CoordinatorRoute
         ),
     }
@@ -911,7 +915,11 @@ fn proposal_detail(kind: ActionKind, params: &serde_json::Value) -> Option<Strin
             text("project", TEXT_BYTES)?,
             text("objective", TASK_OBJECTIVE_BYTES)?,
         )),
-        ActionKind::TaskCancel | ActionKind::TaskRetry => text("task_id", TEXT_BYTES),
+        ActionKind::TaskCancel
+        | ActionKind::TaskRetry
+        | ActionKind::TaskArchive
+        | ActionKind::TaskDiscard => text("task_id", TEXT_BYTES),
+        ActionKind::WorkstreamPrioritize => text("workstream_id", TEXT_BYTES),
         // The document and key, so a refused shared write names what to report up. Never the
         // text: the documents themselves are listed below.
         ActionKind::MemorySet => Some(format!(
@@ -1587,8 +1595,9 @@ mod tests {
             actions.contains(concat!(
                 "Action kinds: workstream.create, workstream.update, objective.add, ",
                 "objective.revise, task.propose, task.cancel, task.retry, workstream.link_task, ",
-                "task.revise, delivery.merge, project.remove, decision.hold, decision.ask, ",
-                "task.message, memory.set, coordinator.route\n"
+                "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
+                "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
+                "decision.hold, decision.ask, task.message, memory.set, coordinator.route\n"
             )),
             "{actions}"
         );
@@ -1646,6 +1655,20 @@ mod tests {
         assert!(!snapshot.lines().any(|line| line.starts_with("```")));
         assert!(!snapshot.contains("proposal-"), "{snapshot}");
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES);
+    }
+
+    #[test]
+    fn a_project_register_is_offered_only_to_the_global_conversation() {
+        let project = ConversationTarget::Project("p-3fa9c1d2".to_owned());
+        let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+        assert!(offered(
+            &ConversationTarget::Global,
+            ActionKind::ProjectRegister
+        ));
+        assert!(!offered(&project, ActionKind::ProjectRegister));
+        assert!(!offered(&workstream, ActionKind::ProjectRegister));
+        assert!(offered(&workstream, ActionKind::WorkstreamUnlinkTask));
+        assert!(!offered(&project, ActionKind::WorkstreamPrioritize));
     }
 
     #[test]

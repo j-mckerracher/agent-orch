@@ -948,6 +948,12 @@ export type ActionKindWire =
   | "task.message"
   | "memory.set"
   | "project.remove"
+  | "project.register"
+  | "task.archive"
+  | "task.discard"
+  | "memory.remove"
+  | "workstream.unlink_task"
+  | "workstream.prioritize"
   | "coordinator.route"
   | "coordinator.report";
 

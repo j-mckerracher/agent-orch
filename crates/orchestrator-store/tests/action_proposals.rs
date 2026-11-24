@@ -1150,8 +1150,8 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         ]
     );
 
-    // Core knows exactly these seventeen kinds, and the database takes each of them.
-    const KINDS: [&str; 17] = [
+    // Core knows exactly these twenty-three kinds, and the database takes each of them.
+    const KINDS: [&str; 23] = [
         "workstream.create",
         "workstream.update",
         "objective.add",
@@ -1163,6 +1163,12 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         "task.revise",
         "delivery.merge",
         "project.remove",
+        "project.register",
+        "task.archive",
+        "task.discard",
+        "memory.remove",
+        "workstream.unlink_task",
+        "workstream.prioritize",
         "decision.hold",
         "decision.ask",
         "task.message",
@@ -1174,22 +1180,23 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         (id, scope, turn_id, idx, kind, params_json, digest, subject) \
         VALUES (?, 'conversation:global', ?, CAST(? AS INTEGER), ?, '{}', ?, 'x')";
     assert_eq!(ActionKind::ALL.len(), KINDS.len());
-    begin(&store, &ConversationTarget::Global, "t2");
+    let turns = ["t2", "t3", "t4"];
+    begin(&store, &ConversationTarget::Global, turns[0]);
     for (position, kind) in KINDS.into_iter().enumerate() {
         assert!(ActionKind::parse(kind).is_some(), "{kind}");
-        // A turn holds at most ten actions (`idx BETWEEN 0 AND 9`), so the eleventh kind is
-        // stored on a second turn, once the first has completed.
-        if position == 10 {
+        // A turn holds at most ten actions (`idx BETWEEN 0 AND 9`), so each batch of ten
+        // opens a fresh turn once the previous one completes.
+        if position > 0 && position % 10 == 0 {
             store
-                .complete_conversation_turn("t2", TurnBlock::None)
+                .complete_conversation_turn(turns[(position / 10) - 1], TurnBlock::None)
                 .unwrap();
-            begin(&store, &ConversationTarget::Global, "t3");
+            begin(&store, &ConversationTarget::Global, turns[position / 10]);
         }
-        let turn = if position < 10 { "t2" } else { "t3" };
+        let turn = turns[position / 10];
         let (id, idx) = (format!("raw-{position}"), (position % 10).to_string());
         run_sql(&path, RAW_KIND, &[&id, turn, &idx, kind, DIGEST]);
     }
-    let current = "t3";
+    let current = *turns.last().unwrap();
     for unknown in [
         "task.delete",
         "task.create",

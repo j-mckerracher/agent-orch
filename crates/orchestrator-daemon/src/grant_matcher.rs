@@ -435,7 +435,13 @@ impl DaemonApi {
             | Action::TaskMessage(_)
             | Action::MemorySet(_)
             | Action::CoordinatorRoute(_)
-            | Action::CoordinatorReport(_) => return Ok(None),
+            | Action::CoordinatorReport(_)
+            | Action::ProjectRegister(_)
+            | Action::TaskArchive(_)
+            | Action::TaskDiscard(_)
+            | Action::MemoryRemove(_)
+            | Action::WorkstreamUnlinkTask(_)
+            | Action::WorkstreamPrioritize(_) => return Ok(None),
         }
         Ok(Some(found))
     }

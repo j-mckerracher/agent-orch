@@ -142,6 +142,8 @@ fn takes_every_kind_and_keeps_every_column(path: &Path) {
          VALUES ('turn-1', 'conversation:global', 'completed', 'rt', '1.0.0')",
         "INSERT INTO conversation_turns (id, conversation_id, state, runtime_name, runtime_version) \
          VALUES ('turn-2', 'conversation:global', 'completed', 'rt', '1.0.0')",
+        "INSERT INTO conversation_turns (id, conversation_id, state, runtime_name, runtime_version) \
+         VALUES ('turn-3', 'conversation:global', 'completed', 'rt', '1.0.0')",
     ] {
         run(path, statement, &[]).unwrap();
     }
@@ -150,7 +152,7 @@ fn takes_every_kind_and_keeps_every_column(path: &Path) {
     for (position, kind) in ActionKind::ALL.into_iter().enumerate() {
         let (id, turn) = (
             format!("proposal-{position}"),
-            if position < 10 { "turn-1" } else { "turn-2" },
+            ["turn-1", "turn-2", "turn-3"][position / 10],
         );
         let (idx, digest) = ((position % 10).to_string(), format!("{position:064x}"));
         run(
@@ -165,7 +167,7 @@ fn takes_every_kind_and_keeps_every_column(path: &Path) {
     assert!(run(
         path,
         "INSERT INTO action_proposals (id, scope, turn_id, idx, kind, params_json, digest, subject) \
-         VALUES ('unknown', 'conversation:global', 'turn-2', 9, 'task.delete', '{}', ?, 's')",
+         VALUES ('unknown', 'conversation:global', 'turn-3', 9, 'task.delete', '{}', ?, 's')",
         &[&format!("{:064x}", 99)],
     )
     .is_err());
