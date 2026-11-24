@@ -71,6 +71,7 @@ mod sqlite_ops;
 mod sqlite_project_defaults;
 mod sqlite_pull_requests;
 mod sqlite_questions;
+mod sqlite_replace;
 mod sqlite_reports;
 mod sqlite_review;
 mod sqlite_settings;
@@ -116,6 +117,7 @@ pub use sqlite_pull_requests::{
 pub use sqlite_questions::{
     ClosingKind, DecisionQuestion, QuestionClosing, QuestionError, QuestionRaiser,
 };
+pub use sqlite_replace::{ReplaceError, ReplacementTask, TaskReplacement};
 pub use sqlite_reports::{
     ReportScope, TaskReport, TaskReportError, TaskReportSummary, MAX_REPORT_BYTES,
 };
@@ -142,6 +144,7 @@ mod audit_canonical;
 mod audit_chain;
 pub use audit_chain::{AuditChainBreak, AuditChainReport};
 pub mod audit_envelope;
+pub mod audit_identity;
 mod audit_sanitize;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};

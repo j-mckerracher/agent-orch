@@ -120,7 +120,14 @@ impl SqliteStore {
                 .await
                 .map_err(persistence)?;
             }
-            insert_event(&mut transaction, &id, action.task_id(), &event).await?;
+            insert_event(
+                &mut transaction,
+                &id,
+                action.task_id(),
+                action.kind(),
+                &event,
+            )
+            .await?;
             transaction.commit().await.map_err(persistence)?;
 
             Ok(Approval { id, action, state })
@@ -368,7 +375,14 @@ pub(crate) async fn update_approval(
             event: event_kind(event),
         });
     }
-    insert_event(transaction, &current.id, current.action.task_id(), event).await?;
+    insert_event(
+        transaction,
+        &current.id,
+        current.action.task_id(),
+        current.action.kind(),
+        event,
+    )
+    .await?;
     Ok(Approval {
         id: current.id.clone(),
         action: current.action.clone(),
@@ -380,6 +394,7 @@ async fn insert_event(
     transaction: &mut Transaction<'_, Sqlite>,
     approval_id: &str,
     task_id: &str,
+    action_kind: ApprovalActionKind,
     event: &ApprovalEvent,
 ) -> Result<(), ApprovalError> {
     sqlx::query(
@@ -393,7 +408,11 @@ async fn insert_event(
     .await
     .map_err(persistence)?;
     let kind = format!("approval.{}", event.kind());
-    let payload = serde_json::json!({"approval_id": approval_id, "event": event});
+    let payload = serde_json::json!({
+        "approval_id": approval_id,
+        "action_kind": action_kind.label(),
+        "event": event,
+    });
     append_durable_event(transaction, task_id, None, &kind, &payload)
         .await
         .map_err(persistence)?;

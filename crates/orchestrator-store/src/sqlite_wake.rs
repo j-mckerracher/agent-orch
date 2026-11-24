@@ -24,6 +24,7 @@ use sqlx::sqlite::{Sqlite, SqliteRow};
 use sqlx::{Executor, Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
+use crate::sqlite_events::append_durable_event;
 use crate::{SqliteStore, StoreError};
 
 /// Records of one scope that `wake_records_page` returns at most.
@@ -474,6 +475,16 @@ impl SqliteStore {
                 .execute(&mut *transaction)
                 .await?;
                 if added.rows_affected() == 1 {
+                    if record.kind == WakeKind::TaskStalled {
+                        append_durable_event(
+                            &mut transaction,
+                            &record.subject,
+                            None,
+                            "task.stalled",
+                            &serde_json::json!({"dedupe_key": record.dedupe_key}),
+                        )
+                        .await?;
+                    }
                     inserted.push(load_wake(&mut transaction, &id).await?);
                 }
             }

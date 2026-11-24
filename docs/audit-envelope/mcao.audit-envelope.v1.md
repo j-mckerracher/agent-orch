@@ -50,8 +50,10 @@ chain values. Those omissions remain explicit, rather than being filled with pla
 
 The mapper validates identity, UUID versions, actor equality, chain-field shape, timestamp and
 calendar validity, timezone, task ownership, session presence, harness, and model. Unresolved
-identity returns `identity_unresolved`; the writer must refuse emission and alert. This module
-neither implements an identity resolver nor decides where that alert is sent.
+identity returns `identity_unresolved`; the writer must refuse emission and alert. The mapper
+does not resolve identity or decide where that alert is sent. `audit_identity::resolve_local_identity`
+supplies the `local_account` pseudonym: an HMAC-SHA256 of the account name under a per-home key
+(`local-identity.key` in the private directory) that is created once and never rotated.
 
 ## Journal correlation
 
@@ -118,16 +120,20 @@ The frame limits and signing input are owned by the AEC release.
 | `session.created` | lifecycle | Projects its recorded session |
 | `session.state_changed` | lifecycle | Projects its recorded session, including the cancellation-confirmation producer |
 | `cancellation.owner_manually_released` | supervision | Projects its recorded session; a user actor must use the resolved pseudonym |
+| `session.relaunch_requested` | supervision | Projects its recorded session; a retry on a task with no session journals no row |
 | `task.created`, `task.transition`, `workspace.added` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `attempt.created`, `attempt.state_changed` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `approval.*`, `delivery.*`, `review.changes_requested` | Unassigned | Current rows have no session; refused with `SessionRequired` |
+| `policy.changed` | Unassigned | Task-only, journaled on the replaced task in the same transaction as its replacement (`SqliteStore::replace_tasks`, reached through `workstreams.set_task_policy`); refused with `SessionRequired` |
+| `task.stalled` | Unassigned | Task-only, journaled by the wake loop with the stall's dedupe key; refused with `SessionRequired` |
 | Any new session-scoped kind | Unassigned | Refused with `UnmappedKind` until reviewed mapping exists |
 
 A task can have multiple attempts and sessions. The mapper must not attach the latest session to a
 task-only fact or mint a session ID to make that fact fit the released activity schema. Missing
 session provenance requires a producer change or an authoritative contract decision. This task
-publishes that boundary; instrumentation and shipping are subsequent board scope. No daemon
-producer or delivery authority changes in this revision.
+publishes that boundary; instrumentation and shipping are subsequent board scope. DPES-739 adds the
+`session.relaunch_requested`, `policy.changed` and `task.stalled` producers. The last two are
+task-only and stay unprojected; no delivery authority changes.
 
 ## Compatibility and privacy
 

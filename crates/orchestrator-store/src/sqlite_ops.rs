@@ -1841,46 +1841,83 @@ async fn close_cancellation_owner(
     Ok(())
 }
 
+/// Creates a task in `Created` state and journals `task.created` in the caller's transaction,
+/// so a replace can create, admit and link tasks in one commit.
+pub(crate) async fn create_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    contract: &TaskContract,
+) -> Result<(), StoreError> {
+    validate_contract(contract)?;
+    validate_task_id(&contract.id)?;
+    let state = encode(&TaskState::Created)?;
+    let contract_json = encode(contract)?;
+    let inserted = sqlx::query(
+        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(&contract.id)
+    .bind(&contract.project_id)
+    .bind(contract.parent_id.as_deref())
+    .bind(state)
+    .bind(contract_json)
+    .execute(&mut **transaction)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(StoreError::AlreadyExists(contract.id.clone()));
+    }
+    for dependency_id in &contract.dependencies {
+        sqlx::query("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)")
+            .bind(&contract.id)
+            .bind(dependency_id)
+            .execute(&mut **transaction)
+            .await?;
+    }
+    let payload = serde_json::json!({"state": TaskState::Created});
+    append_durable_event(transaction, &contract.id, None, "task.created", &payload).await
+}
+
+/// Moves an attempt to `state` and journals `attempt.state_changed` in the caller's transaction.
+/// A terminal attempt refuses every change.
+pub(crate) async fn update_attempt_state_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    attempt_id: &str,
+    state: AttemptState,
+) -> Result<(), StoreError> {
+    current_task_state(transaction, task_id).await?;
+    let row = sqlx::query("SELECT state FROM attempts WHERE task_id = ? AND id = ?")
+        .bind(task_id)
+        .bind(attempt_id)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or_else(|| StoreError::NoAttempt {
+            attempt_id: attempt_id.to_owned(),
+            task_id: task_id.to_owned(),
+        })?;
+    let current: AttemptState = decode(&row.try_get::<String, _>("state")?)?;
+    if current.is_terminal() {
+        return Err(StoreError::TerminalAttempt {
+            attempt_id: attempt_id.to_owned(),
+            state: current,
+        });
+    }
+    attempt_transition(current, state)?;
+    sqlx::query("UPDATE attempts SET state = ? WHERE task_id = ? AND id = ?")
+        .bind(encode(&state)?)
+        .bind(task_id)
+        .bind(attempt_id)
+        .execute(&mut **transaction)
+        .await?;
+    bump_task_version(transaction, task_id).await?;
+    let payload = serde_json::json!({"attempt_id": attempt_id, "state": state});
+    append_durable_event(transaction, task_id, None, "attempt.state_changed", &payload).await
+}
+
 impl Store for SqliteStore {
     fn create(&self, contract: &TaskContract) -> Result<(), StoreError> {
-        validate_contract(contract)?;
-        validate_task_id(&contract.id)?;
         let contract = contract.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let state = encode(&TaskState::Created)?;
-            let contract_json = encode(&contract)?;
-            let inserted = sqlx::query(
-                "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(id) DO NOTHING",
-            )
-            .bind(&contract.id)
-            .bind(&contract.project_id)
-            .bind(contract.parent_id.as_deref())
-            .bind(state)
-            .bind(contract_json)
-            .execute(&mut *transaction)
-            .await?;
-            if inserted.rows_affected() == 0 {
-                return Err(StoreError::AlreadyExists(contract.id));
-            }
-            for dependency_id in &contract.dependencies {
-                sqlx::query(
-                    "INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)",
-                )
-                .bind(&contract.id)
-                .bind(dependency_id)
-                .execute(&mut *transaction)
-                .await?;
-            }
-            let payload = serde_json::json!({"state": TaskState::Created});
-            append_durable_event(
-                &mut transaction,
-                &contract.id,
-                None,
-                "task.created",
-                &payload,
-            )
-            .await?;
+            create_in(&mut transaction, &contract).await?;
             transaction.commit().await?;
             Ok(())
         })
@@ -2029,40 +2066,7 @@ impl Store for SqliteStore {
         let attempt_id = attempt_id.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            current_task_state(&mut transaction, &task_id).await?;
-            let row = sqlx::query("SELECT state FROM attempts WHERE task_id = ? AND id = ?")
-                .bind(&task_id)
-                .bind(&attempt_id)
-                .fetch_optional(&mut *transaction)
-                .await?
-                .ok_or_else(|| StoreError::NoAttempt {
-                    attempt_id: attempt_id.clone(),
-                    task_id: task_id.clone(),
-                })?;
-            let current: AttemptState = decode(&row.try_get::<String, _>("state")?)?;
-            if current.is_terminal() {
-                return Err(StoreError::TerminalAttempt {
-                    attempt_id,
-                    state: current,
-                });
-            }
-            attempt_transition(current, state)?;
-            sqlx::query("UPDATE attempts SET state = ? WHERE task_id = ? AND id = ?")
-                .bind(encode(&state)?)
-                .bind(&task_id)
-                .bind(&attempt_id)
-                .execute(&mut *transaction)
-                .await?;
-            bump_task_version(&mut transaction, &task_id).await?;
-            let payload = serde_json::json!({"attempt_id": &attempt_id, "state": state});
-            append_durable_event(
-                &mut transaction,
-                &task_id,
-                None,
-                "attempt.state_changed",
-                &payload,
-            )
-            .await?;
+            update_attempt_state_in(&mut transaction, &task_id, &attempt_id, state).await?;
             transaction.commit().await?;
             Ok(())
         })
@@ -2282,7 +2286,7 @@ impl Store for SqliteStore {
     }
 }
 
-async fn load_record(
+pub(crate) async fn load_record(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
 ) -> Result<TaskRecord, StoreError> {
@@ -2381,9 +2385,45 @@ pub(crate) async fn apply_task_event_in(
         .bind(encode(&audit)?)
         .execute(&mut **transaction)
         .await?;
+    if event == TaskEvent::RetryRequested {
+        journal_relaunch(transaction, task_id).await?;
+    }
     let payload = serde_json::json!({"audit": &audit, "state": &next});
     append_durable_event(transaction, task_id, None, "task.transition", &payload).await?;
     Ok(audit)
+}
+
+/// Journals a relaunch against the newest session of the newest attempt, the one the retry ends.
+/// Only the newest attempt is considered: an older attempt's session must never stand in for a
+/// newer attempt that recorded none.
+async fn journal_relaunch(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+) -> Result<(), StoreError> {
+    let relaunched: Option<(String, String)> = sqlx::query_as(
+        "SELECT attempts.id, sessions.id FROM sessions \
+         JOIN attempts ON attempts.task_id = sessions.task_id \
+             AND attempts.id = sessions.attempt_id \
+         WHERE sessions.task_id = ? AND attempts.attempt_number = \
+             (SELECT MAX(attempt_number) FROM attempts WHERE task_id = ?) \
+         ORDER BY sessions.sequence DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    if let Some((attempt_id, session_id)) = relaunched {
+        let payload = serde_json::json!({"attempt_id": attempt_id});
+        append_durable_event(
+            transaction,
+            task_id,
+            Some(session_id.as_str()),
+            "session.relaunch_requested",
+            &payload,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn current_task_state(

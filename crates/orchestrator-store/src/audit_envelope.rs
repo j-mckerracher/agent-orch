@@ -273,7 +273,7 @@ pub fn project_session_activity(
 fn category_for(kind: &str) -> Result<&'static str, ProjectionError> {
     match kind {
         "session.created" | "session.state_changed" => Ok("lifecycle"),
-        "cancellation.owner_manually_released" => Ok("supervision"),
+        "cancellation.owner_manually_released" | "session.relaunch_requested" => Ok("supervision"),
         _ => Err(ProjectionError::UnmappedKind(kind.to_owned())),
     }
 }

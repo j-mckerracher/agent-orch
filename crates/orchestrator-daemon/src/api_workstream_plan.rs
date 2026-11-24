@@ -16,7 +16,8 @@
 
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
-    LineageError, LineageRelation, TaskRecord, WorkstreamStoreError, WorkstreamTask,
+    LineageError, ReplaceError, ReplacementTask, TaskRecord, TaskReplacement, WorkstreamStoreError,
+    WorkstreamTask,
 };
 
 use super::workstreams::{map_workstream_error, LinkTaskParams};
@@ -219,6 +220,7 @@ impl DaemonApi {
                     link.objective_id.clone(),
                     tasks,
                     catalog.as_ref(),
+                    false,
                 )
             },
         )
@@ -273,6 +275,7 @@ impl DaemonApi {
                     objective_id.filter(|_| shared),
                     vec![task],
                     catalog.as_ref(),
+                    false,
                 )
             },
         )
@@ -375,6 +378,7 @@ impl DaemonApi {
                     link.objective_id.clone(),
                     vec![task],
                     catalog.as_ref(),
+                    false,
                 )
             },
         )
@@ -411,14 +415,16 @@ impl DaemonApi {
                     link.objective_id.clone(),
                     vec![task],
                     catalog.as_ref(),
+                    true,
                 )
             },
         )
     }
 
-    /// Checks every new contract, then cancels the sources that have not started, then admits
-    /// and links each new task and writes its lineage. The caller holds the gate and has
-    /// checked the sources with [`Self::replaceable`].
+    /// Checks every new contract, then replaces the sources that have not started and admits and
+    /// links each new task in one store transaction, so a refused write leaves every source as it
+    /// was. The caller holds the gate and has checked the sources with [`Self::replaceable`].
+    #[allow(clippy::too_many_arguments)]
     fn replace(
         &self,
         method: &str,
@@ -427,9 +433,10 @@ impl DaemonApi {
         objective_id: Option<String>,
         tasks: Vec<NewTask>,
         catalog: Option<&orchestrator_agents::AgentCatalog>,
+        journal_policy_change: bool,
     ) -> Result<Value, RpcError> {
         let workstream_id = sources[0].1.workstream_id.clone();
-        let mut checked = Vec::with_capacity(tasks.len());
+        let mut replacements = Vec::with_capacity(tasks.len());
         for (index, task) in tasks.into_iter().enumerate() {
             let submit = TaskSubmitParams {
                 idempotency_key: key.to_owned(),
@@ -437,36 +444,35 @@ impl DaemonApi {
             };
             let seed = task_seed(method, key, index);
             let contract = self.checked_contract(&submit, &seed, catalog)?;
-            checked.push((contract, task.source, task.note));
+            replacements.push(ReplacementTask {
+                contract,
+                source_task_id: task.source,
+                note: task.note,
+            });
         }
-        for (old, _) in sources {
-            if matches!(old.state, TaskState::Created | TaskState::Queued) {
-                self.cancel_task_record(&old.contract.id)?;
-            }
-        }
-        let mut created = Vec::with_capacity(checked.len());
-        for (contract, source, note) in checked {
-            self.admit_contract(&contract)?;
-            self.link_task_inner(&LinkTaskParams {
-                workstream_id: workstream_id.clone(),
-                task_id: contract.id.clone(),
-                objective_id: objective_id.clone(),
-                idempotency_key: key.to_owned(),
+        let cancel = sources
+            .iter()
+            .filter(|(task, _)| matches!(task.state, TaskState::Created | TaskState::Queued))
+            .map(|(task, _)| task.contract.id.clone())
+            .collect();
+        let created = self
+            .store
+            .replace_tasks(TaskReplacement {
+                workstream_id,
+                objective_id,
+                cancel,
+                replacements,
+                journal_policy_change,
             })
-            .map_err(map_workstream_error)?;
-            self.store
-                .add_task_lineage(
-                    &contract.id,
-                    &source,
-                    LineageRelation::RevisedFrom,
-                    Some(&note),
-                )
-                .map_err(|error| match LineageError::of(&error) {
+            .map_err(|error| match error {
+                ReplaceError::Workstream(error) => map_workstream_error(error),
+                ReplaceError::SourceStarted(_) => RpcError::Conflict,
+                ReplaceError::Store(error) => match LineageError::of(&error) {
                     Some(_) => RpcError::Conflict,
                     None => map_store_error(error),
-                })?;
-            created.push(contract.id);
-        }
+                },
+            })?;
+        self.wake_executor();
         let replaced: Vec<&str> = sources
             .iter()
             .map(|(task, _)| task.contract.id.as_str())
