@@ -1175,6 +1175,8 @@ fn read_version(program: &Path, agent: &str, limit: Duration, closing: &AtomicBo
         .stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -3091,5 +3093,24 @@ except the user's preferences listed there",
         ] {
             assert!(!provider_limit(reason), "{reason}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn version_probe_runs_without_a_console_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe.cmd");
+        std::fs::write(
+            &probe,
+            "@echo off\r\npowershell.exe -NoProfile -NonInteractive -Command \"Add-Type -Name Native -Namespace Test -MemberDefinition '[DllImport(\\\"kernel32.dll\\\")] public static extern System.IntPtr GetConsoleWindow();'; [Test.Native]::GetConsoleWindow().ToInt64()\"\r\n",
+        )
+        .unwrap();
+        let result = read_version(
+            &probe,
+            CODEX,
+            Duration::from_secs(15),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(result, Probe::Version("0".into()));
     }
 }

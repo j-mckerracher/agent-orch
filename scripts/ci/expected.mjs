@@ -69,7 +69,7 @@ export const WINDOWS = {
   // With main merged (DPES-1106): one real-daemon test and the agent_thinking store binary (5) plus one store lib test; re-synced from CI.
   // DPES-1106 adds one portable daemon test (tasks.message, api_authority_tests): 738 becomes 739, unit binary 633 becomes 634.
   // The wake brief keeps a worker's note (line cap 512) and adds one portable daemon test: 739 becomes 740, unit binary 634 becomes 635.
-  daemon: { passed: 850, ignored: 1, sequence: [737, 98, 2, 5, 0, 1, 2, 2, 0, 4, 0] },
+  daemon: { passed: 851, ignored: 1, sequence: [738, 98, 2, 5, 0, 1, 2, 2, 0, 4, 0] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The ipc lib is 59 on Windows (58 plus the selection capability test), so 59 - 14 = 45 are filtered out (CI run 43734333632).
   // PR #113, CI run 43981399384: the Windows ipc lib has 62 tests, so 48 are filtered out.
@@ -83,7 +83,7 @@ export const WINDOWS = {
   // cfg(windows) one) and cleanup_safety at 3 (two of its five tests are cfg(unix)).
   // git-lib: 58 = 56 portable tests + 2 cfg(windows) tests (macOS: 56 + 2 cfg(unix) = 58).
   // Worker environment (DPES-1126) adds 4 portable orchestrator-git tests (slot git grants, guard identity): 103 becomes 107 (CI run 44783088646).
-  gitLib: { passed: 107, sequence: [107] },
+  gitLib: { passed: 109, sequence: [109] },
   cliCleanupSafety: { passed: 3, sequence: [3] },
   // 4 portable tests + 7 in the cfg(windows) module (the DACL tests; the inherited-ACE regression for
   // `.orchestrator.lock` is one of them).

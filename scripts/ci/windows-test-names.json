@@ -1001,7 +1001,8 @@
    "api::grant_matcher_tests::a_grant_approves_proposals_from_auto_and_full_turns",
    "api::landing_merge_tests::landing_delivery_merge_from_an_auto_turn_is_executable_when_approved",
    "api::landing_merge_tests::merge_grant_runs_a_proposal_from_an_auto_turn",
-   "an_actively_progressing_tool_turn_completes_past_the_idle_timeout"
+   "an_actively_progressing_tool_turn_completes_past_the_idle_timeout",
+   "api::conversation_agent::tests::version_probe_runs_without_a_console_window"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1179,7 +1180,9 @@
    "git::tests::the_task_guard_commits_as_the_daemon_does",
    "worktree::tests::a_slot_whose_commondir_points_at_another_repository_is_not_attached",
    "worktree::tests::slot_git_dirs_grant_the_configured_prefix_the_branch_was_created_under",
-   "worktree::tests::slot_git_dirs_grant_the_slot_objects_and_the_branch_refs_only"
+   "worktree::tests::slot_git_dirs_grant_the_slot_objects_and_the_branch_refs_only",
+   "process::tests::bounded_child_runs_without_a_console_window",
+   "verification::tests::validation_command_runs_without_a_console_window"
   ],
   "cli-cleanup-safety": [
    "cleanup_refuses_staged_deleted_and_unlanded_work_in_a_landed_worktree",

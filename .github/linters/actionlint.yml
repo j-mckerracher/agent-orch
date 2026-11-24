@@ -4,3 +4,6 @@ paths:
   .github/workflows/dependabot-ai-impact.yml:
     ignore:
       - 'unknown permission scope "copilot-requests"'
+  .github/workflows/pr-review-orchestrator.yml:
+    ignore:
+      - 'unknown permission scope "copilot-requests"'
