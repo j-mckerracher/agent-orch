@@ -33,6 +33,8 @@ cargo test --locked
 npm test
 ```
 
+A task's assignment profile decides which checks it runs. `standard` and `high-risk` tasks run all of them, and `docs-only` tasks run none. A `small` task runs only the checks marked focused, or all of them when none is marked. Set the marks with `focused_checks` in `projects.set_defaults`; each must be one of `checks`. A save without `focused_checks` keeps the marks whose checks are still configured.
+
 ## Merge method
 
 Squash, Merge commit, or Rebase. This is the method used when a pull request is merged.

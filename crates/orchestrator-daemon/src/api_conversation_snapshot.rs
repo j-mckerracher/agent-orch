@@ -1941,6 +1941,7 @@ mod tests {
                 base_branch: Some("release-canary-9z".to_owned()),
                 branch_prefix: Some("canary-prefix/".to_owned()),
                 checks: vec![vec!["cargo".to_owned(), "--token-canary-77".to_owned()]],
+                focused_checks: Vec::new(),
                 merge_method: "squash".to_owned(),
                 agent: None,
                 updated_at: String::new(),

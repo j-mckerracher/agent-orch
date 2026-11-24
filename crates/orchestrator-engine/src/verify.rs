@@ -11,9 +11,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use orchestrator_core::assignment_profile::TaskAssignment;
 use orchestrator_core::contract::VerificationPolicy;
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{AttemptState, TaskState};
+use orchestrator_core::verification_selection::{
+    select_verification_commands, VerificationSelection,
+};
 use orchestrator_diagnostics::{redact, truncate};
 use orchestrator_git::verification::{
     self, CheckOutcome, CommandSpec, ExecutionTrustPolicy, ValidationCommand,
@@ -66,6 +70,17 @@ pub fn verify_attempt(
     let project = store
         .get_project(&task.contract.project_id)
         .map_err(|error| format!("cannot load project {}: {error}", task.contract.project_id))?;
+    let focused = store
+        .project_defaults(&task.contract.project_id)
+        .map_err(|error| {
+            format!(
+                "cannot load defaults for project {}: {error}",
+                task.contract.project_id
+            )
+        })?
+        .map(|defaults| defaults.focused_checks)
+        .unwrap_or_default();
+    let selected = select_checks(&task, &focused);
     // A retried task owns one workspace per attempt; the newest one is the candidate.
     let workspace = store
         .workspaces_for_task(task_id)
@@ -75,9 +90,17 @@ pub fn verify_attempt(
     let started_at_ms = unix_millis();
     let run_id = format!("{attempt_id}-verification-{started_at_ms}");
     let evidence = if project.is_in_place() {
-        in_place_evidence(&task.contract.verification, started_at_ms)
+        in_place_evidence(&selected, started_at_ms)
     } else {
-        match verify_candidate(&task, &project, workspace, &run_id, started_at_ms, cancel) {
+        match verify_candidate(
+            &task,
+            &project,
+            workspace,
+            &run_id,
+            started_at_ms,
+            &selected,
+            cancel,
+        ) {
             Some(evidence) => evidence,
             None => return Ok(Verified::Interrupted),
         }
@@ -118,7 +141,7 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn from_result(result: &VerificationResult, gate: &str) -> Self {
+    fn from_result(result: &VerificationResult, gate: &str, selection: &Value) -> Self {
         let failure_reason =
             (result.status != VerificationStatus::Passed).then(|| failed_check_reason(result));
         Self {
@@ -126,16 +149,16 @@ impl Evidence {
             status: result.status.as_str().to_owned(),
             started_at_ms: result.started_at_ms,
             finished_at_ms: result.finished_at_ms,
-            details: details(result, gate),
+            details: details(result, gate, selection),
             failure_reason,
         }
     }
 }
 
 /// An in-place project has no candidate commit to check, so the run is
-/// synthetic. A contract gate cannot run there and fails the run.
-fn in_place_evidence(verification: &VerificationPolicy, started_at_ms: i64) -> Evidence {
-    let (status, failure_reason) = if verification.clone().has_gate() {
+/// synthetic. A selected check cannot run there and fails the run.
+fn in_place_evidence(selected: &Selected, started_at_ms: i64) -> Evidence {
+    let (status, failure_reason) = if selected.verification.clone().has_gate() {
         (
             VerificationStatus::Rejected,
             Some("verification commands cannot run in an in-place project"),
@@ -148,7 +171,11 @@ fn in_place_evidence(verification: &VerificationPolicy, started_at_ms: i64) -> E
         status: status.as_str().to_owned(),
         started_at_ms,
         finished_at_ms: started_at_ms,
-        details: json!({"gate": gate_name(verification), "reason": "in_place"}),
+        details: json!({
+            "gate": gate_name(&selected.verification),
+            "reason": "in_place",
+            "selection": selected.record,
+        }),
         failure_reason: failure_reason.map(str::to_owned),
     }
 }
@@ -161,10 +188,10 @@ fn verify_candidate(
     workspace: Option<Workspace>,
     run_id: &str,
     started_at_ms: i64,
+    selected: &Selected,
     cancel: &AtomicBool,
 ) -> Option<Evidence> {
-    let verification = &task.contract.verification;
-    let evidence = match prepare(task, project, workspace) {
+    let evidence = match prepare(&selected.verification, project, workspace) {
         Ok(setup) => {
             let result = verification::verify(
                 &setup.repository,
@@ -178,11 +205,63 @@ fn verify_candidate(
                     cancel: Some(cancel),
                 },
             );
-            Evidence::from_result(&result, gate_name(verification))
+            Evidence::from_result(&result, gate_name(&selected.verification), &selected.record)
         }
-        Err(reason) => rejected_evidence(verification, started_at_ms, reason),
+        Err(reason) => rejected_evidence(selected, started_at_ms, reason),
     };
     (!cancel.load(Ordering::Acquire)).then_some(evidence)
+}
+
+/// The checks one run executes, with the record of why the profile requires exactly those.
+struct Selected {
+    verification: VerificationPolicy,
+    record: Value,
+}
+
+/// Narrows the contract's checks to what the task's stored profile requires. The profile is
+/// written at admission and the agent cannot change it, so a run never executes fewer checks
+/// than its profile requires.
+fn select_checks(task: &TaskRecord, focused: &[Vec<String>]) -> Selected {
+    let profile = task.assignment.as_ref().map(TaskAssignment::profile);
+    match &task.contract.verification {
+        VerificationPolicy::None => Selected {
+            verification: VerificationPolicy::None,
+            record: json!({
+                "profile": profile,
+                "reason": "no verification gate configured",
+                "commands": [],
+            }),
+        },
+        VerificationPolicy::Commands { commands } => {
+            let VerificationSelection {
+                commands: selected,
+                reason,
+            } = select_verification_commands(profile, commands, focused);
+            let record = json!({
+                "profile": profile,
+                "reason": reason,
+                "commands": redacted_argv(&selected),
+            });
+            // `has_gate` is true for every `Commands` variant, so an empty selection must
+            // become `None`, or a docs-only run is rejected in place as gated.
+            let verification = if selected.is_empty() {
+                VerificationPolicy::None
+            } else {
+                VerificationPolicy::Commands { commands: selected }
+            };
+            Selected {
+                verification,
+                record,
+            }
+        }
+    }
+}
+
+fn redacted_argv(commands: &[Vec<String>]) -> Vec<Vec<String>> {
+    commands
+        .iter()
+        .map(|argv| argv.iter().map(|arg| redact(arg)).collect())
+        .collect()
 }
 
 /// Everything [`verify`](verification::verify) needs, read from the store and Git.
@@ -194,7 +273,7 @@ struct Setup {
 }
 
 fn prepare(
-    task: &TaskRecord,
+    verification: &VerificationPolicy,
     project: &Project,
     workspace: Option<Workspace>,
 ) -> Result<Setup, String> {
@@ -209,7 +288,7 @@ fn prepare(
                 workspace.branch
             )
         })?;
-    let policy = validation_policy(&task.contract.verification, &repository)?;
+    let policy = validation_policy(verification, &repository)?;
     Ok(Setup {
         repository,
         workspace: WorkspaceRecord {
@@ -259,18 +338,18 @@ fn validation_policy(
 }
 
 /// A run that could not start the checks. The reason is safe to show.
-fn rejected_evidence(
-    verification: &VerificationPolicy,
-    started_at_ms: i64,
-    reason: String,
-) -> Evidence {
+fn rejected_evidence(selected: &Selected, started_at_ms: i64, reason: String) -> Evidence {
     let reason = redact(&reason);
     Evidence {
         commit: String::new(),
         status: VerificationStatus::Rejected.as_str().to_owned(),
         started_at_ms,
         finished_at_ms: started_at_ms,
-        details: json!({"gate": gate_name(verification), "reason": reason}),
+        details: json!({
+            "gate": gate_name(&selected.verification),
+            "selection": selected.record,
+            "reason": reason,
+        }),
         failure_reason: Some(reason),
     }
 }
@@ -347,7 +426,7 @@ fn failed_check_reason(result: &VerificationResult) -> String {
 
 /// Run evidence: every check outcome, and each command's trust and output.
 /// Output is redacted and shares the budget across commands.
-fn details(result: &VerificationResult, gate: &str) -> Value {
+fn details(result: &VerificationResult, gate: &str, selection: &Value) -> Value {
     // Each command gets an equal share. A share covers two streams, and JSON
     // escapes newlines, so each stream is cut to a quarter of the share.
     let stream_chars = DETAIL_BUDGET / (4 * result.commands.len().max(1));
@@ -372,6 +451,7 @@ fn details(result: &VerificationResult, gate: &str) -> Value {
         .collect();
     json!({
         "gate": gate,
+        "selection": selection,
         "run_id": result.run_id,
         "task_id": result.task_id,
         "candidate_commit": result.candidate_commit,

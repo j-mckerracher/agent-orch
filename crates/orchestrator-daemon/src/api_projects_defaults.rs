@@ -3,12 +3,14 @@
 //!
 //! - `projects.get_defaults` takes `{project_id}` and is open to any session with the
 //!   `projects` capability. It answers `{defaults: {mode, base_branch, branch_prefix, checks,
-//!   merge_method}}`; a project with no row reads as `local-only` with the rest empty.
+//!   focused_checks, merge_method}}`; a project with no row reads as `local-only` with the rest
+//!   empty.
 //! - `projects.set_defaults` is user-only: the transport refuses a session that did not prove
 //!   the approver secret before this handler runs. It takes the whole row plus an
-//!   `idempotency_key`. A bad mode, check, prefix or base branch name is `invalid_params`; a
-//!   base branch the repository does not have is `invalid_params` too; an unknown project is
-//!   `not_found`; an archived project is `conflict`. Nothing is written on a refusal.
+//!   `idempotency_key`. A bad mode, check, focused check, prefix or base branch name is
+//!   `invalid_params`; a base branch the repository does not have is `invalid_params` too; an
+//!   unknown project is `not_found`; an archived project is `conflict`. Nothing is written on a
+//!   refusal. An omitted `focused_checks` keeps the marks whose checks are still configured.
 //! - A project with no row, or one in `local-only`, runs exactly the fixed chat envelope. A
 //!   pull-request mode lets chat ask for `PullRequest` delivery only while the global
 //!   `chat_pr_delivery` setting is on (off by default). Both are loosenings only the user sets.
@@ -67,6 +69,8 @@ struct SetParams {
     base_branch: Option<String>,
     branch_prefix: Option<String>,
     checks: Vec<Vec<String>>,
+    /// The checks a `small` task runs. Absent keeps the stored marks that are still configured.
+    focused_checks: Option<Vec<Vec<String>>>,
     merge_method: String,
     agent: Option<String>,
     idempotency_key: String,
@@ -202,6 +206,7 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "base_branch": row.base_branch,
         "branch_prefix": row.branch_prefix,
         "checks": row.checks,
+        "focused_checks": row.focused_checks,
         "merge_method": row.merge_method,
         "agent": row.agent,
     })
@@ -376,12 +381,25 @@ impl DaemonApi {
                         Err(other) => return Err(map_git_error(other)),
                     }
                 }
+                let focused_checks = match &request.focused_checks {
+                    Some(focused) => focused.clone(),
+                    None => self
+                        .store
+                        .project_defaults(&project.id)
+                        .map_err(map_store_error)?
+                        .map(|stored| stored.focused_checks)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|check| request.checks.contains(check))
+                        .collect(),
+                };
                 let row = ProjectDefaultsRow {
                     project_id: project.id.clone(),
                     mode: mode.as_str().to_owned(),
                     base_branch: request.base_branch.clone(),
                     branch_prefix: branch_prefix.clone(),
                     checks: request.checks.clone(),
+                    focused_checks,
                     merge_method: merge_method.as_str().to_owned(),
                     agent: agent.clone(),
                     updated_at: String::new(),

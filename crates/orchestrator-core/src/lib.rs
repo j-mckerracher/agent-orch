@@ -39,6 +39,7 @@ pub mod standing_grant;
 pub mod supervision;
 pub mod task;
 pub mod task_envelope;
+pub mod verification_selection;
 pub mod work_item;
 pub mod worker_status;
 pub mod workstream;

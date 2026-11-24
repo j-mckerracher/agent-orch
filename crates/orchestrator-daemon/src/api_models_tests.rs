@@ -1323,6 +1323,7 @@ fn admission_refuses_a_base_branch_that_names_no_commit() {
             base_branch: Some("no-such-branch".to_owned()),
             branch_prefix: Some("team/".to_owned()),
             checks: Vec::new(),
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
             updated_at: String::new(),

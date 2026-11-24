@@ -14,6 +14,7 @@
 use std::fmt;
 use std::io;
 
+use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
@@ -41,6 +42,8 @@ pub struct ProjectDefaultsRow {
     pub branch_prefix: Option<String>,
     /// Argument arrays; empty means no checks.
     pub checks: Vec<Vec<String>>,
+    /// Checks marked focused: a `small` task runs only these. Each is also in `checks`.
+    pub focused_checks: Vec<Vec<String>>,
     /// `merge`, `squash` or `rebase`.
     pub merge_method: String,
     /// Canonical agent id; `None` inherits the machine's dispatch default agent.
@@ -58,6 +61,7 @@ impl ProjectDefaultsRow {
             base_branch: None,
             branch_prefix: None,
             checks: Vec::new(),
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
             updated_at: String::new(),
@@ -84,6 +88,7 @@ pub enum ProjectDefaultsError {
     BaseBranch,
     BranchPrefix,
     Checks,
+    FocusedChecks,
 }
 
 impl fmt::Display for ProjectDefaultsError {
@@ -101,6 +106,7 @@ impl fmt::Display for ProjectDefaultsError {
                 "checks must be at most 8 commands of 1 to 16 arguments, \
                  each 1 to 256 bytes with no NUL, and at most 4096 bytes in all"
             }
+            Self::FocusedChecks => "a focused check must be one of the checks",
         })
     }
 }
@@ -117,7 +123,10 @@ fn valid_text(value: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
     lengths.contains(&value.chars().count()) && !value.chars().any(char::is_control)
 }
 
-fn validate_checks(checks: &[Vec<String>]) -> Result<(), ProjectDefaultsError> {
+fn validate_checks(
+    checks: &[Vec<String>],
+    focused: &[Vec<String>],
+) -> Result<(), ProjectDefaultsError> {
     let shaped = checks.len() <= MAX_CHECKS
         && checks.iter().all(|command| {
             (1..=MAX_ARGS).contains(&command.len())
@@ -125,14 +134,37 @@ fn validate_checks(checks: &[Vec<String>]) -> Result<(), ProjectDefaultsError> {
                     .iter()
                     .all(|arg| (1..=MAX_ARG_BYTES).contains(&arg.len()) && !arg.contains('\0'))
         });
-    match checks_json(checks) {
+    if !focused.iter().all(|check| checks.contains(check)) {
+        return Err(ProjectDefaultsError::FocusedChecks);
+    }
+    match checks_json(checks, focused) {
         Some(json) if shaped && json.len() <= MAX_CHECKS_JSON_BYTES => Ok(()),
         _ => Err(ProjectDefaultsError::Checks),
     }
 }
 
-fn checks_json(checks: &[Vec<String>]) -> Option<String> {
-    serde_json::to_string(checks).ok()
+/// The stored `checks_json`. A row without focus marks holds the plain command list that every
+/// earlier row holds; a focused row holds both lists.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredChecks {
+    Plain(Vec<Vec<String>>),
+    Focused {
+        checks: Vec<Vec<String>>,
+        focused: Vec<Vec<String>>,
+    },
+}
+
+fn checks_json(checks: &[Vec<String>], focused: &[Vec<String>]) -> Option<String> {
+    let stored = if focused.is_empty() {
+        StoredChecks::Plain(checks.to_vec())
+    } else {
+        StoredChecks::Focused {
+            checks: checks.to_vec(),
+            focused: focused.to_vec(),
+        }
+    };
+    serde_json::to_string(&stored).ok()
 }
 
 fn validate(row: &ProjectDefaultsRow) -> Result<(), ProjectDefaultsError> {
@@ -148,7 +180,7 @@ fn validate(row: &ProjectDefaultsRow) -> Result<(), ProjectDefaultsError> {
     if matches!(&row.branch_prefix, Some(value) if !valid_text(value, 2..=64)) {
         return Err(ProjectDefaultsError::BranchPrefix);
     }
-    validate_checks(&row.checks)
+    validate_checks(&row.checks, &row.focused_checks)
 }
 
 impl SqliteStore {
@@ -193,7 +225,8 @@ impl SqliteStore {
     /// `InvalidInput` I/O error carrying a [`ProjectDefaultsError`], before anything is written.
     pub fn set_project_defaults(&self, row: &ProjectDefaultsRow) -> Result<(), StoreError> {
         validate(row)?;
-        let checks = checks_json(&row.checks).ok_or(ProjectDefaultsError::Checks)?;
+        let checks =
+            checks_json(&row.checks, &row.focused_checks).ok_or(ProjectDefaultsError::Checks)?;
         let row = row.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -257,7 +290,11 @@ impl SqliteStore {
                 named.push(("branch_prefix", branch_prefix));
             }
             if let Some(checks) = patch.checks {
-                let json = checks_json(&checks).ok_or(ProjectDefaultsError::Checks)?;
+                merged
+                    .focused_checks
+                    .retain(|focused| checks.contains(focused));
+                let json = checks_json(&checks, &merged.focused_checks)
+                    .ok_or(ProjectDefaultsError::Checks)?;
                 merged.checks = checks;
                 named.push(("checks_json", Some(json)));
             }
@@ -349,14 +386,19 @@ async fn read_row(
 
 fn decode_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectDefaultsRow, StoreError> {
     let checks_text: String = row.try_get("checks_json")?;
-    let checks = serde_json::from_str(&checks_text)
+    let stored: StoredChecks = serde_json::from_str(&checks_text)
         .map_err(|_| corrupt("the stored project checks are not valid".to_owned()))?;
+    let (checks, focused_checks) = match stored {
+        StoredChecks::Plain(checks) => (checks, Vec::new()),
+        StoredChecks::Focused { checks, focused } => (checks, focused),
+    };
     Ok(ProjectDefaultsRow {
         project_id: row.try_get("project_id")?,
         mode: row.try_get("mode")?,
         base_branch: row.try_get("base_branch")?,
         branch_prefix: row.try_get("branch_prefix")?,
         checks,
+        focused_checks,
         merge_method: row.try_get("merge_method")?,
         agent: row.try_get("agent")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,

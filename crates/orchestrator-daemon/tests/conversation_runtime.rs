@@ -4578,6 +4578,7 @@ fn seed_merge_target(layout: &Layout) {
             base_branch: None,
             branch_prefix: None,
             checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
             updated_at: String::new(),

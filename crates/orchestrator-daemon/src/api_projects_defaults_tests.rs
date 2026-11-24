@@ -47,6 +47,7 @@ fn set_row(api: &DaemonApi, mode: &str) {
             base_branch: None,
             branch_prefix: None,
             checks: checks(),
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
             updated_at: String::new(),
@@ -135,6 +136,7 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
             "base_branch": null,
             "branch_prefix": null,
             "checks": [],
+            "focused_checks": [],
             "merge_method": "squash",
             "agent": null,
         }})
@@ -382,6 +384,7 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
             "base_branch": "main",
             "branch_prefix": "team/",
             "checks": [["cargo", "test"]],
+            "focused_checks": [],
             "merge_method": "squash",
             "agent": null,
         }})
@@ -418,6 +421,51 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
         ),
         Err(RpcError::NotFound)
     );
+}
+
+#[test]
+fn projects_set_defaults_refuses_a_focused_check_that_is_not_configured() {
+    let (_directory, api) = new_api();
+    let (_repository, id) = register_real_project(&api);
+    let params = set_params(&id, "s-1", json!({"focused_checks": [["npm", "test"]]}));
+
+    assert_eq!(
+        call(&api, "projects.set_defaults", params),
+        Err(RpcError::InvalidParams)
+    );
+}
+
+#[test]
+fn projects_set_defaults_keeps_marks_only_while_their_checks_stay_configured() {
+    let (_directory, api) = new_api();
+    let (_repository, id) = register_real_project(&api);
+    let both = json!([["cargo", "test"], ["npm", "test"]]);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(
+            &id,
+            "s-1",
+            json!({"checks": both, "focused_checks": [["npm", "test"]]}),
+        ),
+    )
+    .unwrap();
+
+    let kept = call(
+        &api,
+        "projects.set_defaults",
+        set_params(&id, "s-2", json!({"checks": [["npm", "test"]]})),
+    )
+    .unwrap();
+    assert_eq!(kept["defaults"]["focused_checks"], json!([["npm", "test"]]));
+
+    let dropped = call(
+        &api,
+        "projects.set_defaults",
+        set_params(&id, "s-3", json!({"checks": [["cargo", "test"]]})),
+    )
+    .unwrap();
+    assert_eq!(dropped["defaults"]["focused_checks"], json!([]));
 }
 
 #[test]
@@ -463,6 +511,7 @@ fn set_local_row(api: &DaemonApi) {
             base_branch: None,
             branch_prefix: None,
             checks: Vec::new(),
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
             updated_at: String::new(),
@@ -810,6 +859,7 @@ fn set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing(
             "base_branch": null,
             "branch_prefix": null,
             "checks": [],
+            "focused_checks": [],
             "merge_method": "squash",
             "agent": null
         })

@@ -1260,7 +1260,9 @@
    "task_wins_over_project_wins_over_machine_through_the_real_daemon",
    "the_machine_layer_is_not_settable_without_the_approver",
    "task_stderr_reaches_output_tail_and_limit_applies",
-   "a_refused_submission_override_does_not_name_the_valid_class"
+   "a_refused_submission_override_does_not_name_the_valid_class",
+   "api::projects_defaults_tests::projects_set_defaults_keeps_marks_only_while_their_checks_stay_configured",
+   "api::projects_defaults_tests::projects_set_defaults_refuses_a_focused_check_that_is_not_configured"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -2050,7 +2052,10 @@
    "replace_refuses_a_source_that_started_before_the_transaction",
    "unknown_workstream_rolls_back_the_cancel_and_the_replacement",
    "policy_replace_commits_cancel_replacement_link_lineage_and_policy_change_together",
-   "failed_policy_change_journal_write_rolls_back_the_whole_replace"
+   "failed_policy_change_journal_write_rolls_back_the_whole_replace",
+   "a_focused_check_that_is_not_configured_is_refused_and_nothing_is_written",
+   "changing_checks_drops_the_focus_marks_of_checks_no_longer_configured",
+   "focused_checks_round_trip_and_a_row_without_marks_stores_the_plain_command_list"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

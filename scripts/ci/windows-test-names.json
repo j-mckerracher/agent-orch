@@ -1080,7 +1080,9 @@
    "steer::tests::steer_needs_the_claim_and_reaches_the_monitor",
    "steer::tests::unknown_or_finished_sessions_are_not_running",
    "an_invalid_limit_refuses_to_start_and_names_the_variable",
-   "task_stderr_reaches_output_tail_and_limit_applies"
+   "task_stderr_reaches_output_tail_and_limit_applies",
+   "api::projects_defaults_tests::projects_set_defaults_keeps_marks_only_while_their_checks_stay_configured",
+   "api::projects_defaults_tests::projects_set_defaults_refuses_a_focused_check_that_is_not_configured"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1853,7 +1855,10 @@
    "failed_policy_change_journal_write_rolls_back_the_whole_replace",
    "policy_replace_commits_cancel_replacement_link_lineage_and_policy_change_together",
    "replace_refuses_a_source_that_started_before_the_transaction",
-   "unknown_workstream_rolls_back_the_cancel_and_the_replacement"
+   "unknown_workstream_rolls_back_the_cancel_and_the_replacement",
+   "a_focused_check_that_is_not_configured_is_refused_and_nothing_is_written",
+   "changing_checks_drops_the_focus_marks_of_checks_no_longer_configured",
+   "focused_checks_round_trip_and_a_row_without_marks_stores_the_plain_command_list"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

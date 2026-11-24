@@ -11,7 +11,7 @@ use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent, TaskState};
 use orchestrator_engine::verify::{pending_verifications, verify_attempt, Verified};
 use orchestrator_git::{create_task_worktree, BranchPrefix, Repository, Treehouse};
-use orchestrator_store::{SqliteStore, Store};
+use orchestrator_store::{ProjectDefaultsRow, SqliteStore, Store};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -41,6 +41,13 @@ struct Candidate {
 }
 
 fn candidate(verification: VerificationPolicy) -> Candidate {
+    candidate_with_profile(verification, AssignmentProfile::Standard)
+}
+
+fn candidate_with_profile(
+    verification: VerificationPolicy,
+    profile: AssignmentProfile,
+) -> Candidate {
     let root = tempfile::tempdir().expect("create isolated directory");
     let primary = root.path().join("primary");
     fs::create_dir_all(&primary).expect("create primary checkout");
@@ -56,7 +63,13 @@ fn candidate(verification: VerificationPolicy) -> Candidate {
     fs::create_dir_all(&worktrees_root).expect("create worktree root");
     let store = SqliteStore::new(&root.path().join("store.sqlite")).expect("open store");
     let base = git(&primary, &["rev-parse", "HEAD"]);
-    create_task(&store, &project(&primary, json!({})), verification, &base);
+    create_task(
+        &store,
+        &project(&primary, json!({})),
+        verification,
+        &base,
+        profile,
+    );
     let treehouse = bundled_treehouse(root.path());
     let worktree = create_task_worktree(
         &repository,
@@ -87,6 +100,13 @@ fn candidate(verification: VerificationPolicy) -> Candidate {
 
 /// A task whose project runs in place, so no worktree or commit exists.
 fn in_place(verification: VerificationPolicy) -> (TempDir, SqliteStore) {
+    in_place_with_profile(verification, AssignmentProfile::Standard)
+}
+
+fn in_place_with_profile(
+    verification: VerificationPolicy,
+    profile: AssignmentProfile,
+) -> (TempDir, SqliteStore) {
     let root = tempfile::tempdir().expect("create isolated directory");
     let store = SqliteStore::new(&root.path().join("store.sqlite")).expect("open store");
     create_task(
@@ -94,6 +114,7 @@ fn in_place(verification: VerificationPolicy) -> (TempDir, SqliteStore) {
         &project(root.path(), json!({"in_place": true})),
         verification,
         UNLAUNCHED_BASE,
+        profile,
     );
     (root, store)
 }
@@ -106,9 +127,12 @@ fn project(root_path: &Path, settings: Value) -> Project {
     }
 }
 
-fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
-    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
-        .expect("provisional standard assignment")
+fn assignment_for(
+    contract: &TaskContract,
+    base: &str,
+    profile: AssignmentProfile,
+) -> TaskAssignment {
+    TaskAssignment::provisional(profile, contract, base).expect("provisional assignment")
 }
 
 /// Registers the project, creates the task, and drives it to `Verifying` with
@@ -118,6 +142,7 @@ fn create_task(
     project: &Project,
     verification: VerificationPolicy,
     base: &str,
+    profile: AssignmentProfile,
 ) {
     store.register_project(project).expect("register project");
     let contract = TaskContract {
@@ -138,7 +163,7 @@ fn create_task(
         work_item: None,
     };
     store
-        .create(&contract, &assignment_for(&contract, base))
+        .create(&contract, &assignment_for(&contract, base, profile))
         .expect("create task");
     store
         .transition(TASK, TaskEvent::Admit)
@@ -173,11 +198,16 @@ fn create_task(
 
 /// A contract gate running one Git command, which runs on every platform.
 fn git_gate(args: &[&str]) -> VerificationPolicy {
-    let mut command = vec!["git".to_owned()];
-    command.extend(args.iter().map(|arg| (*arg).to_owned()));
     VerificationPolicy::Commands {
-        commands: vec![command],
+        commands: vec![git_argv(args)],
     }
+}
+
+fn git_argv(args: &[&str]) -> Vec<String> {
+    std::iter::once("git")
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn git(directory: &Path, args: &[&str]) -> String {
@@ -301,6 +331,7 @@ fn cancel_flag_records_nothing_even_when_the_candidate_is_unusable() {
         &project(root.path(), json!({})),
         VerificationPolicy::None,
         UNLAUNCHED_BASE,
+        AssignmentProfile::Standard,
     );
     let cancel = AtomicBool::new(true);
 
@@ -323,6 +354,7 @@ fn unusable_candidate_fails_the_attempt_so_it_can_be_retried() {
         &project(root.path(), json!({})),
         VerificationPolicy::None,
         UNLAUNCHED_BASE,
+        AssignmentProfile::Standard,
     );
     let cancel = AtomicBool::new(false);
 
@@ -418,4 +450,127 @@ fn pending_verifications_lists_only_candidates_awaiting_verification() {
     assert!(pending_verifications(&store)
         .expect("list pending")
         .is_empty());
+}
+
+fn two_checks() -> Vec<Vec<String>> {
+    vec![
+        git_argv(&["rev-parse", "--verify", "--quiet", "HEAD"]),
+        git_argv(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/heads/no-such-branch",
+        ]),
+    ]
+}
+
+fn focus_first_check(store: &SqliteStore) {
+    let checks = two_checks();
+    let focused_checks = vec![checks[0].clone()];
+    store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: store.get(TASK).unwrap().contract.project_id,
+            mode: "local-only".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks,
+            focused_checks,
+            merge_method: "squash".to_owned(),
+            agent: None,
+            updated_at: String::new(),
+        })
+        .expect("store focused checks");
+}
+
+#[test]
+fn docs_only_task_runs_no_checks_and_records_why() {
+    let candidate = candidate_with_profile(
+        VerificationPolicy::Commands {
+            commands: two_checks(),
+        },
+        AssignmentProfile::DocsOnly,
+    );
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(runs[0].0.status, "passed");
+    assert_eq!(runs[0].1["details"]["gate"], "none");
+    assert_eq!(runs[0].1["details"]["selection"]["commands"], json!([]));
+    assert_eq!(
+        runs[0].1["details"]["selection"]["reason"],
+        "tests not required"
+    );
+}
+
+#[test]
+fn small_task_runs_only_its_focused_checks() {
+    let candidate = candidate_with_profile(
+        VerificationPolicy::Commands {
+            commands: two_checks(),
+        },
+        AssignmentProfile::Small,
+    );
+    focus_first_check(&candidate.store);
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(
+        runs[0].1["details"]["commands"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        runs[0].1["details"]["selection"]["reason"],
+        "small task: focused checks"
+    );
+}
+
+#[test]
+fn standard_task_runs_every_check_and_fails_on_any_failure() {
+    let candidate = candidate_with_profile(
+        VerificationPolicy::Commands {
+            commands: two_checks(),
+        },
+        AssignmentProfile::Standard,
+    );
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    assert!(matches!(verified, Verified::Failed { .. }), "{verified:?}");
+    let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(
+        runs[0].1["details"]["commands"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        runs[0].1["details"]["selection"]["reason"],
+        "full command set"
+    );
+}
+
+#[test]
+fn docs_only_in_place_project_passes_without_running_its_gate() {
+    let (_root, store) = in_place_with_profile(
+        VerificationPolicy::Commands {
+            commands: two_checks(),
+        },
+        AssignmentProfile::DocsOnly,
+    );
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    let runs = store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(runs[0].0.status, "passed");
+    assert_eq!(
+        runs[0].1["details"]["selection"]["reason"],
+        "tests not required"
+    );
 }
