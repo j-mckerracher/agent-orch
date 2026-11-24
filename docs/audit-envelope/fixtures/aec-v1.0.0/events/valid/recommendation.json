@@ -1,0 +1,21 @@
+{
+  "schema": "mcao.siem.event/v1",
+  "event_type": "audit.recommendation",
+  "event_id": "audit.recommendation:a1#2",
+  "occurred_at_utc": null,
+  "source_route": "GET /v1/audit-recommendations",
+  "lineage": {
+    "source_envelope_id": "env-a1",
+    "row_sha256": "row-rec-2"
+  },
+  "data": {
+    "row_sha256": "row-rec-2",
+    "audit_id": "a1",
+    "rec_index": 2,
+    "run_id": "r1",
+    "summary_sanitized": "token [REDACTED]",
+    "priority": null,
+    "source_envelope_id": "env-a1",
+    "recommendation_ref": "a1:rec2"
+  }
+}

@@ -241,7 +241,8 @@ pub fn project_session_activity(
             home_id: context.home_id.clone(),
             day_key: day,
             session_id,
-            task_id: Some(row.task_id.clone()),
+            // Released task_id is nonempty or null; an empty source id means unknown.
+            task_id: (!row.task_id.is_empty()).then(|| row.task_id.clone()),
             agent: Agent {
                 role: context.role,
                 harness: contract.agent.clone(),

@@ -1,0 +1,21 @@
+{
+  "schema": "mcao.siem.event/v1",
+  "event_type": "audit.selection",
+  "event_id": "audit.selection:sel-1",
+  "occurred_at_utc": "2026-01-03T00:00:00Z",
+  "source_route": "GET /v1/audit-selections",
+  "data": {
+    "selection_id": "sel-1",
+    "run_id": "r1",
+    "repo_id": null,
+    "workflow_key": null,
+    "reasons": [
+      "manual"
+    ],
+    "status": "selected",
+    "budget_dimension": null,
+    "selection_day": "2026-01-03",
+    "requested_at_utc": "2026-01-03T00:00:00Z",
+    "collected_audit_id": null
+  }
+}

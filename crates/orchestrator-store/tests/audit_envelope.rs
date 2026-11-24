@@ -611,3 +611,35 @@ fn signed_batch_of_released_rows_verifies_and_carries_no_credentials() {
         Err(BatchError::SignatureInvalid)
     ));
 }
+
+#[test]
+fn empty_source_task_id_projects_to_null_that_the_released_schema_accepts() {
+    let (_directory, store) = new_store();
+    let rows = record_task_stream(&store);
+    let mut row = rows[5].clone();
+    row.task_id = String::new();
+    let activity = project_session_activity(
+        &row,
+        &task_contract(""),
+        &trusted_context(),
+        &writer_fields(
+            SESSION_CREATED_EVENT_ID,
+            "2026-01-03T04:05:06.789Z",
+            0,
+            None,
+        ),
+    )
+    .expect("session row with an empty task id projects");
+    let event = to_json(activity);
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../docs/audit-envelope/fixtures/aec-v1.0.0/schemas/v1/event.schema.json"
+    ))
+    .expect("released event schema parses");
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .should_validate_formats(true)
+        .build(&schema)
+        .expect("released event schema compiles");
+    assert!(validator.is_valid(&event));
+    assert_eq!(event["data"]["task_id"], Value::Null);
+}

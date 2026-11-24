@@ -30,7 +30,7 @@ context, and explicit writer fields. It creates no identities, IDs, chain hashes
 | `outcome` | `not_applicable` for the currently mapped lifecycle and manual-release facts | `data.outcome` |
 | `platform` | Constant `mcao` | `data.platform` |
 | `session_id` | Nonempty `durable_events.session_id` | `data.session_id` |
-| `task_id` | `durable_events.task_id`; must equal the supplied contract's `id` | `data.task_id` |
+| `task_id` | `durable_events.task_id`; must equal the supplied contract's `id`; empty becomes null (unknown) | `data.task_id` |
 | `agent.role` | Explicit trusted role: firstmate, secondmate, ship, or scout | `data.agent.role` |
 | `agent.harness` | Owning `TaskContract.agent`; must be nonempty | `data.agent.harness` |
 | `agent.model` | `TaskContract.model_selection.model`, or null when unrecorded; empty strings rejected | `data.agent.model` |
@@ -171,3 +171,8 @@ compares projections of recorded session rows with those SIEM fixtures. The `bat
 `canonical` fixtures are vendored byte-for-byte from the same AEC release; the store's
 `audit_batch` and `audit_canonical` tests check signatures and CanonicalJSON against them. Midnight fixtures cross the
 local day boundary in America/Chicago; UTC batch-day behavior remains independent.
+
+`cargo test --locked -p orchestrator-store --test audit_envelope_released` checks the vendored
+`fixtures/aec-v1.0.0/events` corpus (`audit.activity` cases) and the SIEM goldens against
+`fixtures/aec-v1.0.0/schemas/v1/event.schema.json`, using the released rejection reasons. The events
+corpus and schema are vendored from motif-audit-event-contracts 9f93a59 (v1.0.0).

@@ -1,0 +1,22 @@
+{
+  "schema": "mcao.siem.event/v1",
+  "event_type": "audit.overview",
+  "event_id": "audit.overview:a1",
+  "occurred_at_utc": null,
+  "source_route": "GET /v1/audit-overview",
+  "lineage": {
+    "source_envelope_id": "env-a1",
+    "row_sha256": "row-a1"
+  },
+  "data": {
+    "audit_id": "a1",
+    "run_id": "r1",
+    "no_ops": null,
+    "missing_tools_count": 0,
+    "mcp_failures": 0,
+    "policy_summary": null,
+    "classification": "restricted",
+    "source_envelope_id": "env-a1",
+    "row_sha256": "row-a1"
+  }
+}

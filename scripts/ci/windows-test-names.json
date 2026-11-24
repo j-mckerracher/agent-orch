@@ -1702,7 +1702,10 @@
    "reordered_events_break_the_signature",
    "wrong_public_key_is_rejected",
    "signed_batch_of_released_rows_verifies_and_carries_no_credentials",
-   "a_project_agent_is_written_read_back_and_kept_by_a_patch_that_does_not_name_it"
+   "a_project_agent_is_written_read_back_and_kept_by_a_patch_that_does_not_name_it",
+   "empty_source_task_id_projects_to_null_that_the_released_schema_accepts",
+   "recorded_siem_activity_goldens_conform_to_released_schema",
+   "released_activity_corpus_gets_its_recorded_verdicts"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
