@@ -78,10 +78,13 @@ pub enum Capability {
     /// watches. Merging is not a method: it is the `delivery.merge` action kind, resolved through
     /// `actions.resolve` (DPES-1105). Not advertised by an older daemon.
     Landing,
+    /// `cli_permissions.list` (open) and the user-only `cli_permissions.grant` and
+    /// `cli_permissions.revoke`: time-bound grants for guarded external CLIs.
+    CliPermissions,
 }
 
 impl Capability {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -107,6 +110,7 @@ impl Capability {
         Self::Holds,
         Self::StandingApprovals,
         Self::Landing,
+        Self::CliPermissions,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -136,6 +140,7 @@ impl Capability {
             Self::Holds => "holds",
             Self::StandingApprovals => "standing_approvals",
             Self::Landing => "landing",
+            Self::CliPermissions => "cli_permissions",
         }
     }
 

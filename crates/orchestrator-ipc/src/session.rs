@@ -524,6 +524,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "memory.list" | "memory.set" | "memory.remove" | "memory.restore" => {
             Some(Capability::StandingApprovals)
         }
+        "cli_permissions.list" | "cli_permissions.grant" | "cli_permissions.revoke" => {
+            Some(Capability::CliPermissions)
+        }
         // DPES-1105: watched pull requests. Both only read (a refresh asks the daemon for one
         // fresh view, which it rate limits), so neither is user-only.
         "pulls.list" | "pulls.refresh" => Some(Capability::Landing),
