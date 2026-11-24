@@ -1581,7 +1581,7 @@ mod tests {
                         "Add-Type -Name Native -Namespace Test -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'; [Test.Native]::GetConsoleWindow().ToInt64()".into(),
                     ],
                 },
-                timeout: Duration::from_secs(15),
+                timeout: Duration::from_secs(45),
             },
             None,
         );

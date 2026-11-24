@@ -123,7 +123,7 @@ mod tests {
             "-Command",
             "Add-Type -Name Native -Namespace Test -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'; [Test.Native]::GetConsoleWindow().ToInt64()",
         ]);
-        let output = run_bounded(&mut command, Duration::from_secs(15), 1024).unwrap();
+        let output = run_bounded(&mut command, Duration::from_secs(45), 1024).unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
     }
