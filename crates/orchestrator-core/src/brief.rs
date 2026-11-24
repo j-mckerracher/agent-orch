@@ -138,7 +138,7 @@ fn environment_section(env: &Environment<'_>) -> String {
         }
         ShellAccess::Checked => {
             "yes, with each command checked against this level's rules. Local git works in your \
-             working copy. `git push` and `gh` are denied."
+             working copy. `git push` is denied."
         }
         ShellAccess::Unchecked => {
             "yes, with no permission checks. Local git works in your working copy. Still never \

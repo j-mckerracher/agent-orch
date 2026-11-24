@@ -1110,7 +1110,7 @@ impl ClaudeCodeAdapter {
     /// Arguments for a task run at `level` in its worktree. Restricted is the
     /// [`Self::args_for_prompt`] vector, unchanged. Extended adds Bash, allowed
     /// only for read-only git commands. Auto lets the classifier judge each Bash
-    /// call, and denies `git push`, `git remote`, `git credential`, `git config` and `gh`.
+    /// call, and denies `git push`, `git remote`, `git credential` and `git config`.
     /// Full drops every restriction. Tasks
     /// keep no session-persistence flag, because a task is not a chat turn. No
     /// spend cap is passed.
@@ -1174,7 +1174,6 @@ impl ClaudeCodeAdapter {
                 "Bash(git remote *)",
                 "Bash(git credential *)",
                 "Bash(git config *)",
-                "Bash(gh *)",
             ]
             .into_iter()
             .map(str::to_owned)
