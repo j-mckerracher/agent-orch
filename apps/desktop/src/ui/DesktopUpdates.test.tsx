@@ -185,11 +185,16 @@ describe("DesktopUpdates", () => {
     expect(screen.getByRole("button", { name: "Check for updates" })).toBeEnabled();
   });
 
-  it("stays quiet when a background check fails", async () => {
+  it("stays quiet when a background check fails while still offering Check for updates", async () => {
     invoke.mockRejectedValue({ kind: "gh_missing" });
     await mount();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByTestId("desktop-updates")).toBeNull();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect(screen.getByRole("button", { name: "Check for updates" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent("Install GitHub CLI");
   });
 
   it("skips a check while another is running", async () => {
