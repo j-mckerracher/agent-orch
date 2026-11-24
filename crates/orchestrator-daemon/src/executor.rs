@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
 use crate::steer::{bounded_reason, SteerAnswer, SteerRequest, SteerRoutes, STEER_ANSWER_TIMEOUT};
+use crate::tool_audit::ToolAudit;
 use orchestrator_agents::cli_compat::{
     CliHelp, CompatibilityCache, CompatibilityError, Executable,
 };
@@ -2463,6 +2464,7 @@ async fn monitor_agent_with(
         board.begin(&job.session_id);
     }
     let mut thinking = Coalescer::default();
+    let mut tool_audit = ToolAudit::default();
 
     loop {
         if !attempted {
@@ -2664,6 +2666,7 @@ async fn monitor_agent_with(
             }
             Some(Ok(Some(event))) => {
                 record_output(job, &event);
+                tool_audit.record(store, &job.task_id, &job.session_id, &event);
                 record_activity(store, board, job, &event, &mut thinking);
                 record_usage(&mut *handle, store, owner, started_ms, requested_model)
             }

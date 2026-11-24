@@ -1066,3 +1066,115 @@ fn empty_source_task_id_projects_to_null_that_the_released_schema_accepts() {
     assert!(validator.is_valid(&event));
     assert_eq!(event["data"]["task_id"], Value::Null);
 }
+
+#[test]
+fn tool_calls_project_to_status_events_with_the_adapter_success_as_outcome() {
+    let (_directory, store) = new_store();
+    let stream = record_task_stream(&store);
+    let after = stream.last().expect("stream has rows").sequence;
+    store
+        .record_tool_call_started(TASK, SESSION, "tool-1", "shell", "ls -la")
+        .expect("record tool start");
+    store
+        .record_tool_call_finished(TASK, SESSION, "tool-1", false, None)
+        .expect("record tool finish");
+    let rows = store
+        .task_events_after(TASK, after, 100)
+        .expect("tool rows");
+    let kinds: Vec<&str> = rows.iter().map(|row| row.kind.as_str()).collect();
+    assert_eq!(kinds, ["tool.call_started", "tool.call_finished"]);
+    assert_eq!(rows[1].payload["success"], false);
+    assert!(rows[1].payload.get("duration_ms").is_none());
+    let fields = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    let contract = task_contract(TASK);
+    let context = trusted_context();
+    let started = project_session_activity(&rows[0], &contract, &context, &fields)
+        .expect("tool start projects");
+    let finished = project_session_activity(&rows[1], &contract, &context, &fields)
+        .expect("tool finish projects");
+    assert_eq!(
+        (started.data.category, started.data.outcome),
+        ("status", "not_applicable")
+    );
+    assert_eq!(
+        (finished.data.category, finished.data.outcome),
+        ("status", "failure")
+    );
+    assert_eq!(finished.data.session_id, SESSION);
+    assert_eq!(finished.data.task_id.as_deref(), Some(TASK));
+}
+
+#[test]
+fn tool_call_finished_projects_to_the_golden_siem_fixture() {
+    let (_directory, store) = new_store();
+    let stream = record_task_stream(&store);
+    let after = stream.last().expect("stream has rows").sequence;
+    store
+        .record_tool_call_finished(TASK, SESSION, "tool-1", false, Some(42))
+        .expect("record tool finish");
+    let rows = store
+        .task_events_after(TASK, after, 100)
+        .expect("tool rows");
+    let fields = writer_fields(
+        "0190a6f0-7c1d-7e2a-9b3c-0a1b2c3d4e63",
+        "2026-01-03T04:05:07.000Z",
+        0,
+        None,
+    );
+    let activity =
+        project_session_activity(&rows[0], &task_contract(TASK), &trusted_context(), &fields)
+            .expect("tool finish projects");
+    assert_eq!(to_json(activity), siem_fixture("tool-call-finished.json"));
+}
+
+#[test]
+fn a_finished_tool_call_without_its_success_flag_refuses_projection() {
+    let (_directory, store) = new_store();
+    let stream = record_task_stream(&store);
+    let after = stream.last().expect("stream has rows").sequence;
+    store
+        .record_tool_call_finished(TASK, SESSION, "tool-1", true, None)
+        .expect("record tool finish");
+    let mut row = store
+        .task_events_after(TASK, after, 100)
+        .expect("tool rows")
+        .remove(0);
+    row.payload = json!({"tool_id": "tool-1"});
+    let fields = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    assert_eq!(
+        project_session_activity(&row, &task_contract(TASK), &trusted_context(), &fields),
+        Err(ProjectionError::MissingToolSuccess)
+    );
+}
+
+#[test]
+fn a_repeated_tool_call_start_or_finish_journals_once() {
+    let (_directory, store) = new_store();
+    let stream = record_task_stream(&store);
+    let after = stream.last().expect("stream has rows").sequence;
+    for _ in 0..2 {
+        store
+            .record_tool_call_started(TASK, SESSION, "tool-1", "shell", "ls -la")
+            .expect("record tool start");
+        store
+            .record_tool_call_finished(TASK, SESSION, "tool-1", true, Some(7))
+            .expect("record tool finish");
+    }
+    let kinds: Vec<String> = store
+        .task_events_after(TASK, after, 100)
+        .expect("tool rows")
+        .into_iter()
+        .map(|row| row.kind)
+        .collect();
+    assert_eq!(kinds, ["tool.call_started", "tool.call_finished"]);
+}

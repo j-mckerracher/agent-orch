@@ -120,6 +120,9 @@ pub enum ProjectionError {
     InvalidAgent,
     #[error("contract {contract} does not own journal task {task}")]
     TaskMismatch { contract: String, task: String },
+    /// A finished tool call whose payload has no success flag: its outcome cannot be inferred.
+    #[error("tool finish has no success flag")]
+    MissingToolSuccess,
 }
 
 /// Released `audit.activity` event. Field order follows the schema's required list.
@@ -236,6 +239,7 @@ pub fn project_session_activity(
     if model.as_deref() == Some("") {
         return Err(ProjectionError::InvalidAgent);
     }
+    let outcome = outcome_for(&row.kind, &row.payload)?;
     Ok(AuditActivity {
         schema: SCHEMA,
         event_type: EVENT_TYPE,
@@ -245,7 +249,7 @@ pub fn project_session_activity(
         data: ActivityData {
             event: row.kind.clone(),
             category,
-            outcome: "not_applicable",
+            outcome,
             platform: PLATFORM,
             home_id: context.home_id.clone(),
             day_key: day,
@@ -283,7 +287,21 @@ fn category_for(kind: &str) -> Result<&'static str, ProjectionError> {
     match kind {
         "session.created" | "session.state_changed" => Ok("lifecycle"),
         "cancellation.owner_manually_released" | "session.relaunch_requested" => Ok("supervision"),
+        "tool.call_started" | "tool.call_finished" => Ok("status"),
         _ => Err(ProjectionError::UnmappedKind(kind.to_owned())),
+    }
+}
+
+/// A finished tool call carries the adapter's success flag as its outcome. Every other session
+/// kind has no outcome yet.
+fn outcome_for(kind: &str, payload: &serde_json::Value) -> Result<&'static str, ProjectionError> {
+    if kind != "tool.call_finished" {
+        return Ok("not_applicable");
+    }
+    match payload.get("success").and_then(serde_json::Value::as_bool) {
+        Some(true) => Ok("success"),
+        Some(false) => Ok("failure"),
+        None => Err(ProjectionError::MissingToolSuccess),
     }
 }
 

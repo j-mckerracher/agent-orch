@@ -1262,7 +1262,12 @@
    "task_stderr_reaches_output_tail_and_limit_applies",
    "a_refused_submission_override_does_not_name_the_valid_class",
    "api::projects_defaults_tests::projects_set_defaults_keeps_marks_only_while_their_checks_stay_configured",
-   "api::projects_defaults_tests::projects_set_defaults_refuses_a_focused_check_that_is_not_configured"
+   "api::projects_defaults_tests::projects_set_defaults_refuses_a_focused_check_that_is_not_configured",
+   "tool_audit::tests::a_call_without_a_provider_id_is_not_journaled",
+   "tool_audit::tests::a_finish_whose_start_this_run_never_saw_journals_without_a_duration",
+   "tool_audit::tests::claude_bash_calls_are_journaled_with_masked_command_and_no_output",
+   "tool_audit::tests::codex_command_calls_are_journaled_with_masked_command_and_no_output",
+   "tool_audit::tests::copilot_tool_calls_are_journaled_with_masked_path_and_no_output"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -2055,7 +2060,12 @@
    "failed_policy_change_journal_write_rolls_back_the_whole_replace",
    "a_focused_check_that_is_not_configured_is_refused_and_nothing_is_written",
    "changing_checks_drops_the_focus_marks_of_checks_no_longer_configured",
-   "focused_checks_round_trip_and_a_row_without_marks_stores_the_plain_command_list"
+   "focused_checks_round_trip_and_a_row_without_marks_stores_the_plain_command_list",
+   "audit_sanitize::tests::tool_call_payload_keeps_ids_flags_and_counts_and_masks_its_text",
+   "a_repeated_tool_call_start_or_finish_journals_once",
+   "a_finished_tool_call_without_its_success_flag_refuses_projection",
+   "tool_call_finished_projects_to_the_golden_siem_fixture",
+   "tool_calls_project_to_status_events_with_the_adapter_success_as_outcome"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

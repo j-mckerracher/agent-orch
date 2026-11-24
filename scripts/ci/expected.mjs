@@ -70,7 +70,7 @@ export const WINDOWS = {
   // DPES-1106 adds one portable daemon test (tasks.message, api_authority_tests): 738 becomes 739, unit binary 633 becomes 634.
   // The wake brief keeps a worker's note (line cap 512) and adds one portable daemon test: 739 becomes 740, unit binary 634 becomes 635.
   // DPES-767 adds two portable daemon tests (api_projects_defaults_tests focused checks): 929 becomes 931, unit binary 814 becomes 816.
-  daemon: { passed: 931, ignored: 1, sequence: [816, 98, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
+  daemon: { passed: 936, ignored: 1, sequence: [821, 98, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The ipc lib is 59 on Windows (58 plus the selection capability test), so 59 - 14 = 45 are filtered out (CI run 43734333632).
   // PR #113, CI run 43981399384: the Windows ipc lib has 62 tests, so 48 are filtered out.
@@ -124,7 +124,7 @@ export const WINDOWS = {
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 428 becomes 430, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 419 becomes 422.
   // DPES-767 adds three store tests (tests/project_defaults.rs): 530 becomes 533, one sequence entry 8 becomes 11.
-  store: { passed: 533, ignored: 0, sequence: [146, 6, 7, 34, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 4, 8, 18, 11, 20, 3, 11, 2, 11, 4, 14, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
+  store: { passed: 538, ignored: 0, sequence: [147, 6, 7, 34, 9, 5, 9, 3, 7, 21, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 4, 8, 18, 11, 20, 3, 11, 2, 11, 4, 14, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
   // Windows lib: 68 tests compile (the 2 cfg(unix) tests are excluded), so 68 - 1 = 67 are filtered out.
   // PR #108 (CI run 43974417288): the Windows store lib has 69 tests, so 68 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 19 },
@@ -186,7 +186,7 @@ export const MACOS = {
   // The wake brief adds one portable daemon test: 884 becomes 885, unit binary 752 becomes 753.
   // Background catalog warming, stale-while-revalidate, and disk persistence add 3 Unix-only model_selection tests: 963 becomes 966, unit binary 824 becomes 827.
   // DPES-767 adds two portable daemon tests (api_projects_defaults_tests focused checks): 1132 becomes 1134, unit binary 983 becomes 985.
-  daemon: { passed: 1134, ignored: 1, sequence: [985, 104, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
+  daemon: { passed: 1139, ignored: 1, sequence: [990, 104, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured
@@ -237,7 +237,7 @@ export const MACOS = {
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 432 becomes 434, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 421 becomes 424.
   // DPES-767 adds three store tests (tests/project_defaults.rs): 533 becomes 536, one sequence entry 8 becomes 11.
-  store: { passed: 536, ignored: 0, sequence: [147, 6, 7, 34, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 4, 8, 18, 11, 20, 3, 11, 2, 12, 5, 14, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
+  store: { passed: 541, ignored: 0, sequence: [148, 6, 7, 34, 9, 5, 9, 3, 7, 21, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 4, 8, 18, 11, 20, 3, 11, 2, 12, 5, 14, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
   // Measured on the same run: the store lib has 70 tests, so 69 are filtered out.
   // PR #108 (CI run 43974417288): the macOS store lib has 71 tests, so 70 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 17 },

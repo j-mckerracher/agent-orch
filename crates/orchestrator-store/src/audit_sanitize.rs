@@ -2,15 +2,15 @@
 //! every payload through [`durable_payload`] before the row is written, so the
 //! local audit store never holds prompts, tool output, contact details or
 //! credentials. Only keys in [`KEPT_KEYS`] keep their values. Any other string
-//! becomes its byte length, and any other value is dropped. Only `reason`, the
-//! operator's free text, is run through `orchestrator_diagnostics::redact`. Ids,
+//! becomes its byte length, and any other value is dropped. Only the text in
+//! [`REDACTED_TEXT_KEYS`] is run through `orchestrator_diagnostics::redact`. Ids,
 //! hashes and commits are never redacted: the audit hash chain needs them verbatim.
 
 use orchestrator_diagnostics::redact;
 use serde_json::{Map, Value};
 
-/// Ids, kinds, states, flags, counts and hashes, plus `reason`: the operator's own
-/// free text, kept with credentials masked.
+/// Ids, kinds, states, flags, counts and hashes, plus the text in
+/// [`REDACTED_TEXT_KEYS`], kept with credentials masked.
 const KEPT_KEYS: &[&str] = &[
     "action_kind",
     "approval_id",
@@ -20,7 +20,9 @@ const KEPT_KEYS: &[&str] = &[
     "by",
     "candidate_commit",
     "change_request_id",
+    "command_summary",
     "dedupe_key",
+    "duration_ms",
     "event",
     "failure_code",
     "failure_reason_available",
@@ -36,9 +38,16 @@ const KEPT_KEYS: &[&str] = &[
     "session_process_classification",
     "state",
     "step_id",
+    "success",
     "task_id",
+    "tool_id",
+    "tool_name",
     "workspace_id",
 ];
+
+/// Kept text fields run through `redact`: the operator's `reason`, and the adapter's tool name
+/// and command summary.
+const REDACTED_TEXT_KEYS: &[&str] = &["command_summary", "reason", "tool_name"];
 
 /// Returns the payload to persist for one audit row.
 pub(crate) fn durable_payload(payload: &Value) -> Value {
@@ -58,7 +67,9 @@ fn sanitize_fields(fields: &Map<String, Value>) -> Map<String, Value> {
     for (key, value) in fields {
         if KEPT_KEYS.contains(&key.as_str()) {
             let value = match value {
-                Value::String(text) if key == "reason" => Value::String(redact(text)),
+                Value::String(text) if REDACTED_TEXT_KEYS.contains(&key.as_str()) => {
+                    Value::String(redact(text))
+                }
                 other => sanitize(other),
             };
             kept.insert(key.clone(), value);
@@ -170,5 +181,30 @@ mod tests {
             "process_exit_confirmed_by_operator": true,
         });
         assert_eq!(durable_payload(&payload), payload);
+    }
+
+    #[test]
+    fn tool_call_payload_keeps_ids_flags_and_counts_and_masks_its_text() {
+        let kept = durable_payload(&json!({
+            "tool_id": "toolu_1",
+            "tool_name": format!("shell {CREDENTIAL}"),
+            "command_summary": format!("curl -H 'Authorization: Bearer {CREDENTIAL}' example.test"),
+            "success": false,
+            "duration_ms": 42,
+            "output": TOOL_OUTPUT,
+        }));
+        assert_eq!(kept["tool_id"], "toolu_1");
+        assert_eq!(kept["success"], false);
+        assert_eq!(kept["duration_ms"], 42);
+        assert_eq!(kept["output_bytes"], TOOL_OUTPUT.len());
+        let text = kept.to_string();
+        assert!(
+            !text.contains(CREDENTIAL),
+            "credential survived the write: {text}"
+        );
+        assert!(
+            !text.contains(TOOL_OUTPUT),
+            "tool output survived the write: {text}"
+        );
     }
 }

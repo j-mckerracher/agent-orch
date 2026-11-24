@@ -46,7 +46,7 @@ const DEFAULT_EVENT_LIMIT: u64 = 20;
 const MAX_REPORT_TEXT: usize = 16 * 1024;
 const OBJECTIVE_BYTES: usize = 80;
 /// Event kinds the store writes today; any other kind is returned as `other`.
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 16] = [
     "task.created",
     "task.transition",
     "attempt.created",
@@ -61,6 +61,8 @@ const KINDS: [&str; 14] = [
     "delivery.review_ref_created",
     "delivery.review_ref_already_matches",
     "delivery.refused",
+    "tool.call_started",
+    "tool.call_finished",
 ];
 
 /// Per-turn limits. Tests build smaller ones; production uses [`Limits::DEFAULT`].

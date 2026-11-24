@@ -71,6 +71,7 @@ cursor is unrelated to the audit writer's per-home `seq` and must never become t
 | Approval | `approval.*` payload `approval_id` | Retained in task-query payload; no invented session or SIEM lineage member |
 | Delivery | `delivery.*` payload `step_id` joins `delivery_steps.id` within the same task | `delivery.approval_id`, `delivery.verification_run_id`, `delivery.candidate_sha` on the query result |
 | Cancellation recovery | `cancellation.owner_manually_released` row session and payload attempt/session/generation | Session projects; payload remains local correlation evidence |
+| Tool call | `tool.call_started` and `tool.call_finished` payload `tool_id` | Retained in the task-query payload; the projection carries `data.session_id`, and a finish carries `data.outcome` |
 
 AEC activity lineage is closed and has exactly `event_id`, `seq`, and `prev_hash`. Attempt,
 approval, delivery-step, verification-run, and candidate IDs cannot be inserted into that object.
@@ -121,6 +122,8 @@ The frame limits and signing input are owned by the AEC release.
 | `session.state_changed` | lifecycle | Projects its recorded session, including the cancellation-confirmation producer |
 | `cancellation.owner_manually_released` | supervision | Projects its recorded session; a user actor must use the resolved pseudonym |
 | `session.relaunch_requested` | supervision | Projects its recorded session; a retry on a task with no session journals no row |
+| `tool.call_started` | status | Projects its recorded session; outcome `not_applicable` |
+| `tool.call_finished` | status | Projects its recorded session; outcome `success` or `failure` from the adapter's flag; refused with `MissingToolSuccess` without one |
 | `task.created`, `task.transition`, `workspace.added` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `attempt.created`, `attempt.state_changed` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `approval.*`, `delivery.*`, `review.changes_requested` | Unassigned | Current rows have no session; refused with `SessionRequired` |

@@ -20,6 +20,7 @@ mod mcp_relay;
 mod mcp_server;
 mod steer;
 mod task_view;
+mod tool_audit;
 mod turn_command;
 
 use api::{admission::AdmissionConfig, DaemonApi};
