@@ -190,6 +190,7 @@ impl Fixture {
                         "autonomy": "WorkspaceWrites",
                         "max_retries": 0,
                         "max_repairs": 0,
+                        "profile": "standard",
                         "model_selection": {"model": model}
                     }
                 }),
