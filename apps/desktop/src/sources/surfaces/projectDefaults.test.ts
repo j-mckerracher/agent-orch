@@ -218,7 +218,7 @@ describe("fixture project defaults source", () => {
 
 describe("project defaults refusal text", () => {
   it("project_defaults_refusal_with_a_detail_shows_the_detail_and_that_nothing_changed", () => {
-    expect(saveFailureText(new DaemonError("invalid-params", "base_branch: the repository has no such branch"))).toBe(
+    expect(saveFailureText(new DaemonError("invalid-params", "base_branch: the repository has no such branch"))).toContain(
       "base_branch: the repository has no such branch Nothing was changed.",
     );
   });

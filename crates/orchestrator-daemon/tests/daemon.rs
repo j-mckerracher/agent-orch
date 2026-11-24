@@ -982,14 +982,11 @@ fn daemon_reports_agent_capabilities_without_paths() {
         .unwrap();
     assert_eq!(codex["installed"], true);
     assert_eq!(codex["launchable"], true);
-    let pi = report
+    assert!(report
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["agent"] == "pi")
-        .unwrap();
-    assert_eq!(pi["installed"], false);
-    assert_eq!(pi["launchable"], false);
+        .all(|entry| entry["agent"] != "pi"));
     // No executable, data, repository, or temp-root path may appear.
     let text = report.to_string();
     for path in [
@@ -1019,10 +1016,7 @@ fn daemon_serves_the_agent_catalog_and_selection_check_over_ipc() {
         .iter()
         .map(|entry| entry["agent"].as_str().unwrap())
         .collect();
-    assert_eq!(agents, ["codex", "claude-code", "pi", "github-copilot"]);
-    let pi = &catalog[2];
-    assert_eq!(pi["state"], "unsupported");
-    assert_eq!(pi["models"]["items"], serde_json::json!([]));
+    assert_eq!(agents, ["codex", "claude-code", "github-copilot"]);
     let text = catalog.to_string();
     for path in [&fixture.data, &fixture.agent, &fixture.repo] {
         assert!(!text.contains(&path.display().to_string()), "{text}");

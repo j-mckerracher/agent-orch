@@ -29,7 +29,7 @@ use orchestrator_store::{
 };
 use std::collections::BTreeMap;
 
-use super::conversation_runtime::{Choice, RuntimeIdentity};
+use super::conversation_runtime::{Choice, RuntimeIdentity, SteerResult};
 use super::conversation_snapshot::{state_tag, task_title};
 use super::monitoring::{quiet_turn_ids, wake_record_wire};
 use super::*;
@@ -95,6 +95,14 @@ impl SelectionParam {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SendDelivery {
+    Send,
+    Queue,
+    Steer,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ConversationSendParams {
@@ -112,6 +120,8 @@ struct ConversationSendParams {
     /// takes the routed agent's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mode: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<SendDelivery>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +138,21 @@ struct ConversationCancelParams {
     target: TargetParam,
     turn_id: String,
     idempotency_key: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationSteerParams {
+    target: TargetParam,
+    turn_id: String,
+    text: String,
+    idempotency_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<SelectionParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission: Option<PermissionLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -161,6 +186,7 @@ impl DaemonApi {
             // No field runs Restricted, as before modes.
             (None, None) => ModeRequest::Legacy(PermissionLevel::Restricted),
         };
+        let delivery = request.delivery.unwrap_or(SendDelivery::Send);
         let key = request.idempotency_key.clone();
         self.conversations.prepare(choice.as_ref())?;
         // The idempotency record keeps references only, never the message text
@@ -175,25 +201,86 @@ impl DaemonApi {
                 let target = request.target.to_store();
                 self.conversations.require_target(&target)?;
                 let turn_id = idempotency::stable_id("conversation-turn", &request.idempotency_key);
+                let epoch = self.store.store_epoch().map_err(map_store_error)?;
                 // A message over a running turn is busy, not a conflict: the desktop retries it.
-                let begun = self
-                    .conversations
-                    .start(
-                        &target,
-                        &turn_id,
-                        &request.text,
-                        choice.as_ref(),
-                        mode,
-                        actions,
-                    )
-                    .map_err(map_clear_error)?;
-                Ok(json!({
-                    "entry_id": begun.user_entry.id,
-                    "entry_sequence": begun.user_entry.sequence,
-                    "entry_created_at": begun.user_entry.created_at,
-                    "turn_id": begun.turn.id,
-                    "epoch": self.store.store_epoch().map_err(map_store_error)?
-                }))
+                match self.conversations.start(
+                    &target,
+                    &turn_id,
+                    &request.text,
+                    choice.as_ref(),
+                    mode.clone(),
+                    actions,
+                ) {
+                    Ok(begun) => Ok(json!({
+                        "entry_id": begun.user_entry.id,
+                        "entry_sequence": begun.user_entry.sequence,
+                        "entry_created_at": begun.user_entry.created_at,
+                        "turn_id": begun.turn.id,
+                        "epoch": epoch
+                    })),
+                    Err(ConversationError::TurnRunning { turn_id: running })
+                        if delivery == SendDelivery::Queue =>
+                    {
+                        let queued_id = idempotency::stable_id(
+                            "conversation-queued",
+                            &request.idempotency_key,
+                        );
+                        let queued = self
+                            .conversations
+                            .enqueue(
+                                &target,
+                                &queued_id,
+                                &request.idempotency_key,
+                                &request.text,
+                                choice.as_ref(),
+                                &mode,
+                                actions,
+                            )
+                            .map_err(map_conversation_error)?;
+                        Ok(json!({
+                            "queued": true,
+                            "queued_message": {
+                                "id": queued.id,
+                                "text": queued.text,
+                                "created_at": queued.created_at,
+                            },
+                            "turn_id": running,
+                            "epoch": epoch
+                        }))
+                    }
+                    Err(ConversationError::TurnRunning { turn_id: running })
+                        if delivery == SendDelivery::Steer =>
+                    {
+                        match self
+                            .conversations
+                            .steer(
+                                &target,
+                                &running,
+                                &turn_id,
+                                &request.text,
+                                choice.as_ref(),
+                                mode,
+                                actions,
+                            )
+                            .map_err(map_conversation_error)?
+                        {
+                            SteerResult::Native(turn) => Ok(json!({
+                                "steered": true,
+                                "turn_id": turn.id,
+                                "epoch": epoch
+                            })),
+                            SteerResult::Restarted(begun) => Ok(json!({
+                                "steered": true,
+                                "entry_id": begun.user_entry.id,
+                                "entry_sequence": begun.user_entry.sequence,
+                                "entry_created_at": begun.user_entry.created_at,
+                                "turn_id": begun.turn.id,
+                                "epoch": epoch
+                            })),
+                        }
+                    }
+                    Err(error) => Err(map_clear_error(error)),
+                }
             },
         )?;
         self.send_reply(&request.target, &reference)
@@ -204,27 +291,43 @@ impl DaemonApi {
     /// that a history clear deleted comes back as its id and sequence with
     /// `cleared: true`, and its turn is `null`.
     fn send_reply(&self, target: &TargetParam, reference: &Value) -> Result<Value, RpcError> {
-        let entry_id = reference_str(reference, "entry_id")?;
         let turn_id = reference_str(reference, "turn_id")?;
-        let entry = match self
-            .store
-            .conversation_entry(entry_id)
-            .map_err(map_store_error)?
-        {
-            Some(entry) => entry_json(&entry),
-            None => cleared_reference_json(reference)?,
-        };
         let turn = self
             .store
             .conversation_turn(turn_id)
             .map_err(map_conversation_error)?;
-        Ok(json!({
+        let epoch = reference.get("epoch").cloned().unwrap_or(Value::Null);
+        if reference.get("queued").and_then(Value::as_bool) == Some(true) {
+            return Ok(json!({
+                "authority": "none",
+                "target": target,
+                "queued": true,
+                "queued_message": reference.get("queued_message").cloned().unwrap_or(Value::Null),
+                "turn": turn.as_ref().map(|turn| self.turn_wire(turn)),
+                "epoch": epoch
+            }));
+        }
+        let mut reply = json!({
             "authority": "none",
             "target": target,
-            "entry": entry,
             "turn": turn.as_ref().map(|turn| self.turn_wire(turn)),
-            "epoch": reference.get("epoch").cloned().unwrap_or(Value::Null)
-        }))
+            "epoch": epoch
+        });
+        if reference.get("steered").and_then(Value::as_bool) == Some(true) {
+            reply["steered"] = Value::Bool(true);
+        }
+        if let Some(entry_id) = reference.get("entry_id").and_then(Value::as_str) {
+            let entry = match self
+                .store
+                .conversation_entry(entry_id)
+                .map_err(map_store_error)?
+            {
+                Some(entry) => entry_json(&entry),
+                None => cleared_reference_json(reference)?,
+            };
+            reply["entry"] = entry;
+        }
+        Ok(reply)
     }
 
     /// Permanently deletes one conversation's history (DPES-1105). Refused with
@@ -312,6 +415,19 @@ impl DaemonApi {
             })
             .map(|entry| entry_wire(&self.store, entry))
             .collect::<Result<Vec<_>, _>>()?;
+        let queued: Vec<Value> = self
+            .store
+            .list_queued_conversation_messages(&target)
+            .map_err(map_conversation_error)?
+            .into_iter()
+            .map(|msg| {
+                json!({
+                    "id": msg.id,
+                    "text": msg.text,
+                    "created_at": msg.created_at,
+                })
+            })
+            .collect();
         let mut result = json!({
             "authority": "none",
             "target": request.target,
@@ -321,6 +437,7 @@ impl DaemonApi {
             "latest_sequence": page.latest_sequence,
             "clear_generation": page.clear_generation,
             "turn": page.latest_turn.as_ref().map(|turn| self.turn_wire(turn)),
+            "queued": queued,
             "proposals": proposals,
             "proposals_more": proposals_more,
             "wake_records": wake_records,
@@ -402,6 +519,104 @@ impl DaemonApi {
             },
         )
     }
+
+    pub(super) fn conversations_interrupt(&self, params: Value) -> Result<Value, RpcError> {
+        let request: ConversationCancelParams = parse_params(params)?;
+        if request.turn_id.is_empty() {
+            return Err(RpcError::InvalidParams);
+        }
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "conversations.interrupt",
+            &key,
+            &request,
+            || {
+                let target = request.target.to_store();
+                let (turn, applied) = self
+                    .conversations
+                    .interrupt(&target, &request.turn_id)
+                    .map_err(map_conversation_error)?;
+                Ok(json!({
+                    "authority": "none",
+                    "target": request.target,
+                    "turn": self.turn_wire(&turn),
+                    "interrupt_applied": applied,
+                    "epoch": self.store.store_epoch().map_err(map_store_error)?
+                }))
+            },
+        )
+    }
+
+    pub(super) fn conversations_steer(
+        &self,
+        params: Value,
+        actions: bool,
+    ) -> Result<Value, RpcError> {
+        let request: ConversationSteerParams = parse_params(params)?;
+        if request.turn_id.is_empty()
+            || request.text.trim().is_empty()
+            || request.text.len() > MAX_CONVERSATION_MESSAGE_BYTES
+        {
+            return Err(RpcError::InvalidParams);
+        }
+        let choice = request
+            .selection
+            .as_ref()
+            .map(SelectionParam::to_choice)
+            .transpose()?;
+        let mode = match (request.permission, request.mode.as_ref()) {
+            (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
+            (Some(level), None) => ModeRequest::Legacy(level),
+            (None, Some(chosen)) => ModeRequest::Chosen(chosen.clone()),
+            (None, None) => ModeRequest::Legacy(PermissionLevel::Restricted),
+        };
+        let key = request.idempotency_key.clone();
+        self.conversations.prepare(choice.as_ref())?;
+        let reference = idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "conversations.steer",
+            &key,
+            &request,
+            || {
+                let target = request.target.to_store();
+                self.conversations.require_target(&target)?;
+                let next_turn_id =
+                    idempotency::stable_id("conversation-turn", &request.idempotency_key);
+                let epoch = self.store.store_epoch().map_err(map_store_error)?;
+                match self
+                    .conversations
+                    .steer(
+                        &target,
+                        &request.turn_id,
+                        &next_turn_id,
+                        &request.text,
+                        choice.as_ref(),
+                        mode,
+                        actions,
+                    )
+                    .map_err(map_conversation_error)?
+                {
+                    SteerResult::Native(turn) => Ok(json!({
+                        "steered": true,
+                        "turn_id": turn.id,
+                        "epoch": epoch
+                    })),
+                    SteerResult::Restarted(begun) => Ok(json!({
+                        "steered": true,
+                        "entry_id": begun.user_entry.id,
+                        "entry_sequence": begun.user_entry.sequence,
+                        "entry_created_at": begun.user_entry.created_at,
+                        "turn_id": begun.turn.id,
+                        "epoch": epoch
+                    })),
+                }
+            },
+        )?;
+        self.send_reply(&request.target, &reference)
+    }
 }
 
 pub(super) fn map_clear_error(error: ConversationError) -> RpcError {
@@ -448,9 +663,9 @@ pub(super) fn reference_str<'a>(reference: &'a Value, field: &str) -> Result<&'a
 pub(super) fn map_conversation_error(error: ConversationError) -> RpcError {
     match error {
         ConversationError::Store(error) => map_store_error(error),
-        ConversationError::TurnRunning { .. } | ConversationError::TurnNotRunning(_) => {
-            RpcError::Conflict
-        }
+        ConversationError::TurnRunning { .. }
+        | ConversationError::TurnNotRunning(_)
+        | ConversationError::QueueFull => RpcError::Conflict,
         ConversationError::TurnNotFound => RpcError::NotFound,
         ConversationError::ReplyTooLarge
         | ConversationError::ThinkingFull

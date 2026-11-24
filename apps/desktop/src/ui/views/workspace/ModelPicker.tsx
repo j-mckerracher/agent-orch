@@ -24,7 +24,7 @@ const FIXTURE_NOTE = "Placeholder options. A choice stays in this window and is 
 const DEFAULT_MODEL = "Default model";
 const DEFAULT_EFFORT = "Default effort";
 const RETRY_MS = 2000;
-const MAX_AUTO_RETRIES = 5;
+const MAX_AUTO_RETRIES = 15;
 const COLD_REASONS = new Set(["agent_state_unknown", "models_unknown", "effort_unknown"]);
 const COPILOT = "github-copilot";
 /** Shown once, under the provider list, while Copilot is the chosen provider. A Copilot message is billed to the user's seat. */

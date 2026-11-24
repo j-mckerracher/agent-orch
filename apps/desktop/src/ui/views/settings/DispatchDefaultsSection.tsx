@@ -20,6 +20,8 @@ type Selection = { model?: string; effort?: string };
 const NO_MODELS = "This provider lists no models to choose from. It runs with its own default model.";
 const OWN_EFFORT = "It runs with its own default effort.";
 const NO_EFFORTS = `No effort levels to choose from. ${OWN_EFFORT}`;
+const COLD_RETRY_MS = 2000;
+const MAX_COLD_RETRIES = 15;
 
 /** One provider's model and effort pickers. `names` are the two labels. */
 function PairRows({
@@ -112,11 +114,27 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
   const gate = useGate();
   const id = useId();
   const [reloads, setReloads] = useState(0);
-  const catalog = useSurface(() => surfaces.models.catalog(), `dispatch-models:${reloads}`, surfaces.models.provenance);
+  const [coldRetries, setColdRetries] = useState(0);
+  const catalog = useSurface(() => surfaces.models.catalog(), `dispatch-models:${reloads}`, surfaces.models.provenance, {
+    reloadOn: coldRetries,
+  });
   const [typed, setTyped] = useState<DispatchDefaults | null>(null);
   const [fresh, setFresh] = useState<{ base: DispatchDefaults; value: DispatchDefaults } | null>(null);
   const value = typed ?? (fresh?.base === saved ? fresh.value : saved);
   const providers = catalog.status === "ok" ? catalog.data.providers : [];
+  const cold =
+    model.live &&
+    catalog.status === "ok" &&
+    providers.some((provider) => provider.models.status === "unknown");
+  useEffect(() => {
+    if (!cold) {
+      setColdRetries(0);
+      return;
+    }
+    if (coldRetries >= MAX_COLD_RETRIES) return;
+    const timer = setTimeout(() => setColdRetries((count) => count + 1), COLD_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [cold, coldRetries]);
   const locked = model.live && !(gate.connected && gate.connection.approver);
   const reason = model.live && !gate.connected ? NOT_CONNECTED_REASON : locked ? APPROVER_REQUIRED_NOTICE : null;
   const change = (next: DispatchDefaults) => setTyped(next);
@@ -145,6 +163,7 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
       "Refreshing the model list…",
       () =>
         new Promise<Outcome>((resolve) => {
+          setColdRetries(0);
           refreshDone.current = resolve;
           setReloads((n) => n + 1);
         }),
@@ -164,6 +183,12 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
   usePageSave(reason, async (): Promise<Outcome> => {
     try {
       if (model.live && surfaces.models.validate) {
+        if (value.defaultAgent && !value.providers[value.defaultAgent]) {
+          const provider = providers.find((item) => item.id === value.defaultAgent);
+          if (provider && (!provider.installed || provider.detail)) {
+            return { kind: "failed", text: `${provider.name}: ${provider.detail ?? "This provider is unavailable."}` };
+          }
+        }
         for (const [agent, selection] of Object.entries(value.providers)) {
           const checked = await surfaces.models.validate(agent, selection);
           if (checked.status !== "ok") return { kind: "failed", text: `${agent}: ${checked.reason}` };
@@ -203,12 +228,15 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
           {value.defaultAgent && !providers.some((p) => p.id === value.defaultAgent) && (
             <option value={value.defaultAgent}>{value.defaultAgent} (unavailable)</option>
           )}
-          {providers.map((provider) => (
-            <option key={provider.id} value={provider.id} disabled={!provider.launchable}>
-              {provider.name}
-              {provider.launchable ? "" : " (unavailable)"}
-            </option>
-          ))}
+          {providers.map((provider) => {
+            const selectable = provider.launchable && provider.installed;
+            return (
+              <option key={provider.id} value={provider.id} disabled={!selectable}>
+                {provider.name}
+                {selectable ? "" : " (unavailable)"}
+              </option>
+            );
+          })}
         </select>
       </div>
       {defaultProvider && (

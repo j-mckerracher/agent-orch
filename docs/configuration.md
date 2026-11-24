@@ -58,7 +58,7 @@ Names that start with `AGENT_ORCH_` are never forwarded. Only names are logged, 
 | `AGENT_ORCH_CONVERSATION_MODEL` | Default model for chat |
 | `AGENT_ORCH_CONVERSATION_EFFORT` | Default reasoning effort for chat |
 | `AGENT_ORCH_CONVERSATION_PINS` | Extra trusted CLI versions, such as `codex@0.200.0,claude-code@2.2.0` |
-| `AGENT_ORCH_CONVERSATION_TIMEOUT_MS` | Chat turn timeout in milliseconds. Default 180000, range 100 to 600000. |
+| `AGENT_ORCH_CONVERSATION_TIMEOUT_MS` | Chat turn inactivity timeout in milliseconds (resets on agent activity). Default 180000, range 100 to 600000. |
 | `AGENT_ORCH_COPILOT_CREDIT_CAP` | Set to `1` to pass `--max-ai-credits 30` to Copilot |
 
 Version pins only control the chat's unverified-version warning. The daemon checks the installed CLI's command options for the requested operation and permission level. It does not send a prompt to check compatibility.

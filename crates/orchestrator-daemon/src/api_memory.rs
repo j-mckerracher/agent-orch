@@ -190,16 +190,7 @@ impl DaemonApi {
             &request.idempotency_key,
             &request,
             || {
-                let removed = self
-                    .store
-                    .remove_memory_entry(
-                        kind,
-                        &scope,
-                        &request.key,
-                        MemoryWriter::User,
-                        crate::executor::unix_now_ms(),
-                    )
-                    .map_err(map_store_error)?;
+                let removed = self.remove_memory_entry_locked(kind, &scope, &request.key)?;
                 Ok(json!({
                     "kind": kind.as_str(),
                     "scope": request.scope,
@@ -208,6 +199,24 @@ impl DaemonApi {
                 }))
             },
         )
+    }
+
+    /// Archives one entry, without the idempotency gate (the caller holds it).
+    pub(super) fn remove_memory_entry_locked(
+        &self,
+        kind: MemoryKind,
+        scope: &MemoryScope,
+        key: &str,
+    ) -> Result<bool, RpcError> {
+        self.store
+            .remove_memory_entry(
+                kind,
+                scope,
+                key,
+                MemoryWriter::User,
+                crate::executor::unix_now_ms(),
+            )
+            .map_err(map_store_error)
     }
 
     /// `memory.restore`: puts an archived entry back, as confirmed now. User-only. `conflict`

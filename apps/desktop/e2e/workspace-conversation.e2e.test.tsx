@@ -197,7 +197,8 @@ describe("Workspace conversation and model selector over the real daemon", () =>
       }, "catalog");
       expect(catalog.provenance).toMatchObject({ kind: "daemon", id: "D14" });
       const ids = catalog.data.providers.map((p) => p.id);
-      expect(ids).toEqual(expect.arrayContaining(["codex", "claude-code", "pi"]));
+      expect(ids).toEqual(expect.arrayContaining(["codex", "claude-code", "github-copilot"]));
+      expect(ids).not.toContain("pi");
       // The catalog is cold at first ("retry shortly") and depends on which agents are installed
       // here, so only the honest-state contract is asserted: every facet is a measured value or a
       // named non-ok status, never an invented list.
@@ -207,8 +208,6 @@ describe("Workspace conversation and model selector over the real daemon", () =>
           else expect(facet.reason.length).toBeGreaterThan(0);
         }
       }
-      const pi = catalog.data.providers.find((p) => p.id === "pi")!;
-      expect(pi.models.status).not.toBe("ok");
 
       // The daemon rejects an empty selection; the adapter never asks.
       expect((await t.services.surfaces.models.validate!("codex", {})).status).toBe("unknown");
@@ -216,7 +215,8 @@ describe("Workspace conversation and model selector over the real daemon", () =>
       expect(verdict.status).toBe("ok");
       if (verdict.status === "ok") expect(verdict.data.valid).toBe(false);
       const raw = await t.direct((api) => api.agentsCatalog());
-      expect(raw.map((r) => r.agent)).toEqual(expect.arrayContaining(["codex", "claude-code", "pi"]));
+      expect(raw.map((r) => r.agent)).toEqual(expect.arrayContaining(["codex", "claude-code", "github-copilot"]));
+      expect(raw.map((r) => r.agent)).not.toContain("pi");
     } finally {
       await t.stop();
     }

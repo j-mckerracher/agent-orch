@@ -356,6 +356,82 @@ fn stripped_rejected_and_absent_blocks_set_the_outcome_without_proposals() {
     assert!(store.action_proposals(&target, 10).unwrap().is_empty());
 }
 
+const BAD_KEY_MEMORY: &str =
+    r#"{"kind": "memory.set", "document": "local", "key": "Bad Key", "text": "fine"}"#;
+
+#[test]
+fn a_partly_refused_block_keeps_its_valid_actions_and_records_each_refusal() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn(
+            "t1",
+            accepted(
+                BlockScope::Global,
+                &format!("{CREATE_ALPHA}, {BAD_KEY_MEMORY}"),
+            ),
+        )
+        .unwrap();
+
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    assert_eq!(turn.action_block, Some(ActionBlockOutcome::Accepted));
+    assert_eq!(
+        store
+            .last_turn_action_rejections(&target)
+            .unwrap()
+            .as_deref(),
+        Some("action 1 memory.set: invalid_field:key")
+    );
+    assert_eq!(store.action_proposals(&target, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_block_that_refuses_every_action_is_rejected_and_keeps_the_reasons() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    let proposals = store
+        .complete_conversation_turn(
+            "t1",
+            accepted(
+                BlockScope::Global,
+                &format!("{BAD_KEY_MEMORY}, {BAD_KEY_MEMORY}"),
+            ),
+        )
+        .unwrap();
+
+    assert_eq!(proposals, Some(Vec::new()));
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    assert_eq!(turn.action_block, Some(ActionBlockOutcome::Rejected));
+    assert_eq!(
+        store
+            .last_turn_action_rejections(&target)
+            .unwrap()
+            .as_deref(),
+        Some("action 0 memory.set: invalid_field:key\naction 1 memory.set: invalid_field:key")
+    );
+    assert!(store.action_proposals(&target, 10).unwrap().is_empty());
+}
+
+#[test]
+fn the_refusals_of_a_turn_with_none_read_as_none() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    assert_eq!(store.last_turn_action_rejections(&target).unwrap(), None);
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn("t1", accepted(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    assert_eq!(store.last_turn_action_rejections(&target).unwrap(), None);
+}
+
 #[test]
 fn proposals_list_by_scope_newest_first_and_get_by_id() {
     let directory = tempfile::tempdir().unwrap();
@@ -1074,8 +1150,8 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         ]
     );
 
-    // Core knows exactly these seventeen kinds, and the database takes each of them.
-    const KINDS: [&str; 17] = [
+    // Core knows exactly these twenty-three kinds, and the database takes each of them.
+    const KINDS: [&str; 23] = [
         "workstream.create",
         "workstream.update",
         "objective.add",
@@ -1087,6 +1163,12 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         "task.revise",
         "delivery.merge",
         "project.remove",
+        "project.register",
+        "task.archive",
+        "task.discard",
+        "memory.remove",
+        "workstream.unlink_task",
+        "workstream.prioritize",
         "decision.hold",
         "decision.ask",
         "task.message",
@@ -1098,22 +1180,23 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         (id, scope, turn_id, idx, kind, params_json, digest, subject) \
         VALUES (?, 'conversation:global', ?, CAST(? AS INTEGER), ?, '{}', ?, 'x')";
     assert_eq!(ActionKind::ALL.len(), KINDS.len());
-    begin(&store, &ConversationTarget::Global, "t2");
+    let turns = ["t2", "t3", "t4"];
+    begin(&store, &ConversationTarget::Global, turns[0]);
     for (position, kind) in KINDS.into_iter().enumerate() {
         assert!(ActionKind::parse(kind).is_some(), "{kind}");
-        // A turn holds at most ten actions (`idx BETWEEN 0 AND 9`), so the eleventh kind is
-        // stored on a second turn, once the first has completed.
-        if position == 10 {
+        // A turn holds at most ten actions (`idx BETWEEN 0 AND 9`), so each batch of ten
+        // opens a fresh turn once the previous one completes.
+        if position > 0 && position % 10 == 0 {
             store
-                .complete_conversation_turn("t2", TurnBlock::None)
+                .complete_conversation_turn(turns[(position / 10) - 1], TurnBlock::None)
                 .unwrap();
-            begin(&store, &ConversationTarget::Global, "t3");
+            begin(&store, &ConversationTarget::Global, turns[position / 10]);
         }
-        let turn = if position < 10 { "t2" } else { "t3" };
+        let turn = turns[position / 10];
         let (id, idx) = (format!("raw-{position}"), (position % 10).to_string());
         run_sql(&path, RAW_KIND, &[&id, turn, &idx, kind, DIGEST]);
     }
-    let current = "t3";
+    let current = *turns.last().unwrap();
     for unknown in [
         "task.delete",
         "task.create",

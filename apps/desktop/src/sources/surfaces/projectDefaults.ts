@@ -147,9 +147,11 @@ export function sameDefaults(a: ProjectDefaults, b: ProjectDefaults): boolean {
 /** Plain words for a failed save. The daemon is the authority, so its refusal is explained, not second-guessed. */
 export function saveFailureText(error: DaemonError): string {
   switch (error.kind) {
-    case "invalid-params":
-      if (error.message.trim() !== "") return `${error.message.trim()} Nothing was changed.`;
-      return "The daemon refused these values. The base branch may not exist in this repository, the prefix may use orchestrator/, or full verification may have no checks. Nothing was changed.";
+    case "invalid-params": {
+      const detail = error.message.trim();
+      const refusal = "The daemon refused these values. The base branch may not exist in this repository, the prefix may use orchestrator/, or full verification may have no checks.";
+      return detail === "" ? `${refusal} Nothing was changed.` : `${refusal} ${detail} Nothing was changed.`;
+    }
     case "forbidden":
       return "Only the app that started the service can change project defaults. Nothing was changed.";
     case "timeout":

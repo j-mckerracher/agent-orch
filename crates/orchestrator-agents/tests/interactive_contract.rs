@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, ApprovalDecision, InteractiveAgentHandle,
-    Result,
+    Result, SteerOutcome,
 };
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -79,6 +79,22 @@ impl InteractiveAgentHandle for FakeInteractiveHandle {
         }
         self.decisions.push((approval_id, decision));
         Ok(())
+    }
+
+    async fn interrupt_turn(&mut self) -> Result<()> {
+        if self.exited || !self.turn_running {
+            return Err(AgentError::Protocol("no turn running".into()));
+        }
+        self.turn_running = false;
+        Ok(())
+    }
+
+    async fn steer_turn(&mut self, prompt: &str) -> Result<SteerOutcome> {
+        if self.exited || !self.turn_running {
+            return Err(AgentError::Protocol("no turn running".into()));
+        }
+        self.prompts.push(prompt.to_owned());
+        Ok(SteerOutcome::Native)
     }
 }
 

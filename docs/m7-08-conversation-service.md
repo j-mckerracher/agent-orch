@@ -57,7 +57,10 @@ Names are proposals so concurrent daemon work does not collide; no new
   newest first, at most 100 settled and at most 256 KiB of settled JSON.
   `proposals_more` is `true` when a settled proposal was left out by either
   limit; pending proposals are never left out. Each turn carries
-  `action_block`: `null`, `accepted`, `rejected` or `stripped`. A
+  `action_block`: `null`, `accepted`, `rejected` or `stripped`. `accepted` means at
+  least one action was stored; `rejected` means none was, and the turn keeps one code
+  line per refused action (for example `action 1 memory.set: invalid_field:key`), which
+  the next turn's snapshot shows under "Refused in your last reply". A
   `turn_completed` entry carries the same `action_block` when its turn has one,
   and omits the field when it has none, so a client can keep a per-turn notice
   after later messages arrive. Every proposal also carries `denial` (the reason the
@@ -70,7 +73,7 @@ Names are proposals so concurrent daemon work does not collide; no new
   is `approve` or `reject`. `digest` is the lowercase hex digest the proposal shows;
   a value that does not match the stored digest is `proposal_invalid` and changes
   nothing, so an approval binds the parameters the user saw. A proposal from a
-  turn that did not run at `restricted` is also `proposal_invalid`. Needs the
+  turn that did not run at a chat level that carries actions is also `proposal_invalid`. Needs the
   `orchestrator_actions` capability; a session without it gets `-32004`, the
   capability-not-negotiated error. It also needs the approver credential: a
   session that did not prove it gets `-32012` (`Forbidden`) before any lookup
@@ -271,7 +274,8 @@ no flag.
   the pending delivery approval count. A project id is its root path, so a
   project is named by its folder name and a short hash of the id. The snapshot
   never holds a project path, settings, tokens, environment, diffs or session
-  output; every snapshot field and every earlier turn is one line. Claude
+  output, except a path in a memory entry, a preference or a learning (see "Preferences and learnings"); every
+  snapshot field and every earlier turn is one line. Claude
   gets the instructions through `--append-system-prompt` and the content
   through `-p`. Codex and Copilot have no system prompt flag, so the
   instructions lead their one prompt argument between fixed delimiters. When the
@@ -282,8 +286,8 @@ no flag.
   Claude Code turn runs in its own empty directory under
   `<data-dir>/conversation-scratch`, removed when the turn ends. The adapter's
   `ChildSupervisor` provides a Unix process group (killed as a
-  group), a Windows Job Object, and a line cap (16 MiB stdout, 64 KiB stderr). Turn deadline 180 s
-  (`AGENT_ORCH_CONVERSATION_TIMEOUT_MS`, clamped 100 ms to 600 s) gives
+  group), a Windows Job Object, and a line cap (16 MiB stdout, 64 KiB stderr). Turn inactivity timeout 180 s
+  (`AGENT_ORCH_CONVERSATION_TIMEOUT_MS`, clamped 100 ms to 600 s; reset on every agent event) gives
   `runtime_timeout`; at most 4 turns run at once, otherwise `runtime_busy`.
   The catalog and version probes kill only the direct child on Windows; a Job
   Object for those probes is a follow-up.
@@ -569,12 +573,14 @@ policy is applied; history is kept until someone clears it.
 
 ## Action approval and execution (DPES-1105, PR 1c)
 
-**Who may propose.** Actions exist only for turns at `restricted`, whatever the
-chat level is set to: the chat level does not widen authority. At `auto` and
+**Who may propose.** Superseded in part by DPES-1105 part 2 (`orchestrator-actions.md`,
+N13): every chat level may propose, and a merge card only at `restricted`. Only a
+`restricted` or `auto` turn runs its proposals on its own; a `full` turn's proposals wait for
+the user. The
+original rule was that actions existed only for turns at `restricted`. At `auto` and
 `full` the agent has a shell, so it could read the daemon's local token and call
-`actions.resolve` itself. The approver credential refuses that call from a
-session that does not hold the secret, but it is not a sandbox, so those turns
-still get no actions. See "Approver credential" below.
+`actions.resolve` itself. The approver credential refuses that call from a session
+that does not hold the secret, but it is not a sandbox. See "Approver credential" below.
 
 **States.** A proposal moves `pending` to `approved` (approve) or `rejected`
 (reject), then `approved` to `executed` or `failed`. A pending proposal can
@@ -704,7 +710,7 @@ that did not negotiate the capability still gets `-32004` first. Later phases ad
 `decisions.answer`, `decisions.defer` and `decisions.reconcile` (DPES-1108 phase 3),
 each in the same change that routes the method.
 
-The credential does not enable actions at Full. Actions run at Restricted and Auto.
+The credential does not decide what a level may propose. A proposal runs on its own only at Restricted and Auto (`level_may_act_unattended`); at Full it waits for the user.
 
 What it does not stop. A process of the same user can still:
 
@@ -719,7 +725,7 @@ What it does not stop. A process of the same user can still:
 
 The token also still opens `tasks.submit`, `tasks.cancel`, `tasks.retry` and
 `workstreams.*`, including gate changes. So the proposal approval gates only
-Restricted chat proposals. No wire path lets a process that holds only the token
+chat proposals. No wire path lets a process that holds only the token
 approve or decide for the user.
 
 A host that did not spawn the running daemon is not an approver. This happens,
@@ -826,9 +832,10 @@ In a workstream conversation a block may change only that workstream's tasks:
   task proposed there is always linked to it.
 - `workstream.link_task` must name that workstream.
 - `task.cancel` and `task.retry` must name a task linked to that workstream. The
-  daemon checks the link in the store (`ReplySink::targets_in_scope`), as it does
-  for `objective.revise`. A task linked elsewhere, or not linked at all, rejects the
-  whole block (`action_block` is `rejected`).
+  daemon checks the link in the store (`ReplySink::target_refusal`), as it does
+  for `objective.revise`. A task linked elsewhere, or not linked at all, refuses that
+  action alone; the rest of the block proceeds. When every action is refused, the turn's
+  `action_block` is `rejected`.
 
 In the global conversation all four kinds are allowed, and the user approves each.
 `actions.resolve` checks the same scope again when it runs a card.
@@ -869,7 +876,7 @@ Tests: core (`orchestrator_action.rs`, `task_envelope.rs`), store
 (`tests/action_proposals.rs`), the daemon unit tests of `api_actions_tests.rs`, and
 the process tests of `tests/conversation_runtime.rs`. The process tests run a
 scripted `task.propose` to a pending card, a pull-request delivery to a denied card
-that cannot be approved, an Auto or Full turn that gets no card, a double approval
+that cannot be approved, a Full turn whose autonomous cards wait for the user, a double approval
 that creates one task, a restart between approve and execute, a repeated request,
 a cancel of a foreign task in a workstream conversation, and `actions.pending` for a
 session that holds only the token.
@@ -883,8 +890,9 @@ needs a per-action approval.
 
 - **Project modes.** A project's mode is `LocalOnly` (the default), `DirectPr` or
   `NoMistakes`. Pull request delivery needs a mode that allows it and the chat
-  setting `chat_pr_delivery`. That setting is off by default and is set only by the
-  user through `settings.set`. The project defaults are set only by the user through
+  setting `chat_pr_delivery`. That setting is on by default (migration 0081, which turned
+  it on for every install, including one the user had switched off) and is set only by the
+  user through `settings.set`. A pull-request task still stays a card. The project defaults are set only by the user through
   `projects.set_defaults`. Approval checks the proposal against the project's
   current defaults, so a change made after the proposal was made applies.
 - **Scout reports.** A scout's report is stored after its run, capped at 16 KiB and
@@ -981,8 +989,14 @@ kind and scope. The scope is the conversation's own: `global`, `workstream:<id>`
   text (at most 280 bytes). Writing a known key updates the entry in place: the old text goes
   to the archive. Writing the same text only moves the entry's last-confirmed time.
 - **Refusals.** An entry is refused, not stripped, when it is blank, too long, or has a
-  control, bidi or zero-width character, or when it looks sensitive (the old notes pattern
-  list). The snapshot redactor is a second layer.
+  control, bidi or zero-width character, or when it looks sensitive: a URL with credentials,
+  a provider token prefix, or a run of 32 or more base64 characters. A path is allowed. A
+  run with a `/` counts as a path, not a token, unless it also has a capital, a `+` or a `=`,
+  so a long lowercase path is accepted and a path with a capital in such a run is refused.
+  A path in a memory entry (a preference or a learning) is kept on a user turn, such as a
+  repository's location, because the model needs it to act. A wake turn is redacted as a
+  whole, so it sees the same path as `[path]`. Token-like words stay hidden on both kinds of
+  turn.
 - **Budgets.** A budget counts the key and text bytes of every entry: 2,048 for the shared
   preferences, 2,048 for one workstream's or project's, and 1,024 for one scope's learnings. A
   write that would grow a document past its budget writes nothing and reports the size it

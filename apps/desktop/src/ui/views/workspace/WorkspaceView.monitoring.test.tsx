@@ -125,12 +125,14 @@ describe("Workspace monitoring", () => {
     expect(screen.queryByText(/Sending is disabled/)).not.toBeInTheDocument();
   });
 
-  it("workspace_monitoring_composer_stays_blocked_while_a_user_turn_runs", async () => {
+  it("workspace_monitoring_composer_queues_while_a_user_turn_runs", async () => {
     const { fake } = daemon({ turn: turn("u1", "user"), entries: [entry(1, "u1", "user_message", "user", "hi")] });
     const user = await mount(fake);
     await user.type(await composer(), "hello");
-    expect(send()).toBeDisabled();
-    expect(screen.getByText(/Sending is disabled\. The orchestrator is still working on your last message/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Queue message to Global orchestrator" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Interrupt turn" })).toBeInTheDocument();
+    expect(screen.queryByText(/Sending is disabled/)).not.toBeInTheDocument();
   });
 
   it("workspace_monitoring_the_wake_opening_entry_is_event_lines_not_a_you_bubble", async () => {

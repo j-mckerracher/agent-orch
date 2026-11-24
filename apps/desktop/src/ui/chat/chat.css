@@ -1,5 +1,7 @@
 /* Chat pieces shared by the Orchestrator Workspace and the task window (ChatLog, ChatComposer). Token variables only. */
+/* Establish a containing block so absolutely positioned descendants (such as visually-hidden labels in tool rows) stay clipped inside the log instead of overflowing .shell-main. */
 .ws-log {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -109,6 +111,56 @@
   margin-left: auto;
 }
 
+/* Action group stays pinned to the right edge even when no left-side controls are rendered. */
+.ws-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+
+.ws-composer .ws-stop,
+.ws-composer .ws-steer {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.ws-queued-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--soft);
+  border: 1px solid var(--control-border);
+  font-size: 12px;
+  color: var(--subtle);
+}
+
+.ws-queued-label {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ws-queued-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 72px;
+  overflow: auto;
+}
+
+.ws-queued-item {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ws-feedback p {
   margin: 4px 0 0;
   font-size: 12px;

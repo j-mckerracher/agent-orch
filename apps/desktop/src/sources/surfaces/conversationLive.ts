@@ -29,6 +29,7 @@ import type {
   ConversationWireTarget,
   ConversationWireTurn,
   LiveActivityWire,
+  QueuedConversationMessageWire,
   WakeRecordWire,
 } from "../../daemon/types";
 import { RESOLVE_METHOD, createLiveResolve, mapProposal } from "./actionProposals";
@@ -38,6 +39,7 @@ import { notOk, observation } from "./result";
 import type {
   ActionBlock,
   ClearReceipt,
+  ConversationDelivery,
   ConversationEntry,
   ConversationSource,
   ConversationTarget,
@@ -48,6 +50,7 @@ import type {
   PermissionLevel,
   Provenance,
   PullRequestLink,
+  QueuedConversationMessage,
   RoutedIn,
   SendReceipt,
   WakeRecord,
@@ -471,9 +474,16 @@ export function createLiveConversation(
   provenance: Provenance,
   keys: IdempotencyTracker,
   now: () => number,
-): Required<Pick<ConversationSource, "cancel" | "clear" | "resolve">> & {
+): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve">> & {
   transcript: ConversationSource["transcript"];
-  send: (target: ConversationTarget, text: string, selection?: ModelChoice, permission?: PermissionLevel, mode?: ModeSelection) => Promise<SendReceipt>;
+  send: (
+    target: ConversationTarget,
+    text: string,
+    selection?: ModelChoice,
+    permission?: PermissionLevel,
+    mode?: ModeSelection,
+    delivery?: ConversationDelivery,
+  ) => Promise<SendReceipt>;
 } {
   const scopeOf = (target: ConversationTarget) => JSON.stringify(toWireTarget(target));
   const requireSupported = (target: ConversationTarget) => {
@@ -513,6 +523,7 @@ export function createLiveConversation(
           let wakeMore: boolean | undefined;
           let routedIn: ConversationRoutedInWire[] | undefined;
           let coordinator: ConversationCoordinatorWire | undefined;
+          let queued: QueuedConversationMessageWire[] | undefined;
           let jumpedTo: number | null = null;
           // The first read starts at the beginning and learns `latest_sequence`. A long log is then
           // read from `latest_sequence - MAX_LIVE_SEQUENCE_SPAN`, so the newest entries and the
@@ -533,6 +544,7 @@ export function createLiveConversation(
             wakeMore = result.wake_records_more;
             routedIn = result.routed_in;
             coordinator = result.coordinator;
+            queued = result.queued;
             more = result.more;
             cursor = result.next_after_sequence;
             if (!more) break;
@@ -569,6 +581,9 @@ export function createLiveConversation(
             wakeMore: wakeMore ?? false,
             ...(routedIn && routedIn.length > 0 ? { routedIn: routedIn.map(mapRoutedIn) } : {}),
             ...(coordinator ? { coordinator: mapCoordinator(coordinator) } : {}),
+            ...(queued && queued.length > 0
+              ? { queued: queued.map((item): QueuedConversationMessage => ({ id: item.id, text: item.text, createdAt: item.created_at })) }
+              : {}),
           };
       };
       // While the latest turn runs, continue from the last cursor. A clear or a cursor the daemon no longer knows
@@ -588,33 +603,57 @@ export function createLiveConversation(
       return liveRead(provenance, now, read, describeNotFound(target));
     },
 
-    async send(target, text, selection, permission, mode) {
+    async send(target, text, selection, permission, mode, delivery) {
       refuseFixture(target);
       requireSupported(target);
       const scope = `send:${scopeOf(target)}`;
       // A retry with another choice is another message: it must not reuse the key of the first. A request
-      // without a permission or mode keeps the key it always had.
+      // without a permission, mode, or delivery keeps the key it always had.
       const fingerprint = [
         text,
         selection ?? null,
         ...(permission === undefined ? [] : [permission]),
         ...(mode === undefined ? [] : [mode]),
+        ...(delivery === undefined ? [] : [delivery]),
       ];
       const key = keys.keyFor(scope, JSON.stringify(fingerprint));
       try {
         const result = await retryWhileStarting(() =>
-          connection.api().conversationsSend(toWireTarget(target), text, key, selection, permission, mode),
+          connection.api().conversationsSend(toWireTarget(target), text, key, selection, permission, mode, delivery),
         );
         keys.settle(scope, null);
+        if (result.queued && result.queued_message) {
+          return {
+            simulated: false,
+            provenance,
+            notice: "Queued. Will send when the current turn finishes.",
+            at: result.queued_message.created_at,
+            entryId: result.queued_message.id,
+            ...(result.turn ? { turn: turnInfo(result.turn) } : {}),
+            queued: true,
+          };
+        }
         const { entry } = result;
+        if (result.steered) {
+          const turn = result.turn ? turnInfo(result.turn) : undefined;
+          return {
+            simulated: false,
+            provenance,
+            notice: "Steered the active turn.",
+            at: entry?.created_at ?? new Date(now()).toISOString(),
+            entryId: entry?.id ?? `steer:${key}`,
+            ...(turn ? { turn } : {}),
+            steered: true,
+          };
+        }
         // A replay of a message that a clear deleted has no entry body and no turn (DPES-1105).
-        if (result.turn === null || "cleared" in entry) {
+        if (!entry || result.turn === null || "cleared" in entry) {
           return {
             simulated: false,
             provenance,
             notice: "That message was cleared before its reply was recorded.",
-            at: entry.created_at ?? new Date(now()).toISOString(),
-            entryId: entry.id,
+            at: entry?.created_at ?? new Date(now()).toISOString(),
+            entryId: entry?.id ?? `cleared:${key}`,
           };
         }
         const turn = turnInfo(result.turn);
@@ -669,6 +708,62 @@ export function createLiveConversation(
         const result = await connection.api().conversationsCancel(toWireTarget(target), turnId, key);
         keys.settle(scope, null);
         return { applied: result.cancel_applied };
+      } catch (error) {
+        keys.settle(scope, asDaemonError(error));
+        throw error;
+      }
+    },
+
+    async interrupt(target, turnId) {
+      refuseFixture(target);
+      requireSupported(target);
+      if (isFixtureLikeId(turnId)) throw new DaemonError("invalid-params", "Fixture turn ids are never sent to the daemon.");
+      const scope = `interrupt:${scopeOf(target)}:${turnId}`;
+      const key = keys.keyFor(scope, turnId);
+      try {
+        const result = await connection.api().conversationsInterrupt(toWireTarget(target), turnId, key);
+        keys.settle(scope, null);
+        return { applied: result.interrupt_applied };
+      } catch (error) {
+        keys.settle(scope, asDaemonError(error));
+        throw error;
+      }
+    },
+
+    async steer(target, turnId, text, selection, permission, mode) {
+      refuseFixture(target);
+      requireSupported(target);
+      if (isFixtureLikeId(turnId)) throw new DaemonError("invalid-params", "Fixture turn ids are never sent to the daemon.");
+      const scope = `steer:${scopeOf(target)}:${turnId}`;
+      const fingerprint = [
+        turnId,
+        text,
+        selection ?? null,
+        ...(permission === undefined ? [] : [permission]),
+        ...(mode === undefined ? [] : [mode]),
+      ];
+      const key = keys.keyFor(scope, JSON.stringify(fingerprint));
+      try {
+        const result = await connection.api().conversationsSteer(
+          toWireTarget(target),
+          turnId,
+          text,
+          key,
+          selection,
+          permission,
+          mode,
+        );
+        keys.settle(scope, null);
+        const turn = result.turn ? turnInfo(result.turn) : undefined;
+        return {
+          simulated: false,
+          provenance,
+          notice: "Steered the active turn.",
+          at: result.entry?.created_at ?? new Date(now()).toISOString(),
+          entryId: result.entry?.id ?? `steer:${key}`,
+          ...(turn ? { turn } : {}),
+          steered: result.steered,
+        };
       } catch (error) {
         keys.settle(scope, asDaemonError(error));
         throw error;

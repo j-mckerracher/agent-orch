@@ -1,4 +1,4 @@
-/** Reply box on the task window (DPES-1106): answers the agent's open question, or sends it a message unless it is working or being verified. */
+/** Reply box on the task window (DPES-1106, DPES-1133): answers the agent's open question, or sends it a message. A message sent while the agent works is queued or steered; not offered while verification runs. */
 import { useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, type DaemonError } from "../daemon/errors";
 import type { TaskState } from "../daemon/types";
@@ -34,7 +34,6 @@ function blockedReason(gate: Gate, state: TaskState): string | null {
   if (!gate.connected) return "Reconnect to the daemon to reply to the agent.";
   if (!gate.connection.approver) return APPROVER_REQUIRED_NOTICE;
   if (!gate.can("tasks")) return "This daemon does not support replies to tasks.";
-  if (state === "Running") return "The agent is working. You can reply when it waits for you. To message it now, use the steer panel above.";
   if (state === "Verifying") return "The agent's work is being verified. You can reply when verification finishes.";
   return null;
 }
@@ -60,6 +59,7 @@ export function useTaskReply(taskId: string, state: TaskState): TaskReplyModel {
 
 /** What the person is told once the daemon accepts a message. The wording follows the task's state when it was sent. */
 function sentNotice(state: TaskState): string {
+  if (state === "Running") return "Queued. The agent reads it when the current turn finishes.";
   if (state === "Waiting") return "Sent. The agent resumes shortly.";
   if (state === "Created" || state === "Queued") return "Sent. The agent reads it when it starts.";
   return "Sent. The agent picks the task back up shortly.";
@@ -72,15 +72,19 @@ let nextMessage = 0;
  * otherwise it is a free-form message. Either way the words go exactly as typed.
  */
 export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: TaskReplyModel; onTurns: (turns: Turn[]) => void }) {
-  const { data, drafts } = useServices();
+  const { data, drafts, history } = useServices();
   const { reason, question, questions, state } = reply;
+  const historyKey = `task:${taskId}`;
+  const historyEntries = useStore(history).byTarget[historyKey] ?? [];
   // The draft outlives this box: a message is kept per task, an answer per question, so neither is lost by leaving the window.
   const draftKey = question?.id ?? taskId;
   const text = useStore(drafts).task?.[draftKey] ?? "";
   const setText = (value: string) => drafts.setTaskDraft(draftKey, value);
   const [sending, setSending] = useState(false);
+  const [interrupting, setInterrupting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [error, setError] = useState<DaemonError | null>(null);
+  const running = state === "Running" && !question;
   const busy = question ? questions.busy !== null : sending;
   // A different text would mint a new key while the old send may still have queued, so the text stays put until it settles.
   const locked = sending || error?.indeterminate === true;
@@ -89,6 +93,7 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
   const send = async () => {
     if (question) {
       if (await reply.answer(question, text)) {
+        history.push(historyKey, text);
         onTurns([
           { key: question.id, from: "agent", text: question.question, at: question.askedAt },
           { key: `${question.id}:answer`, from: "you", text, at: new Date().toISOString() },
@@ -100,12 +105,44 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
     setSending(true);
     setSent(null);
     setError(null);
-    const result = await data.messageTask(taskId, text);
+    const result = await data.messageTask(taskId, text, running ? "queue" : undefined);
     setSending(false);
     if (result.ok) {
+      history.push(historyKey, text);
       onTurns([{ key: `message-${nextMessage++}`, from: "you", text, at: new Date().toISOString() }]);
       setText("");
       setSent(sentNotice(state));
+    } else {
+      setError(result.error);
+    }
+  };
+
+  const steer = async () => {
+    if (!canSend || !running) return;
+    setSending(true);
+    setSent(null);
+    setError(null);
+    const result = await data.steerTask(taskId, text);
+    setSending(false);
+    if (result.ok) {
+      history.push(historyKey, text);
+      onTurns([{ key: `message-${nextMessage++}`, from: "you", text, at: new Date().toISOString() }]);
+      setText("");
+      setSent("Steered. The agent received your message.");
+    } else {
+      setError(result.error);
+    }
+  };
+
+  const interrupt = async () => {
+    if (!running || interrupting) return;
+    setInterrupting(true);
+    setSent(null);
+    setError(null);
+    const result = await data.interruptTask(taskId);
+    setInterrupting(false);
+    if (result.ok) {
+      setSent("Interrupted. The agent is now waiting for your next message.");
     } else {
       setError(result.error);
     }
@@ -124,8 +161,14 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
       )}
       <ChatComposer
         label={question ? "Your answer" : "Message to the agent"}
-        sendLabel={question ? "Send answer" : "Send message"}
-        placeholder={question ? "Answer the agent's question…" : "Reply to the agent…"}
+        sendLabel={question ? "Send answer" : running ? "Queue message" : "Send message"}
+        placeholder={
+          question
+            ? "Answer the agent's question…"
+            : running
+              ? "Queue a message (Enter) or steer (Ctrl/Cmd+Shift+Enter)…"
+              : "Reply to the agent…"
+        }
         value={text}
         onChange={setText}
         onSend={() => void send()}
@@ -133,6 +176,11 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
         busy={busy}
         disabled={reason !== null || locked}
         blocked={reason}
+        history={historyEntries}
+        running={running}
+        onSteer={running ? () => void steer() : undefined}
+        onInterrupt={running ? () => void interrupt() : undefined}
+        interrupting={interrupting}
       />
       <div aria-live="polite" className="ws-feedback">
         {sent && <p role="status">{sent}</p>}

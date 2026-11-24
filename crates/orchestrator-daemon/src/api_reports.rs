@@ -56,9 +56,31 @@ pub(super) fn newest_reports(
     store: &SqliteStore,
     limit: usize,
 ) -> Result<Vec<TaskReportSummary>, StoreError> {
+    newest_matching(store, limit, false)
+}
+
+/// The newest reports the user has not had relayed, of every project, newest first. At most
+/// `limit`. Unlike [`newest_reports`], an old one is found however many newer ones were relayed.
+pub(super) fn newest_unrelayed_reports(
+    store: &SqliteStore,
+    limit: usize,
+) -> Result<Vec<TaskReportSummary>, StoreError> {
+    newest_matching(store, limit, true)
+}
+
+fn newest_matching(
+    store: &SqliteStore,
+    limit: usize,
+    only_unrelayed: bool,
+) -> Result<Vec<TaskReportSummary>, StoreError> {
     let mut all = Vec::new();
     for project in store.list_projects()? {
-        all.extend(store.list_task_reports(ReportScope::Project(&project.id), limit)?);
+        let scope = ReportScope::Project(&project.id);
+        all.extend(if only_unrelayed {
+            store.list_unrelayed_task_reports(scope, limit)?
+        } else {
+            store.list_task_reports(scope, limit)?
+        });
     }
     all.sort_by(|a, b| {
         b.captured_at

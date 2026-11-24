@@ -8,7 +8,6 @@
  */
 import { useState, type ReactNode } from "react";
 import type { OutputLine, TaskState } from "../daemon/types";
-import type { OutputTailState } from "../daemon/appData";
 import { ChatLog } from "./chat/ChatLog";
 import { Timestamp } from "./chat/Timestamp";
 import { useGate } from "./services";
@@ -16,7 +15,7 @@ import { Bubble, CopyButton, EmptyState, Markdown } from "./theme";
 import { type Turn, TaskReply, useTaskReply } from "./TaskReply";
 import { ActivityLog } from "./activity/ActivityLog";
 import { ActivityStatus } from "./activity/ActivityStatus";
-import { useOutputTail } from "./views/agents/useOutputTail";
+import { type OutputTailState, useOutputTail } from "./views/agents/useOutputTail";
 import { useSessionActivity } from "./views/agents/useSessionActivity";
 import { ErrorNotice } from "./widgets";
 

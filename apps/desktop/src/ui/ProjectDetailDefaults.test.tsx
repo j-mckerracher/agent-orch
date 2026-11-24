@@ -156,7 +156,7 @@ describe("project defaults section", () => {
     const user = await page(source(answering(SAVED), set));
     await user.type(await screen.findByRole("textbox", { name: "Base branch" }), "nope");
     await user.click(saveButton());
-    expect(await screen.findByRole("alert")).toHaveTextContent("base_branch: the repository has no such branch Nothing was changed.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/The daemon refused these values/);
     expect(screen.getByRole("textbox", { name: "Base branch" })).toHaveValue("nope");
   });
 

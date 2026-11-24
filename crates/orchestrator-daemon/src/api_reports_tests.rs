@@ -328,7 +328,7 @@ fn the_snapshot_lists_reports_by_metadata_and_never_their_text() {
     capture(&api, &scout, "UNIQUE-REPORT-MARKER: the loader is slow");
 
     let listed = snapshot(&api);
-    assert!(listed.contains("Scout reports ready: 1"), "{listed}");
+    assert!(listed.contains("Scout reports: 1"), "{listed}");
     assert!(
         listed.contains(&format!(
             "- task {scout} 'Find the slow query (scout-1)' (not yet relayed)"
@@ -339,9 +339,63 @@ fn the_snapshot_lists_reports_by_metadata_and_never_their_text() {
 
     relay(&api, &scout, "k-1").unwrap();
     let relayed = snapshot(&api);
-    assert!(relayed.contains("Scout reports ready: 0"), "{relayed}");
-    assert!(!relayed.contains("not yet relayed"), "{relayed}");
+    assert!(relayed.contains("Scout reports: 1"), "{relayed}");
+    assert!(
+        relayed.contains(&format!(
+            "- task {scout} 'Find the slow query (scout-1)' (relayed)"
+        )),
+        "{relayed}"
+    );
+    assert!(!relayed.contains("(not yet relayed)"), "{relayed}");
     assert!(!relayed.contains("UNIQUE-REPORT-MARKER"), "{relayed}");
+}
+
+#[test]
+fn the_snapshot_points_at_the_report_tool_only_when_reports_are_listed() {
+    let (_directory, api) = api_with(RelayRuntime::new("ok"));
+    assert!(!snapshot(&api).contains("task_report"));
+    let scout = finished_scout(&api, "scout-1", ALPHA);
+    capture(&api, &scout, "a finding");
+    assert!(snapshot(&api).contains("Full text: the task_report tool"));
+}
+
+#[test]
+fn an_older_unrelayed_report_stays_listed_behind_eleven_newer_relayed_ones() {
+    let (_directory, api) = api_with(RelayRuntime::new("ok"));
+    let older = finished_scout(&api, "scout-old", ALPHA);
+    capture(&api, &older, "an older finding");
+    for n in 0..11 {
+        let scout = finished_scout(&api, &format!("scout-{n:02}"), ALPHA);
+        capture(&api, &scout, "a finding");
+        relay(&api, &scout, &format!("k-{n}")).unwrap();
+    }
+    let listed = snapshot(&api);
+    assert!(
+        listed.contains(&format!(
+            "- task {older} 'Find the slow query (scout-old)' (not yet relayed)"
+        )),
+        "{listed}"
+    );
+}
+
+#[test]
+fn the_snapshot_lists_every_unrelayed_report_up_to_fifty_and_the_ten_newest_relayed() {
+    let (_directory, api) = api_with(RelayRuntime::new("ok"));
+    for n in 0..52 {
+        let scout = finished_scout(&api, &format!("unrelayed-{n:02}"), ALPHA);
+        capture(&api, &scout, "a finding");
+    }
+    for n in 0..12 {
+        let scout = finished_scout(&api, &format!("relayed-{n:02}"), ALPHA);
+        capture(&api, &scout, "a finding");
+        relay(&api, &scout, &format!("k-{n}")).unwrap();
+    }
+    let listed = snapshot(&api);
+    let unrelayed = listed.matches("(not yet relayed)").count();
+    let relayed = listed.matches("(relayed)").count();
+    assert_eq!(unrelayed, 50, "{listed}");
+    assert_eq!(relayed, 10, "{listed}");
+    assert!(listed.contains("Scout reports: 60"), "{listed}");
 }
 
 #[test]

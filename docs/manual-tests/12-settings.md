@@ -517,21 +517,21 @@ Purpose: each switch saves when you click it, shows its own result line, and kee
 2. Click the switch **Let the orchestrator act on its own**. Read the result line under it.
 3. Open **Details** under that switch. Read the text.
 4. Click the switch **Propose tasks that end in a pull request**. Read the result line under it.
-5. Click the switch **Read-only task tools in chat**. Read the result line under it.
+5. Click the switch **Read-only task tools in chat** to turn it off. It is on by default. Read the result line under it.
 6. Quit the app. Wait two minutes and check that `pgrep -fl orchestrator-daemon` prints nothing. Start the app as `00-setup.md` section 4 says. Do not run section 9, because it deletes the data folder. Open **Settings > Autonomy** and read the three switches.
 7. Look for a button named **Save changes** on the Autonomy page.
 
 **Expected:**
 
-- Step 1: **Let the orchestrator act on its own** is on, with the hint "Starts and retries tasks without asking." **Propose tasks that end in a pull request** is off, with the hint "You still approve each one." **Read-only task tools in chat** is off, with the hint "Lets chat look up a task's state and report. Read only."
+- Step 1: **Let the orchestrator act on its own** is on, with the hint "Starts and retries tasks without asking." **Propose tasks that end in a pull request** is off, with the hint "You still approve each one." **Read-only task tools in chat** is on, with the hint "Lets chat look up a task's state and report. Read only."
 - Step 2: the result line reads "Saved." The switch is off. There is no Save button.
 - Step 3: the text starts "When this is on, the orchestrator starts tasks, retries them," and ends "When this is off, every action waits for your approval, unless a standing approval covers it."
 - Step 4: the result line reads "Saved. New proposals follow this setting; proposals already waiting are checked again when you approve them."
 - Step 5: the result line reads "Saved. The next message in the orchestrator chat follows this setting."
-- Step 6: after the restart, **Let the orchestrator act on its own** is off. The other two switches are on. The page reads these values from the daemon's settings.
+- Step 6: after the restart, **Let the orchestrator act on its own** is off. **Propose tasks that end in a pull request** is on. **Read-only task tools in chat** is off. The page reads these values from the daemon's settings.
 - Step 7: no such button. The switches save on click.
 
-**Reset:** Turn **Let the orchestrator act on its own** on, its default. Turn **Propose tasks that end in a pull request** off and **Read-only task tools in chat** off, their defaults. Each click shows its "Saved." line.
+**Reset:** Turn **Let the orchestrator act on its own** on, its default. Turn **Propose tasks that end in a pull request** off and **Read-only task tools in chat** on, their defaults. Each click shows its "Saved." line.
 
 **Known limitations:**
 
@@ -750,7 +750,7 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 5. In **Preferences for**, choose `manual-test-project` and read the list. Then choose `Auto stream` and read the list.
 6. Leave **Learnings for** on **Global**. Open **Add learning**. Type the key `st-learn` and the text `Checks run on save`. Click **Add learning**.
 7. In **Learnings for**, choose `manual-test-project`. Read the list.
-8. In **Shared preferences**, open **Add shared preference**. Type the key `repo` and the text `the repo is at /Users/someone/code`. Click **Add shared preference**. Read the result. Then clear both fields.
+8. In **Shared preferences**, open **Add shared preference**. Type the key `api` and the text `key sk-abcdefghijkl`. Click **Add shared preference**. Read the result. Then clear both fields.
 9. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Memory**. In **Preferences for**, choose `manual-test-project`. In **Learnings for**, leave **Global**. Read both lists.
 
 **Expected:**
@@ -762,7 +762,7 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 - Step 5: `manual-test-project` lists `pm-note` only. `Auto stream` lists `ws-note` only.
 - Step 6: the result line reads "Added st-learn." **Learnings for** on Global lists `st-learn` with "Written by the user."
 - Step 7: the list shows "No entries here yet." The Global learning does not appear for this project.
-- Step 8: the result line for shared preferences reads "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password, a token or a file path. Nothing was changed." The list does not change. This is the same check as TC-P-02.
+- Step 8: the result line for shared preferences reads "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password or a token. Nothing was changed." The list does not change. This is the same check as TC-P-02.
 - Step 9: after the restart, `manual-test-project` lists `pm-note`. **Learnings for** on Global lists `st-learn`.
 
 **Reset:** Click **Remove** on `pm-note`, `ws-note` and `st-learn`. Each removal shows its "Removed" line. The workstream `Auto stream` stays, because Settings has no control to remove it. Setup section 9 clears it.

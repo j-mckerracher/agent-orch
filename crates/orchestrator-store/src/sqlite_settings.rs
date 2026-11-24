@@ -36,13 +36,14 @@ pub struct OrchestratorSettings {
     pub mode: MonitoringMode,
     /// Phase 4b: chat may propose a task that ends in a pull request. Off by default.
     pub chat_pr_delivery: bool,
-    /// Phase 6b: the read-only task tools for the orchestrator chat. Off by default.
+    /// Phase 6b: the read-only task tools for the orchestrator chat. On by default for every install
+    /// (migration 0077); the user can turn it off in Settings.
     pub mcp: McpSettings,
     /// Migration 0055: the directory a task runs in when it is not clear which project it
     /// belongs to. The daemon validates the path before it is stored. `None` means none is set.
     pub home_directory: Option<String>,
     pub dispatch_defaults: DispatchDefaults,
-    /// Migration 0076 (DPES-692): the machine-wide task policy, the bottom layer under a
+    /// Migration 0085 (DPES-692): the machine-wide task policy, the bottom layer under a
     /// project's row and a task's own choice. Set through `settings.set` only.
     pub policy_defaults: PolicyDefaults,
     /// Migration 0066 (DPES-1108 phase 5): the orchestrator runs autonomous-class actions on its

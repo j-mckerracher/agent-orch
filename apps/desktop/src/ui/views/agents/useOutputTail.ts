@@ -5,6 +5,9 @@ import { useGate, useServices, useStore } from "../../services";
 
 export const OUTPUT_POLL_MS = 2000;
 
+/** The state type lives in the AppData store; re-exported for the chat view that reads it. */
+export type { OutputTailState };
+
 /** `poll` keeps refreshing while true; otherwise the tail is read once (and once more when `poll` turns false). */
 export function useOutputTail(taskId: string, sessionId: string, poll: boolean): OutputTailState {
   const { data } = useServices();

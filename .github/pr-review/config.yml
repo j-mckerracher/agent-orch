@@ -1,0 +1,274 @@
+schema_version: "1.0"
+
+product:
+  name: "AI PR Review Orchestrator"
+  tracker_id: "ai-pr-review-v1"
+
+triggers:
+  automatic_events: [pull_request_opened]
+  manual_after_open: true
+  automatic_fork_ai_review: false
+  automatic_draft_ai_review: false
+  strict_opened_sha: false
+  manual_dispatch_any_branch: false
+
+rate_limits:
+  max_manual_runs_per_actor_per_day: 8
+  max_manual_runs_per_repo_per_hour: 30
+
+traceability:
+  structured_block_start: "<!-- ai-pr-review:work-items:start -->"
+  structured_block_end: "<!-- ai-pr-review:work-items:end -->"
+  exemption:
+    label: "pr-review/work-item-exempt"
+    minimum_actor_permission: maintain
+    require_reason: true
+    allowed_reasons:
+      - documentation-only
+      - typo-only
+      - internal-maintenance
+      - emergency-hotfix
+      - automated-dependency-update
+  providers:
+    github:
+      enabled: true
+      allowed_hosts: [github.com]
+      allow_cross_repository: false
+      cross_repository_credential: none
+      api_base_url: https://api.github.com
+    azure_devops:
+      enabled: false
+      allowed_hosts: [unused.invalid]
+      base_url: https://unused.invalid
+      organization: unused
+      project: unused
+    generic:
+      enabled: false
+      allowed_hosts: []
+
+writeback:
+  mode: best_effort
+  on_review_started: true
+  on_review_completed: true
+  on_fix_issue_created: true
+  on_fix_pr_opened: false
+  on_fix_completed: false
+  allow_transitions: false
+  fail_review_on_error: false
+
+cost:
+  max_parallel_specialists: 5
+  max_parallel_verifiers: 4
+  max_specialists_per_run: 13
+  max_verifier_shards: 4
+  low_risk_model: small
+  high_risk_model: medium
+  specialist_max_turns: 18
+  verifier_max_turns: 15
+  specialist_max_ai_credits: 350
+  verifier_max_ai_credits: 400
+  timeout_minutes: 25
+
+publication:
+  mode: advisory
+  check_name: "AI PR Review"
+  sticky_summary: true
+  inline_comments: false
+  max_published_findings: 15
+  max_fix_candidate_issues: 5
+  create_issue_labels:
+    - ai-review-fix
+    - fix-agent-ready
+
+small_fix_policy:
+  enabled: true
+  allowed_severities: [Low, Medium]
+  minimum_confidence: 0.92
+  maximum_files: 1
+  maximum_estimated_changed_lines: 25
+  require_corroborated: true
+  require_validation_command: true
+  max_producer_attempts: 3
+  denied_categories:
+    - security-vulnerability
+    - secret-exposure
+    - authentication
+    - authorization
+    - cryptography
+    - public-api
+    - schema-migration
+    - data-loss
+    - concurrency
+    - dependency-upgrade
+    - workflow-policy
+    - architecture-change
+    - generated-code
+    - vendored-code
+    - compliance
+
+routing:
+  baseline_reviewers: [correctness, test-adequacy, security-supply-chain]
+  conditional_reviewers:
+    architecture-compatibility:
+      any_signal: [public_api, cross_module, schema, migration, dependency_direction]
+    security-supply-chain:
+      any_signal: [auth, input_boundary, secrets, crypto, dependency, workflow, iac]
+    performance-resources:
+      any_signal: [hot_path, query, loop, concurrency, large_data, model_pipeline]
+
+reviewers:
+  registry:
+    correctness:
+      kind: builtin
+      enabled: true
+      budget_class: low
+    test-adequacy:
+      kind: builtin
+      enabled: true
+      budget_class: low
+    security-supply-chain:
+      kind: builtin
+      enabled: true
+      budget_class: high
+    architecture-compatibility:
+      kind: builtin
+      enabled: true
+      budget_class: high
+    performance-resources:
+      kind: builtin
+      enabled: true
+      budget_class: high
+  extension_registry:
+    web-frontend-compatibility:
+      kind: extension
+      enabled: false
+      budget_class: low
+      any_signal: [browser_boundary, accessibility_surface]
+    android-lifecycle-compatibility:
+      kind: extension
+      enabled: false
+      budget_class: high
+      any_signal: [manifest_permission, lifecycle, api_level]
+    ios-concurrency-lifecycle:
+      kind: extension
+      enabled: false
+      budget_class: high
+      any_signal: [entitlement, privacy_manifest, actor_isolation]
+    backend-service-resilience:
+      kind: extension
+      enabled: true
+      budget_class: high
+      any_signal: [transaction_boundary, migration]
+    infrastructure-blast-radius:
+      kind: extension
+      enabled: false
+      budget_class: high
+      any_signal: [iam, blast_radius]
+    mlops-data-lineage:
+      kind: extension
+      enabled: false
+      budget_class: high
+      any_signal: [model_artifact, training_pipeline, feature_schema]
+    sec-attacker-input:
+      kind: extension
+      enabled: true
+      budget_class: low
+    sec-authz:
+      kind: extension
+      enabled: true
+      budget_class: low
+    sec-secrets:
+      kind: extension
+      enabled: true
+      budget_class: low
+    sec-supply-chain:
+      kind: extension
+      enabled: true
+      budget_class: low
+    sec-unsafe-execution:
+      kind: extension
+      enabled: true
+      budget_class: low
+    sec-security-regression:
+      kind: extension
+      enabled: true
+      budget_class: high
+
+profiles:
+  default: [base, security]
+
+collectors:
+  registry:
+    - id: build-gradle
+      command_id: gradle-build
+      execution_class: untrusted_code
+      runs_on: ubuntu-latest
+      timeout_minutes: 15
+      network: none
+      output_bytes_limit: 1048576
+      stdout_lines_limit: 2000
+      command_template: "gradle build --no-daemon"
+    - id: lint-eslint
+      command_id: eslint
+      execution_class: trusted_analyzer
+      runs_on: ubuntu-latest
+      timeout_minutes: 5
+      network: none
+      output_bytes_limit: 524288
+      stdout_lines_limit: 1000
+      command_template: "eslint --format json ."
+    - id: test-unit-pytest
+      command_id: pytest
+      execution_class: untrusted_code
+      runs_on: ubuntu-latest
+      timeout_minutes: 20
+      network: none
+      output_bytes_limit: 2097152
+      stdout_lines_limit: 4000
+      command_template: "pytest -q"
+    - id: sast-semgrep
+      command_id: semgrep
+      execution_class: trusted_analyzer
+      runs_on: ubuntu-latest
+      timeout_minutes: 10
+      network: none
+      output_bytes_limit: 1048576
+      stdout_lines_limit: 2000
+      command_template: "semgrep --json ."
+    - id: dependency-audit
+      command_id: osv-scanner
+      execution_class: trusted_analyzer
+      runs_on: ubuntu-latest
+      timeout_minutes: 10
+      network: none
+      output_bytes_limit: 524288
+      stdout_lines_limit: 1000
+      command_template: "osv-scanner --json ."
+    - id: ios-xcodebuild
+      command_id: xcodebuild-test
+      execution_class: platform_isolated
+      runs_on: macos-latest
+      timeout_minutes: 25
+      network: none
+      output_bytes_limit: 2097152
+      stdout_lines_limit: 4000
+      command_template: "xcodebuild test -scheme CI"
+
+context:
+  relationships:
+    builtin:
+      enabled: true
+    semantic_provider:
+      type: none
+      required: false
+
+context_budgets:
+  max_symbols: 500
+  max_evidence_references: 100
+  max_logs: 2000
+
+metrics:
+  retention_days: 90
+
+# Generated for mc-innersource/motif-mcao by GitHub Agentic Workflow Setup.
+# Changes are proposed through a setup pull request; model workers remain read-only.

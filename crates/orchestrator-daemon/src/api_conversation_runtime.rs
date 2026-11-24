@@ -19,24 +19,27 @@
 //! was given (an exact name and version); a runtime that does not match never
 //! receives a message.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
-use orchestrator_agents::{SelectionReason, UsageReport};
+use orchestrator_agents::{AgentCatalog, SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
-    parse_block, Action, ActionBlock, BlockScope, HeldBlock, ReplyFilter,
+    parse_block, Action, BlockError, BlockScope, HeldBlock, ReplyFilter,
 };
 use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTED};
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationError, ConversationTarget, ConversationTurn, ConversationUsageReceipt,
-    SqliteStore, Store, TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
-    MAX_REPLY_CHUNK_BYTES,
+    QueuedConversationMessage, SqliteStore, Store, TurnBlock, TurnOutcome, TurnPermission,
+    TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
 };
 
-use super::actions::promotion_denial;
+use super::actions::task_denial;
 use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
@@ -69,7 +72,7 @@ pub(crate) struct RuntimeIdentity {
 
 /// A model and effort chosen in the picker for one message (DPES-1105). The
 /// service passes `None` when the message carries no choice.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Choice {
     pub agent: String,
     pub model: Option<String>,
@@ -146,6 +149,10 @@ pub(crate) struct TurnRequest {
     /// The coordinator charter (DPES-1108 phase 7), set only for a project coordinator's turn.
     /// It is instructions, so the prompt places it outside the app state.
     pub charter: Option<String>,
+    /// Working directory for a Full-tier turn (DPES-1105): the project's folder for a project or
+    /// single-project workstream chat, or the configured `home_directory` for a global chat.
+    /// `None` (and any non-Full tier) runs in the per-turn scratch directory.
+    pub working_dir: Option<PathBuf>,
 }
 
 /// Why a turn could not be answered. Maps to a stable code; runtime-supplied
@@ -226,6 +233,43 @@ fn refusal_code(reason: SelectionReason) -> &'static str {
 /// closed when `cancel` runs, so output after it is discarded.
 pub(crate) trait TurnControl: Send {
     fn cancel(&self);
+
+    fn interrupt(&self) {
+        self.cancel();
+    }
+
+    /// Returns `true` when the runtime accepted steering natively in place.
+    fn steer(&self, _text: &str) -> bool {
+        false
+    }
+}
+pub(crate) enum SteerResult {
+    Native(ConversationTurn),
+    Restarted(BegunTurn),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StoredMode {
+    Legacy { level: PermissionLevel },
+    Chosen { chosen: BTreeMap<String, String> },
+}
+
+fn encode_mode_request(mode: &ModeRequest) -> Result<String, ConversationError> {
+    let stored = match mode {
+        ModeRequest::Legacy(level) => StoredMode::Legacy { level: *level },
+        ModeRequest::Chosen(chosen) => StoredMode::Chosen {
+            chosen: chosen.clone(),
+        },
+    };
+    serde_json::to_string(&stored).map_err(|_| ConversationError::InvalidInput("mode"))
+}
+
+fn decode_mode_request(raw: &str) -> Option<ModeRequest> {
+    match serde_json::from_str::<StoredMode>(raw).ok()? {
+        StoredMode::Legacy { level } => Some(ModeRequest::Legacy(level)),
+        StoredMode::Chosen { chosen } => Some(ModeRequest::Chosen(chosen)),
+    }
 }
 
 /// Produces reply text. `start_turn` must return promptly and deliver output
@@ -257,6 +301,12 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     fn verified(&self, identity: &RuntimeIdentity) -> bool {
         let _ = identity;
         true
+    }
+
+    /// The last definitive catalog of each task agent the runtime can read, for the snapshot's
+    /// model lines. A runtime that reads no catalogs offers none.
+    fn last_known_catalogs(&self) -> Vec<AgentCatalog> {
+        Vec::new()
     }
 
     /// Settle which agent answers before the request gate is taken, so a slow
@@ -314,6 +364,8 @@ struct Shared {
     completed: Mutex<Vec<CompletedTurn>>,
     /// Called after a turn is queued in `completed`, so the pass runs at once. Set once.
     on_completed: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Called after a turn completes normally so the oldest queued follow-up message drains.
+    on_drain: OnceLock<Box<dyn Fn(ConversationTarget) + Send + Sync>>,
     /// What each running turn is doing, keyed by turn id.
     board: Arc<ActivityBoard>,
 }
@@ -377,7 +429,7 @@ impl Shared {
     /// Complete a running turn and record its action block in the same store
     /// transaction. A store error rolls that back, so the block is retried as
     /// rejected; if that also fails the turn fails, and is never left running.
-    fn complete(&self, turn_id: &str, block: TurnBlock) {
+    fn complete(&self, turn_id: &str, target: &ConversationTarget, block: TurnBlock) {
         let stored = match self.store.complete_conversation_turn(turn_id, block) {
             Err(_) => self
                 .store
@@ -389,6 +441,9 @@ impl Shared {
                 self.controls().remove(turn_id);
                 if !proposals.is_empty() {
                     self.queue_completed(turn_id, proposals);
+                }
+                if let Some(drain) = self.on_drain.get() {
+                    drain(target.clone());
                 }
             }
             Ok(None) => {}
@@ -402,28 +457,76 @@ impl Shared {
     }
 }
 
-/// Whether a turn may carry action proposals (DPES-1105). Only a session that
-/// negotiated `orchestrator_actions` and a turn at `Restricted` or `Auto` qualify.
-/// Auto has a shell, so a turn there could read the daemon's token. The approver
-/// secret keeps a session that only holds the token from calling `actions.resolve`,
-/// and every card still needs the user's approval, but a shell can edit the store or
-/// replace the daemon, and no credential stops that. The user accepted that limit so
-/// the default chat level (Auto) can propose. Extended and Full never carry proposals.
+/// Whether a turn may carry action proposals (DPES-1105). A session that negotiated
+/// `orchestrator_actions` gets the block at every level. Each card still needs the user's
+/// approval, except the autonomous class the daemon runs on its own (DPES-1108 phase 5).
+/// Auto and Full have a shell, so such a turn could read the daemon's token. The approver
+/// secret keeps a session that only holds the token from calling `actions.resolve`, but a
+/// shell can edit the store or replace the daemon, and no credential stops that. The user
+/// accepted that limit, and a Full turn is an explicit per-turn choice.
 pub(crate) fn turn_actions(negotiated: bool, level: PermissionLevel) -> bool {
-    negotiated && level_allows_actions(level)
+    negotiated && level_may_propose_actions(level)
 }
 
-/// The levels whose turns may carry proposals and whose stored proposals may be resolved.
-/// Merge cards and standing approvals stay Restricted-only (`api_landing`, `grant_matcher`).
-pub(crate) fn level_allows_actions(level: PermissionLevel) -> bool {
-    matches!(level, PermissionLevel::Restricted | PermissionLevel::Auto)
+/// Every level's turns may propose actions (including merge cards), and the user may resolve the
+/// stored proposals of any of them. A proposal is a card the user approves, so the level never
+/// withholds it. Merge cards stay always-a-card (never autonomous). Standing grants cover any
+/// level that may propose actions, while never covering `NEVER_GRANTABLE` kinds and keeping merge
+/// grants explicit. The match is exhaustive, so a new level must decide this too.
+pub(crate) fn level_may_propose_actions(level: PermissionLevel) -> bool {
+    match level {
+        PermissionLevel::Restricted
+        | PermissionLevel::Extended
+        | PermissionLevel::Auto
+        | PermissionLevel::Full => true,
+    }
 }
 
-/// Whether a turn is offered the read-only MCP server (DPES-1105 phase 6b): the setting is
-/// on, the turn is at Restricted and it is not a wake turn. Auto, Full and task runs never
-/// get it, whatever the setting says.
-pub(crate) fn turn_mcp(enabled: bool, level: PermissionLevel, wake: bool) -> bool {
-    enabled && level == PermissionLevel::Restricted && !wake
+/// Whether a turn at this level may run its actions on its own, without the user's click
+/// (DPES-1108 phase 5). Only Restricted and Auto. A Full turn's proposals stay cards for the user
+/// to approve, as the Full confirmation requires, until the user decides otherwise.
+pub(crate) fn level_may_act_unattended(level: PermissionLevel) -> bool {
+    match level {
+        PermissionLevel::Restricted | PermissionLevel::Auto => true,
+        PermissionLevel::Extended | PermissionLevel::Full => false,
+    }
+}
+
+/// Whether a turn is offered the read-only MCP server (DPES-1105 phase 6b): the setting is on
+/// and the turn is not a wake turn, at every level. A wake turn has no user words. `mcp_view`
+/// also refuses a turn that relays a report.
+pub(crate) fn turn_mcp(enabled: bool, wake: bool) -> bool {
+    enabled && !wake
+}
+
+/// Working directory for a Full-tier chat turn (DPES-1105):
+/// - Project / coordinator chat: the project's registered folder.
+/// - Workstream chat: if its linked tasks all belong to one project, that project's folder;
+///   otherwise `None` (falls back to the per-turn scratch directory).
+/// - Global chat: the configured `home_directory`, if set and present on disk.
+/// Missing directories fall back to `None` (scratch) so a removed path never breaks chat.
+pub(crate) fn full_turn_working_dir(
+    store: &SqliteStore,
+    target: &ConversationTarget,
+) -> Option<PathBuf> {
+    let candidate = match target {
+        ConversationTarget::Project(project_id) => Some(PathBuf::from(project_id)),
+        ConversationTarget::Workstream(workstream_id) => {
+            let tasks = store.list_workstream_tasks(workstream_id).ok()?;
+            let projects: BTreeSet<&str> = tasks.iter().map(|t| t.project_id.as_str()).collect();
+            if projects.len() == 1 {
+                projects.into_iter().next().map(PathBuf::from)
+            } else {
+                None
+            }
+        }
+        ConversationTarget::Global => store
+            .orchestrator_settings()
+            .ok()
+            .and_then(|settings| settings.home_directory)
+            .map(PathBuf::from),
+    };
+    candidate.filter(|path| path.is_dir())
 }
 
 /// The reply channel for one turn. Cloneable and safe to use from any thread.
@@ -435,9 +538,9 @@ pub(crate) struct ReplySink {
     /// The session negotiated `orchestrator_actions`. Without it a held block is
     /// stripped, never parsed.
     actions: bool,
-    /// The level the turn ran at. A merge card is approvable only from a Restricted turn.
+    /// The level the turn ran at.
+    #[allow(dead_code)]
     level: PermissionLevel,
-    /// What opened the turn. Recorded on each usage receipt.
     trigger: TurnTrigger,
     /// Holds back an action block as it streams in. Shared by clones, so the
     /// order of output is the order of the lock.
@@ -489,6 +592,15 @@ impl ReplySink {
 
     pub(crate) fn touch(&self) {
         self.shared.board.touch(&self.turn_id);
+    }
+
+    /// Marks the turn as one that started a web fetch or search (DPES-1105 part 3b). `Err` when the
+    /// mark cannot be stored: the caller fails the turn, since an unmarked web read may act.
+    pub(crate) fn mark_web_read(&self) -> Result<(), ()> {
+        self.shared
+            .store
+            .mark_turn_read_web(&self.turn_id)
+            .map_err(|_| ())
     }
 
     /// Stores a tool call that began and shows it as the running tool. Best effort.
@@ -572,7 +684,7 @@ impl ReplySink {
             let _ = self.append(&end.tail);
         }
         let block = self.block(end.block);
-        self.shared.complete(&self.turn_id, block);
+        self.shared.complete(&self.turn_id, &self.target, block);
     }
 
     /// Decides what the held block, if any, does to the turn. An accepted block
@@ -599,7 +711,8 @@ impl ReplySink {
             // Each `task.propose` is checked against its own project's envelope as it is
             // now. `resolve_as` checks a task again on approve, because the project's mode
             // or `chat_pr_delivery` may change before the user decides (DPES-1105).
-            Ok(block) if self.targets_in_scope(&block) => {
+            Ok(block) => {
+                let block = block.screened(|_, action| self.target_refusal(action));
                 let store = &*self.shared.store;
                 // A merge without a method gets the project's method now, so the card shows
                 // and the digest binds the method that will run.
@@ -609,15 +722,13 @@ impl ReplySink {
                 TurnBlock::Accepted(block.checked_with(|action| {
                     match action {
                         Action::TaskPropose(propose) => {
-                            denial_of(store, propose).or_else(|| promotion_denial(store, propose))
+                            denial_of(store, propose).or_else(|| task_denial(store, propose))
                         }
                         Action::TaskRevise(revise) => revise_denial(store, revise),
-                        // A merge from a turn above Restricted, for a pull request the app has not
-                        // read, at another head, or that would be refused now is stored already
-                        // `failed`, never approvable.
-                        Action::DeliveryMerge(_) if self.level != PermissionLevel::Restricted => {
-                            Some(orchestrator_core::task_envelope::Denial::Delivery)
-                        }
+                        // A merge for a pull request the app has not read, at another head, or
+                        // that would be refused now is stored already `failed`, never approvable.
+                        // Any level that may propose actions may propose a merge card; the user
+                        // still approves every merge card (never autonomous).
                         Action::DeliveryMerge(merge) => merge_denial(
                             store,
                             merge,
@@ -640,52 +751,53 @@ impl ReplySink {
         }
     }
 
-    /// In a workstream conversation, an objective revision must name one of that
-    /// workstream's objectives, and a task cancel or retry one of its tasks. In a coordinator's
-    /// conversation, every task named must be of its project and every routed request an open
-    /// one of its project. The lookups need the store, so they are checked here.
-    fn targets_in_scope(&self, block: &ActionBlock) -> bool {
-        if let ConversationTarget::Project(project_id) = &self.target {
-            return self.targets_in_project(block, project_id);
-        }
-        let ConversationTarget::Workstream(workstream_id) = &self.target else {
-            return true;
+    /// The refusal of one action whose objective, task or routed request lies outside this
+    /// conversation's scope: in a workstream, an objective or task of another workstream; in a
+    /// coordinator's conversation, a task of another project or a routed request not open to it.
+    /// A store lookup decides it, so it cannot be checked in the parser.
+    fn target_refusal(&self, action: &Action) -> Option<BlockError> {
+        let in_scope = match &self.target {
+            ConversationTarget::Project(project_id) => self.in_project(action, project_id),
+            ConversationTarget::Workstream(workstream_id) => {
+                self.in_workstream(action, workstream_id)
+            }
+            _ => true,
         };
-        let store = &self.shared.store;
-        block.actions().iter().all(|action| {
-            let objective_in_scope = action.revised_objective().is_none_or(|objective_id| {
-                store
-                    .get_objective(objective_id)
-                    .is_ok_and(|objective| objective.workstream_id == *workstream_id)
-            });
-            let task_in_scope = action.target_task().is_none_or(|task_id| {
-                store
-                    .workstream_task_link(task_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|link| link.workstream_id == *workstream_id)
-            });
-            objective_in_scope && task_in_scope
-        })
+        (!in_scope).then_some(BlockError::OutOfScope)
     }
 
-    fn targets_in_project(&self, block: &ActionBlock, project_id: &str) -> bool {
+    fn in_workstream(&self, action: &Action, workstream_id: &str) -> bool {
         let store = &self.shared.store;
-        block.actions().iter().all(|action| {
-            let task_in_project = action.target_task().is_none_or(|task_id| {
-                store
-                    .get(task_id)
-                    .is_ok_and(|task| task.contract.project_id == project_id)
-            });
-            let request_open = action.routed_request().is_none_or(|request_id| {
-                store
-                    .routed_request(request_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|request| request.project_id == project_id && !request.answered)
-            });
-            task_in_project && request_open
-        })
+        let objective_in_scope = action.revised_objective().is_none_or(|objective_id| {
+            store
+                .get_objective(objective_id)
+                .is_ok_and(|objective| objective.workstream_id == workstream_id)
+        });
+        let task_in_scope = action.target_task().is_none_or(|task_id| {
+            store
+                .workstream_task_link(task_id)
+                .ok()
+                .flatten()
+                .is_some_and(|link| link.workstream_id == workstream_id)
+        });
+        objective_in_scope && task_in_scope
+    }
+
+    fn in_project(&self, action: &Action, project_id: &str) -> bool {
+        let store = &self.shared.store;
+        let task_in_project = action.target_task().is_none_or(|task_id| {
+            store
+                .get(task_id)
+                .is_ok_and(|task| task.contract.project_id == project_id)
+        });
+        let request_open = action.routed_request().is_none_or(|request_id| {
+            store
+                .routed_request(request_id)
+                .ok()
+                .flatten()
+                .is_some_and(|request| request.project_id == project_id && !request.answered)
+        });
+        task_in_project && request_open
     }
 
     pub(crate) fn fail(&self, failure: RuntimeFailure) {
@@ -764,19 +876,31 @@ impl ConversationService {
         pinned: bool,
         load: Arc<LoadHandle>,
     ) -> Self {
-        Self {
-            shared: Arc::new(Shared {
-                store,
-                load,
-                controls: Mutex::new(HashMap::new()),
-                completed: Mutex::new(Vec::new()),
-                on_completed: OnceLock::new(),
-                board: Arc::default(),
-            }),
+        let shared = Arc::new(Shared {
+            store,
+            load,
+            controls: Mutex::new(HashMap::new()),
+            completed: Mutex::new(Vec::new()),
+            on_completed: OnceLock::new(),
+            on_drain: OnceLock::new(),
+            board: Arc::default(),
+        });
+        let service = Self {
+            shared: shared.clone(),
             runtime,
             workstreams,
             pinned,
-        }
+        };
+        let drain_service = service.clone();
+        let _ = shared.on_drain.set(Box::new(move |target| {
+            let service = drain_service.clone();
+            let _ = std::thread::Builder::new()
+                .name("conversation-queue-drain".into())
+                .spawn(move || {
+                    service.drain_next_queued(&target);
+                });
+        }));
+        service
     }
 
     /// The live activity of running turns; the executor's sessions share it.
@@ -1098,6 +1222,7 @@ impl ConversationService {
                     &self.shared.load.read(Instant::now()),
                     // A turn with no user words: a wake, or a relay of an agent's report.
                     wake.is_none() && relay.is_none(),
+                    &self.runtime.last_known_catalogs(),
                 );
                 // A turn nobody asked for sees no path or token a task title may hold.
                 let snapshot = if wake.is_some() {
@@ -1113,13 +1238,16 @@ impl ConversationService {
             }),
             actions,
             wake: wake.cloned(),
-            mcp: self.mcp_view(tier, wake.is_some(), relay.is_some()),
+            mcp: self.mcp_view(turn_id, wake.is_some(), relay.is_some()),
             charter: match target {
                 ConversationTarget::Project(id) => {
                     Some(coordinator_charter(&self.shared.store, id))
                 }
                 _ => None,
             },
+            working_dir: (tier == PermissionLevel::Full)
+                .then(|| full_turn_working_dir(&self.shared.store, target))
+                .flatten(),
         };
         let sink = ReplySink {
             shared: self.shared.clone(),
@@ -1142,7 +1270,7 @@ impl ConversationService {
     /// The read-only view for a turn that may be offered the MCP server. One read of the
     /// settings; a read error means off. A turn that relays a scout report is never
     /// offered it: it already runs at the least authority.
-    fn mcp_view(&self, level: PermissionLevel, wake: bool, relay: bool) -> Option<Arc<McpView>> {
+    fn mcp_view(&self, turn_id: &str, wake: bool, relay: bool) -> Option<Arc<McpView>> {
         let enabled = !relay
             && self
                 .shared
@@ -1150,7 +1278,8 @@ impl ConversationService {
                 .orchestrator_settings()
                 .map(|settings| settings.mcp.enabled)
                 .unwrap_or(false);
-        turn_mcp(enabled, level, wake).then(|| Arc::new(McpView::new(self.shared.store.clone())))
+        turn_mcp(enabled, wake)
+            .then(|| Arc::new(McpView::new(self.shared.store.clone(), turn_id.to_owned())))
     }
 
     /// Refuses a selected agent only when the daemon has no pins at all. A
@@ -1272,6 +1401,25 @@ impl ConversationService {
         target: &ConversationTarget,
         turn_id: &str,
     ) -> Result<(ConversationTurn, bool), ConversationError> {
+        self.stop_turn(target, turn_id, "", false)
+    }
+
+    /// Gracefully interrupt a running turn without auto-draining queued messages.
+    pub(crate) fn interrupt(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+    ) -> Result<(ConversationTurn, bool), ConversationError> {
+        self.stop_turn(target, turn_id, "interrupted", true)
+    }
+
+    fn stop_turn(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+        detail: &str,
+        graceful: bool,
+    ) -> Result<(ConversationTurn, bool), ConversationError> {
         let store = &self.shared.store;
         let turn = store
             .conversation_turn(turn_id)?
@@ -1281,18 +1429,113 @@ impl ConversationService {
             return Err(ConversationError::TurnNotFound);
         }
         let applied = store
-            .finish_conversation_turn(turn_id, &TurnOutcome::Cancelled)?
+            .finish_conversation_turn_with_detail(turn_id, &TurnOutcome::Cancelled, detail)?
             .is_some();
         if applied {
             let control = self.shared.controls().remove(turn_id);
             if let Some(control) = control {
-                control.cancel();
+                if graceful {
+                    control.interrupt();
+                } else {
+                    control.cancel();
+                }
             }
         }
         let turn = store
             .conversation_turn(turn_id)?
             .ok_or(ConversationError::TurnNotFound)?;
         Ok((turn, applied))
+    }
+
+    /// Enqueue a follow-up message to drain after the currently running turn finishes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue(
+        &self,
+        target: &ConversationTarget,
+        id: &str,
+        idempotency_key: &str,
+        text: &str,
+        choice: Option<&Choice>,
+        mode: &ModeRequest,
+        actions: bool,
+    ) -> Result<QueuedConversationMessage, ConversationError> {
+        let selection_json = choice
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| ConversationError::InvalidInput("selection"))?;
+        let mode_json = encode_mode_request(mode)?;
+        self.shared.store.enqueue_conversation_message(
+            target,
+            id,
+            idempotency_key,
+            text,
+            selection_json.as_deref(),
+            &mode_json,
+            actions,
+        )
+    }
+
+    /// Steer the active turn: inject natively if the control supports it, otherwise interrupt
+    /// the active turn and immediately start a new turn with `text`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn steer(
+        &self,
+        target: &ConversationTarget,
+        active_turn_id: &str,
+        next_turn_id: &str,
+        text: &str,
+        choice: Option<&Choice>,
+        mode: ModeRequest,
+        negotiated: bool,
+    ) -> Result<SteerResult, ConversationError> {
+        let store = &self.shared.store;
+        let active = store
+            .conversation_turn(active_turn_id)?
+            .ok_or(ConversationError::TurnNotFound)?;
+        let page = store.conversation_page(target, 0, 1)?;
+        if page.conversation_id.as_deref() != Some(active.conversation_id.as_str()) {
+            return Err(ConversationError::TurnNotFound);
+        }
+        if active.state != TurnState::Running {
+            return Err(ConversationError::TurnNotRunning(active.state));
+        }
+        let native = self
+            .shared
+            .controls()
+            .get(active_turn_id)
+            .is_some_and(|control| control.steer(text));
+        if native {
+            let turn = store
+                .conversation_turn(active_turn_id)?
+                .ok_or(ConversationError::TurnNotFound)?;
+            return Ok(SteerResult::Native(turn));
+        }
+        let _ = self.interrupt(target, active_turn_id)?;
+        let begun = self.start(target, next_turn_id, text, choice, mode, negotiated)?;
+        Ok(SteerResult::Restarted(begun))
+    }
+
+    fn drain_next_queued(&self, target: &ConversationTarget) {
+        let Ok(Some(queued)) = self.shared.store.pop_next_queued_conversation_message(target)
+        else {
+            return;
+        };
+        let choice = queued
+            .selection_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Choice>(raw).ok());
+        let mode = decode_mode_request(&queued.mode_json)
+            .unwrap_or(ModeRequest::Legacy(PermissionLevel::Restricted));
+        let turn_id = crate::idempotency::stable_id("conversation-turn", &queued.idempotency_key);
+        let _ = self.runtime.prepare(choice.as_ref());
+        let _ = self.start(
+            target,
+            &turn_id,
+            &queued.text,
+            choice.as_ref(),
+            mode,
+            queued.actions,
+        );
     }
 
     /// The identity the default agent reports, which wake turns record. It is `unavailable`
@@ -1307,23 +1550,102 @@ mod mcp_gate_tests {
     use super::*;
 
     #[test]
-    fn turn_mcp_is_true_only_for_a_user_turn_at_restricted_with_the_setting_on() {
-        for level in [
-            PermissionLevel::Restricted,
-            PermissionLevel::Auto,
-            PermissionLevel::Full,
-            PermissionLevel::Extended,
-        ] {
-            for wake in [false, true] {
-                for enabled in [false, true] {
-                    let expected = enabled && !wake && level == PermissionLevel::Restricted;
-                    assert_eq!(
-                        turn_mcp(enabled, level, wake),
-                        expected,
-                        "{level:?} wake={wake} enabled={enabled}"
-                    );
-                }
-            }
+    fn a_user_turn_is_offered_the_mcp_server_only_while_the_setting_is_on() {
+        assert!(turn_mcp(true, false));
+        assert!(!turn_mcp(false, false));
+    }
+
+    #[test]
+    fn a_wake_turn_is_never_offered_the_mcp_server() {
+        assert!(!turn_mcp(true, true));
+        assert!(!turn_mcp(false, true));
+    }
+
+    #[test]
+    fn full_turn_working_dir_resolves_project_workstream_and_global_home() {
+        use orchestrator_core::workstream::Workstream;
+        use orchestrator_core::{
+            AutonomyPolicy, DeliveryPolicy, Project, TaskContract, TaskKind, VerificationPolicy,
+        };
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&temp.path().join("store.sqlite")).unwrap();
+        let repo_a = temp.path().join("repo-a");
+        let repo_b = temp.path().join("repo-b");
+        let home = temp.path().join("home");
+        std::fs::create_dir(&repo_a).unwrap();
+        std::fs::create_dir(&repo_b).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let a = repo_a.to_str().unwrap().to_owned();
+        let b = repo_b.to_str().unwrap().to_owned();
+        let h = home.to_str().unwrap().to_owned();
+
+        assert_eq!(full_turn_working_dir(&store, &ConversationTarget::Global), None);
+        store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                home_directory: Some(Some(h.clone())),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Global),
+            Some(home.clone())
+        );
+
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Project(a.clone())),
+            Some(repo_a.clone())
+        );
+        let missing = temp.path().join("does-not-exist").to_str().unwrap().to_owned();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Project(missing)),
+            None
+        );
+
+        for root in [&a, &b] {
+            store
+                .register_project(&Project {
+                    id: root.clone(),
+                    root_path: root.clone(),
+                    settings: json!({}),
+                })
+                .unwrap();
         }
+        let ws = Workstream::new("ws-1", "One project", "s").unwrap();
+        store.create_workstream(&ws, "user").unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id.clone())),
+            None
+        );
+        let make_task = |id: &str, project_id: &str| TaskContract {
+            id: id.into(),
+            project_id: project_id.into(),
+            parent_id: None,
+            objective: id.into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 1,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
+        store.create(&make_task("task-1", &a)).unwrap();
+        store.link_task(&ws.id, "task-1", None).unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id.clone())),
+            Some(repo_a.clone())
+        );
+        store.create(&make_task("task-2", &b)).unwrap();
+        store.link_task(&ws.id, "task-2", None).unwrap();
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id)),
+            None
+        );
     }
 }

@@ -1,6 +1,6 @@
 # Security Architecture and Threat Model
 
-Updated: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
+Updated: 2026-11-23 (DPES-1105 task.propose fields: section 6 not-autonomous list). Earlier: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
 5 to 8: preferences, coordinators and wake caps in section 6).
 
 Status: M0-04 candidate. This document defines the v1 threat model for the
@@ -158,8 +158,10 @@ or a conversation's own: preferences are the user's standing instructions that l
 follow, so the orchestrator may only propose them), discarding committed work
 (`tasks.discard`, a user-only method, never an action), the user's own message to a waiting
 task (`tasks.message`, a user-only method, never an action), forcing a queued task past the
-worker caps and the load gate (`tasks.force_start`, a user-only method, never an action), and
-every settings, grant,
+worker caps and the load gate (`tasks.force_start`, a user-only method, never an action), a
+`task.propose` whose permission is Extended or Full (the user sees a level above Auto before it runs,
+and Codex has no Extended task, so that case is refused when stored), a `task.propose` with a work
+item (its criteria are confirmed only by the user's approval), and every settings, grant,
 credential, permission-level and approval write (user-only methods, never actions).
 
 **Containment.**
@@ -167,9 +169,18 @@ credential, permission-level and approval write (user-only methods, never action
 - The user's switch `autonomous_actions` (Settings, on by default). Off makes every action a
   card again, which a standing approval the user made may still cover. A read error counts
   as off.
+- Chat level. The autonomous class runs only for a completed user turn at Restricted or Auto
+  that read no agent report. `api_authority::turn_authority` checks all three: the level
+  (`level_may_act_unattended`), the trigger and the read flag. A Full or Extended turn still
+  proposes, and its cards wait for the user's approval (DPES-1105 round 2). A Full turn has a
+  shell and can call `tasks.submit` with the daemon token, as the Auto paragraph already admits.
+  So at Full the origin and bound checks constrain only the orchestrator's own action path, not
+  that shell. A wake turn is always Restricted.
 - Origin. A task the orchestrator starts on its own must cite a user turn: a turn the user's
-  own message opened that read no agent report. The daemon writes the origin before it admits
-  the task, and the store refuses any origin that is not such a turn (`record_task_origin`).
+  own message opened that read no agent report. Reading report text over the MCP server
+  (`task_report`) counts as reading a report, and the turn is marked before the text is
+  returned. The daemon writes the origin before it admits the task, and the store refuses any
+  origin that is not such a turn (`record_task_origin`).
   A wake turn, or a relay of a scout report, may only retry, message, ask or (a coordinator)
   report about existing work (`autonomy_check`); a task, workstream, objective, route or
   learning it proposes stays a card. The one exception is a coordinator's task for an open
@@ -178,6 +189,19 @@ credential, permission-level and approval write (user-only methods, never action
   a user turn, so every routed request goes back to the user's word or the user's approval.
   One request is the origin of at most 5 tasks started this way. The same checks run again
   when a restart finishes an approved action.
+- Web content (DPES-1105 part 3b). A turn that started a web tool (`WebFetch`, `WebSearch`,
+  Copilot's `web_fetch`, Codex's `web_search`, or any name containing `web` or `fetch`, or
+  exactly `url`) may not act on its own, not even the kinds a report-read turn may still retry,
+  message or ask about. Its proposals stay cards, and each card says it came from a turn that
+  fetched web content. The mark is set when the tool starts (`mark_turn_read_web`, column
+  `read_web`, migration 0080) and it is not capped like the stored tool rows; a mark that cannot
+  be stored fails the turn. The one-card refusal code is `web_content_read`. Wake turns are
+  Restricted and unaffected.
+  Gap, stated plainly: a shell `curl` at Auto is a command inside Bash, not a web tool, so the
+  daemon cannot see it, and such a turn is not marked. Chat Auto's web access is therefore a
+  second channel alongside the shell the user already allows at Auto. Closing it means denying
+  network in Bash, which is a separate decision.
+  Gap: the name rule is by pattern for Copilot's URL tool, verified only as `web_fetch`.
 - Bounds. At most 5 actions a turn run on their own; a task's project must be registered and
   not removed; a pull-request task stays a card (it publishes to a remote); the approve-time
   envelope and promotion re-checks apply; the turn must have completed at a level that
@@ -193,8 +217,9 @@ credential, permission-level and approval write (user-only methods, never action
   tasks are bounded by the capacity caps.
 - Unchanged gates. The merge gate (approval bound to the commit, merge grant the only
   relaxation), the never-grantable list, delivery approvals of each task (chat tasks still run
-  with `ApprovalRequired`), and the chat envelope (no autonomy, verification or permission set
-  by a proposal).
+  with `ApprovalRequired`), and the chat envelope (no autonomy or verification set by a
+  proposal). A proposal may name a permission, but only for an agent that maps the level, and
+  an Extended or Full one waits for the user.
 - Audit. An action the orchestrator ran is approved with the actor `agent` in
   `action_proposal_events`, and its proposal names the turn. The card shows "Done on its own".
 - Unlanded work. Archive and slot return refuse while a task has a committed candidate that is

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
-    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, PiRpcAdapter, SignInRecord,
+    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
     COPILOT_AGENT,
 };
 use orchestrator_core::approval::{
@@ -181,10 +181,27 @@ struct TaskKeyParams {
     idempotency_key: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskMessageDelivery {
+    Queue,
+    Steer,
+}
+
 /// A task, the user's words for it and an idempotency key: `tasks.message`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct UserMessageParams {
+    task_id: String,
+    text: String,
+    idempotency_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<TaskMessageDelivery>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TaskSteerParams {
     task_id: String,
     text: String,
     idempotency_key: String,
@@ -292,7 +309,10 @@ impl DaemonApi {
         let approval_allowlist =
             ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())
                 .map_err(|_| "cannot initialize local approval policy".to_owned())?;
-        let catalog_cache: Arc<models::CatalogCache> = Arc::default();
+        let catalog_cache = Arc::new(models::CatalogCache::for_data_dir(
+            data_dir,
+            config.catalog_ttl,
+        ));
         let runtime = conversation_agent::AgentRuntime::new(
             config.clone(),
             catalog_cache.clone(),
@@ -470,6 +490,8 @@ impl RpcHandler for DaemonApi {
             "tasks.archive" => self.archive_tasks(params),
             "tasks.discard" => self.discard_task(params),
             "tasks.message" => self.message_task(params),
+            "tasks.interrupt" => self.interrupt_task(params),
+            "tasks.steer" => self.steer_task(params),
             "tasks.retry" => self.retry_task(params),
             "tasks.force_start" => self.force_start_task(params),
             "agents.capabilities" => self.agent_capabilities(params),
@@ -505,6 +527,11 @@ impl RpcHandler for DaemonApi {
                 self.conversations_get(params, context.negotiated(Capability::OrchestratorActions))
             }
             "conversations.cancel" => self.conversations_cancel(params),
+            "conversations.interrupt" => self.conversations_interrupt(params),
+            "conversations.steer" => self.conversations_steer(
+                params,
+                context.negotiated(Capability::OrchestratorActions),
+            ),
             "conversations.clear" => self.conversations_clear(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
@@ -710,7 +737,19 @@ impl DaemonApi {
     /// Re-registering the same root returns the existing project.
     fn register_project(&self, params: Value) -> Result<Value, RpcError> {
         let params: RegisterProjectParams = parse_params(params)?;
-        let requested = Path::new(&params.path);
+        let _guard = self
+            .idempotency_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = self.register_repository(&params.path)?;
+        Ok(json!({"id": root}))
+    }
+
+    /// Registers the git repository at `path` (or restores it when removed) and returns its root.
+    /// It does not take the idempotency gate: the caller holds it (`register_project`, or the
+    /// approval of a `project.register` card, which holds it while it runs the action).
+    pub(super) fn register_repository(&self, path: &str) -> Result<String, RpcError> {
+        let requested = Path::new(path);
         if !requested.is_absolute() {
             return Err(RpcError::InvalidParams);
         }
@@ -719,10 +758,6 @@ impl DaemonApi {
             other => map_git_error(other),
         })?;
         let root = repository.path().display().to_string();
-        let _guard = self
-            .idempotency_gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
         match self.store.get_project(&root) {
             // Registering a removed project again is the undo of `project.remove`.
             Ok(project) if project.root_path == root => {
@@ -739,7 +774,7 @@ impl DaemonApi {
                 .map_err(map_store_error)?,
             Err(error) => return Err(map_store_error(error)),
         }
-        Ok(json!({"id": root}))
+        Ok(root)
     }
 
     fn submit_task(&self, params: Value) -> Result<Value, RpcError> {
@@ -1065,6 +1100,17 @@ impl DaemonApi {
                 Err(error) => return Err(map_store_error(error)),
             }
         }
+        // A dependency that names no task would wait forever: the store's foreign key refuses
+        // it at write, so refuse it here as a parameter error rather than an internal one.
+        for dependency in &contract.dependencies {
+            match self.store.get(dependency) {
+                Ok(_) => {}
+                Err(StoreError::NotFound(_) | StoreError::InvalidTaskId(_)) => {
+                    return Err(RpcError::InvalidParams);
+                }
+                Err(error) => return Err(map_store_error(error)),
+            }
+        }
         self.check_agent_command_line(&contract)?;
         self.validate_scheduler(&contract)?;
         Ok(contract)
@@ -1178,26 +1224,21 @@ impl DaemonApi {
         if let Some(program) = &self.config.claude_program {
             claude = claude.with_program(program);
         }
-        // Probes can run real agent binaries (Pi's RPC probe), so they run
-        // together and each is bounded. Dropping an unfinished probe drops its
-        // `ChildSupervisor`, which SIGKILLs the child's process group by PID
-        // (Job Object termination on Windows), so a wedged binary neither
+        // Probes can run real agent binaries (Copilot's version probe), so they
+        // run together and each is bounded. Dropping an unfinished probe drops
+        // its `ChildSupervisor`, which SIGKILLs the child's process group by
+        // PID (Job Object termination on Windows), so a wedged binary neither
         // blocks the reply nor outlives it.
-        let mut pi = PiRpcAdapter::new();
-        if let Some(program) = &self.config.pi_program {
-            pi = pi.with_program(program);
-        }
         let mut copilot = CopilotAdapter::new();
         if let Some(program) = &self.config.copilot_program {
             copilot = copilot.with_program(program);
         }
         let limit = self.config.probe_timeout;
-        let (codex, claude, pi, copilot, codex_chat, claude_chat, copilot_chat) =
+        let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat) =
             runtime.block_on(async {
                 tokio::join!(
                     probe(limit, codex.detect()),
                     probe(limit, claude.detect()),
-                    probe(limit, pi.detect()),
                     probe(limit, copilot.detect()),
                     conversation_agent::check_chat_provider(&self.config, "codex"),
                     conversation_agent::check_chat_provider(&self.config, "claude-code"),
@@ -1212,8 +1253,6 @@ impl DaemonApi {
                 "claude-code",
                 claude_chat,
             ),
-            // The daemon has no stdin RPC launcher for Pi yet.
-            agent_entry("pi", false, pi),
             with_chat_compatibility(
                 copilot_entry(copilot, &sign_in),
                 COPILOT_AGENT,
@@ -1387,13 +1426,7 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let archived = self
-                    .store
-                    .archive_tasks(&request.task_ids)
-                    .map_err(|error| match ArchiveError::of(&error) {
-                        Some(_) => RpcError::Conflict,
-                        None => map_store_error(error),
-                    })?;
+                let archived = self.archive_tasks_locked(&request.task_ids)?;
                 archived_now.clone_from(&archived);
                 Ok(json!({"archived": archived}))
             },
@@ -1417,16 +1450,20 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let discarded = self
-                    .store
-                    .discard_task_candidate(&request.task_id)
-                    .map_err(|error| match ArchiveError::of(&error) {
-                        Some(_) => RpcError::Conflict,
-                        None => map_store_error(error),
-                    })?;
+                let discarded = self.discard_task_locked(&request.task_id)?;
                 Ok(json!({"task_id": request.task_id, "discarded": discarded}))
             },
         )
+    }
+
+    /// Records the user's word that a finished task's work is not wanted, without the gate.
+    pub(super) fn discard_task_locked(&self, task_id: &str) -> Result<bool, RpcError> {
+        self.store
+            .discard_task_candidate(task_id)
+            .map_err(|error| match ArchiveError::of(&error) {
+                Some(_) => RpcError::Conflict,
+                None => map_store_error(error),
+            })
     }
 
     /// `tasks.message` (DPES-1106, user-only): the user's own words to a waiting task. They
@@ -1436,6 +1473,7 @@ impl DaemonApi {
     /// refuse is `InvalidParams`.
     fn message_task(&self, params: Value) -> Result<Value, RpcError> {
         let request: UserMessageParams = parse_params(params)?;
+        let delivery = request.delivery.unwrap_or(TaskMessageDelivery::Queue);
         let key = request.idempotency_key.clone();
         idempotency::run(
             &self.store,
@@ -1445,6 +1483,13 @@ impl DaemonApi {
             &request,
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                if delivery == TaskMessageDelivery::Steer {
+                    return self.steer_running_task(
+                        &task,
+                        &request.idempotency_key,
+                        &request.text,
+                    );
+                }
                 let finished = matches!(
                     task.state,
                     TaskState::Succeeded
@@ -1502,20 +1547,84 @@ impl DaemonApi {
                         MessageAuthor::User,
                         slot_returned,
                     )
-                    .map_err(|error| match WaitError::of(&error) {
-                        Some(
-                            WaitError::NotWaiting
-                            | WaitError::QueueFull
-                            | WaitError::QuestionOpen
-                            | WaitError::NoSession,
-                        ) => RpcError::Conflict,
-                        Some(WaitError::BadLine) => RpcError::InvalidParams,
-                        _ => map_store_error(error),
-                    })?;
+                    .map_err(map_wait_error)?;
                 self.wake_resumes();
                 Ok(json!({"task_id": request.task_id, "queued": true}))
             },
         )
+    }
+
+    fn interrupt_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: TaskKeyParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "tasks.interrupt",
+            &key,
+            &request,
+            || {
+                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                if task.state != TaskState::Running {
+                    return Err(RpcError::Conflict);
+                }
+                let Some(executor) = &self.executor else {
+                    return Err(RpcError::Conflict);
+                };
+                executor.interrupt_task(&request.task_id)?;
+                Ok(json!({"task_id": request.task_id, "interrupted": true}))
+            },
+        )
+    }
+
+    fn steer_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: TaskSteerParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "tasks.steer",
+            &key,
+            &request,
+            || {
+                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                self.steer_running_task(&task, &request.idempotency_key, &request.text)
+            },
+        )
+    }
+
+    fn steer_running_task(
+        &self,
+        task: &orchestrator_store::TaskRecord,
+        key: &str,
+        text: &str,
+    ) -> Result<Value, RpcError> {
+        if task.state != TaskState::Running {
+            return Err(RpcError::Conflict);
+        }
+        let Some(executor) = &self.executor else {
+            return Err(RpcError::Conflict);
+        };
+        self.store
+            .queue_message(&task.contract.id, key, text, MessageAuthor::User, false)
+            .map_err(map_wait_error)?;
+        executor.steer_task(&task.contract.id, text.to_owned())?;
+        self.wake_resumes();
+        Ok(json!({"task_id": task.contract.id, "steered": true}))
+    }
+
+    /// Archives the finished tasks in one store transaction, without the idempotency gate (the
+    /// caller holds it). Returns the ids this call archived.
+    pub(super) fn archive_tasks_locked(
+        &self,
+        task_ids: &[String],
+    ) -> Result<Vec<String>, RpcError> {
+        self.store
+            .archive_tasks(task_ids)
+            .map_err(|error| match ArchiveError::of(&error) {
+                Some(_) => RpcError::Conflict,
+                None => map_store_error(error),
+            })
     }
 
     /// Returns the treehouse slots of finished tasks to the pool. Called after the
@@ -2112,6 +2221,19 @@ impl DaemonApi {
 
 fn parse_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params).map_err(|_| RpcError::InvalidParams)
+}
+
+fn map_wait_error(error: StoreError) -> RpcError {
+    match WaitError::of(&error) {
+        Some(
+            WaitError::NotWaiting
+            | WaitError::QueueFull
+            | WaitError::QuestionOpen
+            | WaitError::NoSession,
+        ) => RpcError::Conflict,
+        Some(WaitError::BadLine) => RpcError::InvalidParams,
+        _ => map_store_error(error),
+    }
 }
 
 fn require_empty_params(params: &Value) -> Result<(), RpcError> {

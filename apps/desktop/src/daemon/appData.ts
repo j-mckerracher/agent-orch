@@ -22,6 +22,7 @@ import type {
   ProjectRow,
   SessionEntry,
   SessionOutputTail,
+  TaskMessageDelivery,
   TaskRecord,
   TaskSubmission,
   WorkItemWire,
@@ -549,14 +550,46 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
-  /** Sends the user's message to a task that is not running or being verified (DPES-1106). User-only; the key is reused only while the outcome is unknown. */
-  async messageTask(taskId: string, text: string): Promise<MutationResult<boolean>> {
+  /** Sends the user's message to a task; queues while Running/Waiting/Queued/Created or steers when delivery="steer" (DPES-1106, DPES-1133). */
+  async messageTask(taskId: string, text: string, delivery?: TaskMessageDelivery): Promise<MutationResult<boolean>> {
     const scope = `message:${taskId}`;
+    const key = this.tracker.keyFor(scope, delivery ? `${delivery}\0${text}` : text);
+    try {
+      const result = await this.connection.api().tasksMessage(taskId, text, key, delivery);
+      this.tracker.settle(scope, null);
+      return { ok: true, value: Boolean(result.queued ?? result.steered) };
+    } catch (error) {
+      const failure = asDaemonError(error);
+      this.tracker.settle(scope, failure);
+      return { ok: false, error: failure };
+    }
+  }
+
+  /** Interrupts a running worker task cleanly without cancelling it, parking it in Waiting (DPES-1133). */
+  async interruptTask(taskId: string): Promise<MutationResult<boolean>> {
+    const scope = `interrupt:${taskId}`;
+    const key = this.tracker.keyFor(scope, taskId);
+    try {
+      const { interrupted } = await this.connection.api().tasksInterrupt(taskId, key);
+      this.tracker.settle(scope, null);
+      void this.refreshAll();
+      return { ok: true, value: interrupted };
+    } catch (error) {
+      const failure = asDaemonError(error);
+      this.tracker.settle(scope, failure);
+      return { ok: false, error: failure };
+    }
+  }
+
+  /** Steers a running worker task with a new user directive (DPES-1133). */
+  async steerTask(taskId: string, text: string): Promise<MutationResult<boolean>> {
+    const scope = `steer:${taskId}`;
     const key = this.tracker.keyFor(scope, text);
     try {
-      const { queued } = await this.connection.api().tasksMessage(taskId, text, key);
+      const { steered } = await this.connection.api().tasksSteer(taskId, text, key);
       this.tracker.settle(scope, null);
-      return { ok: true, value: queued };
+      void this.refreshAll();
+      return { ok: true, value: steered };
     } catch (error) {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
