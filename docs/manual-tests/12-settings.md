@@ -50,15 +50,14 @@ How the settings save:
 | Groups sent by **Autonomy** | `autonomousActions`, `autonomous_actions`, `chatPrDelivery`, `chat_pr_delivery`, `mcpEnabled`, `mcp` | TC-ST-13 |
 | Group sent by **Repositories** | `homeDirectory`, `home_directory` | TC-ST-17 |
 | Read and write of the settings | `settings.get`, `settings.set` | TC-ST-05, TC-ST-07 to TC-ST-13, TC-ST-17 |
-| Work-class settings: no Settings control | `settings.workClasses.get`, `settings.workClasses.set` | TC-ST-22 |
+| Work classes: add, save and remove on the Agents page | `settings.workClasses.get`, `settings.workClasses.set` | TC-ST-22 |
 
 Not reachable from **Settings**:
 
-- `settings.workClasses.get` and `settings.workClasses.set` have no caller in the app (TC-ST-22).
 - The daemon accepts `idempotency_key` in `settings.set`. The app sets it on its own. A tester cannot enter it.
 - **Theme** has no System choice. After one change, no control returns the app to following the operating system (TC-ST-21).
 - **Repositories** has **Add repository** and **Home directory** only. No control edits or removes a repository there.
-- Project defaults (`projects.get_defaults`, `projects.set_defaults`) are on a project's own page, in its Defaults tab, not in **Settings** (TC-ST-22).
+- Project defaults (`projects.get_defaults`, `projects.set_defaults`) are on a project's own page, in its Defaults tab, not in **Settings**.
 
 ---
 
