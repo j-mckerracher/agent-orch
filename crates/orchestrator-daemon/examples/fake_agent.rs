@@ -381,6 +381,15 @@ fn turn(args: &[String], prompt: &str, dialect: Dialect) {
     } else if message.contains("[fake:tools]") {
         tool_script(dialect, false);
         pieces.push("fake reply after tools".to_owned());
+    } else if message.contains("[fake:active-tools]") {
+        for step in 1..=6 {
+            let id = format!("tool_{step}");
+            let cmd = format!("step {step}");
+            tool_started(dialect, &id, &cmd);
+            std::thread::sleep(Duration::from_millis(500));
+            tool_finished(dialect, &id, &cmd, "ok");
+        }
+        pieces.push("active tools finished".to_owned());
     } else if message.contains("[fake:slow]") {
         pieces.extend((1..=5).map(|n| format!("part{n} ")));
     } else if message.contains("[fake:control]") {
