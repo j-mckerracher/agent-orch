@@ -1,3 +1,4 @@
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -9,6 +10,15 @@ use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
 use orchestrator_store::{SqliteStore, Store, StoreError};
 use tempfile::TempDir;
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn project() -> Project {
     Project {
@@ -46,10 +56,10 @@ fn open_store(directory: &TempDir) -> SqliteStore {
         .register_project(&project())
         .expect("register project");
     store
-        .create(&contract("task-1"))
+        .create(&contract("task-1"), &assignment_for(&contract("task-1")))
         .expect("create first task");
     store
-        .create(&contract("task-2"))
+        .create(&contract("task-2"), &assignment_for(&contract("task-2")))
         .expect("create second task");
     store
 }

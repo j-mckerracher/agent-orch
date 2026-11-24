@@ -15,6 +15,7 @@
 //! for the threat model these contracts implement.
 
 pub mod approval;
+pub mod assignment_profile;
 pub mod authorization;
 pub mod brief;
 pub mod charter;

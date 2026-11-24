@@ -36,24 +36,25 @@ fn running_session(api: &DaemonApi, adapter: &str) -> String {
             settings: json!({}),
         })
         .unwrap();
+    let contract = TaskContract {
+        id: task_id.into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Steer a running session".into(),
+        kind: TaskKind::Implement,
+        agent: adapter.into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: task_id.into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Steer a running session".into(),
-            kind: TaskKind::Implement,
-            agent: adapter.into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(task_id, TaskEvent::Admit).unwrap();
     api.store

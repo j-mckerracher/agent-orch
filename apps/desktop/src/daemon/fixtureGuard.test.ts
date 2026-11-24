@@ -26,6 +26,7 @@ const submission = (project: string, parent: string | null, deps: string[]) => (
   parent_id: parent,
   objective: "o",
   kind: "Implement" as const,
+  profile: "standard" as const,
   agent: "a",
   dependencies: deps,
   verification: "None" as const,

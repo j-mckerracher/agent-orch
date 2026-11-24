@@ -368,7 +368,12 @@ fn daemon_refuses_to_resume_a_cursor_against_a_replaced_journal() {
         for id in tasks {
             let mut contract = blocker_contract();
             contract.id = (*id).into();
-            store.create(&contract).unwrap();
+            store
+                .create(
+                    &contract,
+                    &seed::assignment_for(&contract, seed::NO_REPO_BASE),
+                )
+                .unwrap();
         }
         store.store_epoch().unwrap()
     };
@@ -420,12 +425,19 @@ fn daemon_clients_submit_cancel_and_resume_durable_events() {
         .register_project(&Project {
             id: "project-1".into(),
             root_path: "/private/project-root".into(),
-            settings: json!({}),
+            // Not a git repository, so admission takes its tasks only as in-place (DPES-763).
+            settings: json!({"in_place": true}),
         })
         .unwrap();
     // The daemon launches every runnable task. A task that depends on one
     // that never finishes stays Queued, so the cancel is not racing a launch.
-    store.create(&blocker_contract()).unwrap();
+    let blocker = blocker_contract();
+    store
+        .create(
+            &blocker,
+            &seed::assignment_for(&blocker, seed::NO_REPO_BASE),
+        )
+        .unwrap();
     drop(store);
 
     // `approvals.resolve` below is a user-only method: the client must be an approver.
@@ -441,7 +453,7 @@ fn daemon_clients_submit_cancel_and_resume_durable_events() {
     .unwrap();
     assert_eq!(
         client.projects_list().unwrap(),
-        json!([{"id": "project-1", "coordinator_active": false}])
+        json!([{"id": "project-1", "coordinator_active": false, "in_place": true}])
     );
     client.events_subscribe(None).unwrap();
     let params = json!({
@@ -457,7 +469,8 @@ fn daemon_clients_submit_cancel_and_resume_durable_events() {
             "delivery": "ReportOnly",
             "autonomy": "WorkspaceWrites",
             "max_retries": 0,
-            "max_repairs": 0
+            "max_repairs": 0,
+            "profile": "standard"
         }
     });
     let submitted = client.tasks_submit(params.clone()).unwrap();
@@ -766,7 +779,8 @@ impl RunningAgentFixture {
                     "delivery": "ReportOnly",
                     "autonomy": "WorkspaceWrites",
                     "max_retries": max_retries,
-                    "max_repairs": 0
+                    "max_repairs": 0,
+                    "profile": "standard"
                 }
             }))
             .unwrap();

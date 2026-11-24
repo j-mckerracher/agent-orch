@@ -111,7 +111,8 @@ impl Rpc {
             "dependencies": [],
             "autonomy": "WorkspaceWrites",
             "max_retries": 0,
-            "max_repairs": 0
+            "max_repairs": 0,
+            "profile": "standard"
         });
         for (field, value) in extra.as_object().unwrap() {
             contract[field] = value.clone();

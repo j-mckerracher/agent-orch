@@ -58,6 +58,7 @@ const REJECTIONS = {
   'invalid-docs-only-drive-absolute-path': 'PATH_FORM',
   'invalid-docs-only-unc-path': 'PATH_FORM',
   'invalid-docs-only-backslash-traversal-path': 'PATH_FORM',
+  'invalid-git-backed-null-base': 'PROVENANCE_AND_BASE',
 };
 
 const kindsOf = (r) => [...r.expected_surfaces, ...r.actual_change_coverage.changed_surfaces].map((s) => s.kind);
@@ -108,6 +109,10 @@ const SCENARIOS = [
       r.decision.status === 'provisional' &&
       r.decision.profile !== null &&
       r.actual_change_coverage.status === 'not-yet-available',
+  ],
+  [
+    'in-place non-git task: null base with in_place true, profile still set',
+    (r) => r.change_base.in_place === true && r.change_base.commit === null && r.decision.profile !== null,
   ],
 ];
 
@@ -191,12 +196,13 @@ function ruleViolations(r, policyDigest) {
   // Section 1: provisional and final need trusted provenance and a selected base; unresolved needs its provenance reason.
   const trusted = TRUSTED_BY.includes(pin.trusted_by) && pin.sha256 !== null;
   const baseSelected =
-    base.commit !== null && base.selected_from === 'trusted-admission-record' && base.selected_before_work === true;
+    (base.commit !== null || base.in_place === true) && base.selected_from === 'trusted-admission-record' && base.selected_before_work === true;
   if (status === 'unresolved' ? !trusted && !has('UNTRUSTED_POLICY_PROVENANCE') : !trusted || !baseSelected) {
     v.add('PROVENANCE_AND_BASE');
   }
   if (trusted && has('UNTRUSTED_POLICY_PROVENANCE')) v.add('PROVENANCE_AND_BASE');
-  if ((base.commit === null) !== has('MISSING_CHANGE_BASE')) v.add('PROVENANCE_AND_BASE');
+  if ((base.commit === null && base.in_place !== true) !== has('MISSING_CHANGE_BASE')) v.add('PROVENANCE_AND_BASE');
+  if (base.in_place === true && base.commit !== null) v.add('PROVENANCE_AND_BASE');
   // Section 1: a pin names this policy file; a self-change pins the pre-change snapshot, never this file.
   if (pin.sha256 !== null) {
     if (pin.source !== POLICY_SOURCE || pin.version !== POLICY_VERSION) v.add('POLICY_PIN');

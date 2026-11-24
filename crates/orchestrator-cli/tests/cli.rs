@@ -7,6 +7,7 @@ mod support;
 
 use support::{leased_worktree, returned_to_pool};
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -102,6 +103,11 @@ fn run_cli(fixture: &Fixture, command: &str, task_id: &str) -> Output {
         .expect("run CLI command")
 }
 
+fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
+    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
+        .expect("provisional standard assignment")
+}
+
 fn git(repo: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -132,24 +138,26 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
             settings: serde_json::json!({}),
         })
         .unwrap();
+    let contract = TaskContract {
+        id: task_id.to_owned(),
+        project_id,
+        parent_id: None,
+        objective: "previous process".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
+    let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
     store
-        .create(&TaskContract {
-            id: task_id.to_owned(),
-            project_id,
-            parent_id: None,
-            objective: "previous process".to_owned(),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &assignment_for(&contract, &base))
         .unwrap();
     store.transition(task_id, TaskEvent::Admit).unwrap();
     // A real run records its worktree before any session. This one was removed
@@ -165,7 +173,7 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
                 .display()
                 .to_string(),
             branch: format!("mcao/{task_id}"),
-            base_commit: git(&fixture.repo, &["rev-parse", "HEAD"]),
+            base_commit: base,
         })
         .unwrap();
     let attempt = Attempt {

@@ -24,24 +24,25 @@ fn register(api: &DaemonApi, project_id: &str) {
 }
 
 fn create(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str]) {
+    let contract = TaskContract {
+        id: task_id.into(),
+        project_id: project_id.into(),
+        parent_id: None,
+        objective: "Exercise the queue snapshot".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: dependencies.iter().map(|id| (*id).into()).collect(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: task_id.into(),
-            project_id: project_id.into(),
-            parent_id: None,
-            objective: "Exercise the queue snapshot".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: dependencies.iter().map(|id| (*id).into()).collect(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
 }
 

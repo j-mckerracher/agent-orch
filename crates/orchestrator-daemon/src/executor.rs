@@ -60,8 +60,8 @@ use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::verify::{pending_verifications, verify_attempt, Verified};
 use orchestrator_git::{
-    create_task_worktree, is_safe_branch_name, release_task_worktree, reopen_task_worktree,
-    slot_attached_to, BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
+    create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
+    BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
 };
 use orchestrator_runtime::reconcile::{capture_exact_process_identity, capture_process_identity};
 use orchestrator_store::{
@@ -73,6 +73,7 @@ use worker_status::StatusTail;
 
 use crate::api::harness_check::Scratch;
 use crate::api::load::LoadHandle;
+use crate::base_resolver::base_refspec;
 
 const CODEX_AGENT: &str = "codex";
 
@@ -1046,11 +1047,22 @@ impl Inner {
         let task_id = job.task_id.clone();
         // The lease holder of this attempt's worktree, and the workspace record that names it.
         let workspace_id = format!("{task_id}-workspace-{number}");
-        // The home directory is a project whose tasks run in the directory itself, unless the
-        // directory has since become a Git repository: then it gets a worktree like any other.
-        let mut in_place = store
-            .get_project(&task.contract.project_id)
-            .is_ok_and(|project| project.is_in_place());
+        // DPES-763: the admitted decision pins where the task runs. Admitted in place, it pinned
+        // no base and runs in its directory. Admitted on a base, it branches from the commit it
+        // pinned, however the branch has moved since. A task admitted before decisions were
+        // recorded pins nothing, so it follows the project as it always did.
+        let pinned_base = task
+            .assignment
+            .as_ref()
+            .map(|assignment| assignment.base_commit.clone());
+        let mut in_place = match &pinned_base {
+            Some(base) => base.is_none(),
+            None => store
+                .get_project(&task.contract.project_id)
+                .is_ok_and(|project| project.is_in_place()),
+        };
+        // An in-place pin records no commit, so a home that has since become a repository
+        // still gets its worktree here, as an unpinned task does (DPES-763).
         if in_place && Repository::new(Path::new(&task.contract.project_id)).is_ok() {
             store
                 .clear_in_place(&task.contract.project_id)
@@ -1077,17 +1089,13 @@ impl Inner {
                     Some(value) => BranchPrefix::parse_for_project(value)?,
                     None => BranchPrefix::read(&self.config.data_dir)?,
                 };
-                // The stored value passed a looser database check, so it is re-checked here, and
-                // named under `refs/heads/` so a tag of the same name cannot decide the base.
-                let base_ref = match defaults.as_ref().and_then(|row| row.base_branch.as_deref()) {
-                    Some(branch) if is_safe_branch_name(branch) => format!("refs/heads/{branch}"),
-                    Some(branch) => {
-                        return Err(GitError::InvalidBaseRef {
-                            refspec: branch.to_owned(),
-                            detail: "not a safe branch name".to_owned(),
-                        });
+                // A pinned base is a full commit id checked at admission. Otherwise the project's
+                // base branch is checked again here, since the stored value passed a looser check.
+                let base_ref = match &pinned_base {
+                    Some(Some(commit)) => commit.clone(),
+                    _ => {
+                        base_refspec(defaults.as_ref().and_then(|row| row.base_branch.as_deref()))?
                     }
-                    None => "HEAD".to_owned(),
                 };
                 let worktree = create_task_worktree(
                     &repository,

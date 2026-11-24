@@ -33,7 +33,8 @@ fn submit_params(key: &str, objective: &str) -> Value {
             "delivery": "ReportOnly",
             "autonomy": "WorkspaceWrites",
             "max_retries": 0,
-            "max_repairs": 0
+            "max_repairs": 0,
+            "profile": "standard"
         }
     })
 }
@@ -44,24 +45,25 @@ fn create_running_task(api: &DaemonApi, task_id: &str) {
     };
     use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
 
+    let contract = TaskContract {
+        id: task_id.into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Exercise daemon cancellation".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: task_id.into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Exercise daemon cancellation".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(task_id, TaskEvent::Admit).unwrap();
     api.store
@@ -296,24 +298,25 @@ fn task_submission_accepts_an_existing_parent() {
 
     let (_directory, api) = new_api();
     register_project(&api);
+    let contract = TaskContract {
+        id: "parent-task".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Parent task".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: "parent-task".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Parent task".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
 
     let mut params = submit_params("valid-parent", "Child task");
@@ -347,24 +350,25 @@ fn session_events_replay_task_and_only_selected_session_events() {
             settings: json!({}),
         })
         .unwrap();
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Replay session history".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Replay session history".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     api.store
@@ -824,24 +828,25 @@ fn approval_resolution_uses_allowlisted_actor_and_is_idempotent() {
 
     let (_directory, api) = new_api();
     register_project(&api);
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Approve a report".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Approve a report".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     let allowlist = ApproverAllowlist::new("local-user", Vec::<String>::new()).unwrap();
     let action = ApprovalAction::new(
@@ -1262,6 +1267,7 @@ fn api_with_memory_sink() -> (
         directory.path(),
         config,
         Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+        Arc::new(crate::base_resolver::FakeBaseResolver::new()),
     )
     .unwrap();
     (directory, api, diagnostics)
@@ -1365,4 +1371,76 @@ fn windows_submit_refuses_an_objective_that_cannot_be_passed_to_the_agent() {
         "{lines}"
     );
     assert!(lines.contains("Shorten the task objective"), "{lines}");
+}
+
+#[test]
+fn a_submission_without_a_profile_is_refused_and_writes_nothing() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let mut params = submit_params("no-profile-1", "Add a parser test.");
+    params["contract"]
+        .as_object_mut()
+        .unwrap()
+        .remove("profile");
+    assert!(matches!(
+        api.dispatch("tasks.submit", params),
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
+    assert_eq!(api.dispatch("tasks.list", Value::Null).unwrap(), json!([]));
+}
+
+#[test]
+fn a_submission_with_an_unknown_profile_is_refused() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let mut params = submit_params("unknown-profile-1", "Add a parser test.");
+    params["contract"]["profile"] = json!("gold-plated");
+    assert!(matches!(
+        api.dispatch("tasks.submit", params),
+        Err(RpcError::InvalidParams)
+    ));
+}
+
+#[test]
+fn a_submission_whose_base_cannot_be_resolved_is_refused_and_writes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::with_config(
+        directory.path(),
+        ExecutorConfig::for_data_dir(directory.path()),
+        Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+        Arc::new(crate::base_resolver::GitBaseResolver),
+    )
+    .unwrap();
+    register_project(&api);
+    assert_eq!(
+        api.dispatch(
+            "tasks.submit",
+            submit_params("no-base-1", "Add a parser test.")
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            crate::base_resolver::BASE_UNSELECTABLE.to_owned()
+        ))
+    );
+    assert_eq!(api.dispatch("tasks.list", Value::Null).unwrap(), json!([]));
+}
+
+#[test]
+fn every_profile_is_admitted_as_a_provisional_decision_on_the_base() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    for profile in ["docs-only", "small", "standard", "high-risk"] {
+        let mut params = submit_params(&format!("profile-{profile}"), "Add a parser test.");
+        params["contract"]["profile"] = json!(profile);
+        let accepted = api.dispatch("tasks.submit", params).unwrap();
+        assert_eq!(accepted["assignment"]["profile"], profile);
+        assert_eq!(accepted["assignment"]["stage"], "provisional");
+        assert_eq!(
+            accepted["assignment"]["policy_version"],
+            "assignment-profile-policy-v1"
+        );
+        assert_eq!(
+            accepted["assignment"]["base_commit"],
+            crate::base_resolver::FAKE_BASE_COMMIT
+        );
+    }
 }

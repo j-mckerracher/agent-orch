@@ -489,7 +489,8 @@ fn inheriting_submit(project_id: &str) -> Value {
             "dependencies": [],
             "autonomy": "WorkspaceWrites",
             "max_retries": 1,
-            "max_repairs": 1
+            "max_repairs": 1,
+            "profile": "standard"
         }
     })
 }
@@ -610,7 +611,8 @@ fn effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice() {
     let request: TaskSubmitParams = serde_json::from_value(inheriting_submit(ALPHA)).unwrap();
     let contract = api
         .checked_contract_without_catalog(&request, "inherit-alpha")
-        .unwrap();
+        .unwrap()
+        .contract;
     assert_eq!(contract.delivery, DeliveryPolicy::PullRequest);
     assert_eq!(contract.verification, VerificationPolicy::None);
 
@@ -626,7 +628,8 @@ fn effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice() {
     let inherited: TaskSubmitParams = serde_json::from_value(inheriting_submit(&path)).unwrap();
     let clamped = api
         .checked_contract_without_catalog(&inherited, "inherit-home")
-        .unwrap();
+        .unwrap()
+        .contract;
     assert_eq!(clamped.delivery, DeliveryPolicy::ReportOnly);
     assert_eq!(clamped.verification, VerificationPolicy::None);
 
@@ -738,12 +741,14 @@ fn submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent() {
     assert_eq!(
         api.checked_contract_without_catalog(&submit_naming("claude-code"), "task-agent")
             .unwrap()
+            .contract
             .agent,
         "claude-code"
     );
     assert_eq!(
         api.checked_contract_without_catalog(&submit_naming(""), "project-agent")
             .unwrap()
+            .contract
             .agent,
         "codex"
     );
@@ -757,6 +762,7 @@ fn submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent() {
     assert_eq!(
         api.checked_contract_without_catalog(&submit_naming(""), "machine-agent")
             .unwrap()
+            .contract
             .agent,
         "github-copilot"
     );

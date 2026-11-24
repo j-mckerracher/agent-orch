@@ -78,24 +78,25 @@ fn fixture() -> Fixture {
             settings: json!({}),
         })
         .unwrap();
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Review one candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Review one candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     api.store
@@ -163,24 +164,25 @@ fn invalid_path_fixture() -> (TempDir, DaemonApi, PathBuf, PathBuf) {
             settings: json!({}),
         })
         .unwrap();
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Reject unsafe diff paths".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Reject unsafe diff paths".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     api.store
@@ -359,7 +361,8 @@ fn submit_with(
             "delivery": "ReportOnly",
             "autonomy": "ApprovalRequired",
             "max_retries": 0,
-            "max_repairs": 0
+            "max_repairs": 0,
+            "profile": "standard"
         }
     });
     edit(&mut params["contract"]);

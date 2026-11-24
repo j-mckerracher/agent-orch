@@ -187,6 +187,7 @@ mod tests {
             objective_id: None,
             promote_from: None,
             request: None,
+            profile: None,
         }
     }
 

@@ -14,6 +14,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use jsonschema::{Draft, Registry, Validator};
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -347,6 +348,15 @@ fn task_contract() -> TaskContract {
     }
 }
 
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
+
 fn seed_project_and_task(store: &SqliteStore) {
     store
         .register_project(&Project {
@@ -355,7 +365,10 @@ fn seed_project_and_task(store: &SqliteStore) {
             settings: json!({}),
         })
         .expect("register project");
-    store.create(&task_contract()).expect("create task");
+    let contract = task_contract();
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
     store
         .transition(TASK, TaskEvent::Admit)
         .expect("admit task");
@@ -390,7 +403,9 @@ fn seed_task_with_empty_agent(store: &SqliteStore, database: &Path) {
         id: POISON_TASK.into(),
         ..task_contract()
     };
-    store.create(&contract).expect("create task");
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
     store
         .transition(POISON_TASK, TaskEvent::Admit)
         .expect("admit task");

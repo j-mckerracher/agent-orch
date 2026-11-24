@@ -19,6 +19,7 @@
 //! runs natively on Windows. Windows is only claimed after a native run.
 
 use orchestrator_core::approval::{ApprovalAction, ApprovalActionKind, ParameterDigest};
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -142,25 +143,32 @@ struct Expected {
     observed_ref: Option<String>,
 }
 
+fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
+    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
+        .expect("provisional standard assignment")
+}
+
 fn seed_task(store: &SqliteStore, project: &str, task: &str) {
+    let contract = TaskContract {
+        id: task.to_owned(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: "delivery reconciliation".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
+    let base = git(Path::new(project), &["rev-parse", "HEAD"]);
     store
-        .create(&TaskContract {
-            id: task.to_owned(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: "delivery reconciliation".to_owned(),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
+        .create(&contract, &assignment_for(&contract, &base))
         .unwrap();
     store.transition(task, TaskEvent::Admit).unwrap();
 }

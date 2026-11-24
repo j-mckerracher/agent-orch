@@ -1,6 +1,7 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -13,6 +14,15 @@ use orchestrator_core::task::{
 };
 use orchestrator_store::{CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError};
 
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
+
 fn running_task(store: &SqliteStore, task_id: &str, register_owner: bool) -> CancellationOwner {
     store
         .register_project(&Project {
@@ -21,27 +31,26 @@ fn running_task(store: &SqliteStore, task_id: &str, register_owner: bool) -> Can
             settings: serde_json::json!({}),
         })
         .unwrap();
-    store
-        .create(&TaskContract {
-            id: task_id.into(),
-            project_id: "project".into(),
-            parent_id: None,
-            objective: "run task".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::Commands {
-                commands: vec![vec!["true".into()]],
-            },
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-        })
-        .unwrap();
+    let contract = TaskContract {
+        id: task_id.into(),
+        project_id: "project".into(),
+        parent_id: None,
+        objective: "run task".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::Commands {
+            commands: vec![vec!["true".into()]],
+        },
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+    };
+    store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition(task_id, TaskEvent::Admit).unwrap();
 
     let attempt_id = format!("{task_id}-attempt-1");

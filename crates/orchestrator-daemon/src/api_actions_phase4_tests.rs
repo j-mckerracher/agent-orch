@@ -16,8 +16,9 @@ use orchestrator_store::{
 
 use super::actions::{lineage_write_error, project_code, ActionError};
 use super::actions_task_tests::{
-    assert_executed, assert_failed, chat_submit, failed_task, proposed_task_id, register_project,
-    running_task, submit_queued, submit_queued_at, task_count, verifying_task, ALPHA,
+    assert_executed, assert_failed, assert_provisional_standard, chat_submit, clear_assignment,
+    failed_task, proposed_task_id, register_project, running_task, submit_queued, submit_queued_at,
+    task_count, verifying_task, ALPHA,
 };
 use super::actions_tests::{call, create_workstream, new_api, proposal, propose, resolve};
 use super::holds::civil_from_days;
@@ -109,6 +110,21 @@ fn listed_ids(api: &DaemonApi, params: Value) -> Vec<String> {
         .iter()
         .map(|project| project["id"].as_str().unwrap().to_owned())
         .collect()
+}
+
+#[test]
+fn revising_a_task_admitted_before_decisions_were_recorded_admits_the_standard_profile() {
+    let (directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let old = submit_queued(&api, "s-legacy", OLD_OBJECTIVE);
+    clear_assignment(directory.path(), &old);
+    let ids = propose(&api, "t1", &revise_action(&old, INTENT));
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+
+    let new = proposed_task_id(&ids[0]);
+    assert_executed(&result, &new);
+    assert_provisional_standard(&api, &new);
 }
 
 /// Approving a revise stops the old task, makes one new task from the old objective plus
@@ -374,11 +390,12 @@ fn a_revise_whose_combined_objective_is_too_long_is_denied_at_the_card() {
     // Made in the store: a near-maximum objective would not launch on Windows, so the public
     // submit refuses it there, and this test is about the revise bound, not the launch bound.
     let old = "revise-near-full".to_owned();
+    let old_contract = super::actions_task_tests::chat_contract(&old, &nearly_full);
     api.store
-        .create(&super::actions_task_tests::chat_contract(
-            &old,
-            &nearly_full,
-        ))
+        .create(
+            &old_contract,
+            &crate::base_resolver::test_assignment(&old_contract),
+        )
         .unwrap();
     let revise = |added_intent: &str| ReviseTask {
         task_id: old.clone(),
@@ -600,7 +617,8 @@ fn approving_project_remove_archives_and_keeps_every_task() {
                 "delivery": "ReportOnly",
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 1,
-                "max_repairs": 1
+                "max_repairs": 1,
+                "profile": "standard"
             }
         }),
     );

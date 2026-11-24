@@ -992,7 +992,19 @@
    "api::wake::tests::a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls",
    "api::projects_defaults_tests::effective_policy_agent_layers_task_then_project_then_machine",
    "api::projects_defaults_tests::set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing",
-   "api::projects_defaults_tests::submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent"
+   "api::projects_defaults_tests::submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent",
+   "api::actions_phase4_tests::revising_a_task_admitted_before_decisions_were_recorded_admits_the_standard_profile",
+   "api::actions_task_tests::approving_a_proposal_admits_the_profile_it_names",
+   "api::actions_task_tests::approving_a_proposal_that_names_no_profile_admits_the_provisional_standard_profile",
+   "api::tests::a_submission_whose_base_cannot_be_resolved_is_refused_and_writes_nothing",
+   "api::tests::a_submission_with_an_unknown_profile_is_refused",
+   "api::tests::a_submission_without_a_profile_is_refused_and_writes_nothing",
+   "api::tests::every_profile_is_admitted_as_a_provisional_decision_on_the_base",
+   "api::workstream_plan_tests::combine_counts_a_task_admitted_before_decisions_as_standard",
+   "api::workstream_plan_tests::combine_admits_the_strictest_profile_of_its_sources_in_either_order",
+   "api::workstream_plan_tests::reassign_of_a_task_admitted_before_decisions_admits_a_standard_copy",
+   "api::workstream_plan_tests::set_task_policy_of_a_task_admitted_before_decisions_admits_a_standard_copy",
+   "api::workstream_plan_tests::split_of_a_task_admitted_before_decisions_admits_standard_copies"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1749,7 +1761,8 @@
    "redirect_from_the_receiver_is_refused_and_never_followed",
    "refused_journal_row_delivers_the_rows_before_it_and_sends_nothing_after_it",
    "unavailable_receiver_keeps_the_records_and_resends_the_same_events_in_order",
-   "events_recorded_while_offline_are_delivered_in_order_after_reconnect"
+   "events_recorded_while_offline_are_delivered_in_order_after_reconnect",
+   "migration_0080_keeps_existing_tasks_and_leaves_their_assignment_unset"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

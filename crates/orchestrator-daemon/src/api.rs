@@ -15,6 +15,7 @@ use orchestrator_agents::{
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     self, AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind,
@@ -43,6 +44,7 @@ use sha2::{Digest, Sha256};
 
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 
+use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
 use crate::executor::{
     agent_command, log_safe, placeholder_status_dir, serving, submit_channel, ChannelSupport,
     Executor, ExecutorConfig, StopGate, COPILOT_RUNS_DIR,
@@ -55,6 +57,16 @@ const EVENT_PAGE_SIZE: usize = 256;
 const LOCAL_USER: &str = "local-user";
 /// Bound for the explicit Copilot sign-in check, which is one real model call.
 const COPILOT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Refusal for a submission that names no verification profile; the caller chooses one.
+const PROFILE_REQUIRED: &str =
+    "The task needs a verification profile: docs-only, small, standard, or high-risk.";
+
+/// The profile a copy of a task is admitted under: the one the task was admitted with. A task
+/// admitted before decisions were recorded has none, so its copy gets the provisional Standard
+/// profile, the policy's default when nothing says otherwise.
+pub(crate) fn profile_for_copy(assignment: Option<&TaskAssignment>) -> AssignmentProfile {
+    assignment.map_or(AssignmentProfile::Standard, TaskAssignment::profile)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +79,8 @@ pub(crate) struct DaemonApi {
     store: Arc<SqliteStore>,
     /// Launch settings, also used to detect agents for `agents.capabilities`.
     config: ExecutorConfig,
+    /// The base commit each admitted task pins (DPES-763). Tests inject a fake one.
+    base_resolver: Arc<dyn BaseResolver>,
     /// Absent for API-only use (tests); `main` always starts one.
     executor: Option<Executor>,
     idempotency_gate: Mutex<()>,
@@ -143,6 +157,17 @@ struct TaskSubmission {
     /// one is confirmed. Omitted when absent, so its idempotency key is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_item: Option<orchestrator_core::work_item::WorkItem>,
+    /// The verification profile the task is admitted under (DPES-763). Admission refuses a
+    /// submission that names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<AssignmentProfile>,
+}
+
+/// A submission that passed every admission check: the contract it makes and the assignment
+/// it is admitted under (DPES-763). The two are stored together or not at all.
+struct CheckedTask {
+    contract: TaskContract,
+    assignment: TaskAssignment,
 }
 
 #[derive(Deserialize)]
@@ -266,16 +291,22 @@ impl DaemonApi {
         )
     }
 
-    /// [`Self::new`] with the GitHub double a test scripts. No test builds a real `GhCli`.
+    /// [`Self::new`] with the GitHub and base doubles a test scripts. No test builds a real `GhCli` or reads a repository's base.
     #[cfg(test)]
     pub(crate) fn with_github(data_dir: &Path, github: Arc<dyn GitHub>) -> Result<Self, String> {
-        Self::with_config(data_dir, ExecutorConfig::for_data_dir(data_dir), github)
+        Self::with_config(
+            data_dir,
+            ExecutorConfig::for_data_dir(data_dir),
+            github,
+            Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+        )
     }
 
     fn with_config(
         data_dir: &Path,
         config: ExecutorConfig,
         github: Arc<dyn GitHub>,
+        base_resolver: Arc<dyn BaseResolver>,
     ) -> Result<Self, String> {
         let store = Arc::new(
             SqliteStore::new(&data_dir.join("store.sqlite"))
@@ -329,6 +360,7 @@ impl DaemonApi {
             landing: landing::LandingState::default(),
             stop_gate: StopGate::default(),
             harness_checks: Arc::default(),
+            base_resolver,
         };
         api.reconcile_actions();
         Ok(api)
@@ -343,7 +375,8 @@ impl DaemonApi {
             &conversation_agent::ConversationConfig::for_data_dir(data_dir).agents,
         );
         let github: Arc<dyn GitHub> = Arc::new(orchestrator_git::github::GhCli::from_env());
-        let mut api = Self::with_config(data_dir, config.clone(), github)?;
+        let mut api =
+            Self::with_config(data_dir, config.clone(), github, Arc::new(GitBaseResolver))?;
         let executor = Executor::start_gated(
             api.store.clone(),
             config,
@@ -953,31 +986,31 @@ impl DaemonApi {
         key: &str,
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
     ) -> Result<Value, RpcError> {
-        let contract = self.checked_contract(request, key, selection_catalog)?;
-        self.admit_contract(&contract)
+        let checked = self.checked_contract(request, key, selection_catalog)?;
+        self.admit_contract(&checked)
     }
 
-    /// Builds the contract a submit request stands for and runs every check a submit makes,
-    /// writing nothing. The caller holds the idempotency gate.
+    /// Builds the contract and the assignment a submit request stands for, runs every check a
+    /// submit makes, and writes nothing. The caller holds the idempotency gate.
     fn checked_contract(
         &self,
         request: &TaskSubmitParams,
         key: &str,
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
-    ) -> Result<TaskContract, RpcError> {
-        let contract = self.checked_contract_without_catalog(request, key)?;
-        if let Some(selection) = &contract.model_selection {
+    ) -> Result<CheckedTask, RpcError> {
+        let checked = self.checked_contract_without_catalog(request, key)?;
+        if let Some(selection) = &checked.contract.model_selection {
             let catalog = selection_catalog.ok_or(RpcError::Internal)?;
             self.check_selection(request.contract.work_class.as_deref(), catalog, selection)?;
         }
-        Ok(contract)
+        Ok(checked)
     }
 
     fn checked_contract_without_catalog(
         &self,
         request: &TaskSubmitParams,
         key: &str,
-    ) -> Result<TaskContract, RpcError> {
+    ) -> Result<CheckedTask, RpcError> {
         // The executor always launches a writing agent, so a policy
         // that denies workspace writes cannot be honored. Refuse it
         // rather than run an agent with more access than requested.
@@ -1067,17 +1100,52 @@ impl DaemonApi {
         }
         self.check_agent_command_line(&contract)?;
         self.validate_scheduler(&contract)?;
-        Ok(contract)
+        let assignment =
+            self.admitted_assignment(&contract, request.contract.profile, project.is_in_place())?;
+        Ok(CheckedTask {
+            contract,
+            assignment,
+        })
+    }
+
+    /// The decision a submission is admitted under: the profile the caller chose, pinned to the
+    /// base commit its project resolves to now. An in-place project has no base to pin, so its
+    /// decision pins none (DPES-763).
+    pub(crate) fn admitted_assignment(
+        &self,
+        contract: &TaskContract,
+        profile: Option<AssignmentProfile>,
+        in_place: bool,
+    ) -> Result<TaskAssignment, RpcError> {
+        let profile =
+            profile.ok_or_else(|| RpcError::InvalidParamsDetail(PROFILE_REQUIRED.to_owned()))?;
+        if in_place {
+            return TaskAssignment::provisional_in_place(profile, contract)
+                .map_err(|_| RpcError::Internal);
+        }
+        let base_branch = self
+            .store
+            .project_defaults(&contract.project_id)
+            .map_err(map_store_error)?
+            .and_then(|row| row.base_branch);
+        let base = self
+            .base_resolver
+            .resolve(&contract.project_id, base_branch.as_deref())
+            .map_err(|_| RpcError::InvalidParamsDetail(BASE_UNSELECTABLE.to_owned()))?;
+        TaskAssignment::provisional(profile, contract, &base).map_err(|_| RpcError::Internal)
     }
 
     /// Creates and admits a contract `checked_contract` built, then wakes the executor.
-    fn admit_contract(&self, contract: &TaskContract) -> Result<Value, RpcError> {
-        self.store.create(contract).map_err(map_store_error)?;
+    fn admit_contract(&self, checked: &CheckedTask) -> Result<Value, RpcError> {
+        let id = &checked.contract.id;
         self.store
-            .transition(&contract.id, TaskEvent::Admit)
+            .create(&checked.contract, &checked.assignment)
+            .map_err(map_store_error)?;
+        self.store
+            .transition(id, TaskEvent::Admit)
             .map_err(map_store_error)?;
         self.wake_executor();
-        let record = self.store.get(&contract.id).map_err(map_store_error)?;
+        let record = self.store.get(id).map_err(map_store_error)?;
         crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
     }
 

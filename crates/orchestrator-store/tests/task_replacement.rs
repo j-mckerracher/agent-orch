@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -39,6 +40,15 @@ fn contract(id: &str) -> TaskContract {
     }
 }
 
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
+
 fn store_with_queued_source() -> (tempfile::TempDir, SqliteStore) {
     let directory = tempfile::tempdir().unwrap();
     let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
@@ -52,7 +62,9 @@ fn store_with_queued_source() -> (tempfile::TempDir, SqliteStore) {
     store
         .create_workstream(&Workstream::new(WORKSTREAM, "Initiative", "").unwrap(), "user")
         .unwrap();
-    store.create(&contract(SOURCE)).unwrap();
+    store
+        .create(&contract(SOURCE), &assignment_for(&contract(SOURCE)))
+        .unwrap();
     store.transition(SOURCE, TaskEvent::Admit).unwrap();
     store.link_task(WORKSTREAM, SOURCE, None).unwrap();
     (directory, store)
@@ -64,6 +76,7 @@ fn policy_replace() -> TaskReplacement {
         objective_id: None,
         cancel: vec![SOURCE.into()],
         replacements: vec![ReplacementTask {
+            assignment: assignment_for(&contract(REPLACEMENT)),
             contract: contract(REPLACEMENT),
             source_task_id: SOURCE.into(),
             note: NOTE.into(),

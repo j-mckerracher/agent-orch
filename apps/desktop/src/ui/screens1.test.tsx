@@ -262,6 +262,7 @@ describe("S2 project page and new task", () => {
     expect(within(dialog).getByLabelText("Objective")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Kind")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Agent")).toHaveValue("");
+    expect(within(dialog).getByLabelText("Profile")).toHaveValue("standard");
     expect(within(dialog).getByLabelText("Delivery")).toBeInTheDocument();
     const more = within(dialog).getByText("More options").closest("details")!;
     expect(more).not.toHaveAttribute("open");
@@ -274,6 +275,17 @@ describe("S2 project page and new task", () => {
     }
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("submits the profile the user picked", async () => {
+    const fake = seeded();
+    const { user } = await mount(fake, { route });
+    await openDialog(user);
+    await user.type(screen.getByLabelText("Objective"), "Tighten the docs");
+    await user.selectOptions(screen.getByLabelText("Profile"), "High risk");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await until(() => fake.callsTo("tasks.submit").length === 1, "submitted");
+    expect(fake.callsTo("tasks.submit")[0]!.params).toMatchObject({ contract: { profile: "high-risk" } });
   });
 
   it("submits a task, navigates to its detail and states that no agent was launched", async () => {
@@ -291,6 +303,7 @@ describe("S2 project page and new task", () => {
       project_id: REPO,
       objective: "Add a login page",
       agent: "codex",
+      profile: "standard",
       autonomy: "ApprovalRequired",
       max_retries: 1,
       max_repairs: 1,

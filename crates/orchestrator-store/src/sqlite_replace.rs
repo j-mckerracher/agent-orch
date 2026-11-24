@@ -6,6 +6,7 @@
 //! journal never shows a policy change without its replacement, or a replacement without the row
 //! that records it.
 
+use orchestrator_core::assignment_profile::TaskAssignment;
 use orchestrator_core::contract::TaskContract;
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
 use serde_json::json;
@@ -22,6 +23,7 @@ use crate::{SqliteStore, StoreError};
 /// A task that takes the place of `source_task_id`.
 pub struct ReplacementTask {
     pub contract: TaskContract,
+    pub assignment: TaskAssignment,
     pub source_task_id: String,
     pub note: String,
 }
@@ -79,7 +81,7 @@ async fn apply_replacement(
     for replacement in &replace.replacements {
         let task_id = replacement.contract.id.as_str();
         validate_task_id(&replacement.source_task_id)?;
-        create_in(transaction, &replacement.contract).await?;
+        create_in(transaction, &replacement.contract, &replacement.assignment).await?;
         apply_task_event_in(transaction, task_id, TaskEvent::Admit).await?;
         link_task_in(
             transaction,

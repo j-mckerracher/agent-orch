@@ -1,4 +1,4 @@
-import type { Approval, Session, SessionEntry, TaskRecord, TaskState, VerificationPolicy } from "../daemon/types";
+import type { Approval, Session, SessionEntry, TaskAssignmentWire, TaskRecord, TaskState, VerificationPolicy } from "../daemon/types";
 import { NO_HELD, type HeldSets } from "../sources/surfaces/holds";
 import type { TaskStall } from "../sources/surfaces/types";
 import type { TaskFilter } from "./router";
@@ -23,6 +23,24 @@ export function stallText(stall: TaskStall): string {
 /** How a task's verification reads: `None`, or its commands, one per line. */
 export function verificationText(verification: VerificationPolicy): string {
   return verification === "None" ? "None" : `Commands: ${verification.Commands.commands.map((argv) => argv.join(" ")).join("; ")}`;
+}
+
+/** The stored assignment on one line. The base commit is shortened to 12 characters; an in-place task has none. */
+export function assignmentText(assignment: TaskAssignmentWire): string {
+  const reasons = assignment.reason_codes.length === 0 ? "none" : assignment.reason_codes.join(", ");
+  const base = assignment.base_commit === null ? "in place, no base" : `base ${assignment.base_commit.slice(0, 12)}`;
+  return `${assignment.profile} · ${assignment.stage} · reasons: ${reasons} · ${base}`;
+}
+
+/** The evidence kinds the stored decision obliges, comma separated. */
+export function evidenceText(assignment: TaskAssignmentWire): string {
+  return assignment.evidence_obligations.length === 0 ? "none" : assignment.evidence_obligations.join(", ");
+}
+
+/** `sha256:` and the first 12 hex characters of a digest; the full value belongs in a title. */
+export function shortDigest(digest: string): string {
+  const [algorithm, hex] = digest.split(":");
+  return hex === undefined ? digest : `${algorithm}:${hex.slice(0, 12)}`;
 }
 
 export const TASK_STATES: readonly TaskState[] = [

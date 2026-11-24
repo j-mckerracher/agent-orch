@@ -178,6 +178,27 @@ export interface TaskRecord {
   permission_level?: string;
   /** DPES-1126. Tools the worker lacked during the run. Absent or null when there were none. */
   tools_notice?: ToolsNoticeWire | null;
+  /** Stored when the task was admitted; null for a task admitted before profiles existed, absent from older daemons. */
+  assignment?: TaskAssignmentWire | null;
+}
+
+/** Assignment profiles the New task form and the daemon share; the daemon rejects a missing or unknown value. */
+export const ASSIGNMENT_PROFILES = ["docs-only", "small", "standard", "high-risk"] as const;
+export type AssignmentProfile = (typeof ASSIGNMENT_PROFILES)[number];
+
+export const isAssignmentProfile = (value: unknown): value is AssignmentProfile => ASSIGNMENT_PROFILES.some((profile) => profile === value);
+
+/** The provisional assignment decision the daemon stored at admission (`TaskRecord.assignment`). */
+export interface TaskAssignmentWire {
+  profile: AssignmentProfile;
+  stage: "provisional";
+  reason_codes: string[];
+  evidence_obligations: string[];
+  policy_version: "assignment-profile-policy-v1";
+  policy_source: "docs/assignment-profile-policy-v1.md";
+  policy_digest: `sha256:${string}`;
+  contract_digest: `sha256:${string}`;
+  base_commit: string | null;
 }
 
 /** `tasks.message` result: the message is queued for the worker's next resume (DPES-1106). */
@@ -633,6 +654,8 @@ export interface TaskSubmission extends TaskPolicyChoice {
   parent_id?: string | null;
   objective: string;
   kind: TaskKind;
+  /** Required: the daemon rejects a missing or unknown profile with InvalidParams. */
+  profile: AssignmentProfile;
   /** Required unless `work_class` names a class that sets the agent. */
   agent?: string;
   dependencies: string[];

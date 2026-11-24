@@ -27,6 +27,7 @@ use orchestrator_agents::{
     locate_program, AgentAdapter, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest,
     CodexAdapter,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -341,8 +342,14 @@ pub async fn run_task(
         permission: TASK_DEFAULT_PERMISSION,
         work_item: None,
     };
+    let base_commit = repository
+        .resolve_base_ref(base_ref)
+        .map_err(|error| format!("cannot resolve base {base_ref} for task {task_id}: {error}"))?;
+    let assignment =
+        TaskAssignment::provisional(AssignmentProfile::Standard, &contract, &base_commit)
+            .map_err(|error| format!("cannot admit task {task_id}: {error}"))?;
     store
-        .create(&contract)
+        .create(&contract, &assignment)
         .map_err(|error| format!("cannot record task {task_id}: {error}"))?;
     fault_injection::before_admit(&data_target.path, &task_id)?;
     store
@@ -2271,27 +2278,32 @@ mod tests {
                 settings: serde_json::json!({}),
             })
             .unwrap();
-        store
-            .create(&TaskContract {
-                id: task_id.into(),
-                project_id,
-                parent_id: None,
-                objective: "test cancellation recovery".into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::Commands {
-                    commands: vec![vec!["true".into()]],
-                },
-                delivery: DeliveryPolicy::LocalReview,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 0,
-                max_repairs: 0,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-            })
-            .unwrap();
+        let contract = TaskContract {
+            id: task_id.into(),
+            project_id,
+            parent_id: None,
+            objective: "test cancellation recovery".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::Commands {
+                commands: vec![vec!["true".into()]],
+            },
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
+        let assignment = TaskAssignment::provisional(
+            AssignmentProfile::Standard,
+            &contract,
+            "1111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        store.create(&contract, &assignment).unwrap();
         store.transition(task_id, TaskEvent::Admit).unwrap();
 
         let attempt_id = format!("{task_id}-attempt-1");
@@ -3392,25 +3404,30 @@ mod tests {
             root_path: project_id.clone(),
             settings: serde_json::json!({}),
         });
-        store
-            .create(&TaskContract {
-                id: task_id.into(),
-                project_id,
-                parent_id: None,
-                objective: "unowned attempt".into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::None,
-                delivery: DeliveryPolicy::LocalReview,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 0,
-                max_repairs: 0,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-            })
-            .unwrap();
+        let contract = TaskContract {
+            id: task_id.into(),
+            project_id,
+            parent_id: None,
+            objective: "unowned attempt".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        };
+        let assignment = TaskAssignment::provisional(
+            AssignmentProfile::Standard,
+            &contract,
+            "1111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        store.create(&contract, &assignment).unwrap();
         store.transition(task_id, TaskEvent::Admit).unwrap();
     }
 

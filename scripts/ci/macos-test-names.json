@@ -707,8 +707,6 @@
    "api::wake::tests::the_wake_turn_is_marked_and_labelled_as_an_update",
    "api::wake::tests::wake_turns_are_deferred_while_the_load_gate_is_closed",
    "api::wake::tests::turning_monitoring_off_skips_pending_records_and_cancels_the_running_turn",
-   "executor::tests::a_missing_base_branch_fails_the_attempt_with_a_stable_reason",
-   "executor::tests::an_unsafe_stored_base_branch_fails_the_attempt_with_a_stable_reason",
    "executor::tests::a_task_is_created_from_the_projects_base_branch_and_prefix",
    "executor::tests::a_tag_with_the_base_branchs_name_never_decides_the_base",
    "executor::tests::a_finished_scout_leaves_its_last_message_as_a_redacted_report_and_a_ship_leaves_none",
@@ -1161,7 +1159,24 @@
    "api::harness_check::tests::a_passing_check_commits_in_a_scratch_worktree_and_leaves_the_project_untouched",
    "api::harness_check::tests::a_run_that_exits_before_completing_its_turn_fails_with_its_exit_status",
    "api::harness_check::tests::a_run_that_completes_without_a_commit_fails_and_removes_its_scratch_directory",
-   "api::harness_check::tests::idle_shutdown_waits_for_a_running_check_to_record_its_verdict"
+   "api::harness_check::tests::idle_shutdown_waits_for_a_running_check_to_record_its_verdict",
+   "api::actions_phase4_tests::revising_a_task_admitted_before_decisions_were_recorded_admits_the_standard_profile",
+   "api::actions_task_tests::approving_a_proposal_that_names_no_profile_admits_the_provisional_standard_profile",
+   "api::actions_task_tests::approving_a_proposal_admits_the_profile_it_names",
+   "api::tests::a_submission_whose_base_cannot_be_resolved_is_refused_and_writes_nothing",
+   "api::tests::a_submission_with_an_unknown_profile_is_refused",
+   "api::tests::a_submission_without_a_profile_is_refused_and_writes_nothing",
+   "api::tests::every_profile_is_admitted_as_a_provisional_decision_on_the_base",
+   "api::workstream_plan_tests::combine_counts_a_task_admitted_before_decisions_as_standard",
+   "api::workstream_plan_tests::reassign_of_a_task_admitted_before_decisions_admits_a_standard_copy",
+   "api::workstream_plan_tests::combine_admits_the_strictest_profile_of_its_sources_in_either_order",
+   "api::workstream_plan_tests::set_task_policy_of_a_task_admitted_before_decisions_admits_a_standard_copy",
+   "api::workstream_plan_tests::split_of_a_task_admitted_before_decisions_admits_standard_copies",
+   "executor::tests::a_retry_launches_from_the_base_the_task_was_admitted_on",
+   "executor::tests::an_empty_repository_is_refused_at_admission_until_it_has_a_commit",
+   "executor::tests::an_unresolvable_base_ref_reports_the_base_branch_missing_reason",
+   "executor::tests::an_unsafe_base_branch_is_refused_at_admission",
+   "executor::tests::model_selection::admission_refuses_a_base_branch_that_names_no_commit"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1934,7 +1949,8 @@
    "receiver_hint_of_a_very_long_wait_is_capped_at_two_minutes",
    "redirect_from_the_receiver_is_refused_and_never_followed",
    "refused_journal_row_delivers_the_rows_before_it_and_sends_nothing_after_it",
-   "unavailable_receiver_keeps_the_records_and_resends_the_same_events_in_order"
+   "unavailable_receiver_keeps_the_records_and_resends_the_same_events_in_order",
+   "migration_0080_keeps_existing_tasks_and_leaves_their_assignment_unset"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

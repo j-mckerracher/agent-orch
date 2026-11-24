@@ -459,7 +459,8 @@ fn submit(data: &Path, project_id: &str, key: &str) -> String {
                     "delivery": "ReportOnly",
                     "autonomy": "WorkspaceWrites",
                     "max_retries": 1,
-                    "max_repairs": 0
+                    "max_repairs": 0,
+                    "profile": "standard"
                 }
             }))
             .ok()

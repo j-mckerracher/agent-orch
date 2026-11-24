@@ -267,6 +267,7 @@ export function createLiveWorkstreams(
               parent_id: null,
               objective: task.objective,
               kind: task.kind,
+              profile: "standard",
               ...(task.agent === "" ? {} : { agent: task.agent }),
               dependencies: [],
               verification: "None",

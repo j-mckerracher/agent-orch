@@ -32,6 +32,7 @@ const submission = (projectId: string, agent: string): TaskSubmission => ({
   objective: `usage e2e ${agent}`,
   kind: "Implement",
   agent,
+  profile: "standard",
   dependencies: [],
   verification: "None",
   delivery: "LocalReview",

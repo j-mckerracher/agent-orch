@@ -2,7 +2,7 @@
 import { useId, useState } from "react";
 import type { DaemonError } from "../daemon/errors";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
-import type { AutonomyPolicy, EffectivePolicyChoice, PolicyLayer, TaskKind, WorkItemWire } from "../daemon/types";
+import { ASSIGNMENT_PROFILES, type AssignmentProfile, type AutonomyPolicy, type EffectivePolicyChoice, type PolicyLayer, type TaskKind, type WorkItemWire } from "../daemon/types";
 import type { PermissionLevel } from "../sources/surfaces/types";
 import { Dialog } from "./Dialog";
 import type { DeliveryChoice, SubmitDraft, VerificationChoice } from "./drafts";
@@ -21,6 +21,8 @@ const LAYER_TEXT: Record<PolicyLayer, string> = {
   project: "from this project's defaults",
   machine: "from the machine default",
 };
+
+const PROFILE_LABEL: Record<AssignmentProfile, string> = { "docs-only": "Docs only", small: "Small", standard: "Standard", "high-risk": "High risk" };
 
 /** What a task submitted with these picks gets. The daemon resolves it; this shows its answer and the layer that decides it. */
 function EffectivePolicyNotice({ projectId, choice, error }: { projectId: string; choice: EffectivePolicyChoice; error: string | null }) {
@@ -142,6 +144,16 @@ export function NewTaskDialog({
             placeholder="Settings default"
             onChange={(e) => set({ agent: e.target.value })}
           />
+        </label>
+        <label>
+          Profile
+          <select value={draft.profile} onChange={(e) => set({ profile: e.target.value as AssignmentProfile })}>
+            {ASSIGNMENT_PROFILES.map((profile) => (
+              <option key={profile} value={profile}>
+                {PROFILE_LABEL[profile]}
+              </option>
+            ))}
+          </select>
         </label>
         {inPlace ? (
           <p className="muted ps-wide">This folder is the home directory: a task runs in it directly and only reports.</p>

@@ -17,7 +17,9 @@ use orchestrator_core::approval::{
     ActionMismatch, Actor, Approval, ApprovalAction, ApprovalActionKind, ApprovalError,
     ApprovalEvent, ApproverAllowlist, ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
+use orchestrator_core::contract::TaskContract;
 use orchestrator_core::decomposition::{validate_proposal, ValidatedPlan};
 use orchestrator_core::records::{Project, VerificationRun};
 use orchestrator_core::scheduler::{
@@ -262,6 +264,11 @@ fn candidate(workspace: &TestWorkspace, task_id: &str, path: &str, contents: &st
     Candidate { worktree, sha }
 }
 
+fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
+    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
+        .expect("provisional standard assignment")
+}
+
 fn register_plan(store: &SqliteStore, plan: &ValidatedPlan, repository_path: &Path) {
     store
         .register_project(&Project {
@@ -270,9 +277,10 @@ fn register_plan(store: &SqliteStore, plan: &ValidatedPlan, repository_path: &Pa
             settings: json!({}),
         })
         .expect("register project");
+    let base = git(repository_path, &["rev-parse", "HEAD"]);
     for task in plan.tasks() {
         store
-            .create(task.contract())
+            .create(task.contract(), &assignment_for(task.contract(), &base))
             .expect("persist task contract");
     }
     for task in plan.tasks() {

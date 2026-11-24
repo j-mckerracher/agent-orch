@@ -69,7 +69,7 @@ export const WINDOWS = {
   // With main merged (DPES-1106): one real-daemon test and the agent_thinking store binary (5) plus one store lib test; re-synced from CI.
   // DPES-1106 adds one portable daemon test (tasks.message, api_authority_tests): 738 becomes 739, unit binary 633 becomes 634.
   // The wake brief keeps a worker's note (line cap 512) and adds one portable daemon test: 739 becomes 740, unit binary 634 becomes 635.
-  daemon: { passed: 841, ignored: 1, sequence: [730, 94, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
+  daemon: { passed: 853, ignored: 1, sequence: [742, 94, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The ipc lib is 59 on Windows (58 plus the selection capability test), so 59 - 14 = 45 are filtered out (CI run 43734333632).
   // PR #113, CI run 43981399384: the Windows ipc lib has 62 tests, so 48 are filtered out.
@@ -122,7 +122,7 @@ export const WINDOWS = {
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 418.
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 428 becomes 430, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 419 becomes 422.
-  store: { passed: 516, ignored: 0, sequence: [145, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 11, 4, 14, 3, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
+  store: { passed: 517, ignored: 0, sequence: [145, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 11, 4, 14, 3, 1, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
   // Windows lib: 68 tests compile (the 2 cfg(unix) tests are excluded), so 68 - 1 = 67 are filtered out.
   // PR #108 (CI run 43974417288): the Windows store lib has 69 tests, so 68 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 19 },
@@ -183,7 +183,7 @@ export const MACOS = {
   // DPES-1106 adds one portable daemon test and one unix-only executor test: 882 becomes 884, unit binary 750 becomes 752.
   // The wake brief adds one portable daemon test: 884 becomes 885, unit binary 752 becomes 753.
   // The harness smoke check (DPES-696) adds 11 daemon unit tests: 878 becomes 889 (CI run 45240410212, measured on macOS).
-  daemon: { passed: 1033, ignored: 1, sequence: [889, 99, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
+  daemon: { passed: 1048, ignored: 1, sequence: [904, 99, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured
@@ -196,7 +196,7 @@ export const MACOS = {
   // Worker environment (DPES-1126) adds 11 tests outside daemon, store and ipc: 1078 becomes 1089 (CI run 44783088646,
   // measured on macOS).
   // Interactive-session contract (DPES-1180) adds 2 portable tests in orchestrator-agents (interactive_contract): 1100 becomes 1102.
-  workspace: { passed: 1135, ignored: 1 },
+  workspace: { passed: 1159, ignored: 1 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
   tauri: { passed: 80, sequence: [80, 0, 0] },
   // Worker environment (DPES-1126) adds 5 orchestrator-git tests, one of them Unix-only (a hook the agent pointed git at): 105 becomes 110 (CI run 44783088646).
@@ -226,7 +226,7 @@ export const MACOS = {
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 422.
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 432 becomes 434, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 421 becomes 424.
-  store: { passed: 519, ignored: 0, sequence: [146, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 12, 5, 14, 3, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
+  store: { passed: 520, ignored: 0, sequence: [146, 6, 7, 31, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 2, 7, 18, 8, 20, 3, 11, 2, 12, 5, 14, 3, 1, 4, 7, 5, 2, 5, 1, 17, 15, 0] },
   // Measured on the same run: the store lib has 70 tests, so 69 are filtered out.
   // PR #108 (CI run 43974417288): the macOS store lib has 71 tests, so 70 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 17 },

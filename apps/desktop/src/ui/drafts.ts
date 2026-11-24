@@ -1,6 +1,6 @@
 /** Form drafts; they survive navigation and disconnects, and the window lifecycle when storage is given. */
 import { Store } from "../daemon/store";
-import type { TaskKind, DeliveryPolicy, AutonomyPolicy } from "../daemon/types";
+import type { TaskKind, DeliveryPolicy, AutonomyPolicy, AssignmentProfile } from "../daemon/types";
 
 /** A pick in the New task form. `Inherit` sends nothing, so the daemon applies the project's default, then the machine's. */
 export type DeliveryChoice = DeliveryPolicy | "Inherit";
@@ -9,6 +9,7 @@ export type VerificationChoice = "Inherit" | "None" | "Commands";
 export interface SubmitDraft {
   objective: string;
   kind: TaskKind;
+  profile: AssignmentProfile;
   agent: string;
   parentId: string;
   dependencies: string;
@@ -23,6 +24,7 @@ export interface SubmitDraft {
 export const emptySubmitDraft = (): SubmitDraft => ({
   objective: "",
   kind: "Implement",
+  profile: "standard",
   agent: "",
   parentId: "",
   dependencies: "",
