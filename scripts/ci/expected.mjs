@@ -139,7 +139,7 @@ export const MACOS = {
   // DPES-1105 action proposals (PR #113, CI run 43981399384, measured on macOS): 3 call-context tests, so 58 becomes 61.
   // DPES-1105 action resolve (PR #116, CI run 43994386560, measured on macOS): the ipc lib has 63 tests.
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): the ipc lib has 82 tests.
-  ipc: { passed: 125, sequence: [125, 0] },
+  ipc: { passed: 126, sequence: [126, 0] },
   // The new fast-exit executor test is Unix-only; Windows counts remain unchanged.
   // Measured on the DPES-1105 branch: the unit binary gains the 8 history tests (176 becomes 184), then the
   // Claude Code model alias argv test (184 becomes 185). The AI usage module (api::usage_local, three tests) landed on
@@ -201,7 +201,7 @@ export const MACOS = {
   // Codex app-server adapter (DPES-1183) adds 12 portable tests and one ignored live test in orchestrator-agents (codex_app_server_adapter): 1123 becomes 1135, ignored 1 becomes 2 (CI run 44990858083, measured on macOS).
   // Interactive-session contract tests (DPES-1180) add 72 tests in interactive_contract_suite and 5 adapter edge tests (copilot_acp_adapter +3, claude_code_stream_adapter +2): 1135 becomes 1212. Measured on macOS with `cargo test --locked --workspace` excluding daemon, store and ipc.
   // Agent locate fallback folders (DPES-1106) add 2 portable tests in orchestrator-agents (locate::tests): 1212 becomes 1214.
-  workspace: { passed: 1272, ignored: 2 },
+  workspace: { passed: 1329, ignored: 2 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
   // DPES-1106 macOS read-only parent Contents swap adds 2 macOS-only updater tests: 71 becomes 73.
   tauri: { passed: 83, sequence: [83, 0, 0] },
@@ -232,7 +232,7 @@ export const MACOS = {
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 422.
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 432 becomes 434, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 421 becomes 424.
-  store: { passed: 441, ignored: 0, sequence: [110, 6, 7, 34, 9, 5, 9, 3, 7, 9, 13, 3, 1, 15, 12, 9, 8, 11, 3, 7, 14, 4, 8, 14, 7, 20, 3, 11, 2, 5, 14, 3, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
+  store: { passed: 533, ignored: 0, sequence: [147, 6, 7, 34, 9, 5, 9, 3, 7, 17, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 11, 3, 7, 14, 3, 4, 8, 18, 8, 20, 3, 11, 2, 12, 5, 14, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
   // Measured on the same run: the store lib has 70 tests, so 69 are filtered out.
   // PR #108 (CI run 43974417288): the macOS store lib has 71 tests, so 70 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 17 },
@@ -250,7 +250,7 @@ export const MACOS = {
 // Measured by `node --test "scripts/**/*.test.mjs"` on main and by the macOS node-self-tests gate in CI run 43968335824.
 // 146 = 137 + the 9 tests of sync-expected.test.mjs, counted by `node --test "scripts/**/*.test.mjs"`.
 // 149 = 147 + the macOS job coverage and selection tests in windows-jobs.test.mjs.
-export const NODE_SELF_TESTS = { passed: 167 };
+export const NODE_SELF_TESTS = { passed: 172 };
 
 // The harness-free lifecycle test prints `STEP 1` .. `STEP n`, then `lifecycle: PASS`.
 export const LIFECYCLE_STEPS = 8;
