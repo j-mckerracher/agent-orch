@@ -19,7 +19,8 @@
 //! into proposals, and nothing runs without the user's approval except the
 //! autonomous class. This module calls no task, approval or delivery code.
 //!
-//! Bounds: one turn lives at most `turn_timeout`; at most [`MAX_RUNNING_TURNS`]
+//! Bounds: one turn fails on inactivity after `turn_timeout` (reset on every
+//! agent event); at most [`MAX_RUNNING_TURNS`]
 //! turns run at once; the reply is capped by the sink; control characters are
 //! removed from everything that reaches the transcript or the prompt. The
 //! child is launched by the shared process supervisor, which kills the whole
@@ -1866,7 +1867,7 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         }
     };
     _record = orphans::AgentRecord::register(&turn.agents, handle.pid());
-    let deadline = Instant::now() + turn.timeout;
+    let mut deadline = Instant::now() + turn.timeout;
     let mut messages = 0usize;
     let mut thoughts = 0usize;
     let mut thinking_open = true;
@@ -1918,6 +1919,8 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
                 }
             },
         };
+        // Any structured agent event means the turn is making progress, so reset the idle window.
+        deadline = Instant::now() + turn.timeout;
         drain(&mut *handle, sink);
         if !matches!(event, AgentEvent::ThinkingDelta { .. }) {
             flush_thinking(&mut joined, sink, &mut thinking_open);

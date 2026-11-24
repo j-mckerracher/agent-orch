@@ -4858,3 +4858,15 @@ fn a_finished_tool_turn_keeps_redacted_tool_rows_and_no_snapshot() {
     stop(&layout, daemon, chat);
     assert_no_planted_secret("store", &stored_bodies(&layout));
 }
+
+#[test]
+fn an_actively_progressing_tool_turn_completes_past_the_idle_timeout() {
+    let layout = Layout::new();
+    let daemon = start(&layout, &[("AGENT_ORCH_CONVERSATION_TIMEOUT_MS", "2000")]);
+    let mut chat = Chat::open(&layout);
+    chat.send(&global(), "[fake:active-tools]", "active-1");
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(reply(&page), "active tools finished");
+    stop(&layout, daemon, chat);
+}
