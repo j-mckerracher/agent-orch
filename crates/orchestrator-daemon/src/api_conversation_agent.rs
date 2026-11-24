@@ -863,17 +863,23 @@ impl ConversationRuntime for AgentRuntime {
             .as_ref()
             .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
         let prompt = build_prompt_reserving(&request, reserve);
+        let custom_dir = (mode.tier == PermissionLevel::Full)
+            .then(|| request.working_dir.clone())
+            .flatten()
+            .filter(|dir| dir.is_dir());
         let (launch, run, turn_dir) = if selected.agent == GITHUB_COPILOT {
-            // A private directory per turn: the CLI's working directory is
-            // empty and its usage file sits beside it, never in a repository.
+            // A private directory per turn holds the usage file (never in a repository).
+            // Non-Full turns also run in that empty directory; a Full turn with a repo or home
+            // working directory starts there instead.
             let run = CopilotRun::create(&self.exec.data_dir.join(COPILOT_RUNS_DIR))
                 .map_err(|_| RuntimeFailure::Failed)?;
+            let working_dir = custom_dir.unwrap_or_else(|| run.cwd());
             let args = copilot_turn_args(
                 &selected,
                 &mode,
                 &prompt.joined(),
                 &run.usage_file(),
-                &run.cwd(),
+                &working_dir,
                 self.exec.copilot_credit_cap,
                 mcp.as_ref().map(|(_, wiring)| wiring),
             )
@@ -882,14 +888,20 @@ impl ConversationRuntime for AgentRuntime {
                 git_guard: false,
                 program: selected.program.clone(),
                 args,
-                working_dir: run.cwd(),
+                working_dir,
             };
             (launch, Some(run), None)
         } else {
             // A directory per turn, so a write one turn makes cannot be read by
-            // the next. It is removed when the turn ends.
-            let turn_dir =
-                TurnDir::create(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
+            // the next. A Full turn with a repo or home working directory starts there instead.
+            let (working_dir, turn_dir) = match custom_dir {
+                Some(dir) => (dir, None),
+                None => {
+                    let dir = TurnDir::create(&self.config.scratch)
+                        .map_err(|_| RuntimeFailure::Failed)?;
+                    (dir.path().to_path_buf(), Some(dir))
+                }
+            };
             let args = conversation_args(
                 &selected,
                 &mode,
@@ -901,9 +913,9 @@ impl ConversationRuntime for AgentRuntime {
                 git_guard: false,
                 program: selected.program.clone(),
                 args,
-                working_dir: turn_dir.path().to_path_buf(),
+                working_dir,
             };
-            (launch, None, Some(turn_dir))
+            (launch, None, turn_dir)
         };
         help.check(selected.agent, &launch.args)
             .map_err(|error| match error {
@@ -2041,6 +2053,7 @@ mod tests {
             wake: None,
             mcp: None,
             charter: None,
+            working_dir: None,
         }
     }
 

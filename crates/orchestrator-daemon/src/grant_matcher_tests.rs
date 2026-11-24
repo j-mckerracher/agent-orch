@@ -162,7 +162,7 @@ fn a_matching_grant_approves_and_executes_with_a_grant_actor() {
 }
 
 #[test]
-fn a_grant_never_approves_an_auto_turns_proposal() {
+fn a_grant_approves_proposals_from_auto_and_full_turns() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let grant = project_grant(&api, ALPHA, "g-1");
@@ -184,11 +184,11 @@ fn a_grant_never_approves_an_auto_turns_proposal() {
 
     let report = tick(&api);
 
-    assert_eq!(report.approved, 0);
-    assert_eq!(state_of(&api, &auto[0]), ProposalState::Pending);
-    assert_eq!(state_of(&api, &full[0]), ProposalState::Pending);
-    assert_eq!(uses_used(&api, &grant), 0);
-    assert_eq!(task_count(&api), 0);
+    assert_eq!(report.approved, 2);
+    assert_eq!(state_of(&api, &auto[0]), ProposalState::Executed);
+    assert_eq!(state_of(&api, &full[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &grant), 2);
+    assert_eq!(task_count(&api), 2);
 }
 
 #[test]

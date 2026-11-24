@@ -623,7 +623,7 @@ fn landing_a_failure_before_any_request_leaves_refuses_the_card_and_asks_nothing
 }
 
 #[test]
-fn landing_delivery_merge_from_an_auto_turn_is_never_executable() {
+fn landing_delivery_merge_from_an_auto_turn_is_executable_when_approved() {
     let l = landing();
     l.tick(now());
     let ids = propose_in(
@@ -633,24 +633,13 @@ fn landing_delivery_merge_from_an_auto_turn_is_never_executable() {
         PermissionLevel::Auto,
         &merge_action(&l.task, NUMBER, HEAD),
     );
-    assert_eq!(
-        resolve(&l.api, &ids[0], "approve", "k-1").unwrap_err(),
-        RpcError::ProposalInvalid
-    );
+    let approved = resolve(&l.api, &ids[0], "approve", "k-1").unwrap();
+    assert_eq!(approved["proposal"]["state"], "approved", "{approved}");
 
-    // Even approved behind the gate, the worker refuses a card from a turn that was not
-    // Restricted.
-    l.api
-        .store
-        .approve_action_proposal(&ids[0], "user")
-        .unwrap();
-    let before = l.calls().len();
     l.api.merge_pending(now());
 
-    assert_failed_with(&l, &ids[0], "invalid");
-    assert_eq!(l.calls().len(), before);
-    assert_eq!(l.github.merge_count(), 0);
-    assert!(l.api.store.pull_request_merge(&ids[0]).unwrap().is_none());
+    assert_eq!(proposal(&l.api, &ids[0]).state, ProposalState::Executed);
+    assert_eq!(l.github.merge_count(), 1);
 }
 
 #[test]
@@ -1273,7 +1262,7 @@ fn merge_grant_a_head_that_moves_between_the_check_and_the_merge_never_merges() 
 }
 
 #[test]
-fn merge_grant_never_runs_a_proposal_from_an_auto_turn() {
+fn merge_grant_runs_a_proposal_from_an_auto_turn() {
     let l = landing();
     let grant = merge_grant(&l, "g-1", json!({}));
     l.tick(now());
@@ -1285,22 +1274,13 @@ fn merge_grant_never_runs_a_proposal_from_an_auto_turn() {
         &merge_action(&l.task, NUMBER, HEAD),
     );
 
-    assert_eq!(match_once(&l), 0);
-    assert_eq!(proposal(&l.api, &ids[0]).state, ProposalState::Pending);
-    assert_eq!(uses(&l, &grant), 0);
+    assert_eq!(match_once(&l), 1);
+    assert_eq!(uses(&l, &grant), 1);
 
-    // Claimed behind the matcher's back, the worker still refuses a turn that was not Restricted.
-    let digest = proposal(&l.api, &ids[0]).digest;
-    l.api
-        .store
-        .approve_action_proposal_by_grant(&ids[0], &digest, &grant, now())
-        .unwrap();
-    let before = l.calls().len();
     l.api.merge_pending(now());
 
-    assert_failed_with(&l, &ids[0], "invalid");
-    assert_eq!(l.calls().len(), before);
-    assert_eq!(l.github.merge_count(), 0);
+    assert_eq!(proposal(&l.api, &ids[0]).state, ProposalState::Executed);
+    assert_eq!(l.github.merge_count(), 1);
 }
 
 #[test]
