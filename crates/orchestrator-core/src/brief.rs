@@ -138,7 +138,7 @@ fn environment_section(env: &Environment<'_>) -> String {
         }
         ShellAccess::Checked => {
             "yes, with each command checked against this level's rules. Local git works in your \
-             working copy. `git push` and `gh` are denied."
+             working copy. `git push` is denied."
         }
         ShellAccess::Unchecked => {
             "yes, with no permission checks. Local git works in your working copy. Still never \
@@ -449,7 +449,7 @@ mod tests {
         );
         assert!(brief.contains("run `pwd -P` and `git rev-parse --show-toplevel`"));
         assert!(brief.contains("Run the relevant tests before you finish."));
-        assert!(brief.contains("`git push` and `gh` are denied"));
+        assert!(brief.contains("`git push` is denied"));
         assert!(!brief.contains("- Workflow agent plugin"));
         assert!(!brief.contains("- Input files"));
     }

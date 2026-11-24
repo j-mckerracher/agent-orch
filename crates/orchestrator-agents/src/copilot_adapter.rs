@@ -208,8 +208,8 @@ impl CopilotAdapter {
     /// under the worktree and has no URL or memory tool. Restricted has no shell.
     /// Extended allows shell only for read-only git commands, and an unmatched
     /// shell request is denied in `-p` with no judge. Auto sends a shell request
-    /// with no allow rule to the judge, and denies `git push`, `git remote`, `git credential`,
-    /// `git config` and `gh` by rule. Full passes
+    /// with no allow rule to the judge, and denies `git push`, `git remote`, `git credential`
+    /// and `git config` by rule. Full passes
     /// `--allow-all`, the user's per-task choice.
     ///
     /// `agent`, when given, adds its plugin dir and runs it as the workflow
@@ -252,7 +252,6 @@ impl CopilotAdapter {
                     ("--deny-tool", "shell(git remote)"),
                     ("--deny-tool", "shell(git credential)"),
                     ("--deny-tool", "shell(git config)"),
-                    ("--deny-tool", "shell(gh:*)"),
                 ]));
                 flags
             }
