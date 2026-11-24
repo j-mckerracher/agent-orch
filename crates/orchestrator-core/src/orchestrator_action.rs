@@ -1028,12 +1028,14 @@ fn could_be_fence_line(partial: &str) -> bool {
         || (partial.len() <= ACTION_FENCE.len() + 64 && partial.trim_end() == ACTION_FENCE)
 }
 
-/// Whether held text (from the fence line on) has its closing fence line.
-fn is_closed(held: &str) -> bool {
-    held.split_once('\n')
-        .is_some_and(|(_, after_fence)| split_block(after_fence).is_some())
+/// Splits held text (from the opening fence line on) into the closed fence block and any text
+/// after its closing fence line.
+fn split_closed(held: &str) -> Option<(&str, &str)> {
+    let (_, after_first) = held.split_once('\n')?;
+    let (_, remainder) = split_block(after_first)?;
+    let block_len = held.len() - remainder.len();
+    Some((&held[..block_len], remainder))
 }
-
 /// Checks `ref` names and resolves each `workstream_ref` to the create action it names.
 /// The create each action's `workstream_ref` names, or the error that action alone earns. A
 /// create whose ref is malformed or repeats an earlier one is refused; a reference resolves to
@@ -1874,6 +1876,9 @@ impl ReplyFilter {
 
     /// Ends the reply. `tail` is text still to show; `block` is the held block, if any.
     /// A held block without its closing fence was never a block, so it is shown.
+    /// Prose written after a single closed block is returned in `tail` and kept out of the block
+    /// so models that add a closing summary do not lose their actions; a second block stays in
+    /// `held` so `parse_block` still rejects it with `MultipleBlocks`.
     pub fn finish(self) -> FilterEnd {
         if self.overflow {
             return FilterEnd {
@@ -1882,13 +1887,33 @@ impl ReplyFilter {
             };
         }
         match self.held {
-            Some(held) if is_closed(&held) => FilterEnd {
-                tail: String::new(),
-                block: Some(HeldBlock::Text(held)),
-            },
-            Some(held) => FilterEnd {
-                tail: self.blank + &held,
-                block: None,
+            Some(held) => match split_closed(&held) {
+                Some((block_text, after))
+                    if !after.lines().any(|line| is_fence_line(line)) =>
+                {
+                    let tail = if after.trim().is_empty() {
+                        String::new()
+                    } else {
+                        let trimmed = after.trim_start_matches(['\r', '\n']);
+                        if self.blank.is_empty() {
+                            trimmed.to_owned()
+                        } else {
+                            format!("{}{trimmed}", self.blank)
+                        }
+                    };
+                    FilterEnd {
+                        tail,
+                        block: Some(HeldBlock::Text(block_text.to_owned())),
+                    }
+                }
+                Some(_) => FilterEnd {
+                    tail: String::new(),
+                    block: Some(HeldBlock::Text(held)),
+                },
+                None => FilterEnd {
+                    tail: self.blank + &held,
+                    block: None,
+                },
             },
             None => FilterEnd {
                 tail: self.blank + &self.line,
@@ -2300,9 +2325,24 @@ mod tests {
     }
 
     #[test]
-    fn text_after_the_block_rejects_and_trailing_whitespace_does_not() {
-        let after = format!("{}\nhello", block(CREATE));
-        assert_eq!(parse(&after), Err(BlockError::TextAfterBlock));
+    fn prose_after_the_block_is_kept_as_tail_and_the_block_still_parses() {
+        let reply_text = format!(
+            "Starting the task.\n\n{}\n\nSummary paragraph after the block.\n",
+            block(CREATE)
+        );
+        for split in 0..=reply_text.len() {
+            let (head, tail) = reply_text.split_at(split);
+            let (shown, end) = reply(&[head, tail]);
+            assert_eq!(
+                format!("{shown}{}", end.tail),
+                "Starting the task.\n\nSummary paragraph after the block.\n",
+                "split {split}"
+            );
+            let Some(HeldBlock::Text(held)) = end.block else {
+                panic!("expected held block at split {split}");
+            };
+            assert!(parse(&held).is_ok(), "split {split}");
+        }
         let trailing = format!("{}\n  \n", block(CREATE));
         assert!(parse(&trailing).is_ok());
     }

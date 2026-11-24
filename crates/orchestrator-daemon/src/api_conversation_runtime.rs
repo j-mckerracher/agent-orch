@@ -678,8 +678,7 @@ impl ReplySink {
     pub(crate) fn complete(&self) {
         let end = std::mem::take(&mut *self.filter()).finish();
         // A failed tail append means the turn is already terminal, or the store
-        // is failing. A held block is never present with a tail, so the turn
-        // still completes without one.
+        // is failing; the turn still completes.
         if !end.tail.is_empty() {
             let _ = self.append(&end.tail);
         }
