@@ -146,6 +146,8 @@ pub use audit_chain::{AuditChainBreak, AuditChainReport};
 pub mod audit_envelope;
 pub mod audit_identity;
 mod audit_sanitize;
+pub mod siem_export;
+mod siem_spool;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod sqlite_reconcile;
@@ -350,6 +352,9 @@ pub enum StoreError {
         anchor: i64,
         head: i64,
     },
+    /// SIEM spool refused a journal row, or rotation would drop rows it has not projected.
+    #[error("SIEM spool: {0}")]
+    SiemSpool(String),
 }
 
 /// Durable store for task records. `FileStore` and `SqliteStore` implement this

@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use jiff::{tz::TimeZone, Timestamp};
 use orchestrator_core::contract::TaskContract;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::TaskDurableEvent;
@@ -24,7 +24,7 @@ const EVENT_TYPE: &str = "audit.activity";
 const PLATFORM: &str = "mcao";
 
 /// Agent roles the released activity contract accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentRole {
     Firstmate,
@@ -34,7 +34,7 @@ pub enum AgentRole {
 }
 
 /// How the user identity was resolved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentitySource {
     GithubLogin,
@@ -180,6 +180,24 @@ pub struct Lineage {
     pub prev_hash: Option<String>,
 }
 
+/// Checks the trusted context and returns its resolved identity. Startup runs this too, so a bad
+/// home, identity, or timezone is refused before the spool is armed rather than on the first row.
+pub fn validate_context(context: &TrustedContext) -> Result<&ResolvedIdentity, ProjectionError> {
+    if !is_uuid(&context.home_id, b'4') {
+        return Err(ProjectionError::InvalidHomeId);
+    }
+    let identity = context
+        .identity
+        .as_ref()
+        .ok_or(ProjectionError::IdentityUnresolved)?;
+    if !is_user_id(&identity.user_id) {
+        return Err(ProjectionError::InvalidUserId);
+    }
+    TimeZone::get(&context.timezone)
+        .map_err(|_| ProjectionError::InvalidTimezone(context.timezone.clone()))?;
+    Ok(identity)
+}
+
 /// Projects one session-scoped journal row into a released `audit.activity` event.
 ///
 /// Fails closed: rows without a session, unmapped kinds, unresolved identity, and malformed
@@ -205,16 +223,7 @@ pub fn project_session_activity(
         }
     };
     let category = category_for(&row.kind)?;
-    let identity = context
-        .identity
-        .as_ref()
-        .ok_or(ProjectionError::IdentityUnresolved)?;
-    if !is_uuid(&context.home_id, b'4') {
-        return Err(ProjectionError::InvalidHomeId);
-    }
-    if !is_user_id(&identity.user_id) {
-        return Err(ProjectionError::InvalidUserId);
-    }
+    let identity = validate_context(context)?;
     let day = derive_day_key(&writer.ts, &context.timezone)?;
     check_writer(writer, identity)?;
     if contract.agent.is_empty() {
@@ -276,6 +285,15 @@ fn category_for(kind: &str) -> Result<&'static str, ProjectionError> {
         "cancellation.owner_manually_released" | "session.relaunch_requested" => Ok("supervision"),
         _ => Err(ProjectionError::UnmappedKind(kind.to_owned())),
     }
+}
+
+/// Whether the released activity contract projects this journal row. A row outside it is walked
+/// past without a record, never refused.
+pub fn is_activity_row(row: &TaskDurableEvent) -> bool {
+    row.session_id
+        .as_deref()
+        .is_some_and(|session| !session.is_empty())
+        && category_for(&row.kind).is_ok()
 }
 
 /// Derives the local calendar date of `ts` in `timezone`. The instant is never shifted to UTC.

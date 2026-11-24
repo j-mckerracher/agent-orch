@@ -34,6 +34,8 @@ allow = [
   "CC0-1.0",
   "0BSD",
   "MPL-2.0",
+  # webpki-roots (the Mozilla CA bundle ureq/rustls uses to verify the SIEM receiver) ships under this permissive data license.
+  "CDLA-Permissive-2.0",
   "ISC",
 ]
 private = { ignore = true }

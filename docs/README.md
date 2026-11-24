@@ -11,6 +11,7 @@ Start with [Install](install.md) and [Getting started](getting-started.md). The 
 - [Tasks](tasks.md): submit work that runs in an isolated worktree, then review it.
 - [Project defaults](project-defaults.md): delivery mode, base branch, branch prefix, checks, and merge method.
 - [Settings](settings.md): load limits, standing approvals, preferences and learnings, and monitoring.
+- [SIEM export](siem-export.md): send audit events to a SIEM receiver with a durable spool and replay.
 
 ## Reference
 
@@ -47,6 +48,7 @@ These documents describe design and implementation. They are written for maintai
 - [Queue snapshot](queue-snapshot.md): the `queue.snapshot` daemon method.
 - [Assignment profile policy](assignment-profile-policy-v1.md): how work is classified.
 - [Audit envelope v1](audit-envelope/mcao.audit-envelope.v1.md): the audit record format.
+- [SIEM export spool decisions](design/siem-export-decisions.md): the per-home writer and signed-batch v2 decisions.
 - [Desktop wireframe](ui/wireframe.md): screens and data boundaries.
 - [Deferred features](future/mcao-next-version-features.md): planned work that is not started.
 - [Laptop verification plan](laptop-verification-plan.md): a recorded native macOS verification run.

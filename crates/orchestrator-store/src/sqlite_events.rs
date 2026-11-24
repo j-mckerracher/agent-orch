@@ -251,14 +251,18 @@ pub(crate) async fn append_durable_event(
     payload: &Value,
 ) -> Result<(), StoreError> {
     let stored = serde_json::to_string(&durable_payload(payload))?;
+    let event_id = uuid::Uuid::now_v7().hyphenated().to_string();
+    let observed_at = crate::instant::observed_now();
     let (sequence, created_at): (i64, String) = sqlx::query_as(
-        "INSERT INTO durable_events (task_id, session_id, kind, payload) VALUES (?, ?, ?, ?) \
-         RETURNING sequence, created_at",
+        "INSERT INTO durable_events (task_id, session_id, kind, payload, event_id, observed_at) \
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING sequence, created_at",
     )
     .bind(task_id)
     .bind(session_id)
     .bind(kind)
     .bind(stored.as_str())
+    .bind(event_id.as_str())
+    .bind(observed_at.as_str())
     .fetch_one(&mut **transaction)
     .await?;
     link_record(
@@ -389,4 +393,42 @@ fn decode_task_event(row: sqlx::sqlite::SqliteRow) -> Result<TaskDurableEvent, S
         created_at: crate::instant::instant(&row, "created_at")?,
         delivery,
     })
+}
+
+/// A journal row with the writer-owned fields the SIEM spool projects. Rows journaled before
+/// migration 0079 have neither `event_id` nor `observed_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JournalRow {
+    pub(crate) event: TaskDurableEvent,
+    pub(crate) event_id: Option<String>,
+    pub(crate) observed_at: Option<String>,
+}
+
+/// Journal rows of every task after `after_sequence`, in journal order. The SIEM spool walks the
+/// whole journal, so rows outside the released activity scope still advance its cursor.
+pub(crate) async fn journal_rows_after(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    after_sequence: i64,
+    limit: i64,
+) -> Result<Vec<JournalRow>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT e.sequence, e.task_id, e.session_id, e.kind, e.payload, e.created_at, \
+         e.event_id, e.observed_at, d.approval_id, d.verification_run_id, d.candidate_sha \
+         FROM durable_events e LEFT JOIN delivery_steps d \
+         ON d.task_id = e.task_id AND d.id = json_extract(e.payload, '$.step_id') \
+         WHERE e.sequence > ? ORDER BY e.sequence LIMIT ?",
+    )
+    .bind(after_sequence)
+    .bind(limit)
+    .fetch_all(&mut **transaction)
+    .await?;
+    rows.into_iter()
+        .map(|row| -> Result<JournalRow, StoreError> {
+            Ok(JournalRow {
+                event_id: row.try_get("event_id")?,
+                observed_at: row.try_get("observed_at")?,
+                event: decode_task_event(row)?,
+            })
+        })
+        .collect()
 }

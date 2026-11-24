@@ -1,0 +1,61 @@
+# SIEM export
+
+MCAO can export its audit events to a SIEM receiver. Export is off by default. Events are projected into `mcao.siem.event/v1` records, held in a durable local spool, and sent in signed `motif.audit.signed-batch/v2` batches. If the receiver is down, the records stay in the spool and are resent in order.
+
+## Turn it on
+
+Create `siem-export.json` in the data directory. Without the file, or with `"enabled": false`, MCAO reads no key and opens no connection. A disabled file needs no other field.
+
+```json
+{
+  "enabled": true,
+  "endpoint": "https://ingest.example.com/v1/ingest/audit-batches",
+  "signing_principal_id": "firstmate-prod",
+  "signing_key_id": "ed25519-2026-1",
+  "key_path": "/path/to/siem-signing.key",
+  "home": {
+    "home_id": "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6",
+    "timezone": "UTC",
+    "user_id": "hmac-sha256:<64 lowercase hex>",
+    "identity_source": "github_login",
+    "role": "firstmate"
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | `true` to export. Default `false`. |
+| `endpoint` | Receiver URL. `https`, or `http` only to `127.0.0.1`, `localhost`, or `[::1]`. No user name or password in the URL. |
+| `signing_principal_id`, `signing_key_id` | Written into each batch header so the receiver can pick the verification key. |
+| `key_path` | File holding the base64 of a 32-byte Ed25519 seed. The file holds the key; the config never does. |
+| `home` | Trusted context for each record: home ID, timezone, resolved user identity and its source, and the agent role. The journal records none of these. |
+
+An unknown field is an error. The error names the line, never a value.
+
+The key file must be owner-only (mode `0600` on macOS and Linux). A file readable by group or others is refused and export does not start.
+
+## What happens when delivery fails
+
+- **Network error, timeout, or HTTP 5xx:** the records stay in the spool. MCAO retries after the `Retry-After` value, clamped to 1 to 120 seconds, or after 30 seconds when the receiver gives none. A 503 can therefore never hold a batch for more than 2 minutes.
+- **HTTP 4xx (including 429), a redirect, or a receipt MCAO refuses:** MCAO pauses export for 5 minutes, logs the reason, and then resends the same records. Redirects are never followed, so a receiver cannot move a batch to another host. A receipt is accepted only when it carries a valid checksum, names the batch, and reports `accepted` or `duplicate` for every record in order. Anything else, such as `retryable`, `quarantined`, or `rejected`, leaves the cursor where it was.
+- **Idle:** with nothing to send, MCAO checks again every 5 seconds.
+
+Each attempt gets a new batch ID. The receiver recognises a resent record by its event ID.
+
+## Stalls are deliberate
+
+Export fails closed and keeps strict order, so one bad item blocks everything after it, but never the records before it:
+
+- A journal row that cannot be projected (for example, a stored task contract with an empty agent) or whose task row is missing stops projection at that row. Rows before it stay spooled and are still delivered and acknowledged, in order. Nothing at or after the refused row is spooled or sent. The refusal is logged and retried every 5 minutes until the row can be projected.
+- A record the receiver answers with `quarantined` or `rejected` is resent every 5 minutes.
+
+There is no quarantine or skip policy yet. That is a follow-up.
+
+## Audit rotation and export
+
+Once export has started, audit rotation refuses to drop journal rows the spool has not yet projected. To prune the journal after export was turned off or paused, set `"enabled": true` again and let the exporter run until the journal is projected, then rotate. A command to disarm export or drop unexported rows is a follow-up.
+
+## Delivery latency
+
+A run on a local fake receiver delivered 600 events with a p50 delivery latency of 2.6 s, a p95 delivery latency of 4.9 s, and a maximum of 5.2 s, across 34 batches. Each latency runs from the append of an audit event to the fake receiver receiving the batch that carries it. The receiver accepted every batch, so this run does not exercise the retry path. This is a measurement against a local fake receiver only. It is not a measurement against a sandbox SIEM.
