@@ -21,6 +21,7 @@ async function measureRow(page: import("@playwright/test").Page) {
       rowWidth: rowBox.width,
       modeRight: right(".ws-mode-root .ws-chip-button"),
       pillRight: right(".ws-model-root .ws-chip-button"),
+      actionsLeft: document.querySelector<HTMLElement>(".ws-composer-actions")!.getBoundingClientRect().left,
       sendRight: right(".ws-composer .ws-send"),
       modeWidth: document.querySelector<HTMLElement>(".ws-mode-root")!.getBoundingClientRect().width,
       triggerTruncated: trigger.scrollWidth > trigger.clientWidth,
@@ -65,4 +66,15 @@ test("truncates a long mode label inside its share of the row, and keeps the pil
   expect(measured.sendRight).toBeLessThanOrEqual(measured.rowRight + 1);
   expect(measured.modeWidth).toBeLessThanOrEqual(measured.rowWidth * 0.4 + 1);
   expect(measured.triggerTruncated).toBe(true);
+});
+
+test("aligns the model pill next to the send actions on the right at wide viewports", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fixture=1#/workspace");
+  await expect(page.getByRole("button", { name: /Chat mode:/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Model settings/ })).toBeVisible();
+  await expect(page.locator(".ws-composer .ws-send")).toBeVisible();
+
+  const measured = await measureRow(page);
+  expect(measured.actionsLeft - measured.pillRight).toBeLessThanOrEqual(16);
 });
