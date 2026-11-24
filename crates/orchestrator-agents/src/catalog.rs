@@ -1123,6 +1123,7 @@ impl ClaudeCodeAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         agent: Option<&WorkflowAgent>,
+        denied_clis: &[String],
     ) -> Vec<String> {
         let mut args: Vec<String> = match level {
             PermissionLevel::Restricted => Self::args_for_prompt(objective),
@@ -1151,33 +1152,39 @@ impl ClaudeCodeAdapter {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            PermissionLevel::Auto => [
-                "-p",
-                objective,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--permission-mode",
-                "auto",
-                "--permission-prompts",
-                "none",
-                "--restricted",
-                "--strict-mcp-config",
-                "--tools",
-                "Read,Edit,Write,Bash",
-                "--allowedTools",
-                "Read,Edit,Write",
-                "--disallowedTools",
-                "Bash(git push *)",
-                "Bash(git * push *)",
-                "Bash(git remote *)",
-                "Bash(git credential *)",
-                "Bash(git config *)",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            PermissionLevel::Auto => {
+                let mut args: Vec<String> = [
+                    "-p",
+                    objective,
+                    "--verbose",
+                    "--output-format",
+                    "stream-json",
+                    "--include-partial-messages",
+                    "--permission-mode",
+                    "auto",
+                    "--permission-prompts",
+                    "none",
+                    "--restricted",
+                    "--strict-mcp-config",
+                    "--tools",
+                    "Read,Edit,Write,Bash",
+                    "--allowedTools",
+                    "Read,Edit,Write",
+                    "--disallowedTools",
+                    "Bash(git push *)",
+                    "Bash(git * push *)",
+                    "Bash(git remote *)",
+                    "Bash(git credential *)",
+                    "Bash(git config *)",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+                for cli in denied_clis {
+                    args.push(format!("Bash({cli} *)"));
+                }
+                args
+            }
             PermissionLevel::Full => [
                 "-p",
                 objective,
@@ -1248,8 +1255,9 @@ impl ClaudeCodeAdapter {
         instructions: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
+        denied_clis: &[String],
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None)
+        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, denied_clis)
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -1263,6 +1271,7 @@ impl ClaudeCodeAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         mcp: Option<&McpWiring>,
+        denied_clis: &[String],
     ) -> Option<Vec<String>> {
         let permission = mode.permission;
         let mut args: Vec<String> = match mode.tier {
@@ -1326,6 +1335,14 @@ impl ClaudeCodeAdapter {
             PermissionLevel::Extended => return None,
         };
         args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
+        if mode.tier == PermissionLevel::Auto {
+            args.push("--disallowedTools".into());
+            args.push("Bash(git push *)".into());
+            args.push("Bash(git * push *)".into());
+            for cli in denied_clis {
+                args.push(format!("Bash({cli} *)"));
+            }
+        }
         if let Some(mcp) = mcp {
             args.push("--mcp-config".into());
             args.push(mcp.claude_config_json());
@@ -1901,6 +1918,7 @@ mod tests {
             Some("rules"),
             None,
             Some("max"),
+            &[],
         )
         .unwrap();
         assert_eq!(&claude[..2], ["-p", prompt]);
@@ -1993,6 +2011,7 @@ mod tests {
                 None,
                 None,
                 None,
+                &[],
             )
             .unwrap()
         };
@@ -2029,6 +2048,7 @@ mod tests {
                 Some("rules"),
                 Some("m"),
                 None,
+                &[],
             )
             .unwrap();
             let at = with.len() - 4;
@@ -2060,6 +2080,9 @@ mod tests {
                 "Read,Edit,Write,Bash,WebFetch,WebSearch",
                 "--allowedTools",
                 "Read,Edit,Write,WebFetch,WebSearch",
+                "--disallowedTools",
+                "Bash(git push *)",
+                "Bash(git * push *)",
             ]
         );
         let full = argv(PermissionLevel::Full);
@@ -2089,7 +2112,7 @@ mod tests {
             assert!(!full.iter().any(|arg| arg == flag), "{flag}");
         }
         assert_eq!(
-            ClaudeCodeAdapter::args_for_conversation(&extended(), "hi", None, None, None),
+            ClaudeCodeAdapter::args_for_conversation(&extended(), "hi", None, None, None, &[]),
             None
         );
     }
@@ -2201,8 +2224,14 @@ mod tests {
     /// Auto's deny list names every path by which a worker could publish or re-point git, while allowing `gh`.
     #[test]
     fn claude_task_auto_denies_push_remote_credential_config_and_gh() {
-        let argv =
-            ClaudeCodeAdapter::args_for_task(PermissionLevel::Auto, "do it", None, None, None);
+        let argv = ClaudeCodeAdapter::args_for_task(
+            PermissionLevel::Auto,
+            "do it",
+            None,
+            None,
+            None,
+            &[],
+        );
         let at = argv
             .iter()
             .position(|arg| arg == "--disallowedTools")
@@ -2220,6 +2249,83 @@ mod tests {
     }
 
     #[test]
+    fn claude_denied_clis_apply_at_auto_and_are_ignored_at_full() {
+        let denied = vec!["gh".to_owned(), "kubectl".to_owned()];
+        let task_auto = ClaudeCodeAdapter::args_for_task(
+            PermissionLevel::Auto,
+            "do it",
+            None,
+            None,
+            None,
+            &denied,
+        );
+        assert!(task_auto.iter().any(|a| a == "Bash(git push *)"));
+        assert!(task_auto.iter().any(|a| a == "Bash(gh *)"));
+        assert!(task_auto.iter().any(|a| a == "Bash(kubectl *)"));
+
+        let task_empty = ClaudeCodeAdapter::args_for_task(
+            PermissionLevel::Auto,
+            "do it",
+            None,
+            None,
+            None,
+            &[],
+        );
+        assert!(task_empty.iter().any(|a| a == "Bash(git push *)"));
+        assert!(!task_empty.iter().any(|a| a == "Bash(gh *)"));
+
+        let task_full = ClaudeCodeAdapter::args_for_task(
+            PermissionLevel::Full,
+            "do it",
+            None,
+            None,
+            None,
+            &denied,
+        );
+        assert!(!task_full.iter().any(|a| a == "--disallowedTools"));
+        assert!(!task_full.iter().any(|a| a == "Bash(gh *)"));
+
+        let chat_auto = ClaudeCodeAdapter::args_for_conversation(
+            &chat("claude-code", PermissionLevel::Auto),
+            "hi",
+            None,
+            None,
+            None,
+            &denied,
+        )
+        .unwrap();
+        assert!(chat_auto.iter().any(|a| a == "--disallowedTools"));
+        assert!(chat_auto.iter().any(|a| a == "Bash(git push *)"));
+        assert!(chat_auto.iter().any(|a| a == "Bash(git * push *)"));
+        assert!(chat_auto.iter().any(|a| a == "Bash(gh *)"));
+        assert!(chat_auto.iter().any(|a| a == "Bash(kubectl *)"));
+
+        let chat_empty = ClaudeCodeAdapter::args_for_conversation(
+            &chat("claude-code", PermissionLevel::Auto),
+            "hi",
+            None,
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(chat_empty.iter().any(|a| a == "Bash(git push *)"));
+        assert!(!chat_empty.iter().any(|a| a == "Bash(gh *)"));
+
+        let chat_full = ClaudeCodeAdapter::args_for_conversation(
+            &chat("claude-code", PermissionLevel::Full),
+            "hi",
+            None,
+            None,
+            None,
+            &denied,
+        )
+        .unwrap();
+        assert!(!chat_full.iter().any(|a| a == "--disallowedTools"));
+        assert!(!chat_full.iter().any(|a| a == "Bash(gh *)"));
+    }
+
+    #[test]
     fn toml_basic_string_escapes_what_a_basic_string_requires() {
         assert_eq!(
             toml_basic_string("a\"b\\c\nd\u{7f}"),
@@ -2234,7 +2340,14 @@ mod tests {
     fn claude_task_argv_with_and_without_workflow_agent() {
         let agent = fixture_agent();
         assert_eq!(
-            ClaudeCodeAdapter::args_for_task(PermissionLevel::Full, "do it", Some("m"), None, None),
+            ClaudeCodeAdapter::args_for_task(
+                PermissionLevel::Full,
+                "do it",
+                Some("m"),
+                None,
+                None,
+                &[],
+            ),
             [
                 "-p",
                 "do it",
@@ -2257,14 +2370,21 @@ mod tests {
             PermissionLevel::Auto,
             PermissionLevel::Full,
         ] {
-            let plain =
-                ClaudeCodeAdapter::args_for_task(level, "do it", Some("m"), Some("max"), None);
+            let plain = ClaudeCodeAdapter::args_for_task(
+                level,
+                "do it",
+                Some("m"),
+                Some("max"),
+                None,
+                &[],
+            );
             let with = ClaudeCodeAdapter::args_for_task(
                 level,
                 "do it",
                 Some("m"),
                 Some("max"),
                 Some(&agent),
+                &[],
             );
             let at = plain.iter().position(|arg| arg == "--model").unwrap();
             let mut want = plain.clone();
@@ -2290,14 +2410,16 @@ mod tests {
                     Some("rules"),
                     Some("m"),
                     Some("low"),
-                    None
+                    None,
+                    &[],
                 ),
                 ClaudeCodeAdapter::args_for_conversation(
                     &chat("claude-code", level),
                     "hi",
                     Some("rules"),
                     Some("m"),
-                    Some("low")
+                    Some("low"),
+                    &[],
                 ),
                 "{level:?}"
             );
@@ -2388,6 +2510,7 @@ mod tests {
             Some("rules"),
             None,
             None,
+            &[],
         )
         .unwrap();
         let with = ClaudeCodeAdapter::args_for_conversation_mcp(
@@ -2397,6 +2520,7 @@ mod tests {
             None,
             None,
             Some(&wiring),
+            &[],
         )
         .unwrap();
         for flag in ["--strict-mcp-config", "--tools"] {
@@ -2431,6 +2555,7 @@ mod tests {
                 None,
                 None,
                 Some(&wiring),
+                &[],
             )
             .unwrap();
             let plain = ClaudeCodeAdapter::args_for_conversation(
@@ -2439,6 +2564,7 @@ mod tests {
                 None,
                 None,
                 None,
+                &[],
             )
             .unwrap();
             let config = with.iter().position(|arg| arg == "--mcp-config").unwrap();

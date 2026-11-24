@@ -76,8 +76,15 @@ fn conversation(prompt: &str) -> Vec<String> {
 }
 
 fn conversation_at(level: PermissionLevel, prompt: &str) -> Vec<String> {
-    CopilotAdapter::conversation_args(&chat(level), prompt, &usage_path(), &cwd_path(), false)
-        .expect("every level but Extended has a mapping")
+    CopilotAdapter::conversation_args(
+        &chat(level),
+        prompt,
+        &usage_path(),
+        &cwd_path(),
+        false,
+        &[],
+    )
+    .expect("every level but Extended has a mapping")
 }
 
 fn task(objective: &str) -> Vec<String> {
@@ -92,6 +99,7 @@ fn task_at(level: PermissionLevel, objective: &str) -> Vec<String> {
         level,
         false,
         None,
+        &[],
     )
 }
 
@@ -247,6 +255,7 @@ fn no_run_ever_passes_a_permission_widening_or_resume_flag() {
             PermissionLevel::Restricted,
             false,
             Some(&workflow_agent()),
+            &[],
         ),
         sign_in_check(),
     ] {
@@ -285,6 +294,7 @@ fn copilot_task_with_workflow_agent_appends_plugin_and_agent_at_every_level() {
             level,
             false,
             Some(&workflow_agent()),
+            &[],
         );
         let mut want = task_at(level, "do it");
         want.extend(["--plugin-dir", "/p", "--agent", AGENT_ID].map(str::to_owned));
@@ -312,6 +322,7 @@ fn credit_cap_is_off_by_default_and_exactly_thirty_when_on() {
         &usage_path(),
         &cwd_path(),
         true,
+        &[],
     )
     .unwrap();
     let task_on = CopilotAdapter::task_args(
@@ -321,6 +332,7 @@ fn credit_cap_is_off_by_default_and_exactly_thirty_when_on() {
         PermissionLevel::Auto,
         true,
         None,
+        &[],
     );
     let check_on = CopilotAdapter::sign_in_check_args(&usage_path(), &cwd_path(), true);
     for args in [&chat_on, &task_on, &check_on] {
@@ -344,8 +356,15 @@ fn copilot_conversation_argv_per_level_is_exact() {
         args.iter().map(String::as_str).collect()
     }
     let argv = |level| {
-        CopilotAdapter::conversation_args(&chat(level), "hi", &usage_path(), &cwd_path(), false)
-            .unwrap()
+        CopilotAdapter::conversation_args(
+            &chat(level),
+            "hi",
+            &usage_path(),
+            &cwd_path(),
+            false,
+            &[],
+        )
+        .unwrap()
     };
 
     assert_eq!(
@@ -428,9 +447,90 @@ fn copilot_conversation_argv_per_level_is_exact() {
         "hi",
         &usage_path(),
         &cwd_path(),
-        false
+        false,
+        &[],
     )
     .is_none());
+}
+
+#[test]
+fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
+    let denied = vec!["gh".to_owned(), "kubectl".to_owned()];
+    let task_auto = CopilotAdapter::task_args(
+        "do it",
+        &usage_path(),
+        &worktree_path(),
+        PermissionLevel::Auto,
+        false,
+        None,
+        &denied,
+    );
+    let task_denies = values_of(&task_auto, "--deny-tool");
+    assert!(task_denies.iter().any(|v| v == "shell(git push)"));
+    assert!(task_denies.iter().any(|v| v == "shell(gh:*)"));
+    assert!(task_denies.iter().any(|v| v == "shell(kubectl:*)"));
+
+    let task_empty = CopilotAdapter::task_args(
+        "do it",
+        &usage_path(),
+        &worktree_path(),
+        PermissionLevel::Auto,
+        false,
+        None,
+        &[],
+    );
+    let task_empty_denies = values_of(&task_empty, "--deny-tool");
+    assert!(task_empty_denies.iter().any(|v| v == "shell(git push)"));
+    assert!(!task_empty_denies.iter().any(|v| v == "shell(gh:*)"));
+
+    let task_full = CopilotAdapter::task_args(
+        "do it",
+        &usage_path(),
+        &worktree_path(),
+        PermissionLevel::Full,
+        false,
+        None,
+        &denied,
+    );
+    assert!(values_of(&task_full, "--deny-tool").is_empty());
+
+    let chat_auto = CopilotAdapter::conversation_args(
+        &chat(PermissionLevel::Auto),
+        "hi",
+        &usage_path(),
+        &cwd_path(),
+        false,
+        &denied,
+    )
+    .unwrap();
+    let chat_denies = values_of(&chat_auto, "--deny-tool");
+    assert!(chat_denies.iter().any(|v| v == "shell(git push)"));
+    assert!(chat_denies.iter().any(|v| v == "shell(gh:*)"));
+    assert!(chat_denies.iter().any(|v| v == "shell(kubectl:*)"));
+
+    let chat_empty = CopilotAdapter::conversation_args(
+        &chat(PermissionLevel::Auto),
+        "hi",
+        &usage_path(),
+        &cwd_path(),
+        false,
+        &[],
+    )
+    .unwrap();
+    let chat_empty_denies = values_of(&chat_empty, "--deny-tool");
+    assert!(chat_empty_denies.iter().any(|v| v == "shell(git push)"));
+    assert!(!chat_empty_denies.iter().any(|v| v == "shell(gh:*)"));
+
+    let chat_full = CopilotAdapter::conversation_args(
+        &chat(PermissionLevel::Full),
+        "hi",
+        &usage_path(),
+        &cwd_path(),
+        false,
+        &denied,
+    )
+    .unwrap();
+    assert!(values_of(&chat_full, "--deny-tool").is_empty());
 }
 
 /// Only Full may widen. Every level, Full included, keeps the hard limits: no
@@ -789,6 +889,7 @@ async fn the_child_gets_no_github_token_and_keeps_path_and_home() {
             &run.usage_file(),
             &run.cwd(),
             false,
+            &[],
         )
         .unwrap(),
         working_dir: run.cwd(),
@@ -846,6 +947,7 @@ async fn a_leading_dash_prompt_reaches_the_child_as_one_argument() {
         &run.usage_file(),
         &run.cwd(),
         false,
+        &[],
     )
     .unwrap();
     let request = AgentLaunchRequest {
@@ -928,6 +1030,7 @@ async fn a_replayed_completed_run_exits_completed_and_marks_sign_in_ready() {
             &run.usage_file(),
             &run.cwd(),
             false,
+            &[],
         )
         .unwrap(),
         working_dir: run.cwd(),
@@ -1347,6 +1450,7 @@ async fn a_replayed_bogus_model_run_exits_failed_with_the_message() {
             &run.usage_file(),
             &run.cwd(),
             false,
+            &[],
         )
         .unwrap(),
         working_dir: cwd,
@@ -1384,6 +1488,7 @@ async fn cancelling_a_running_turn_reports_cancelled_not_completed() {
             &run.usage_file(),
             &run.cwd(),
             false,
+            &[],
         )
         .unwrap(),
         working_dir: run.cwd(),

@@ -1739,7 +1739,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             in_place: false,
             git_dirs: &git,
         };
-        agent_command(&config, agent, "do it", None, permission, None, channel)
+        agent_command(&config, agent, "do it", None, permission, None, channel, &[])
             .map(|(_, args)| args)
     };
     let new = TaskSession::New("u-1");
@@ -1798,6 +1798,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
 fn the_git_guard_is_for_tasks_below_full_only() {
     let job = |permission| Job {
         task_id: "t".into(),
+        project_id: "p".into(),
         attempt_id: "a".into(),
         session_id: "s".into(),
         agent: "claude-code".into(),
@@ -3436,6 +3437,7 @@ mod usage_paths {
     ) -> Result<MonitorOutcome, String> {
         let job = Job {
             task_id: owner.task_id.clone(),
+            project_id: "p".into(),
             attempt_id: owner.attempt_id.clone(),
             session_id: owner.session_id.clone(),
             agent: "codex".into(),
@@ -3657,6 +3659,7 @@ mod usage_paths {
     fn only_codex_falls_back_to_the_requested_model() {
         let job = |agent: &str, model: Option<&str>| Job {
             task_id: "t".into(),
+            project_id: "p".into(),
             attempt_id: "a".into(),
             session_id: "s".into(),
             agent: agent.into(),
