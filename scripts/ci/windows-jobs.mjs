@@ -1,5 +1,5 @@
-// The Windows native gates, split into parallel jobs, and the rules that decide which of those jobs a
-// change needs. The functions are pure and tested in windows-jobs.test.mjs. The CLI is what
+// The Windows native gates, split into parallel jobs. Whether they run is decided by the assignment profile of the
+// change (scripts/ci/assignment-profile.mjs). The functions are pure and tested in windows-jobs.test.mjs. The CLI is what
 // .github/workflows/ci.yml calls:
 //
 //   node scripts/ci/windows-jobs.mjs select --event <github.event_name>
@@ -12,13 +12,14 @@
 //   node scripts/ci/windows-jobs.mjs macos-gates <job-id>
 //       the gate names one macOS job runs
 //
-// Only a pull request is selected by its changed files. Every other event (a push to main, a manual run,
-// a release call) runs every Windows gate. The harness job always runs. A job that is not selected is
-// skipped, and the aggregator accepts a skipped job only when its group was not selected; a selected job
-// must succeed.
+// Only a pull request is classified by its changed files: a docs-only change runs no group, and any other change runs
+// every group. Every other event (a push to main, a manual run, a release call) runs every Windows gate. The harness
+// job always runs. A job that is not selected is skipped, and the aggregator accepts a skipped job only when its group
+// was not selected; a selected job must succeed.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { classifyChangedPaths } from "./assignment-profile.mjs";
 
 // Each job runs its gates in gates.mjs order. A gate that needs another gate must share its job, or
 // run-gates would run it without the prerequisite; windows-jobs.test.mjs checks that.
@@ -78,70 +79,18 @@ export const MACOS_JOBS = [
 
 export const GROUPS = ["engine", "tauri", "desktop", "package", "smoke"];
 
-// The usage smoke step (AI usage, DPES-1105) runs only when what it exercises changes: the pinned reader crate, the
-// smoke scripts, the bundled reader sidecar and the script that stages it, and the daemon's and store's usage code.
-// `smoke` is selected by these paths on a pull request and by every other event. The step itself is wired in ci.yml
-// and runs only when USAGE_SMOKE.enabled is true (see docs/release-ci.md).
-const SMOKE_INPUTS = [
-  /^crates\/orchestrator-local-usage\//,
-  /^scripts\/smoke\//,
-  /^apps\/desktop\/src-tauri\/sidecars\/codeburn\//,
-  /^apps\/desktop\/scripts\/prepare-codeburn-sidecar\.mjs$/,
-  /^crates\/orchestrator-daemon\/.*usage/i,
-  /^crates\/orchestrator-agents\/.*usage/i,
-  /^crates\/orchestrator-store\/.*usage/i,
-];
-
-// The pinned treehouse binary (DPES-1044) is what the engine's worktree tests lease from, and what the installer ships,
-// so a change to its pin or staging script selects the engine, Tauri and package groups.
-const TREEHOUSE_INPUTS = [
-  /^apps\/desktop\/src-tauri\/sidecars\/treehouse\//,
-  /^apps\/desktop\/scripts\/prepare-treehouse-sidecar\.mjs$/,
-];
-
-// A file that no Windows gate reads: anything under docs/, and a Markdown file at the repository root.
-const isDocumentation = (file) => file.startsWith("docs/") || (!file.includes("/") && file.endsWith(".md"));
-
-// Changes to the gate harness, the toolchain, a manifest or a lockfile, or the Node tooling run every gate:
-// they can change what is built or how it is judged.
-const RUNS_EVERYTHING = [
-  /^scripts\//,
-  /^\.github\//,
-  /^\.cargo\//,
-  /^deny\.toml$/,
-  /(^|\/)Cargo\.(toml|lock)$/,
-  /(^|\/)rust-toolchain(\.toml)?$/,
-  /(^|\/)package(-lock)?\.json$/,
-];
-
 // The usage smoke step runs in the harness and macOS jobs when `smoke` is selected. Setting this to false turns it off.
 export const USAGE_SMOKE = { enabled: true };
 
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
 
-// The groups a change set needs. Conservative: an input this table does not know runs every gate.
-// `crates/` feeds the engine, the Tauri host (it path-depends on three crates) and the installer (it bundles
-// the daemon). `apps/desktop/src-tauri/` feeds the host and the installer. Frontend source under
-// `apps/desktop/src/` feeds only the desktop gates: tsc, vitest and the vite build cover it, and the installer
-// packages whatever those produce. Any other `apps/desktop/` file (vite config, index.html, public assets,
-// package scripts) can change the installer, so it feeds the desktop gates and the installer.
+// A pull request whose changes the assignment-profile policy classifies as docs-only selects no group. Any other change,
+// and any change the policy cannot classify, selects every group.
 export function selectGroups({ eventName, changedFiles }) {
   if (eventName !== "pull_request") return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
-  if (!Array.isArray(changedFiles)) return { ...ALL, reason: "the change set is unknown, so every Windows gate runs" };
-  const selected = { ...NONE };
-  for (const file of changedFiles) {
-    if (isDocumentation(file)) continue;
-    if (RUNS_EVERYTHING.some((re) => re.test(file))) return { ...ALL, reason: `${file} runs every Windows gate` };
-    if (SMOKE_INPUTS.some((re) => re.test(file))) selected.smoke = true;
-    if (TREEHOUSE_INPUTS.some((re) => re.test(file))) Object.assign(selected, { engine: true, tauri: true, package: true });
-    if (file.startsWith("crates/")) Object.assign(selected, { engine: true, tauri: true, package: true });
-    else if (file.startsWith("apps/desktop/src-tauri/")) Object.assign(selected, { tauri: true, package: true });
-    else if (file.startsWith("apps/desktop/src/")) selected.desktop = true;
-    else if (file.startsWith("apps/desktop/")) Object.assign(selected, { desktop: true, package: true });
-    else return { ...ALL, reason: `${file} is not a known input, so every Windows gate runs` };
-  }
-  return { ...selected, reason: "only the groups the changed files need" };
+  const { profile, reason } = classifyChangedPaths(changedFiles);
+  return { ...(profile === "docs-only" ? NONE : ALL), reason };
 }
 
 // The outputs the `changes` job reports: a group is true only when it is selected and something will run for it.

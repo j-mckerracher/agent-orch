@@ -6,7 +6,6 @@ import { GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, groupOutputs, macosJobs, selectG
 
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
-const only = (...groups) => Object.fromEntries(Object.keys(NONE).map((g) => [g, groups.includes(g)]));
 const pick = (result) => Object.fromEntries(GROUPS.map((g) => [g, result[g]]));
 const select = (changedFiles) => pick(selectGroups({ eventName: "pull_request", changedFiles }));
 
@@ -17,40 +16,21 @@ test("an event other than a pull request runs every Windows gate", () => {
 });
 
 test("a pull request that changes only documentation runs no group", () => {
-  for (const files of [[], ["docs/a.md"], ["README.md"], ["docs/a.md", "README.md", "docs/evidence/x.jsonl"]]) {
+  for (const files of [["docs/a.md"], ["README.md"], ["docs/a.md", "README.md", "docs/guide.md"]]) {
     assert.deepEqual(select(files), NONE, files.join(","));
   }
 });
 
-test("each area runs the groups that consume it", () => {
-  const table = [
-    // Frontend source alone is covered by the desktop gates; the installer is not rebuilt for it.
-    [["apps/desktop/src/ui/shell/Panel.tsx"], only("desktop")],
-    [["apps/desktop/src/ui/shell/Panel.tsx", "docs/a.md"], only("desktop")],
-    // Anything else under apps/desktop can change the installer (build config, index.html, e2e, scripts).
-    [["apps/desktop/src/ui/shell/Panel.tsx", "apps/desktop/vite.config.ts"], only("desktop", "package")],
-    [["apps/desktop/index.html"], only("desktop", "package")],
-    [["apps/desktop/e2e/x.ts"], only("desktop", "package")],
-    [["apps/desktop/src-tauri/src/main.rs"], only("tauri", "package")],
-    [["crates/orchestrator-git/src/lib.rs"], only("engine", "tauri", "package")],
-    [["docs/a.md", "crates/orchestrator-git/src/lib.rs"], only("engine", "tauri", "package")],
-    [["apps/desktop/src/x.ts", "apps/desktop/src-tauri/src/y.rs"], only("desktop", "tauri", "package")],
-    // The usage smoke group: the pinned reader, the smoke scripts, the bundled sidecar, the daemon's and store's usage
-    // code. Every other row above leaves `smoke` false, which is what the docs-only and frontend-only floors rely on.
-    [["crates/orchestrator-local-usage/src/lib.rs"], only("engine", "tauri", "package", "smoke")],
-    [["scripts/smoke/usage-reader.smoke.mjs"], ALL],
-    [["apps/desktop/src-tauri/sidecars/codeburn/bin.js"], only("tauri", "package", "smoke")],
-    [["apps/desktop/scripts/prepare-codeburn-sidecar.mjs"], only("desktop", "package", "smoke")],
-    // The treehouse worktree tool (DPES-1044) is not a usage input, so its files select no usage smoke. Its pin and
-    // staging script select the engine tests that lease from the binary, the Tauri host and the installer.
-    [["apps/desktop/src-tauri/sidecars/treehouse/treehouse-pin.json"], only("engine", "tauri", "package")],
-    [["apps/desktop/scripts/prepare-treehouse-sidecar.mjs"], only("engine", "tauri", "desktop", "package")],
-    [["crates/orchestrator-daemon/src/api_usage.rs"], only("engine", "tauri", "package", "smoke")],
-    [["crates/orchestrator-store/src/sqlite_usage.rs"], only("engine", "tauri", "package", "smoke")],
-    [["crates/orchestrator-git/src/lib.rs"], only("engine", "tauri", "package")],
-    [["crates/orchestrator-daemon/src/api_queue.rs"], only("engine", "tauri", "package")],
-  ];
-  for (const [files, expected] of table) assert.deepEqual(select(files), expected, files.join(","));
+test("a code change runs every Windows gate, whatever its area", () => {
+  for (const files of [
+    ["apps/desktop/src/ui/shell/Panel.tsx"],
+    ["apps/desktop/src-tauri/src/main.rs"],
+    ["crates/orchestrator-git/src/lib.rs"],
+    ["crates/orchestrator-local-usage/src/lib.rs"],
+    ["docs/a.md", "crates/orchestrator-git/src/lib.rs"],
+  ]) {
+    assert.deepEqual(select(files), ALL, files.join(","));
+  }
 });
 
 test("a harness, manifest, lockfile, toolchain or Node tooling change runs every gate", () => {
@@ -72,8 +52,8 @@ test("a harness, manifest, lockfile, toolchain or Node tooling change runs every
   for (const file of files) assert.deepEqual(select([file]), ALL, file);
 });
 
-test("an input the table does not know runs every gate, even beside documentation", () => {
-  for (const files of [["board.json"], ["tests/fixtures/x.json"], ["docs/a.md", "utilities/tool.py"]]) {
+test("an input the policy cannot classify runs every gate, even beside documentation", () => {
+  for (const files of [["assets/logo.png"], ["apps/desktop/README.md"], ["docs/a.md", "assets/logo.png"]]) {
     assert.deepEqual(select(files), ALL, files.join(","));
   }
 });
@@ -126,12 +106,12 @@ test("the macOS jobs cover every macOS gate once, each with its prerequisites", 
 test("the macOS jobs follow the selected groups", () => {
   const legs = (files, eventName = "pull_request") => macosJobs(groupOutputs(selectGroups({ eventName, changedFiles: files }), true));
   assert.deepEqual(legs([], "push"), ["engine", "crates", "desktop"], "every event but a pull request runs them all");
-  assert.deepEqual(legs(["docs/release-ci.md"]), [], "docs only");
-  assert.deepEqual(legs(["apps/desktop/src/App.tsx"]), ["desktop"], "UI only");
-  assert.deepEqual(legs(["apps/desktop/src-tauri/src/lib.rs"]), ["desktop"], "Tauri host only");
+  assert.deepEqual(legs(["docs/cli.md"]), [], "docs only");
+  assert.deepEqual(legs(["apps/desktop/src/App.tsx"]), ["engine", "crates", "desktop"], "a UI change");
+  assert.deepEqual(legs(["apps/desktop/src-tauri/src/lib.rs"]), ["engine", "crates", "desktop"], "a Tauri host change");
   assert.deepEqual(legs(["crates/orchestrator-daemon/src/main.rs"]), ["engine", "crates", "desktop"], "an engine crate");
   assert.deepEqual(legs(["scripts/ci/gates.mjs"]), ["engine", "crates", "desktop"], "the harness");
-  assert.deepEqual(legs(["apps/desktop/src-tauri/sidecars/codeburn/x.mjs"]), ["crates", "desktop"], "the usage smoke inputs");
+  assert.deepEqual(legs(["apps/desktop/src-tauri/sidecars/codeburn/x.mjs"]), ["engine", "crates", "desktop"], "a pinned sidecar");
 });
 
 test("the workflow has a job for each table entry and an aggregator that waits for all of them", () => {

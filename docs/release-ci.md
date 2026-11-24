@@ -79,36 +79,18 @@ name that branch protection watches.
 
 | Changed files on a pull request | Jobs that run |
 | --- | --- |
-| only `docs/**` or a Markdown file at the repository root | harness |
-| only `apps/desktop/src/**` (frontend source) | harness, desktop |
-| other `apps/desktop/**` (vite config, `index.html`, `e2e/`, package scripts, `package.json`) | harness, desktop, desktop package |
-| `apps/desktop/src-tauri/**` | harness, tauri build, tauri tests, desktop package |
-| `crates/**` | harness, engine build, engine tests (a) and (b), tauri build, tauri tests, desktop package |
-| anything under `scripts/` or `.github/`, any `Cargo.toml` or `Cargo.lock`, any `package.json` or `package-lock.json`, `rust-toolchain*`, `.cargo/`, `deny.toml`, or a path the table does not know | every job |
+| every file is ordinary prose: a Markdown file under `docs/` or at the repository root, outside `docs/evidence/` and `docs/third-party/`, that is not an assignment-profile policy file and whose name does not mark it as behavioral or as an example | harness |
+| anything else, including a file the rules do not recognize, a non-portable path, an empty diff, or a diff git cannot list | every job |
 
-A changed file selects every job of its group. A selected job must succeed, and an unselected job must be skipped
-(or succeed). The aggregator therefore fails on a failed selected job and on a failed job it did not select, while a
-skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from
-`release.yml` run every Windows job. The macOS gates run as three parallel legs of the `macos` matrix job
-(`macos: engine`, `macos: crates`, `macos: desktop`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`), so no
-leg runs much over eight minutes. The same selection picks the legs: `engine` runs for the engine group, `crates` for
-the engine or smoke group, and `desktop` for the desktop, tauri or package group. A UI-only pull request runs only
-`macos: desktop`, and every other event runs all three. `gates (macos)` is the one verdict over them. It fails if the
-selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes
-`orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests`
-already run whole.
+The rules are the assignment-profile policy's (`docs/assignment-profile-policy-v1.md`), implemented once in `scripts/ci/assignment-profile.mjs`. `docs/fixtures/check-assignment-profile-cases-v1.mjs` checks that module against the decision fixtures. Any change that is not docs-only runs every group, including a frontend-only one.
+
+A docs-only pull request runs no group and no macOS leg. The harness still runs on every event, as the existing contract requires. The aggregator fails on a failed selected job and on a failed job it did not select, while a skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from `release.yml` run every Windows job. The macOS gates run as three parallel legs of the `macos` matrix job (`macos: engine`, `macos: crates`, `macos: desktop`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`), so no leg runs much over eight minutes. A pull request that is not docs-only runs all three legs, and every other event runs them too. `gates (macos)` is the one verdict over them. It fails if the selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes `orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests` already run whole.
 
 To force every Windows job on a pull request, start a manual run of `ci` on its branch:
 `gh workflow run ci.yml --ref <branch>`. That run is a full run. There is no label trigger: a `labeled` event would
 cancel the run in progress for the same ref, and its skipped checks would replace earlier results.
 
-**What a pull request does not run, and where it is caught.** A frontend-only change skips the installer
-(`desktop package`): the installer packages what `desktop-build` already builds, and the Tauri host is not
-rebuilt. What it could miss is a problem only the installer or the release host build shows: a frontend asset the
-Tauri bundler rejects, or a bundle step that fails for a new file. Those run on every push to `main`, in the
-nightly schedule, and in the release call. A failure there shows on `main` after the merge, at the latest at the
-nightly run, so the window is one merge plus at most a day. A Rust, Tauri or packaging-input change always runs the
-installer on the PR itself.
+**What a docs-only pull request does not run, and where it is caught.** It runs no Windows group and no macOS leg. The risk is a file the rules class as prose that is not prose. The rules keep `docs/evidence/**`, `docs/third-party/**`, and Markdown whose name marks it as behavioral or as an example out of that class, and they send every path they do not recognize to a full run. A push to `main` and the nightly schedule run every job, so such a file is caught after the merge, at the latest within a day.
 
 ### Cargo cache (Windows)
 
@@ -137,11 +119,9 @@ aggregator still judges the Windows verdict through the harness job.
 The smoke test is not under `scripts/**/*.test.mjs`, so `Harness self-tests` does not install the pinned reader. The
 audit job runs the same file on Linux (`audit.yml`).
 
-The step runs when `scripts/ci/windows-jobs.mjs` reports `smoke=true`. On a pull request that is only when
-`crates/orchestrator-local-usage/**`, `scripts/smoke/**`, `apps/desktop/src-tauri/sidecars/codeburn/**`,
-`apps/desktop/scripts/prepare-codeburn-sidecar.mjs`, or the daemon's or the store's usage code changes. Every other event
-(a push to `main`, the nightly schedule, a manual run, a release call) runs it. Docs-only and frontend-only changes do
-not select it.
+The step runs when `scripts/ci/windows-jobs.mjs` reports `smoke=true`. On a pull request that is any change the policy does
+not class as docs-only, because every group runs then. Every other event (a push to `main`, the nightly schedule, a manual
+run, a release call) runs it too. A docs-only pull request does not select it.
 
 **Switch.** `USAGE_SMOKE.enabled` in `scripts/ci/windows-jobs.mjs` is `true`. Setting it to `false` turns the step off;
 no other line changes.
