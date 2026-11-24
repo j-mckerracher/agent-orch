@@ -2975,6 +2975,51 @@ fn a_missing_treehouse_fails_the_attempt_with_a_stable_reason() {
 }
 
 #[test]
+fn a_missing_base_branch_fails_the_attempt_with_a_stable_reason() {
+    let reason = failure_reason_with_stored_base("deleted-branch", "base-2");
+    assert_eq!(reason, BASE_BRANCH_MISSING);
+    assert!(!reason.contains("deleted-branch"));
+}
+
+#[test]
+fn an_unsafe_stored_base_branch_fails_the_attempt_with_a_stable_reason() {
+    assert_eq!(
+        failure_reason_with_stored_base("main~1", "base-4"),
+        BASE_BRANCH_MISSING
+    );
+}
+
+/// The task is admitted in place, as a home that has since become a repository, so the
+/// launch re-checks the stored base branch.
+fn failure_reason_with_stored_base(base_branch: &str, task_id: &str) -> String {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
+    fixture.register(&store);
+    store
+        .set_project_defaults(&project_defaults_row(&fixture, base_branch))
+        .unwrap();
+    let contract = queued_contract(&fixture, task_id);
+    let assignment =
+        TaskAssignment::provisional_in_place(AssignmentProfile::Standard, &contract).unwrap();
+    store.create(&contract, &assignment).unwrap();
+    store.transition(task_id, TaskEvent::Admit).unwrap();
+    let executor = Executor::start(
+        store.clone(),
+        fixture.config(&data, &fixture.root.path().join("missing-codex")),
+    )
+    .unwrap();
+
+    wait_until("stored-base task to fail", || {
+        store.get(task_id).unwrap().state == TaskState::Failed
+    });
+    let task = store.get(task_id).unwrap();
+    let reason = task.attempts[0].failure_reason.clone().unwrap();
+    executor.shutdown();
+    reason
+}
+
+#[test]
 fn a_tag_with_the_base_branchs_name_never_decides_the_base() {
     let fixture = Fixture::new();
     run_git(&fixture.repo, &["checkout", "-q", "-b", "release-1"]);

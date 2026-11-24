@@ -620,7 +620,7 @@ fn waiting_task(api: &DaemonApi, key: &str) -> String {
 /// `tasks.message` queues the user's words for queued, running, and waiting tasks, and the same key
 /// queues once.
 #[test]
-fn tasks_message_takes_queued_running_and_waiting_tasks_and_refuses_the_rest() {
+fn tasks_message_takes_a_waiting_task_and_refuses_the_rest() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let queued = submit_queued(&api, "queued-1", "Queued work.");
