@@ -5,6 +5,22 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.49](https://github.com/mc-innersource/motif-mcao/compare/v0.1.48...v0.1.49) (2026-11-24)
+
+
+### Bug Fixes
+
+* **agents:** DPES-1126 - Allow gh CLI in Auto task permission level ([21fa92b](https://github.com/mc-innersource/motif-mcao/commit/21fa92bd61de7512fa09347d7b1e393bab1af0b9))
+* **agents:** DPES-1126 - Allow gh CLI in Auto task permission level ([43ff75f](https://github.com/mc-innersource/motif-mcao/commit/43ff75f5fd042ad56adca46481d1d908278705bd))
+* **daemon:** DPES-1105 - Preserve trailing prose after action block and clarify etiquette ([bff79c0](https://github.com/mc-innersource/motif-mcao/commit/bff79c01250be3201a9d6b1209fb27c18d0ab896))
+* **daemon:** DPES-1105 - Preserve trailing prose after action block and clarify etiquette ([0b80b49](https://github.com/mc-innersource/motif-mcao/commit/0b80b4958ad51771fa3fe7e04f06a12bae7258f8))
+
+
+### Tests
+
+* **agents:** DPES-1126 - Expect gh CLI allowed in Auto task argv and brief ([b595028](https://github.com/mc-innersource/motif-mcao/commit/b595028073360f7c5a26fd5726c6940b9eab77a7))
+* **core:** DPES-1105 - Add failing repro for prose after action block ([c65434c](https://github.com/mc-innersource/motif-mcao/commit/c65434cb61c5fd8336a4a1d774ab4dbb46c8ae3c))
+
 ## [0.1.48](https://github.com/mc-innersource/motif-mcao/compare/v0.1.47...v0.1.48) (2026-11-24)
 
 
