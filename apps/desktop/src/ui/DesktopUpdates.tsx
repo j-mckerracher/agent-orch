@@ -48,6 +48,7 @@ const ERROR_TEXT: Record<UpdateErrorKind, string> = {
 type UpdateState =
   | { kind: "idle" }
   | { kind: "disabled" }
+  | { kind: "ready" }
   | { kind: "current"; version: string; announce: boolean }
   | { kind: "available"; version: string; error?: UpdateErrorKind }
   | { kind: "installing"; version: string }
@@ -106,8 +107,17 @@ export function DesktopUpdates() {
           : result,
       );
     } catch (error) {
-      // Background failures stay quiet (a machine without gh would otherwise nag forever); the user can ask again.
-      if (manual && mounted.current) setState({ kind: "failed", error: parseErrorKind(error) });
+      // Background failures stay quiet (a machine without gh would otherwise nag forever),
+      // while leaving the manual check control visible so the user can ask again and see the error.
+      if (mounted.current) {
+        setState((current) =>
+          manual
+            ? { kind: "failed", error: parseErrorKind(error) }
+            : current.kind === "idle"
+              ? { kind: "ready" }
+              : current,
+        );
+      }
     } finally {
       inFlight.current = false;
       if (queued.current) {
