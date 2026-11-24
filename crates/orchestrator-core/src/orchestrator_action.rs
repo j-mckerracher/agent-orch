@@ -2300,9 +2300,24 @@ mod tests {
     }
 
     #[test]
-    fn text_after_the_block_rejects_and_trailing_whitespace_does_not() {
-        let after = format!("{}\nhello", block(CREATE));
-        assert_eq!(parse(&after), Err(BlockError::TextAfterBlock));
+    fn prose_after_the_block_is_kept_as_tail_and_the_block_still_parses() {
+        let reply_text = format!(
+            "Starting the task.\n\n{}\n\nSummary paragraph after the block.\n",
+            block(CREATE)
+        );
+        for split in 0..=reply_text.len() {
+            let (head, tail) = reply_text.split_at(split);
+            let (shown, end) = reply(&[head, tail]);
+            assert_eq!(
+                format!("{shown}{}", end.tail),
+                "Starting the task.\n\nSummary paragraph after the block.\n",
+                "split {split}"
+            );
+            let Some(HeldBlock::Text(held)) = end.block else {
+                panic!("expected held block at split {split}");
+            };
+            assert!(parse(&held).is_ok(), "split {split}");
+        }
         let trailing = format!("{}\n  \n", block(CREATE));
         assert!(parse(&trailing).is_ok());
     }
