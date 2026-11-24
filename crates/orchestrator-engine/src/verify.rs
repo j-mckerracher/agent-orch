@@ -11,12 +11,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use orchestrator_core::assignment_profile::TaskAssignment;
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::VerificationPolicy;
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{AttemptState, TaskState};
 use orchestrator_core::verification_selection::{
-    select_verification_commands, VerificationSelection,
+    select_verification_commands, VerificationSelection, TESTS_NOT_REQUIRED,
 };
 use orchestrator_diagnostics::{redact, truncate};
 use orchestrator_git::verification::{
@@ -222,16 +222,28 @@ struct Selected {
 /// written at admission and the agent cannot change it, so a run never executes fewer checks
 /// than its profile requires.
 fn select_checks(task: &TaskRecord, focused: &[Vec<String>]) -> Selected {
-    let profile = task.assignment.as_ref().map(TaskAssignment::profile);
+    let assignment = task.assignment.as_ref();
+    let profile = assignment.map(TaskAssignment::profile);
+    // The citation names the admitted decision this run was verified under; delivery checks it.
+    let decision = assignment.map(|assignment| assignment.reference(&task.contract.id));
     match &task.contract.verification {
-        VerificationPolicy::None => Selected {
-            verification: VerificationPolicy::None,
-            record: json!({
-                "profile": profile,
-                "reason": "no verification gate configured",
-                "commands": [],
-            }),
-        },
+        VerificationPolicy::None => {
+            // A docs-only task needs no tests even when the project configures no gate.
+            let reason = if profile == Some(AssignmentProfile::DocsOnly) {
+                TESTS_NOT_REQUIRED
+            } else {
+                "no verification gate configured"
+            };
+            Selected {
+                verification: VerificationPolicy::None,
+                record: json!({
+                    "profile": profile,
+                    "reason": reason,
+                    "commands": [],
+                    "decision": decision,
+                }),
+            }
+        }
         VerificationPolicy::Commands { commands } => {
             let VerificationSelection {
                 commands: selected,
@@ -241,6 +253,7 @@ fn select_checks(task: &TaskRecord, focused: &[Vec<String>]) -> Selected {
                 "profile": profile,
                 "reason": reason,
                 "commands": redacted_argv(&selected),
+                "decision": decision,
             });
             // `has_gate` is true for every `Commands` variant, so an empty selection must
             // become `None`, or a docs-only run is rejected in place as gated.

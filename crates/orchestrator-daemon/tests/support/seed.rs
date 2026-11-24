@@ -173,14 +173,37 @@ pub fn seed_review(data_dir: &Path, repo: &Path, worktrees: &Path, task_id: &str
         })
         .expect("workspace");
     let run_id = format!("{task_id}-verification");
+    // A real check runs in the candidate worktree and must pass; the run records that command.
+    let check = ["diff", "--check", base.as_str(), candidate.as_str()];
+    git(&worktree_path, &check);
+    let reference = assignment_for(&contract, &base).reference(task_id);
     store
-        .add_verification_run(&VerificationRun {
-            id: run_id.clone(),
-            task_id: task_id.into(),
-            commit: candidate.clone(),
-            status: "passed".into(),
-            log_path: None,
-        })
+        .record_verification_result(
+            &VerificationRun {
+                id: run_id.clone(),
+                task_id: task_id.into(),
+                commit: candidate.clone(),
+                status: "passed".into(),
+                log_path: None,
+            },
+            100,
+            200,
+            &json!({
+                "gate": "commands",
+                "status": "passed",
+                "selection": {
+                    "commands": [["git", "diff", "--check", base, candidate]],
+                    "reason": "full command set",
+                    "decision": reference,
+                },
+                "commands": [{
+                    "program": "git",
+                    "args": ["diff", "--check", base, candidate],
+                    "status": "Passed",
+                    "exit_code": 0,
+                }],
+            }),
+        )
         .expect("verification");
 
     json!({

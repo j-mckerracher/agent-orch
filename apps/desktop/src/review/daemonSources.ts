@@ -6,7 +6,7 @@
 import type { DaemonApi } from "../daemon/api";
 import { asDaemonError, DaemonError } from "../daemon/errors";
 import { IdempotencyTracker } from "../daemon/idempotency";
-import type { ReviewEvidenceWire, ReviewVerificationRun } from "../daemon/types";
+import type { ReviewEvidenceWire, ReviewTestEvidenceWire, ReviewVerificationRun } from "../daemon/types";
 import { reviewCandidateBlocker } from "./binding";
 import type {
   ChangeRequestHistory,
@@ -16,6 +16,7 @@ import type {
   ReviewEvidence,
   ReviewEvidenceResult,
   ReviewEvidenceSource,
+  ReviewTestEvidence,
 } from "./sources";
 
 type Outcome = "passed" | "failed" | "unknown";
@@ -48,6 +49,11 @@ function checksOf(details: unknown): { name: string; outcome: Outcome }[] {
 function pickVerification(runs: ReviewVerificationRun[], candidate: string): ReviewVerificationRun | null {
   const matching = runs.filter((run) => run.commit === candidate);
   return matching.find((run) => outcomeOf(run.status) === "passed") ?? matching[matching.length - 1] ?? null;
+}
+
+function testEvidenceOf(wire: ReviewTestEvidenceWire | null | undefined): ReviewTestEvidence | undefined {
+  if (!wire) return undefined;
+  return { runId: wire.run_id, ran: wire.ran, admitted: wire.admitted, reason: wire.reason, markdown: wire.markdown };
 }
 
 export function toReviewEvidence(
@@ -104,6 +110,7 @@ export function toReviewEvidence(
       checks: checksOf(run.details),
     },
     attempts: wire.attempts,
+    testEvidence: testEvidenceOf(wire.test_evidence),
   };
   return { state: "available", evidence };
 }

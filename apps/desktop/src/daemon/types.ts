@@ -559,6 +559,20 @@ export interface ReviewEvidenceWire {
   } | null;
   change_request: ChangeRequestRecord | null;
   attempts?: ReviewAttemptWire[];
+  /** The verification record a delivery would cite, with its PR-body Markdown; absent on an older daemon. */
+  test_evidence?: ReviewTestEvidenceWire | null;
+}
+
+/** The verification record a delivery would cite. `ran` lists the status of each command that ran. */
+export interface ReviewTestEvidenceWire {
+  run_id: string;
+  status: string;
+  required: string[][] | null;
+  ran: string[];
+  reason: string | null;
+  decision: { task_id: string; policy_version: string; profile: string; digest: string } | null;
+  admitted: boolean;
+  markdown: string;
 }
 
 export interface ReviewChangesResult {

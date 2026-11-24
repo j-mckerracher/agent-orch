@@ -9,34 +9,24 @@ use orchestrator_core::contract::{
 };
 use orchestrator_core::records::{Project, VerificationRun};
 use orchestrator_store::{DeliveryOutcome, DeliveryStepRecord, SqliteStore, Store};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::Path;
 use tempfile::TempDir;
 
 const CANDIDATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+fn assignment_for(contract: &TaskContract, profile: AssignmentProfile) -> TaskAssignment {
     TaskAssignment::provisional(
-        AssignmentProfile::Standard,
+        profile,
         contract,
         "1111111111111111111111111111111111111111",
     )
-    .expect("provisional standard assignment")
+    .expect("provisional assignment")
 }
 
-fn new_store() -> (TempDir, SqliteStore) {
-    let directory = tempfile::tempdir().expect("temporary SQLite directory");
-    let store =
-        SqliteStore::new(&directory.path().join("store.sqlite")).expect("open SQLite store");
-    store
-        .register_project(&Project {
-            id: "project-1".into(),
-            root_path: "/repo".into(),
-            settings: json!({}),
-        })
-        .expect("register project");
+fn create_task(store: &SqliteStore, id: &str, profile: AssignmentProfile) {
     let contract = TaskContract {
-        id: "task-1".into(),
+        id: id.into(),
         project_id: "project-1".into(),
         parent_id: None,
         objective: "deliver verified candidate".into(),
@@ -53,8 +43,22 @@ fn new_store() -> (TempDir, SqliteStore) {
         work_item: None,
     };
     store
-        .create(&contract, &assignment_for(&contract))
+        .create(&contract, &assignment_for(&contract, profile))
         .expect("create task");
+}
+
+fn new_store() -> (TempDir, SqliteStore) {
+    let directory = tempfile::tempdir().expect("temporary SQLite directory");
+    let store =
+        SqliteStore::new(&directory.path().join("store.sqlite")).expect("open SQLite store");
+    store
+        .register_project(&Project {
+            id: "project-1".into(),
+            root_path: "/repo".into(),
+            settings: json!({}),
+        })
+        .expect("register project");
+    create_task(&store, "task-1", AssignmentProfile::Standard);
     (directory, store)
 }
 
@@ -257,7 +261,12 @@ fn verification_revalidation_requires_exact_candidate_and_passed_run() {
     let (_directory, store) = new_store();
     let run = verification("verification-1", CANDIDATE, "passed");
     store
-        .record_verification_result(&run, 100, 200, &json!({"status": "passed"}))
+        .record_verification_result(
+            &run,
+            100,
+            200,
+            &json!({"status": "passed", "commands": [{"status": "Passed"}]}),
+        )
         .expect("persist verifier run");
 
     assert!(store
@@ -287,6 +296,128 @@ fn verification_revalidation_rejects_nonpassed_run() {
         .delivery_verification_matches("task-1", "verification-failed", CANDIDATE)
         .expect("reject failed run"));
 }
+
+fn record_zero_check_run(store: &SqliteStore, task_id: &str, run_id: &str, details: Value) {
+    let run = VerificationRun {
+        id: run_id.into(),
+        task_id: task_id.into(),
+        commit: CANDIDATE.into(),
+        status: "passed".into(),
+        log_path: None,
+    };
+    store
+        .record_verification_result(&run, 100, 200, &details)
+        .expect("persist zero-check run");
+}
+
+fn zero_check_details(decision: Value, reason: &str) -> Value {
+    json!({
+        "gate": "none",
+        "commands": [],
+        "selection": {"commands": [], "reason": reason, "decision": decision},
+    })
+}
+
+fn admitted_decision(store: &SqliteStore, task_id: &str) -> Value {
+    let assignment = store
+        .get(task_id)
+        .expect("read task")
+        .assignment
+        .expect("admitted assignment");
+    serde_json::to_value(assignment.reference(task_id)).expect("serialize decision")
+}
+
+fn clear_assignment(path: &Path, task_id: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build SQLite runtime");
+    runtime.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect to test database");
+        sqlx::query("UPDATE tasks SET assignment_json = NULL WHERE id = ?")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .expect("clear admitted assignment");
+        pool.close().await;
+    });
+}
+
+#[test]
+fn docs_only_run_with_no_commands_is_delivery_evidence_when_it_cites_its_decision() {
+    let (_directory, store) = new_store();
+    create_task(&store, "task-docs", AssignmentProfile::DocsOnly);
+    let decision = admitted_decision(&store, "task-docs");
+    record_zero_check_run(
+        &store,
+        "task-docs",
+        "docs-run",
+        zero_check_details(decision, "tests not required"),
+    );
+
+    assert!(store
+        .delivery_verification_matches("task-docs", "docs-run", CANDIDATE)
+        .expect("check docs-only run"));
+}
+
+#[test]
+fn zero_check_run_is_refused_for_a_code_task_even_with_its_own_citation() {
+    let (_directory, store) = new_store();
+    let decision = admitted_decision(&store, "task-1");
+    record_zero_check_run(
+        &store,
+        "task-1",
+        "code-run",
+        zero_check_details(decision, "full command set"),
+    );
+
+    assert!(!store
+        .delivery_verification_matches("task-1", "code-run", CANDIDATE)
+        .expect("check code run"));
+}
+
+#[test]
+fn zero_check_run_is_refused_when_it_cites_another_tasks_decision() {
+    let (_directory, store) = new_store();
+    create_task(&store, "task-docs", AssignmentProfile::DocsOnly);
+    create_task(&store, "task-other", AssignmentProfile::DocsOnly);
+    let foreign = admitted_decision(&store, "task-other");
+    record_zero_check_run(
+        &store,
+        "task-docs",
+        "foreign-run",
+        zero_check_details(foreign, "tests not required"),
+    );
+
+    assert!(!store
+        .delivery_verification_matches("task-docs", "foreign-run", CANDIDATE)
+        .expect("check foreign citation"));
+}
+
+#[test]
+fn zero_check_run_is_refused_when_the_task_has_no_admitted_profile() {
+    let (directory, store) = new_store();
+    clear_assignment(&directory.path().join("store.sqlite"), "task-1");
+    record_zero_check_run(
+        &store,
+        "task-1",
+        "unprofiled-run",
+        zero_check_details(Value::Null, "tests not required"),
+    );
+
+    assert!(!store
+        .delivery_verification_matches("task-1", "unprofiled-run", CANDIDATE)
+        .expect("check unprofiled run"));
+}
+
 fn approve_action(store: &SqliteStore, id: &str, action: &ApprovalAction) {
     let allowlist =
         ApproverAllowlist::new("user-1", std::iter::empty::<String>()).expect("approval allowlist");
@@ -379,7 +510,10 @@ fn all_delivery_steps_survive_reopen() {
         work_item: None,
     };
     store
-        .create(&contract, &assignment_for(&contract))
+        .create(
+            &contract,
+            &assignment_for(&contract, AssignmentProfile::Standard),
+        )
         .expect("create second task");
     let second_action = ApprovalAction::new(
         ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),

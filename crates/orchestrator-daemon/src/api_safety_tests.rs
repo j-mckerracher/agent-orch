@@ -109,13 +109,18 @@ fn fixture() -> Fixture {
         })
         .unwrap();
     api.store
-        .add_verification_run(&VerificationRun {
-            id: "verification-1".into(),
-            task_id: "task-1".into(),
-            commit: candidate_sha.clone(),
-            status: "passed".into(),
-            log_path: None,
-        })
+        .record_verification_result(
+            &VerificationRun {
+                id: "verification-1".into(),
+                task_id: "task-1".into(),
+                commit: candidate_sha.clone(),
+                status: "passed".into(),
+                log_path: None,
+            },
+            100,
+            200,
+            &json!({"commands": [["cargo", "test"]]}),
+        )
         .unwrap();
     Fixture {
         _directory: directory,

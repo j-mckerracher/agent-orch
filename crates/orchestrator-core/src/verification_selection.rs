@@ -4,7 +4,9 @@
 //! focus marks, so one table covers every profile state. The engine verifier records the result
 //! on each run.
 
-use crate::assignment_profile::AssignmentProfile;
+use serde_json::Value;
+
+use crate::assignment_profile::{AssignmentProfile, DecisionReference, TaskAssignment};
 
 /// The commands one verification run executes, and why that set is what the profile requires.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +14,9 @@ pub struct VerificationSelection {
     pub commands: Vec<Vec<String>>,
     pub reason: &'static str,
 }
+
+/// Why a run executes no check when its profile requires none.
+pub const TESTS_NOT_REQUIRED: &str = "tests not required";
 
 const FULL_SET: &str = "full command set";
 const SMALL_WITHOUT_FOCUS: &str = "small task with no focused check: full command set";
@@ -30,7 +35,7 @@ pub fn select_verification_commands(
     match profile {
         Some(AssignmentProfile::DocsOnly) => VerificationSelection {
             commands: Vec::new(),
-            reason: "tests not required",
+            reason: TESTS_NOT_REQUIRED,
         },
         Some(AssignmentProfile::Small) => {
             let commands: Vec<Vec<String>> = checks
@@ -59,6 +64,31 @@ fn every_check(checks: &[Vec<String>], reason: &'static str) -> VerificationSele
         commands: checks.to_vec(),
         reason,
     }
+}
+
+/// Whether a passed run may stand as delivery evidence for `task_id`.
+///
+/// A run that executed a command proves its result. A run that executed none proves no test
+/// result, so it stands only when the task's admitted decision is `docs-only` and the run cites
+/// exactly that decision. Fails closed: a missing decision, another profile, or a missing or
+/// stale citation all refuse.
+pub fn run_admits_delivery(
+    task_id: &str,
+    assignment: Option<&TaskAssignment>,
+    details: &Value,
+) -> bool {
+    if details["commands"]
+        .as_array()
+        .is_some_and(|commands| !commands.is_empty())
+    {
+        return true;
+    }
+    let Some(assignment) = assignment else {
+        return false;
+    };
+    assignment.profile() == AssignmentProfile::DocsOnly
+        && serde_json::from_value::<DecisionReference>(details["selection"]["decision"].clone())
+            .is_ok_and(|cited| cited == assignment.reference(task_id))
 }
 
 #[cfg(test)]

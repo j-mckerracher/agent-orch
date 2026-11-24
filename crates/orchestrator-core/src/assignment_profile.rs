@@ -302,6 +302,17 @@ pub struct TaskAssignment {
     pub base_commit: Option<String>,
 }
 
+/// A citation of the admitted decision a run was verified under: its task, policy version,
+/// profile, and digest of the stored assignment. It names the decision and never restates it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionReference {
+    pub task_id: String,
+    pub policy_version: String,
+    pub profile: AssignmentProfile,
+    /// SHA-256 of the stored [`TaskAssignment`] record, as `sha256:<hex>`.
+    pub digest: String,
+}
+
 /// Why an assignment does not match the admitted policy, the contract it names, or a full
 /// commit. Each variant names the field that breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,6 +377,18 @@ impl TaskAssignment {
 
     pub fn profile(&self) -> AssignmentProfile {
         self.decision.profile
+    }
+
+    /// Cites this assignment as admitted for `task_id`. The digest covers every stored field, so
+    /// a run cites exactly one admitted decision.
+    pub fn reference(&self, task_id: &str) -> DecisionReference {
+        let bytes = serde_json::to_vec(self).expect("a task assignment serializes to JSON");
+        DecisionReference {
+            task_id: task_id.to_owned(),
+            policy_version: self.decision.policy_version.clone(),
+            profile: self.profile(),
+            digest: format!("sha256:{}", sha256_hex(bytes)),
+        }
     }
 
     /// Checks the assignment against the admitted policy and against `contract`. The store runs

@@ -503,6 +503,35 @@ fn docs_only_task_runs_no_checks_and_records_why() {
         runs[0].1["details"]["selection"]["reason"],
         "tests not required"
     );
+    let admitted = candidate.store.get(TASK).unwrap().assignment.unwrap();
+    assert_eq!(
+        runs[0].1["details"]["selection"]["decision"],
+        serde_json::to_value(admitted.reference(TASK)).unwrap()
+    );
+    assert!(candidate
+        .store
+        .delivery_verification_matches(TASK, &runs[0].0.id, &candidate.sha)
+        .unwrap());
+}
+
+#[test]
+fn code_task_with_no_checks_verifies_but_its_run_is_not_delivery_evidence() {
+    let candidate = candidate(VerificationPolicy::None);
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(runs[0].1["details"]["commands"], json!([]));
+    assert_eq!(
+        runs[0].1["details"]["selection"]["reason"],
+        "no verification gate configured"
+    );
+    assert!(!candidate
+        .store
+        .delivery_verification_matches(TASK, &runs[0].0.id, &candidate.sha)
+        .unwrap());
 }
 
 #[test]

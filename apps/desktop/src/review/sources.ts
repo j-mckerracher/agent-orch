@@ -31,6 +31,20 @@ export interface ReviewEvidence {
   };
   /** Per-session model and usage receipts; absent when the daemon does not report them (an older daemon). */
   attempts?: ReviewAttemptWire[];
+  /** The verification record a delivery would cite; absent when the daemon does not report it (an older daemon). */
+  testEvidence?: ReviewTestEvidence;
+}
+
+/** D7 test evidence for the verification run a delivery would cite. */
+export interface ReviewTestEvidence {
+  runId: string;
+  /** Statuses of the commands that actually ran; empty when none ran. */
+  ran: string[];
+  /** Whether the delivery gate accepts this run. */
+  admitted: boolean;
+  reason: string | null;
+  /** The PR-body verification section, built by the daemon from the stored record. */
+  markdown: string;
 }
 
 export type ReviewEvidenceResult =

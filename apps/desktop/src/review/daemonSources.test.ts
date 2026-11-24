@@ -75,6 +75,32 @@ describe("toReviewEvidence (D7)", () => {
     });
   });
 
+  it("carries the zero-test record and its PR-body section into the evidence", () => {
+    const testEvidence = {
+      run_id: "run-1",
+      status: "passed",
+      required: [],
+      ran: [],
+      reason: "tests not required",
+      decision: { task_id: "task-1", policy_version: "v1", profile: "docs-only", digest: "sha256:abc" },
+      admitted: true,
+      markdown: "## Verification\n\n- Ran: none\n- Reason: tests not required\n",
+    };
+    const result = toReviewEvidence(wire({ test_evidence: testEvidence }), request);
+    expect(result).toMatchObject({
+      state: "available",
+      evidence: {
+        testEvidence: {
+          runId: "run-1",
+          ran: [],
+          admitted: true,
+          reason: "tests not required",
+          markdown: testEvidence.markdown,
+        },
+      },
+    });
+  });
+
   it("withholds the digest unless the daemon says it matches", () => {
     const result = toReviewEvidence(wire({ digest_relationship: "mismatch" }), request);
     expect(result).toMatchObject({ state: "available", evidence: { action: { digestHex: "" } } });
