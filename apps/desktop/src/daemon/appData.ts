@@ -550,7 +550,7 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
-  /** Sends the user's message to a task; queues while Running/Waiting/Queued/Created or steers when delivery="steer" (DPES-1106, DPES-1133). */
+  /** Sends the user's message to a task: queued for its next run (a finished task is reopened), or steered when delivery="steer" (DPES-1106, DPES-1133). User-only; the key is reused only while the outcome is unknown. */
   async messageTask(taskId: string, text: string, delivery?: TaskMessageDelivery): Promise<MutationResult<boolean>> {
     const scope = `message:${taskId}`;
     const key = this.tracker.keyFor(scope, delivery ? `${delivery}\0${text}` : text);

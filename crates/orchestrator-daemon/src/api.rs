@@ -1466,11 +1466,12 @@ impl DaemonApi {
             })
     }
 
-    /// `tasks.message` (DPES-1106, user-only): the user's own words to a waiting task. They
-    /// queue as the user's, not the orchestrator's, and the scheduler resumes the worker with
-    /// them. An unknown task is `NotFound`. A task that does not wait, a task with an open
-    /// question, or a full queue of the user's messages, is `Conflict`. Text the reply rules
-    /// refuse is `InvalidParams`.
+    /// `tasks.message` (DPES-1106, user-only): the user's own words to a task. They queue as
+    /// the user's, not the orchestrator's, and a waiting task is resumed with them. Queued and
+    /// running tasks keep them for their next run. An unknown task is `NotFound`. A finished
+    /// task is `Conflict` unless its saved conversation can follow it to a new slot. So is a
+    /// task with an open question, a full queue of the user's messages, or a state that cannot
+    /// take a message. Text the reply rules refuse is `InvalidParams`.
     fn message_task(&self, params: Value) -> Result<Value, RpcError> {
         let request: UserMessageParams = parse_params(params)?;
         let delivery = request.delivery.unwrap_or(TaskMessageDelivery::Queue);

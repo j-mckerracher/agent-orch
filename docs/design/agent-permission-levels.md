@@ -154,13 +154,13 @@ The composer's mode dropdown lists the native modes of the selected agent under 
 
 | Agent | Group | Option (default in bold) | Tier | Argv |
 |---|---|---|---|---|
-| Claude | permission | **Auto**, Manual, Accept edits, Plan | Auto | `--permission-mode` = `auto`, `manual`, `acceptEdits` or `plan`, on the Auto argv. Auto alone adds `--allowedTools Read,Edit,Write` |
+| Claude | permission | **Auto**, Manual, Accept edits, Plan | Auto | `--permission-mode` = `auto`, `manual`, `acceptEdits` or `plan`, on the Auto argv. Auto alone adds `--allowedTools Read,Edit,Write,WebFetch,WebSearch` |
 | Claude | permission | Don't ask | Restricted | `--permission-mode dontAsk` on the Restricted argv (today's) |
 | Claude | permission | Bypass permissions (confirm) | Full | `--permission-mode bypassPermissions` on the Full argv (today's). It keeps `--permission-prompts none` and `--no-session-persistence`, and drops `--restricted`, `--strict-mcp-config`, `--tools` and `--allowedTools` |
 | Claude | work | **Standard**, Goal (unavailable) | | none |
 | Copilot | agent | **Standard**, Plan, Autopilot, Plan then autopilot (unavailable) | | none, `--plan`, `--autopilot --max-autopilot-continues 2`, `--plan --mode autopilot --max-autopilot-continues 2` |
 | Copilot | permission | Default (Restricted), **Assisted** (Auto), Allow all (confirm, Full) | Restricted, Auto, Full | `restricted_flags()`, `auto_flags()`, `--allow-all`. Today's argv for each |
-| Codex | permission | Read only (Restricted), **Auto** (Auto), Full access (confirm, Full) | Restricted, Auto, Full | `--sandbox read-only`; `--approve-for-me`, with no `--sandbox`; `--sandbox danger-full-access` |
+| Codex | permission | Read only (Restricted), **Auto** (Auto), Full access (confirm, Full) | Restricted, Auto, Full | `--sandbox read-only`; `--approve-for-me` with `-c sandbox_workspace_write.network_access=true` and no `--sandbox`; `--sandbox danger-full-access` |
 | Codex | work | **Standard**, Plan (unavailable), Goal (unavailable) | | none |
 
 **Copilot Default is Restricted, and Assisted is the default.** The option named Default has today's Restricted argv, so its tier is Restricted. The group's default selection is Assisted, today's Auto argv, which keeps the chat default where it was.

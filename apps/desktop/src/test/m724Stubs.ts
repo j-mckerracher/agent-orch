@@ -286,7 +286,7 @@ const CODEX_MODES: ModeGroupWire[] = [
     options: [
       option("read-only", "Read only"),
       option("auto", "Auto", { default: true }),
-      option("full-access", "Full access", { needs_confirmation: true, allows_actions: false }),
+      option("full-access", "Full access", { needs_confirmation: true, allows_actions: true }),
     ],
   },
   {
@@ -343,7 +343,7 @@ export const CLAUDE_CATALOG: AgentCatalogEntry = {
         option("plan", "Plan"),
         option("auto", "Auto", { default: true }),
         option("dontAsk", "Don't ask"),
-        option("bypassPermissions", "Bypass permissions", { needs_confirmation: true, allows_actions: false }),
+        option("bypassPermissions", "Bypass permissions", { needs_confirmation: true, allows_actions: true }),
       ],
     },
     {
@@ -401,7 +401,7 @@ export const COPILOT_CATALOG: AgentCatalogEntry = {
       options: [
         option("default", "Default"),
         option("assisted", "Assisted", { default: true }),
-        option("allow-all", "Allow all", { needs_confirmation: true, allows_actions: false }),
+        option("allow-all", "Allow all", { needs_confirmation: true, allows_actions: true }),
       ],
     },
   ],

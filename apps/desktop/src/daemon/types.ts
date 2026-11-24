@@ -183,7 +183,7 @@ export interface TaskRecord {
 /** `tasks.message` delivery mode: queue for next turn (default) or steer active turn (DPES-1133). */
 export type TaskMessageDelivery = "queue" | "steer";
 
-/** `tasks.message` result: the message is queued or steered (DPES-1106, DPES-1133). */
+/** `tasks.message` result: the message is queued for the worker's next resume (DPES-1106). A steer (DPES-1133) answers `steered` instead, with no `queued`. */
 export interface TaskMessageWire {
   task_id: string;
   queued?: boolean;
