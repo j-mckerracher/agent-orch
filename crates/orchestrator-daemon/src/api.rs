@@ -1468,7 +1468,8 @@ impl DaemonApi {
 
     /// `tasks.message` (DPES-1106, user-only): the user's own words to a task. They queue as
     /// the user's, not the orchestrator's, and a waiting task is resumed with them. Queued and
-    /// running tasks keep them for their next run. An unknown task is `NotFound`. A finished
+    /// running tasks keep them for their next run. `delivery: steer` steers a running task
+    /// instead (`tasks.steer`'s path). An unknown task is `NotFound`. A finished
     /// task is `Conflict` unless its saved conversation can follow it to a new slot. So is a
     /// task with an open question, a full queue of the user's messages, or a state that cannot
     /// take a message. Text the reply rules refuse is `InvalidParams`.
