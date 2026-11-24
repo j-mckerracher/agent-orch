@@ -23,6 +23,8 @@ const SLOT_GUARD: [&str; 4] = [
 pub fn slot_git_command(slot: &std::path::Path) -> Command {
     let mut command = Command::new("git");
     command.current_dir(slot).args(LONG_PATHS).args(SLOT_GUARD);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     command
 }
 
@@ -93,12 +95,11 @@ where
     I: IntoIterator<Item = A>,
     A: AsRef<OsStr>,
 {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .args(LONG_PATHS)
-        .args(args)
-        .output()
-        .map_err(Error::Io)?;
+    let mut command = Command::new("git");
+    command.current_dir(dir).args(LONG_PATHS).args(args);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command.output().map_err(Error::Io)?;
     if !output.status.success() {
         return Err(Error::Git {
             step,

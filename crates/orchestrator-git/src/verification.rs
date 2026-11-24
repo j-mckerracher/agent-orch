@@ -77,13 +77,16 @@ impl CommandSpec {
     /// The digest identifies the command specification, not executable bytes
     /// or files referenced by arguments. Callers must protect those files.
     pub fn digest(&self, repository: &Repository) -> Result<String, Error> {
-        let mut child = Command::new("git")
+        let mut command = Command::new("git");
+        command
             .current_dir(repository.path())
             .args(["hash-object", "--stdin"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let mut child = command.spawn()?;
         let Some(mut stdin) = child.stdin.take() else {
             let _ = child.kill();
             let _ = child.wait();
@@ -772,6 +775,8 @@ fn run_command(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -965,10 +970,11 @@ fn check_candidate_unchanged(
 }
 
 fn run_git(directory: &Path, args: &[&str], step: &'static str) -> Result<Output, Error> {
-    let output = Command::new("git")
-        .current_dir(directory)
-        .args(args)
-        .output()?;
+    let mut command = Command::new("git");
+    command.current_dir(directory).args(args);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command.output()?;
     if !output.status.success() {
         return Err(Error::Git {
             step,
@@ -1557,5 +1563,29 @@ mod tests {
                 .any(|n| n.eq_ignore_ascii_case("M6_VERIFY_UNLISTED_TOKEN")),
             "unlisted names must not be inherited: {names:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validation_command_runs_without_a_console_window() {
+        let temp = TempDir::new().unwrap();
+        let result = run_command(
+            temp.path(),
+            &ValidationCommand {
+                command: CommandSpec {
+                    program: "powershell.exe".into(),
+                    args: vec![
+                        "-NoProfile".into(),
+                        "-NonInteractive".into(),
+                        "-Command".into(),
+                        "Add-Type -Name Native -Namespace Test -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'; [Test.Native]::GetConsoleWindow().ToInt64()".into(),
+                    ],
+                },
+                timeout: Duration::from_secs(15),
+            },
+            None,
+        );
+        assert_eq!(result.status, CommandStatus::Passed, "{:?}", result.detail);
+        assert_eq!(result.stdout.trim(), "0");
     }
 }
