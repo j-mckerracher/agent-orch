@@ -111,13 +111,16 @@
   margin-left: auto;
 }
 
-/* Action group stays pinned to the right edge even when no left-side controls are rendered. */
 .ws-composer-actions {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
   flex: none;
+}
+
+/* A composer with no left-side controls keeps the action group at the right edge; otherwise the model pill owns margin-left: auto. */
+.ws-composer-actions:only-child {
+  margin-left: auto;
 }
 
 .ws-composer .ws-stop,
