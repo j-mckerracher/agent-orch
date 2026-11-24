@@ -5,6 +5,13 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.50](https://github.com/mc-innersource/motif-mcao/compare/v0.1.49...v0.1.50) (2026-11-24)
+
+
+### Features
+
+* **desktop:** DPES-1105 - Always show running app version in bottom-left corner ([f9fb9bc](https://github.com/mc-innersource/motif-mcao/commit/f9fb9bc5e01dd210c56eb97b03a8398ddf8c70c9))
+
 ## [0.1.49](https://github.com/mc-innersource/motif-mcao/compare/v0.1.48...v0.1.49) (2026-11-24)
 
 
