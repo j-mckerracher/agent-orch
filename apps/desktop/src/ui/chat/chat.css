@@ -190,7 +190,7 @@
   gap: 6px;
 }
 
-/* Worker output is plain text and never rendered as Markdown: each line keeps its own spacing. */
+/* Plain-text worker stderr output: each line keeps its own spacing and is never rendered as Markdown. */
 .ws-output {
   display: flex;
   flex-direction: column;
