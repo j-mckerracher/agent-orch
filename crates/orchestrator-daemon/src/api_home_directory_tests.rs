@@ -288,3 +288,58 @@ fn a_task_that_ran_in_place_has_no_workspace_to_review_or_land() {
         Err(RpcError::NotFound)
     );
 }
+
+#[test]
+fn projects_remove_archives_project_blocks_on_active_tasks_clears_home_and_rejects_unknown() {
+    let (_data, api) = new_api();
+    let (_home, home_path) = directory();
+    set_home(&api, "pr-home", json!(home_path)).unwrap();
+    register_project(&api, ALPHA);
+
+    // Active task blocks removal with Conflict.
+    let _task_id = submit_queued(&api, "pr-task", "Active work.");
+    assert_eq!(
+        api.dispatch(
+            "projects.remove",
+            json!({"project_id": ALPHA, "idempotency_key": "pr-1"}),
+        ),
+        Err(RpcError::Conflict)
+    );
+
+    // Removing the home project archives it, hides it from projects.list, and clears home_directory.
+    let removed = api
+        .dispatch(
+            "projects.remove",
+            json!({"project_id": home_path, "idempotency_key": "pr-2"}),
+        )
+        .unwrap();
+    assert_eq!(removed, json!({"id": home_path, "removed": true}));
+    assert_eq!(saved(&api), None);
+    let listed = api.dispatch("projects.list", Value::Null).unwrap();
+    let ids: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert!(!ids.contains(&home_path.as_str()));
+    assert!(ids.contains(&ALPHA));
+    // Re-removing with a fresh key is idempotent (removed: false).
+    assert_eq!(
+        api.dispatch(
+            "projects.remove",
+            json!({"project_id": home_path, "idempotency_key": "pr-3"}),
+        )
+        .unwrap(),
+        json!({"id": home_path, "removed": false})
+    );
+
+    // Unknown project returns NotFound.
+    assert_eq!(
+        api.dispatch(
+            "projects.remove",
+            json!({"project_id": "/no/such/project", "idempotency_key": "pr-4"}),
+        ),
+        Err(RpcError::NotFound)
+    );
+}

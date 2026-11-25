@@ -60,6 +60,13 @@ struct RevokeParams {
     idempotency_key: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteParams {
+    grant_id: String,
+    idempotency_key: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListParams {
@@ -111,6 +118,26 @@ impl DaemonApi {
                     .revoke_standing_grant_and_stop(&request.grant_id, now)
                     .map_err(|error| self.map_grant_error(error))?;
                 Ok(json!({"grant": self.grant_wire(&grant, now)?, "stopped": stopped}))
+            },
+        )
+    }
+
+    /// `grants.delete`: soft-deletes a grant (revoking it first if active) so it leaves
+    /// `grants.list` while keeping its audit trail. User-only.
+    pub(super) fn grants_delete(&self, params: Value) -> Result<Value, RpcError> {
+        let request: DeleteParams = parse_params(params)?;
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "grants.delete",
+            &request.idempotency_key,
+            &request,
+            || {
+                let (deleted, stopped) = self
+                    .store
+                    .delete_standing_grant(&request.grant_id, self.grants_now_ms())
+                    .map_err(|error| self.map_grant_error(error))?;
+                Ok(json!({"deleted": deleted, "stopped": stopped}))
             },
         )
     }
