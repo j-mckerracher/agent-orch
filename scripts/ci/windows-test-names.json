@@ -1109,7 +1109,21 @@
    "api::landing_feedback_tests::a_project_switched_to_local_only_is_neither_read_nor_listed",
    "api::landing_feedback_tests::a_pull_request_not_read_yet_is_not_listed_and_an_empty_one_lists_complete_and_empty",
    "api::landing_feedback_tests::a_rate_limit_is_recorded_on_every_pull_request_with_one_call_and_holds_passes_to_its_reset",
-   "api::landing_feedback_tests::the_first_read_observes_and_each_later_item_is_alerted_once"
+   "api::landing_feedback_tests::the_first_read_observes_and_each_later_item_is_alerted_once",
+   "api::readiness_tests::an_attended_task_is_admitted_even_when_a_command_cannot_run",
+   "api::readiness_tests::an_unattended_task_is_admitted_when_its_commands_are_ready",
+   "api::readiness_tests::an_unattended_task_is_refused_when_a_command_cannot_run",
+   "verification_readiness::tests::a_cached_result_serves_the_same_commands_until_it_ages_out",
+   "verification_readiness::tests::a_changed_command_set_misses_the_cache",
+   "verification_readiness::tests::a_failed_probe_keeps_its_one_line_reason",
+   "verification_readiness::tests::a_missing_working_directory_fails_the_command_before_resolution",
+   "verification_readiness::tests::a_path_form_tool_is_resolved_but_never_probed",
+   "verification_readiness::tests::a_probe_that_does_not_answer_in_time_is_a_timeout",
+   "verification_readiness::tests::a_refusal_is_not_cached_so_a_fixed_tool_passes_at_once",
+   "verification_readiness::tests::a_spent_budget_is_a_timeout_and_launches_no_probe",
+   "verification_readiness::tests::a_tool_absent_from_the_launch_path_is_missing",
+   "verification_readiness::tests::all_ready_when_tools_resolve_and_the_known_probe_passes",
+   "verification_readiness::tests::the_description_names_each_failing_command_with_its_fix"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
