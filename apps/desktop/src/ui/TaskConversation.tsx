@@ -179,6 +179,29 @@ function SessionThread({
   );
 }
 
+export type OutputSegment =
+  | { kind: "stdout"; firstSeq: number; text: string; truncated: boolean }
+  | { kind: "stderr"; line: OutputLine };
+
+/** Merges adjacent stdout lines into Markdown blocks while keeping stderr lines individual and literal. */
+export function groupOutputSegments(lines: readonly OutputLine[]): OutputSegment[] {
+  const segments: OutputSegment[] = [];
+  for (const line of lines) {
+    if (line.stream === "stderr") {
+      segments.push({ kind: "stderr", line });
+      continue;
+    }
+    const prev = segments[segments.length - 1];
+    if (prev?.kind === "stdout") {
+      prev.text = `${prev.text}\n${line.text}`;
+      prev.truncated = prev.truncated || line.line_truncated;
+    } else {
+      segments.push({ kind: "stdout", firstSeq: line.sequence, text: line.text, truncated: line.line_truncated });
+    }
+  }
+  return segments;
+}
+
 function Output({ tail, running, agent }: { tail: OutputTailState; running: boolean; agent: string }) {
   const { connected } = useGate();
   return (
@@ -213,13 +236,24 @@ function Output({ tail, running, agent }: { tail: OutputTailState; running: bool
           actions={<CopyButton text={tail.lines.map((line) => line.text).join("\n")} label="Copy output" />}
         >
           {tail.olderDropped && <p className="ws-small">Older lines were dropped and are not shown.</p>}
-          <div className="ws-output">
-            {tail.lines.map((line) => (
-              <OutputRow key={line.sequence} line={line} />
-            ))}
-          </div>
+          {groupOutputSegments(tail.lines).map((segment) =>
+            segment.kind === "stdout" ? (
+              <div key={segment.firstSeq}>
+                <Markdown text={segment.text} />
+                {segment.truncated && (
+                  <p className="ws-small">
+                    <span className="ws-output-stream">[line truncated]</span>
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div key={segment.line.sequence} className="ws-output">
+                <OutputRow line={segment.line} />
+              </div>
+            ),
+          )}
           <p className="ws-small">
-            Output is shown as plain text and is not redacted. It may contain secrets.
+            Output is not redacted. It may contain secrets.
             {running ? " It refreshes about every 2 seconds." : ""}
             {tail.ended ? " The session ended; this is its final retained output." : ""}
           </p>

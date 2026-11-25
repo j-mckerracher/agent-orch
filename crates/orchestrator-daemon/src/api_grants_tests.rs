@@ -360,3 +360,106 @@ fn grants_revoke_is_immediate_repeatable_and_names_unknown_grants() {
     let all = call(&api, "grants.list", json!({"include_ended": true})).unwrap();
     assert_eq!(all["grants"][0]["status"], "revoked");
 }
+
+#[test]
+fn grants_delete_hides_ended_and_active_grants_stops_proposals_and_replays() {
+    use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
+    use orchestrator_store::{ConversationTarget, ProposalState, TurnBlock};
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let first = call(
+        &api,
+        "grants.create",
+        create_params(alpha_scope(), json!(["task.propose"]), "gd-1"),
+    )
+    .unwrap();
+    let first_id = first["grant"]["id"].as_str().unwrap().to_owned();
+    call(
+        &api,
+        "grants.revoke",
+        json!({"grant_id": first_id, "idempotency_key": "gd-rev-1"}),
+    )
+    .unwrap();
+    let deleted = call(
+        &api,
+        "grants.delete",
+        json!({"grant_id": first_id, "idempotency_key": "gd-del-1"}),
+    )
+    .unwrap();
+    assert_eq!(deleted, json!({"deleted": true, "stopped": 0}));
+    // Same key replays the cached result; a fresh key sees already-deleted.
+    assert_eq!(
+        call(
+            &api,
+            "grants.delete",
+            json!({"grant_id": first_id, "idempotency_key": "gd-del-1"}),
+        )
+        .unwrap(),
+        json!({"deleted": true, "stopped": 0})
+    );
+    assert_eq!(
+        call(
+            &api,
+            "grants.delete",
+            json!({"grant_id": first_id, "idempotency_key": "gd-del-2"}),
+        )
+        .unwrap(),
+        json!({"deleted": false, "stopped": 0})
+    );
+
+    // Active grant with a waiting approved proposal stops it on delete.
+    let second = call(
+        &api,
+        "grants.create",
+        create_params(alpha_scope(), json!(["task.propose"]), "gd-2"),
+    )
+    .unwrap();
+    let second_id = second["grant"]["id"].as_str().unwrap().to_owned();
+    api.store
+        .begin_conversation_turn(&ConversationTarget::Global, "gd-t1", "hi", "test", "1.0")
+        .unwrap();
+    let held = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"task.propose\", \"project\": \"{}\", \"objective\": \"Run checks.\", \"agent\": \"codex\"}}]}}\n```",
+        project_code(ALPHA)
+    );
+    let block = parse_block(&held, BlockScope::Global).unwrap();
+    let ids = api
+        .store
+        .complete_conversation_turn("gd-t1", TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    let proposal = api.store.action_proposal(&ids[0]).unwrap().unwrap();
+    api.store
+        .approve_action_proposal_by_grant(
+            &proposal.id,
+            &proposal.digest,
+            &second_id,
+            crate::executor::unix_now_ms(),
+        )
+        .unwrap();
+
+    let active_del = call(
+        &api,
+        "grants.delete",
+        json!({"grant_id": second_id, "idempotency_key": "gd-del-3"}),
+    )
+    .unwrap();
+    assert_eq!(active_del, json!({"deleted": true, "stopped": 1}));
+    assert_eq!(
+        api.store.action_proposal(&proposal.id).unwrap().unwrap().state,
+        ProposalState::Failed
+    );
+    let all = call(&api, "grants.list", json!({"include_ended": true})).unwrap();
+    assert_eq!(all["grants"], json!([]));
+
+    assert_eq!(
+        call(
+            &api,
+            "grants.delete",
+            json!({"grant_id": "grant-missing", "idempotency_key": "gd-del-4"}),
+        )
+        .unwrap_err(),
+        RpcError::GrantNotFound
+    );
+}

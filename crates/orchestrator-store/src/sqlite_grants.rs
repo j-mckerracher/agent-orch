@@ -289,9 +289,9 @@ impl SqliteStore {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.call(move |pool| async move {
             let filter = if include_ended {
-                ""
+                "WHERE deleted_at_ms IS NULL "
             } else {
-                "WHERE revoked_at_ms IS NULL AND expires_at_ms > ? AND uses_used < max_uses "
+                "WHERE deleted_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ? AND uses_used < max_uses "
             };
             let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `COLUMNS` and `filter` are fixed text; `now` and `limit` are bound.
@@ -338,44 +338,54 @@ impl SqliteStore {
         let id = id.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let saved = revoke_in(&mut transaction, &id, at).await?;
-            let actor = format!("grant:{id}");
-            let waiting: Vec<String> = sqlx::query_scalar(
-                "SELECT e.proposal_id FROM action_proposal_events e \
-                 WHERE e.to_state = 'approved' AND e.actor = ? \
-                   AND (SELECT p.state FROM action_proposals p WHERE p.id = e.proposal_id) = 'approved' \
-                 ORDER BY e.sequence",
-            )
-            .bind(&actor)
-            .fetch_all(&mut *transaction)
-            .await?;
-            let mut stopped = 0;
-            for proposal_id in waiting {
-                let Some(proposal) = load_proposal(&mut transaction, &proposal_id).await? else {
-                    continue;
-                };
-                fail_approved(&mut transaction, &proposal, REVOKED_CODE, &actor)
-                    .await
-                    .map_err(resolve_to_store)?;
-                // A proposal with no recorded use has no audit row to close, and still stops.
-                if let Err(error) = close_use(
-                    &mut transaction,
-                    &id,
-                    &proposal.id,
-                    &proposal.digest,
-                    (GrantEventKind::Stopped, None, Some(REVOKED_CODE)),
-                    at.max(to_i64(saved.created_at_ms)?),
-                )
-                .await
-                {
-                    if GrantError::of(&error) != Some(GrantError::NotUsed) {
-                        return Err(error);
-                    }
-                }
-                stopped += 1;
-            }
+            let (saved, stopped) = revoke_and_stop_in(&mut transaction, &id, at).await?;
             transaction.commit().await?;
             Ok((saved, stopped))
+        })
+    }
+
+    /// Soft-deletes a grant at `now_ms`, hiding it from `standing_grants` while keeping its
+    /// row and `standing_grant_events` intact. If the grant is still active, revokes it and
+    /// stops any waiting approved proposals first. Idempotent: deleting an already-deleted
+    /// grant returns `Ok((false, 0))`. Unknown id returns [`GrantError::NotFound`].
+    pub fn delete_standing_grant(
+        &self,
+        id: &str,
+        now_ms: u64,
+    ) -> Result<(bool, usize), StoreError> {
+        let at = to_i64(now_ms)?;
+        let id = id.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let stored = read_grant(&mut transaction, &id)
+                .await?
+                .ok_or_else(|| StoreError::from(GrantError::NotFound))?;
+            let deleted_at_ms: Option<i64> =
+                sqlx::query_scalar("SELECT deleted_at_ms FROM standing_grants WHERE id = ?")
+                    .bind(&id)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            if deleted_at_ms.is_some() {
+                return Ok((false, 0));
+            }
+            let stopped = if stored.revoked_at_ms.is_none()
+                && now_ms < stored.expires_at_ms
+                && stored.uses_used < stored.max_uses
+            {
+                revoke_and_stop_in(&mut transaction, &id, at).await?.1
+            } else {
+                0
+            };
+            let deleted_at = at.max(to_i64(stored.created_at_ms)?);
+            sqlx::query(
+                "UPDATE standing_grants SET deleted_at_ms = ? WHERE id = ? AND deleted_at_ms IS NULL",
+            )
+            .bind(deleted_at)
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok((true, stopped))
         })
     }
 
@@ -564,6 +574,51 @@ async fn revoke_in(
     read_grant(connection, id)
         .await?
         .ok_or_else(|| corrupt("the standing grant just revoked is missing".to_owned()))
+}
+
+/// Revokes `id` and stops every waiting proposal it approved inside the caller's transaction.
+async fn revoke_and_stop_in(
+    connection: &mut SqliteConnection,
+    id: &str,
+    at: i64,
+) -> Result<(StandingGrant, usize), StoreError> {
+    let saved = revoke_in(connection, id, at).await?;
+    let actor = format!("grant:{id}");
+    let waiting: Vec<String> = sqlx::query_scalar(
+        "SELECT e.proposal_id FROM action_proposal_events e \
+         WHERE e.to_state = 'approved' AND e.actor = ? \
+           AND (SELECT p.state FROM action_proposals p WHERE p.id = e.proposal_id) = 'approved' \
+         ORDER BY e.sequence",
+    )
+    .bind(&actor)
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut stopped = 0;
+    for proposal_id in waiting {
+        let Some(proposal) = load_proposal(connection, &proposal_id).await? else {
+            continue;
+        };
+        fail_approved(connection, &proposal, REVOKED_CODE, &actor)
+            .await
+            .map_err(resolve_to_store)?;
+        // A proposal with no recorded use has no audit row to close, and still stops.
+        if let Err(error) = close_use(
+            connection,
+            id,
+            &proposal.id,
+            &proposal.digest,
+            (GrantEventKind::Stopped, None, Some(REVOKED_CODE)),
+            at.max(to_i64(saved.created_at_ms)?),
+        )
+        .await
+        {
+            if GrantError::of(&error) != Some(GrantError::NotUsed) {
+                return Err(error);
+            }
+        }
+        stopped += 1;
+    }
+    Ok((saved, stopped))
 }
 
 /// Consumes one use inside the caller's transaction. See [`SqliteStore::consume_grant_use`].

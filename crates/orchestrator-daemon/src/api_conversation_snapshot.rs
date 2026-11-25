@@ -647,6 +647,8 @@ fn this_workstream_tasks(store: &SqliteStore, workstream_id: &str, actions: bool
 fn projects(store: &SqliteStore) -> Block {
     match store.list_projects() {
         Ok(mut projects) => {
+            let archived = store.archived_project_ids().unwrap_or_default();
+            projects.retain(|project| !archived.contains(&project.id));
             // The mode only: a base branch, a prefix or a check command can look like a
             // path or a token. A project with no row, or a local-only one, shows none.
             let modes: HashMap<String, String> = store

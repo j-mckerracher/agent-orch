@@ -211,6 +211,12 @@ export interface ProjectRow {
   archived?: true;
 }
 
+/** `projects.remove` result (user-only). `removed` is false when already archived. */
+export interface ProjectRemoveResultWire {
+  id: string;
+  removed: boolean;
+}
+
 /** A project's delivery defaults on the wire (`projects.get_defaults` and `projects.set_defaults`, DPES-1105). */
 export interface ProjectDefaultsWire {
   /** `local-only`, `direct-pr` or `no-mistakes`; kept a string so a newer mode survives. */
@@ -1403,6 +1409,12 @@ export interface GrantCreateResultWire {
 /** `grants.revoke` result (user-only). `stopped` counts approved actions that had not started and were failed. */
 export interface GrantRevokeResultWire {
   grant: GrantWire;
+  stopped: number;
+}
+
+/** `grants.delete` result (user-only). `deleted` is false when already deleted; `stopped` counts pending approved actions stopped. */
+export interface GrantDeleteResultWire {
+  deleted: boolean;
   stopped: number;
 }
 

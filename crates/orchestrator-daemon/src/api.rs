@@ -34,7 +34,7 @@ use orchestrator_ipc::{CallContext, Capability, IpcEvent, RpcError, RpcHandler};
 use orchestrator_runtime::reconcile::observe_owner_process;
 use orchestrator_store::{
     ArchiveError, CancellationStatus, DeliveryOutcome as StoredDeliveryOutcome, DeliveryStepRecord,
-    MergeState, MessageAuthor, SqliteStore, Store, StoreError, WaitError,
+    MergeState, MessageAuthor, SettingsPatch, SqliteStore, Store, StoreError, WaitError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -140,6 +140,13 @@ struct TaskSubmission {
 #[serde(deny_unknown_fields)]
 struct RegisterProjectParams {
     path: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveProjectParams {
+    project_id: String,
+    idempotency_key: String,
 }
 
 /// An archived project (`project.remove`) is left out of `projects.list` unless the
@@ -465,6 +472,7 @@ impl RpcHandler for DaemonApi {
             "projects.register" => self.register_project(params),
             "projects.get_defaults" => self.projects_get_defaults(params),
             "projects.set_defaults" => self.projects_set_defaults(params),
+            "projects.remove" => self.remove_project(params),
             "intake.normalize" => self.intake_normalize(params),
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
@@ -556,6 +564,7 @@ impl RpcHandler for DaemonApi {
             "decisions.reconcile" => self.decisions_reconcile(params),
             "grants.create" => self.grants_create(params),
             "grants.revoke" => self.grants_revoke(params),
+            "grants.delete" => self.grants_delete(params),
             "grants.list" => self.grants_list(params),
             "cli_permissions.list" => self.cli_permissions_list(params),
             "cli_permissions.grant" => self.cli_permissions_grant(params),
@@ -721,6 +730,44 @@ impl DaemonApi {
             .unwrap_or_else(|error| error.into_inner());
         let root = self.register_repository(&params.path)?;
         Ok(json!({"id": root}))
+    }
+
+    /// Archives a registered project. User-only. Clears `home_directory` if it pointed
+    /// to the removed project so Settings does not reference an archived directory.
+    fn remove_project(&self, params: Value) -> Result<Value, RpcError> {
+        let request: RemoveProjectParams = parse_params(params)?;
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "projects.remove",
+            &request.idempotency_key,
+            &request,
+            || {
+                let removed = self
+                    .store
+                    .archive_project(&request.project_id)
+                    .map_err(|error| match ArchiveError::of(&error) {
+                        Some(_) => RpcError::Conflict,
+                        None => map_store_error(error),
+                    })?;
+                if self
+                    .store
+                    .orchestrator_settings()
+                    .ok()
+                    .and_then(|settings| settings.home_directory)
+                    .as_deref()
+                    == Some(request.project_id.as_str())
+                {
+                    self.store
+                        .update_orchestrator_settings(&SettingsPatch {
+                            home_directory: Some(None),
+                            ..SettingsPatch::default()
+                        })
+                        .map_err(map_store_error)?;
+                }
+                Ok(json!({"id": request.project_id, "removed": removed}))
+            },
+        )
     }
 
     /// Registers the git repository at `path` (or restores it when removed) and returns its root.

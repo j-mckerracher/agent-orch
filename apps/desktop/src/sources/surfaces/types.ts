@@ -1281,6 +1281,17 @@ export interface GrantReceipt {
   stopped: number;
 }
 
+export interface GrantDeleteReceipt {
+  /** True for fixture data: nothing was sent and nothing was saved. */
+  simulated: boolean;
+  provenance: Provenance;
+  /** "Fixture data: nothing was saved." for a simulated receipt; null from the daemon. */
+  notice: string | null;
+  deleted: boolean;
+  /** Active-grant delete only: approved actions that had not started and were stopped. */
+  stopped: number;
+}
+
 export interface GrantsSource {
   readonly provenance: Provenance;
   /** The grants (ended ones included) and the policy. Derived: `grants.list`. Fixture: one fixture grant and the daemon's limits. */
@@ -1289,6 +1300,8 @@ export interface GrantsSource {
   create(terms: GrantTerms): Promise<GrantReceipt>;
   /** Derived: `grants.revoke`, user-only. Fixture: saves nothing. */
   revoke(grantId: string): Promise<GrantReceipt>;
+  /** Derived: `grants.delete`, user-only. Fixture: saves nothing. */
+  delete(grantId: string): Promise<GrantDeleteReceipt>;
 }
 
 // Time-bound CLI permissions (capability `cli_permissions`). Derived: cli_permissions.list / grant / revoke.

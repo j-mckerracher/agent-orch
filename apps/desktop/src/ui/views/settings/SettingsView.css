@@ -333,6 +333,13 @@
   font-weight: 600;
 }
 
+.settings-grant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Agents inventory: a wide table inside a disclosure. */
 .settings-agents table {
   font-size: 13px;

@@ -34,6 +34,7 @@ import type {
   DeliveryRequest,
   DeliveryResult,
   ProjectRow,
+  ProjectRemoveResultWire,
   ProjectDefaultsResultWire,
   ProjectDefaultsWire,
   ResolveDecision,
@@ -83,6 +84,7 @@ import type {
   BriefResultWire,
   GrantCreateResultWire,
   GrantRevokeResultWire,
+  GrantDeleteResultWire,
   GrantsCreateParams,
   GrantsListWire,
   CliGrantsGrantParams,
@@ -159,6 +161,11 @@ export class DaemonApi {
 
   projectsRegister(path: string): Promise<ProjectRow> {
     return this.session.request("projects.register", { path });
+  }
+
+  /** Archives a project so it no longer appears in the repository list. User-only. */
+  async projectsRemove(projectId: string, idempotencyKey: string): Promise<ProjectRemoveResultWire> {
+    return this.session.request("projects.remove", { project_id: realId(projectId), idempotency_key: idempotencyKey });
   }
 
   /** DPES-1105. A project's delivery defaults; `local-only` when none are saved. A daemon without the method rejects as a missing feature. */
@@ -923,6 +930,11 @@ export class DaemonApi {
   /** DPES-1105 Phase 5. Ends a standing approval now. User-only. */
   async grantsRevoke(grantId: string, idempotencyKey: string): Promise<GrantRevokeResultWire> {
     return this.session.request("grants.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
+  }
+
+  /** Soft-deletes a standing approval (revoking first if active). User-only. */
+  async grantsDelete(grantId: string, idempotencyKey: string): Promise<GrantDeleteResultWire> {
+    return this.session.request("grants.delete", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
   }
 
   /** Time-bound CLI permissions and guarded CLI policy. A read; needs `cli_permissions`. */

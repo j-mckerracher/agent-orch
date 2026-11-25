@@ -1156,12 +1156,8 @@
    "api::cli_grants_tests::cli_permissions_grant_supports_machine_and_project_scopes_timed_and_forever_and_replays",
    "api::cli_grants_tests::cli_permissions_list_returns_default_policy",
    "api::cli_grants_tests::cli_permissions_revoke_revokes_once_is_idempotent_and_missing_returns_not_found",
-   "api::conversation_agent::tests::access_line_directs_delegation_and_never_direct_file_edits",
-   "api::conversation_agent::tests::orchestrator_instructions_enforce_delegation_within_cap",
-   "api::conversation_agent::tests::prompt_content_places_user_rules_outside_app_state",
-   "api::conversation_snapshot::tests::snapshot_includes_selected_chat_model_when_choice_is_present",
-   "api::projects_defaults_tests::projects_defaults_rules_round_trip_clear_and_reject_invalid",
-   "api::settings_tests::orchestrator_rules_round_trip_clear_and_reject_invalid"
+   "api::grants_tests::grants_delete_hides_ended_and_active_grants_stops_proposals_and_replays",
+   "api::home_directory_tests::projects_remove_archives_project_blocks_on_active_tasks_clears_home_and_rejects_unknown"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1853,8 +1849,9 @@
    "sqlite_cli_permissions::tests::active_filtering_by_scope_and_expiry_boundary",
    "sqlite_cli_permissions::tests::create_timed_and_forever_grants_and_idempotency",
    "sqlite_cli_permissions::tests::revoke_is_idempotent_and_triggers_enforce_immutability",
-   "sqlite_project_defaults::tests::project_rules_can_be_set_cleared_and_validated",
-   "sqlite_settings::tests::orchestrator_rules_can_be_set_updated_cleared_and_validated"
+   "deleting_a_grant_is_idempotent_and_rejects_unknown_ids",
+   "deleting_an_active_grant_revokes_it_stops_waiting_proposals_and_hides_it",
+   "deleting_an_ended_grant_hides_it_from_lists_while_preserving_row_and_events"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

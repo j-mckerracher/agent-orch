@@ -5,6 +5,9 @@ import type { ActionProposal, GrantItem, GrantPolicy } from "../../../sources/su
 import { approvedByText, failureText } from "../workspace/actionCardModel";
 import {
   createFailureText,
+  deleteActiveConfirmText,
+  deleteFailureText,
+  deletedText,
   initialDraft,
   initialMergeDraft,
   isActive,
@@ -121,6 +124,19 @@ describe("grants model", () => {
     expect(revokedText(0)).toBe("Standing approval revoked.");
     expect(revokedText(1)).toBe("Standing approval revoked. 1 pending action stopped.");
     expect(revokedText(3)).toBe("Standing approval revoked. 3 pending actions stopped.");
+  });
+
+  it("grants_delete_text_and_failures_cover_stopped_counts_and_error_kinds", () => {
+    expect(deletedText(0)).toBe("Standing approval deleted.");
+    expect(deletedText(1)).toBe("Standing approval deleted. 1 pending action stopped.");
+    expect(deletedText(2)).toBe("Standing approval deleted. 2 pending actions stopped.");
+    expect(deleteFailureText(new DaemonError("forbidden", "x", -32012))).toMatch(/Only the app that started the service/);
+    expect(deleteFailureText(new DaemonError("grant-not-found", "x", -32024))).toMatch(/no longer exists/);
+    expect(deleteFailureText(new DaemonError("method-unavailable", "x", -32601))).toMatch(/does not support deleting/);
+    expect(deleteFailureText(new DaemonError("timeout", "x"))).toMatch(/did not answer/);
+    expect(deleteActiveConfirmText(GRANT)).toContain("Project motif-mcao");
+    expect(deleteActiveConfirmText(GRANT)).toContain("grant-9f2c");
+    expect(deleteActiveConfirmText(GRANT)).toMatch(/revokes it immediately/i);
   });
 
   it("grants_project_code_follows_the_daemons_sha256_rule", () => {
