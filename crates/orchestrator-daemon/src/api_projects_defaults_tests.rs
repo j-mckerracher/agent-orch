@@ -48,6 +48,7 @@ fn set_row(api: &DaemonApi, mode: &str) {
             branch_prefix: None,
             checks: checks(),
             merge_method: "squash".to_owned(),
+            rules: None,
             updated_at: String::new(),
         })
         .unwrap();
@@ -135,6 +136,7 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
             "branch_prefix": null,
             "checks": [],
             "merge_method": "squash",
+            "rules": null,
         }})
     );
     assert!(
@@ -372,6 +374,7 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
             "branch_prefix": "team/",
             "checks": [["cargo", "test"]],
             "merge_method": "squash",
+            "rules": null,
         }})
     );
     let read = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
@@ -425,4 +428,68 @@ fn settings_carry_chat_pr_delivery_and_it_is_on_by_default() {
         call(&api, "settings.set", json!({"idempotency_key": "c-2"})),
         Err(RpcError::InvalidParams)
     );
+}
+
+#[test]
+fn projects_defaults_rules_round_trip_clear_and_reject_invalid() {
+    let (_directory, api) = new_api();
+    let (_repository, id) = register_real_project(&api);
+
+    let initial = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
+    assert_eq!(initial["defaults"]["rules"], Value::Null);
+
+    let saved = call(
+        &api,
+        "projects.set_defaults",
+        set_params(
+            &id,
+            "r-1",
+            json!({"rules": "  Run cargo check.\r\nNo unwrap.  "}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(saved["defaults"]["rules"], "Run cargo check.\nNo unwrap.");
+    let fetched = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
+    assert_eq!(fetched["defaults"]["rules"], "Run cargo check.\nNo unwrap.");
+
+    // Reject >4096B and control characters without overwriting stored rules.
+    let too_long = "x".repeat(orchestrator_core::rules::MAX_RULES_BYTES + 1);
+    for (key, bad) in [("r-long", too_long), ("r-ctrl", "bad\x07bell".to_owned())] {
+        assert_eq!(
+            call(
+                &api,
+                "projects.set_defaults",
+                set_params(&id, key, json!({"rules": bad})),
+            ),
+            Err(RpcError::InvalidParams)
+        );
+    }
+    let still = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
+    assert_eq!(still["defaults"]["rules"], "Run cargo check.\nNo unwrap.");
+
+    // Clear via explicit null.
+    let cleared_null = call(
+        &api,
+        "projects.set_defaults",
+        set_params(&id, "r-null", json!({"rules": null})),
+    )
+    .unwrap();
+    assert_eq!(cleared_null["defaults"]["rules"], Value::Null);
+
+    // Set again, then clear by omitting `rules`.
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(&id, "r-2", json!({"rules": "Stay focused."})),
+    )
+    .unwrap();
+    let cleared_omitted = call(
+        &api,
+        "projects.set_defaults",
+        set_params(&id, "r-omit", json!({})),
+    )
+    .unwrap();
+    assert_eq!(cleared_omitted["defaults"]["rules"], Value::Null);
+    let after = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
+    assert_eq!(after["defaults"]["rules"], Value::Null);
 }

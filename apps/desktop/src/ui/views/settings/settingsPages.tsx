@@ -19,6 +19,7 @@ import { LimitsMachineLoadSection } from "./LimitsMachineLoadSection";
 import { MachineLoadSection } from "./MachineLoadSection";
 import { PreferencesSection } from "./PreferencesSection";
 import { RepositoriesSection } from "./RepositoriesSection";
+import { RulesSection } from "./RulesSection";
 import { SupervisionSections } from "./SupervisionSection";
 import type { SettingsModel } from "./useSettings";
 
@@ -36,6 +37,7 @@ export const PAGES: readonly SettingsPageDef[] = [
   { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, InstalledAdapters] },
   { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, SupervisionSections] },
   { id: "autonomy", label: "Autonomy", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, GrantsSection] },
+  { id: "rules", label: "Rules", intro: "Standing instructions every orchestrator follows.", sections: [RulesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
   { id: "memory", label: "Memory", intro: "What the orchestrator remembers.", sections: [PreferencesSection] },
   { id: "notifications", label: "Notifications", intro: "How you hear about decisions.", sections: [Notifications] },
@@ -64,6 +66,7 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "autonomy", label: "Read-only task tools in chat", keywords: "mcp" },
   { page: "autonomy", label: "CLI permissions", keywords: "cli gh aws gcloud az kubectl terraform grant approve duration" },
   { page: "autonomy", label: "Standing approvals", keywords: "grants revoke add merge" },
+  { page: "rules", label: "Orchestrator rules", keywords: "rules instructions prompt system behavior" },
   { page: "repositories", label: "Add repository", keywords: "register projects path git" },
   { page: "repositories", label: "Home directory", keywords: "folder where tasks run" },
   { page: "memory", label: "Preferences", keywords: "shared project workstream" },

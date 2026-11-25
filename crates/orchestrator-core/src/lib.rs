@@ -33,6 +33,7 @@ pub mod question;
 pub mod records;
 pub mod retry;
 pub mod return_brief;
+pub mod rules;
 pub mod scheduler;
 pub mod standing_grant;
 pub mod supervision;

@@ -285,12 +285,19 @@
 }
 
 .settings-view .settings-row select,
-.settings-view .settings-row input[type="text"] {
+.settings-view .settings-row input[type="text"],
+.settings-view .settings-row textarea {
   max-width: 100%;
 }
 
-.settings-row input[type="text"] {
+.settings-row input[type="text"],
+.settings-row textarea.settings-rules {
   width: min(40rem, 100%);
+}
+
+.settings-row textarea.settings-rules {
+  min-height: 9rem;
+  resize: vertical;
 }
 
 .settings-row input.settings-path {

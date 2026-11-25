@@ -227,6 +227,8 @@ export interface ProjectDefaultsWire {
   checks: string[][];
   /** `merge`, `squash` or `rebase`. */
   merge_method: string;
+  /** Per-project standing rules injected into orchestrator turns; `null` when none are set. Absent from older daemons. */
+  rules?: string | null;
 }
 
 /** `projects.get_defaults` and `projects.set_defaults` result. */
@@ -1091,6 +1093,8 @@ export interface SettingsWire {
   /** The folder a task runs in when it is not clear which project it belongs to; `null` while none is set. Absent from an older daemon. */
   home_directory?: string | null;
   dispatch_defaults?: DispatchDefaultsWire;
+  /** Global standing rules injected into every orchestrator turn; `null` while none are set. Absent from an older daemon. */
+  orchestrator_rules?: string | null;
 }
 
 export interface DispatchDefaultsWire {
@@ -1128,6 +1132,8 @@ export interface SettingsPatchWire {
   /** The folder to run in when no project is clear; `null` clears it. The daemon refuses a folder that does not exist. */
   home_directory?: string | null;
   dispatch_defaults?: DispatchDefaultsWire;
+  /** Global standing rules injected into every orchestrator turn; `null` clears them. */
+  orchestrator_rules?: string | null;
 }
 
 /** Automatic monitoring is limited to Global and workstream conversation targets. */

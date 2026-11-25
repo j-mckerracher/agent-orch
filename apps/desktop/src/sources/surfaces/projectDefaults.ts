@@ -44,11 +44,14 @@ export const MAX_ARGS = 16;
 export const MAX_ARG_BYTES = 256;
 export const MAX_BRANCH_NAME = 100;
 export const MAX_PREFIX = 64;
+export const MAX_RULES_BYTES = 4096;
 const RESERVED_NAMESPACE = "orchestrator/";
 
 export const PREFIX_ERROR = "Use letters, digits, dot, dash, underscore and slash, ending with a slash. Do not start with orchestrator/.";
 export const BRANCH_ERROR = "Use letters, digits, dot, dash, underscore and slash. Do not use HEAD, two dots in a row, or a name ending in a dot.";
 export const NO_CHECKS_ERROR = "Full verification needs at least one check command.";
+export const RULES_TOO_LONG_ERROR = `Rules must be at most ${MAX_RULES_BYTES.toLocaleString()} bytes.`;
+export const RULES_CONTROL_CHAR_ERROR = "Rules cannot contain control characters other than tabs and line breaks.";
 export const FIXTURE_SAVE_TEXT = "Fixture data: nothing was changed.";
 
 /** What the form holds: text as typed. `checks` is one command per entry, each a space-separated line. */
@@ -58,6 +61,7 @@ export interface DefaultsDraft {
   branchPrefix: string;
   checks: string[];
   mergeMethod: string;
+  rules: string;
 }
 
 export interface DefaultsErrors {
@@ -65,6 +69,7 @@ export interface DefaultsErrors {
   branchPrefix: string | null;
   /** The first command the daemon would refuse, or the no-checks rule; one message for the whole editor. */
   checks: string | null;
+  rules: string | null;
 }
 
 export function draftOf(defaults: ProjectDefaults): DefaultsDraft {
@@ -74,6 +79,7 @@ export function draftOf(defaults: ProjectDefaults): DefaultsDraft {
     branchPrefix: defaults.branchPrefix ?? "",
     checks: defaults.checks.map((command) => command.join(" ")),
     mergeMethod: defaults.mergeMethod,
+    rules: defaults.rules ?? "",
   };
 }
 
@@ -98,7 +104,26 @@ export function isSafePrefix(prefix: string): boolean {
   return prefix.endsWith("/") && prefix.length <= MAX_PREFIX && !prefix.startsWith(RESERVED_NAMESPACE) && isSafeBranchName(prefix.slice(0, -1));
 }
 
-const byteLength = (text: string) => new TextEncoder().encode(text).length;
+export const byteLength = (text: string) => new TextEncoder().encode(text).length;
+
+/** Normalize line endings and trim outer whitespace; empty becomes `null` (cleared). */
+export function normalizeRules(text: string): string | null {
+  const normalized = text.replace(/\r\n?/g, "\n").trim();
+  return normalized === "" ? null : normalized;
+}
+
+/** Mirrors `orchestrator-core::rules::validate_rules` for a typed rules string. */
+export function validateRulesText(text: string): string | null {
+  const normalized = normalizeRules(text);
+  if (normalized === null) return null;
+  if (byteLength(normalized) > MAX_RULES_BYTES) return RULES_TOO_LONG_ERROR;
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    const allowedControl = code === 0x09 || code === 0x0a || code === 0x0d;
+    if (!allowedControl && (code <= 0x1f || code === 0x7f)) return RULES_CONTROL_CHAR_ERROR;
+  }
+  return null;
+}
 
 function checksError(draft: DefaultsDraft): string | null {
   const commands = commandsOf(draft);
@@ -120,6 +145,7 @@ export function validateDraft(draft: DefaultsDraft): DefaultsErrors {
     baseBranch: base === "" || isSafeBranchName(base) ? null : BRANCH_ERROR,
     branchPrefix: prefix === "" || isSafePrefix(prefix) ? null : PREFIX_ERROR,
     checks: checksError(draft),
+    rules: validateRulesText(draft.rules),
   };
 }
 
@@ -133,6 +159,7 @@ export function defaultsOf(draft: DefaultsDraft): ProjectDefaults {
     branchPrefix: draft.branchPrefix.trim() === "" ? null : draft.branchPrefix.trim(),
     checks: commandsOf(draft),
     mergeMethod: draft.mergeMethod,
+    rules: normalizeRules(draft.rules),
   };
 }
 
@@ -163,6 +190,7 @@ export function mapDefaults(wire: ProjectDefaultsWire): ProjectDefaults {
     branchPrefix: wire.branch_prefix,
     checks: wire.checks,
     mergeMethod: wire.merge_method,
+    rules: wire.rules ?? null,
   };
 }
 
@@ -173,6 +201,7 @@ function wireOf(defaults: ProjectDefaults): ProjectDefaultsWire {
     branch_prefix: defaults.branchPrefix,
     checks: defaults.checks,
     merge_method: defaults.mergeMethod,
+    rules: defaults.rules,
   };
 }
 

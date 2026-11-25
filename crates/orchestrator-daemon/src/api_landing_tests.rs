@@ -60,6 +60,7 @@ pub(super) fn set_mode(api: &DaemonApi, project: &str, mode: &str) {
             branch_prefix: None,
             checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
             merge_method: "squash".to_owned(),
+            rules: None,
             updated_at: String::new(),
         })
         .unwrap();

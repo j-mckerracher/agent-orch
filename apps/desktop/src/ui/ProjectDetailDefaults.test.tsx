@@ -12,7 +12,7 @@ import { ServicesProvider, type Services } from "./services";
 
 const PROJECT = "/work/repo";
 const DAEMON = { kind: "daemon", id: "D2" } as const;
-const SAVED: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash" };
+const SAVED: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", rules: null };
 const SECTION = "Defaults for this project";
 const SAVE = "Save project defaults";
 
@@ -114,6 +114,7 @@ describe("project defaults section", () => {
       branchPrefix: null,
       checks: [["cargo", "test", "--all"]],
       mergeMethod: "squash",
+      rules: null,
     });
     const live = screen.getByRole("status", { name: "Project defaults save result" });
     expect(live).toHaveAttribute("aria-live", "polite");
@@ -185,5 +186,16 @@ describe("project defaults section", () => {
     await page(source(answering(SAVED), vi.fn()));
     await screen.findByRole("region", { name: SECTION });
     expect(screen.queryByRole("button", { name: /remove project/i })).not.toBeInTheDocument();
+  });
+
+  it("project_detail_defaults_saves_project_rules_and_rejects_oversized_rules", async () => {
+    const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
+    const user = await page(source(answering({ ...SAVED, rules: "Use bun." }), set));
+    const box = await screen.findByRole("textbox", { name: "Project rules" });
+    expect(box).toHaveValue("Use bun.");
+    await user.clear(box);
+    await user.type(box, "Always run tests.");
+    await user.click(saveButton());
+    expect(set).toHaveBeenCalledWith(PROJECT, { ...SAVED, rules: "Always run tests." });
   });
 });

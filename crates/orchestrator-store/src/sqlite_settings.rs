@@ -17,6 +17,7 @@ use std::time::Duration;
 use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::interval::{IntervalPolicy, IntervalPolicyError};
 use orchestrator_core::load_gate::{LoadLimits, LoadMeter};
+use orchestrator_core::rules::{validate_rules, RulesError};
 use orchestrator_core::supervision::{MonitoringMode, WakeLimits};
 use sqlx::{Row, SqliteConnection};
 
@@ -43,6 +44,8 @@ pub struct OrchestratorSettings {
     /// Migration 0066 (DPES-1108 phase 5): the orchestrator runs autonomous-class actions on its
     /// own. On by default; off makes every action a card for the user again.
     pub autonomous_actions: bool,
+    /// Migration 0084: global user rules injected into every orchestrator turn.
+    pub orchestrator_rules: Option<String>,
 }
 
 /// Defaults for new tasks only. Provider keys are canonical agent adapter ids.
@@ -160,6 +163,8 @@ pub struct SettingsPatch {
     /// Replaces this group; an absent group leaves it unchanged.
     pub dispatch_defaults: Option<DispatchDefaults>,
     pub autonomous_actions: Option<bool>,
+    /// `Some(None)` clears the global orchestrator rules.
+    pub orchestrator_rules: Option<Option<String>>,
 }
 
 impl SettingsPatch {
@@ -185,7 +190,7 @@ impl Bound {
 const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk_percent, \
     monitoring_mode, base_interval_secs, min_interval_secs, wake_hourly_cap, wake_daily_cap, \
     wake_daily_token_budget, attempt_wall_minutes, chat_pr_delivery, mcp_server_enabled, \
-    home_directory, dispatch_defaults, autonomous_actions";
+    home_directory, dispatch_defaults, autonomous_actions, orchestrator_rules";
 
 impl SqliteStore {
     /// The settings row. A new store holds the defaults: load limits 80, 85 and 90, mode on,
@@ -321,6 +326,16 @@ impl SqliteStore {
                 defaults.validate()?;
                 let json = serde_json::to_string(defaults).map_err(|_| damaged())?;
                 named.push(("dispatch_defaults", Bound::Owned(json)));
+            }
+            if let Some(rules) = &patch.orchestrator_rules {
+                let bound = match rules {
+                    None => Bound::Null,
+                    Some(text) => {
+                        validate_rules(text).map_err(rules_refused)?;
+                        Bound::Owned(text.clone())
+                    }
+                };
+                named.push(("orchestrator_rules", bound));
             }
 
             // Set only the columns the patch names. A write must never touch a column it was
@@ -509,6 +524,7 @@ async fn read_settings(
         home_directory: row.try_get("home_directory")?,
         dispatch_defaults,
         autonomous_actions: row.try_get::<i64, _>("autonomous_actions")? != 0,
+        orchestrator_rules: row.try_get("orchestrator_rules")?,
     })
 }
 
@@ -539,4 +555,72 @@ fn interval_refused(error: IntervalPolicyError) -> StoreError {
             "the minimum check interval must not be above the base interval"
         }
     })
+}
+
+fn rules_refused(error: RulesError) -> StoreError {
+    invalid_input(match error {
+        RulesError::Empty => "orchestrator rules must not be empty",
+        RulesError::TooLong => "orchestrator rules must be at most 4096 bytes",
+        RulesError::InvalidCharacter => {
+            "orchestrator rules must not contain control characters other than newline, carriage return, or tab"
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_invalid_input(error: &StoreError) -> bool {
+        matches!(error, StoreError::Io(cause) if cause.kind() == io::ErrorKind::InvalidInput)
+    }
+
+    #[test]
+    fn orchestrator_rules_can_be_set_updated_cleared_and_validated() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        assert_eq!(
+            store.orchestrator_settings().unwrap().orchestrator_rules,
+            None
+        );
+
+        let set = |value: Option<&str>| SettingsPatch {
+            orchestrator_rules: Some(value.map(str::to_owned)),
+            ..SettingsPatch::default()
+        };
+
+        let saved = store
+            .update_orchestrator_settings(&set(Some("Always delegate.")))
+            .unwrap();
+        assert_eq!(
+            saved.orchestrator_rules.as_deref(),
+            Some("Always delegate.")
+        );
+
+        let updated = store
+            .update_orchestrator_settings(&set(Some("Prefer small PRs.")))
+            .unwrap();
+        assert_eq!(
+            updated.orchestrator_rules.as_deref(),
+            Some("Prefer small PRs.")
+        );
+
+        for bad in ["", "bad\0rule", &"x".repeat(4097)] {
+            let error = store
+                .update_orchestrator_settings(&set(Some(bad)))
+                .unwrap_err();
+            assert!(is_invalid_input(&error), "{bad:?}");
+        }
+        assert_eq!(
+            store
+                .orchestrator_settings()
+                .unwrap()
+                .orchestrator_rules
+                .as_deref(),
+            Some("Prefer small PRs.")
+        );
+
+        let cleared = store.update_orchestrator_settings(&set(None)).unwrap();
+        assert_eq!(cleared.orchestrator_rules, None);
+    }
 }

@@ -905,6 +905,8 @@ export interface GroupsPatch {
   /** The folder a task runs in when no project is clear. `null` clears it; a key left out leaves it alone. */
   homeDirectory?: string | null;
   dispatchDefaults?: DispatchDefaults;
+  /** Global standing rules for every orchestrator turn. `null` clears them; omitted leaves them unchanged. */
+  orchestratorRules?: string | null;
 }
 export interface DispatchDefaults {
   defaultAgent: string | null;
@@ -924,6 +926,8 @@ export interface SettingsSnapshot {
   homeDirectory?: string | null;
   /** Absent from older daemons. Shared by new tasks across projects. */
   dispatchDefaults?: DispatchDefaults;
+  /** Global standing rules for every orchestrator turn; `null` while none are set. Absent from an older daemon. */
+  orchestratorRules?: string | null;
   gate: { state: "open" | "closed"; hold: LoadHold | null; readings: Record<LoadMeterName, LoadReading> };
   /** `disabled_by_environment` only on a test daemon: no load check runs there, so tasks start whatever the load. */
   feed: "sampler" | "disabled_by_environment";
@@ -1187,6 +1191,8 @@ export interface ProjectDefaults {
   checks: string[][];
   /** `merge`, `squash` or `rebase`. */
   mergeMethod: string;
+  /** Per-project standing rules injected into orchestrator turns; `null` when none are set. */
+  rules: string | null;
 }
 export interface ProjectDefaultsReceipt {
   /** True for fixture data: nothing was sent and nothing was saved. */
