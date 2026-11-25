@@ -23,12 +23,16 @@ use std::path::Path;
 use std::sync::{Condvar, Weak};
 use std::thread::{self, JoinHandle};
 
+use crate::health_audit::HealthBeat;
+
 use orchestrator_core::contract::DeliveryPolicy;
 use orchestrator_core::landing::PrState;
 use orchestrator_core::orchestrator_action::{Action, ActionKind as ProposalKind};
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
-use orchestrator_store::{PullRequestChange, PullRequestRow, PullRequestSeen, StoredCheck};
+use orchestrator_store::{
+    PullRequestChange, PullRequestRow, PullRequestSeen, StoredCheck, WatcherHealth,
+};
 
 use super::*;
 
@@ -70,6 +74,8 @@ pub(super) struct Schedule {
     pub(super) next_poll_ms: u64,
     /// No poll at all before this time (a `RateLimited` answer).
     pub(super) paused_until_ms: u64,
+    /// The last state journaled for the watcher, and when (see `journal_watcher_state`).
+    pub(super) watcher: HealthBeat<WatcherHealth>,
     /// No feedback pass before this time (see `landing_feedback`).
     pub(super) feedback_next_ms: u64,
     /// No poll of this task before this time.
@@ -194,6 +200,34 @@ impl DaemonApi {
         wake.notify_all();
     }
 
+    /// Journals the PR watcher's state when it changed or a heartbeat is due. Every tick calls it,
+    /// so it reads the schedule and never the network. A closed stop gate skips it, since that
+    /// also ends the tick.
+    fn journal_watcher_state(&self, now_ms: u64) {
+        let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
+            return;
+        };
+        let (state, cause) = {
+            let mut schedule = lock(&self.landing.schedule);
+            let state = if now_ms < schedule.paused_until_ms {
+                WatcherHealth::RateLimited
+            } else {
+                WatcherHealth::Polling
+            };
+            (state, schedule.watcher.observe(state, now_ms))
+        };
+        let Some(cause) = cause else {
+            return;
+        };
+        if let Err(error) = self.store.record_watcher_health(state, cause) {
+            self.config.diagnostics.warn(
+                LOG,
+                "cannot_record_watcher_health",
+                &[("error", &error.to_string())],
+            );
+        }
+    }
+
     /// One poll at `now_ms`, when one is due. Reads the pull request of each watched task,
     /// stores what changed and supersedes the merge cards that no longer match. Never starts an
     /// agent, never writes to a remote. The reads hold no stop gate, so a poll in flight never
@@ -201,6 +235,7 @@ impl DaemonApi {
     /// ends the tick.
     pub(super) fn landing_tick(&self, now_ms: u64) -> PollReport {
         let mut report = PollReport::default();
+        self.journal_watcher_state(now_ms);
         {
             let schedule = lock(&self.landing.schedule);
             if now_ms < schedule.next_poll_ms || now_ms < schedule.paused_until_ms {

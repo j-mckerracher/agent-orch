@@ -1308,7 +1308,14 @@
    "verification_readiness::tests::a_spent_budget_is_a_timeout_and_launches_no_probe",
    "verification_readiness::tests::a_tool_absent_from_the_launch_path_is_missing",
    "verification_readiness::tests::all_ready_when_tools_resolve_and_the_known_probe_passes",
-   "verification_readiness::tests::the_description_names_each_failing_command_with_its_fix"
+   "verification_readiness::tests::the_description_names_each_failing_command_with_its_fix",
+   "api::conversations::tests::a_conversation_tool_call_journals_its_name_outcome_and_duration_only",
+   "api::landing_tests::landing_poller_journals_its_watcher_state_on_change_only",
+   "executor::tests::the_recovery_gate_journals_its_open_state_once_while_it_holds",
+   "health_audit::tests::a_state_change_is_journaled_at_once_and_restarts_the_interval",
+   "health_audit::tests::an_unchanged_state_is_journaled_again_once_per_heartbeat_interval",
+   "health_audit::tests::an_unchanged_state_is_not_journaled_on_every_poll",
+   "health_audit::tests::the_first_state_is_journaled_as_a_change"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -2135,7 +2142,10 @@
    "each_pull_request_keeps_its_own_state",
    "a_recorded_read_comes_back_whole",
    "a_stored_read_that_does_not_decode_is_an_error_not_an_empty_view",
-   "feedback_is_none_until_the_first_read"
+   "feedback_is_none_until_the_first_read",
+   "process_rows_hold_only_their_closed_fields",
+   "a_credential_in_a_tool_name_is_masked_before_it_is_journaled",
+   "every_process_kind_is_emitted_by_its_recorder"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

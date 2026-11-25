@@ -70,6 +70,7 @@ mod sqlite_lineage;
 mod sqlite_memory;
 mod sqlite_ops;
 mod sqlite_pr_feedback;
+mod sqlite_process_audit;
 mod sqlite_project_defaults;
 mod sqlite_pull_requests;
 mod sqlite_questions;
@@ -112,6 +113,9 @@ pub use sqlite_lineage::{LineageError, LineageRelation, TaskLineage};
 pub use sqlite_memory::{
     ArchivedMemoryEntry, ConversationMemory, MemoryEntry, MemoryRestoreOutcome, MemoryWriteOutcome,
     MemoryWriter, MEMORY_ARCHIVE_LISTED,
+};
+pub use sqlite_process_audit::{
+    DaemonHealth, HealthCause, ProcessAuditRow, WatcherHealth, PROCESS_KINDS,
 };
 pub use sqlite_project_defaults::{ProjectDefaultsError, ProjectDefaultsPatch, ProjectDefaultsRow};
 pub use sqlite_pull_requests::{

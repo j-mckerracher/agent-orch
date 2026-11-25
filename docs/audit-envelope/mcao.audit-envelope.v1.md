@@ -124,6 +124,7 @@ The frame limits and signing input are owned by the AEC release.
 | `session.relaunch_requested` | supervision | Projects its recorded session; a retry on a task with no session journals no row |
 | `tool.call_started` | status | Projects its recorded session; outcome `not_applicable` |
 | `tool.call_finished` | status | Projects its recorded session; outcome `success` or `failure` from the adapter's flag; refused with `MissingToolSuccess` without one |
+| `daemon.health`, `watcher.health`, `tool.call_finished` in `process_audit` | none | Journal only, never projected: these facts have no session. Daemon and watcher rows are written on each state change and once per hour while the state holds. Conversation-turn tool rows are described in `tool-activity-coverage.md`. |
 | `task.created`, `task.transition`, `workspace.added` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `attempt.created`, `attempt.state_changed` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `approval.*`, `delivery.*`, `review.changes_requested` | Unassigned | Current rows have no session; refused with `SessionRequired` |

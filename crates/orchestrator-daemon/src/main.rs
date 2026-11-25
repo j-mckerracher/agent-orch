@@ -12,6 +12,7 @@ mod activity;
 mod api;
 mod base_resolver;
 mod executor;
+mod health_audit;
 mod idempotency;
 // Nothing starts a turn server until the turn wiring lands, so it is dead code until then.
 #[allow(dead_code)]

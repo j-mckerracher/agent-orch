@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
+use crate::health_audit::HealthBeat;
 use crate::steer::{bounded_reason, SteerAnswer, SteerRequest, SteerRoutes, STEER_ANSWER_TIMEOUT};
 use crate::tool_audit::ToolAudit;
 use orchestrator_agents::cli_compat::{
@@ -846,6 +847,7 @@ impl Inner {
         let diag = &self.config.diagnostics;
         let mut gate_open = false;
         let mut last_started_project = None;
+        let mut daemon_beat = HealthBeat::default();
         while !self.stop.load(Ordering::SeqCst) {
             *lock(&self.dirty) = false;
             // Held for the whole pass but not for the wait below.
@@ -889,6 +891,18 @@ impl Inner {
                 self.schedule_pass(&mut last_started_project);
                 *lock(&self.cursor) = last_started_project.clone();
             }
+            if pass_guard.is_some() {
+                let recovery = if gate_open {
+                    Some(orchestrator_store::DaemonHealth::Open)
+                } else if lock(&self.blocked).is_some() {
+                    Some(orchestrator_store::DaemonHealth::Blocked)
+                } else {
+                    None
+                };
+                if let Some(state) = recovery {
+                    self.journal_daemon_health(&mut daemon_beat, state);
+                }
+            }
             let wait = if gate_open {
                 self.config.poll
             } else {
@@ -903,6 +917,25 @@ impl Inner {
                         .unwrap_or_else(|error| error.into_inner()),
                 );
             }
+        }
+    }
+
+    /// Journals the recovery gate's state on change and once per heartbeat interval. A failed
+    /// write is logged, and the run goes on.
+    fn journal_daemon_health(
+        &self,
+        beat: &mut HealthBeat<orchestrator_store::DaemonHealth>,
+        state: orchestrator_store::DaemonHealth,
+    ) {
+        let Some(cause) = beat.observe(state, unix_now_ms()) else {
+            return;
+        };
+        if let Err(error) = self.store.record_daemon_health(state, cause) {
+            self.config.diagnostics.warn(
+                LOG,
+                "cannot_record_daemon_health",
+                &[("error", &error.to_string())],
+            );
         }
     }
 

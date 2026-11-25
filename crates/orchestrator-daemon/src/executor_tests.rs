@@ -5367,3 +5367,26 @@ fn a_retry_launches_from_the_base_the_task_was_admitted_on() {
     assert!(bases.iter().all(|base| *base == admitted_base));
     api.shutdown();
 }
+
+#[test]
+fn the_recovery_gate_journals_its_open_state_once_while_it_holds() {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
+    fixture.register(&store);
+    let config = fixture.config(&data, &succeeding_agent(&fixture));
+    let diag = config.diagnostics.clone();
+    let executor = Executor::start(store.clone(), config).unwrap();
+    wait_until("the gate to open and be journaled", || {
+        !events(&diag, "recovery_gate_open").is_empty()
+            && !store.process_audit_rows().unwrap().is_empty()
+    });
+    // Several passes run at the test poll interval; none may journal the state again.
+    thread::sleep(Duration::from_millis(1_200));
+    let rows = store.process_audit_rows().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].kind, "daemon.health");
+    let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
+    assert_eq!(payload, json!({"state": "open", "reason": "changed"}));
+    executor.shutdown();
+}

@@ -1331,3 +1331,29 @@ fn conversations_steer_interrupts_active_turn_and_starts_followup() {
         ["initial", "change course"]
     );
 }
+
+#[test]
+fn a_conversation_tool_call_journals_its_name_outcome_and_duration_only() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, api) = api_with(runtime.clone(), true, Arc::new(Directory(&[])));
+    send(&api, global(), "hi", "k1").unwrap();
+    let sink = runtime.sink();
+    sink.tool_started(
+        crate::activity::ToolStart::bounded("t1", "shell", "cat SECRET-ARGUMENT").unwrap(),
+    );
+    sink.tool_finished(crate::activity::ToolEnd::bounded("t1", true, "TOP-SECRET-OUTPUT").unwrap());
+
+    let rows = api.store.process_audit_rows().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].kind, "tool.call_finished");
+    let payload: serde_json::Value = serde_json::from_str(&rows[0].payload).unwrap();
+    assert_eq!(payload["tool_name"], "shell");
+    assert_eq!(payload["success"], true);
+    assert!(payload["duration_ms"].is_u64(), "{payload}");
+    assert_eq!(
+        payload.as_object().map(serde_json::Map::len),
+        Some(3),
+        "{payload}"
+    );
+    assert!(!rows[0].payload.contains("SECRET"), "{}", rows[0].payload);
+}

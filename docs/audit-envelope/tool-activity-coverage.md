@@ -45,3 +45,9 @@ Pi (`PiRpcAdapter`) maps `tool_execution_start` and `tool_execution_end` to the 
 - **Journal write failure.** Logged as `orchestrator-daemon: cannot record tool audit for session {session_id}: {error}`; the run continues.
 - **Display rows.** The live activity preview keeps up to 400 characters of a finished tool's result (`ToolEnd` in `activity.rs`). That preview is not an audit row.
 - **History.** Runs before this change have no tool rows, and existing rows are not rewritten.
+
+## Conversation turns
+
+A conversation turn's tool call journals one `tool.call_finished` row in `process_audit`, written when the call finishes. It holds the tool name, the adapter's success flag and the duration, measured in this run from the start to the finish. A call whose start this run did not see journals nothing, because the row needs the tool name.
+
+The row has no session and no task. It shares the kind name `tool.call_finished` with the task rows above, but its payload is `tool_name`, `success` and `duration_ms` only, and no projection reads `process_audit`. Its write is best effort and never fails the turn: a failed write is logged as `orchestrator-daemon: cannot record tool call outcome for turn {turn_id}: {error}`, as `ToolAudit` failures are.

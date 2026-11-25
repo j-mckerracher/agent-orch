@@ -1050,3 +1050,37 @@ fn landing_the_daemon_advertises_the_capability_and_has_no_merge_method() {
         );
     }
 }
+
+#[test]
+fn landing_poller_journals_its_watcher_state_on_change_only() {
+    let l = landing();
+    let t = now();
+    l.github
+        .fail_next(Method::FindByBranch, GitHubError::RateLimited);
+
+    // The rate-limited read starts a fifteen-minute pause. Ticks inside it journal nothing new.
+    l.tick(t);
+    l.tick(t + 1);
+    l.tick(t + IDLE_INTERVAL_MS);
+    l.tick(t + BACKOFF_CAP_MS);
+    l.tick(t + BACKOFF_CAP_MS + crate::health_audit::HEARTBEAT_MS);
+
+    let rows = l.api.store.process_audit_rows().unwrap();
+    assert!(
+        rows.iter().all(|row| row.kind == "watcher.health"),
+        "{rows:?}"
+    );
+    let payloads: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| serde_json::from_str(&row.payload).unwrap())
+        .collect();
+    assert_eq!(
+        payloads,
+        [
+            serde_json::json!({"state": "polling", "reason": "changed"}),
+            serde_json::json!({"state": "rate_limited", "reason": "changed"}),
+            serde_json::json!({"state": "polling", "reason": "changed"}),
+            serde_json::json!({"state": "polling", "reason": "heartbeat"}),
+        ]
+    );
+}

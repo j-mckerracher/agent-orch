@@ -1123,7 +1123,13 @@
    "verification_readiness::tests::a_spent_budget_is_a_timeout_and_launches_no_probe",
    "verification_readiness::tests::a_tool_absent_from_the_launch_path_is_missing",
    "verification_readiness::tests::all_ready_when_tools_resolve_and_the_known_probe_passes",
-   "verification_readiness::tests::the_description_names_each_failing_command_with_its_fix"
+   "verification_readiness::tests::the_description_names_each_failing_command_with_its_fix",
+   "api::conversations::tests::a_conversation_tool_call_journals_its_name_outcome_and_duration_only",
+   "api::landing_tests::landing_poller_journals_its_watcher_state_on_change_only",
+   "health_audit::tests::a_state_change_is_journaled_at_once_and_restarts_the_interval",
+   "health_audit::tests::an_unchanged_state_is_journaled_again_once_per_heartbeat_interval",
+   "health_audit::tests::an_unchanged_state_is_not_journaled_on_every_poll",
+   "health_audit::tests::the_first_state_is_journaled_as_a_change"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1933,7 +1939,10 @@
    "each_pull_request_keeps_its_own_state",
    "a_stored_read_that_does_not_decode_is_an_error_not_an_empty_view",
    "feedback_for_a_task_with_no_pull_request_is_refused",
-   "feedback_is_none_until_the_first_read"
+   "feedback_is_none_until_the_first_read",
+   "every_process_kind_is_emitted_by_its_recorder",
+   "a_credential_in_a_tool_name_is_masked_before_it_is_journaled",
+   "process_rows_hold_only_their_closed_fields"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
