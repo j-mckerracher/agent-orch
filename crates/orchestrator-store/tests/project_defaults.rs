@@ -206,6 +206,7 @@ fn a_patch_changes_only_the_named_defaults() {
                 branch_prefix: Some(Some("team/".to_owned())),
                 checks: Some(checks.clone()),
                 merge_method: Some("rebase".to_owned()),
+                rules: None,
             },
         )
         .unwrap();
@@ -523,6 +524,7 @@ fn a_project_agent_is_written_read_back_and_kept_by_a_patch_that_does_not_name_i
         focused_checks: Vec::new(),
         merge_method: "squash".to_owned(),
         agent: agent.map(str::to_owned),
+        rules: None,
         updated_at: String::new(),
     };
     assert_eq!(store.project_defaults_or_local("p1").unwrap().agent, None);
@@ -563,6 +565,7 @@ fn row_with_focus(
         focused_checks,
         merge_method: "squash".to_owned(),
         agent: None,
+        rules: None,
         updated_at: String::new(),
     }
 }

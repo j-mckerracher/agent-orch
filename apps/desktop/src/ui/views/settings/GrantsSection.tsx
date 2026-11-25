@@ -1,5 +1,5 @@
 /** DPES-1105 Phase 5: the "Standing approvals" section of the Settings page. Hidden quietly for a daemon without the capability. */
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import { basename } from "../../format";
 import { notOk, observation } from "../../../sources/surfaces/result";
@@ -28,6 +28,9 @@ import {
   UPDATE_NOTE,
   createFailureText,
   createdText,
+  deleteActiveConfirmText,
+  deleteFailureText,
+  deletedText,
   branchPrefixText,
   hasErrors,
   hasMergeErrors,
@@ -75,11 +78,14 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
   const [touched, setTouched] = useState<ReadonlySet<Field>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<GrantItem | null>(null);
   const [announcement, setAnnouncement] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const [mergeTyped, setMergeTyped] = useState<MergeDraft | null>(null);
   const [mergeTouched, setMergeTouched] = useState<ReadonlySet<MergeField>>(new Set());
   const mergeGuard = useSaveGuard();
   const rows = useRef(new Map<string, HTMLLIElement>());
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const pendingFocusRef = useRef<string | null>(null);
   const working = useRef(false);
   const ids = { reason: useId(), scope: useId(), kinds: useId(), hours: useId(), uses: useId(), budget: useId(), select: useId() };
   const mergeIds = { reason: useId(), select: useId(), prefix: useId(), hours: useId(), uses: useId(), budget: useId(), confirm: useId() };
@@ -190,9 +196,52 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
     }
   };
 
+  const focusAfterDelete = (deletedId: string) => {
+    const idx = grants.findIndex((item) => item.id === deletedId);
+    const neighbor = grants[idx + 1] ?? grants[idx - 1];
+    // Defer focus until after dialog unmount and list reload so Dialog's opener-restore does not steal it.
+    pendingFocusRef.current = neighbor ? neighbor.id : "";
+  };
+
+  useEffect(() => {
+    if (pendingFocusRef.current === null || confirmDelete !== null) return;
+    const targetId = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    const target = targetId === "" ? headingRef.current : (rows.current.get(targetId) ?? headingRef.current);
+    target?.focus();
+  }, [grants, confirmDelete]);
+
+  const remove = async (grant: GrantItem) => {
+    if (locked || working.current) return;
+    working.current = true;
+    setBusy(`delete:${grant.id}`);
+    setAnnouncement(null);
+    try {
+      const receipt = await source.delete(grant.id);
+      focusAfterDelete(grant.id);
+      setConfirmDelete(null);
+      finish("ok", receipt.simulated ? `${deletedText(0)} ${receipt.notice ?? FIXTURE_TEXT}` : deletedText(receipt.stopped));
+      reload();
+    } catch (error) {
+      finish("bad", deleteFailureText(asDaemonError(error)));
+    } finally {
+      working.current = false;
+      setBusy(null);
+    }
+  };
+
   // One polite region for the whole section, so a create and a revoke never overwrite each other unheard. A failure is an
   // alert beside it, not inside it. It sits in the dialog while that is open, so an error is seen.
-  const busyLabel = busy === null ? null : busy === "create" ? "Creating…" : busy === "merge" ? "Saving…" : "Revoking…";
+  const busyLabel =
+    busy === null
+      ? null
+      : busy === "create"
+        ? "Creating…"
+        : busy === "merge"
+          ? "Saving…"
+          : busy.startsWith("delete:")
+            ? "Deleting…"
+            : "Revoking…";
   const announced = (
     <div className="settings-result">
       <div role="status" aria-live="polite" aria-label="Standing approvals result">
@@ -210,7 +259,7 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
   return (
     <>
       <div className="settings-head-row">
-        <h3 id={headingId}>{SECTION_TITLE}</h3>
+        <h3 id={headingId} ref={headingRef} tabIndex={-1}>{SECTION_TITLE}</h3>
         <Button onClick={() => setAdding(true)}>Add</Button>
       </div>
       {adding && (
@@ -479,17 +528,36 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
                 <span className="settings-hint">
                   {usesLeftText(grant)} · {timeLeftText(grant, nowMs)} · {tokensText(grant)}
                 </span>
-                {isActive(grant, nowMs) && (
+                <div className="settings-grant-actions">
+                  {isActive(grant, nowMs) && (
+                    <Button
+                      aria-label={`Revoke standing approval: ${name}`}
+                      aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
+                      disabled={locked || (busy !== null && busy !== `revoke:${grant.id}`)}
+                      pending={busy === `revoke:${grant.id}`}
+                      onClick={() => void revoke(grant)}
+                    >
+                      Revoke
+                    </Button>
+                  )}
                   <Button
-                    aria-label={`Revoke standing approval: ${name}`}
+                    variant="danger"
+                    aria-label={`Delete standing approval: ${name}`}
                     aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
-                    disabled={locked || (busy !== null && busy !== `revoke:${grant.id}`)}
-                    pending={busy === `revoke:${grant.id}`}
-                    onClick={() => void revoke(grant)}
+                    disabled={locked || (busy !== null && busy !== `delete:${grant.id}`)}
+                    pending={busy === `delete:${grant.id}`}
+                    onClick={() => {
+                      if (isActive(grant, nowMs)) {
+                        setAnnouncement(null);
+                        setConfirmDelete(grant);
+                      } else {
+                        void remove(grant);
+                      }
+                    }}
                   >
-                    Revoke
+                    Delete
                   </Button>
-                )}
+                </div>
               </li>
             );
           })}
@@ -500,7 +568,33 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
           {REVOKE_LOCKED_NOTE}
         </p>
       )}
-      {!adding && announced}
+      {confirmDelete && (
+        <Dialog
+          title="Delete active standing approval?"
+          onClose={() => {
+            if (busy === null) setConfirmDelete(null);
+          }}
+          footer={
+            <>
+              <Button onClick={() => setConfirmDelete(null)} disabled={busy !== null}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                disabled={locked || busy !== null}
+                pending={busy === `delete:${confirmDelete.id}`}
+                onClick={() => void remove(confirmDelete)}
+              >
+                Delete
+              </Button>
+            </>
+          }
+        >
+          <p>{deleteActiveConfirmText(confirmDelete)}</p>
+          {announced}
+        </Dialog>
+      )}
+      {!adding && !confirmDelete && announced}
     </>
   );
 }

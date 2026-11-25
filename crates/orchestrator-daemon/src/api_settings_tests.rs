@@ -394,3 +394,86 @@ fn mcp_setting_replays_the_same_key_without_a_second_write() {
     assert_eq!(replay, first);
     assert!(!api.store.orchestrator_settings().unwrap().mcp.enabled);
 }
+
+#[test]
+fn orchestrator_rules_round_trip_clear_and_reject_invalid() {
+    let (_directory, mut api) = new_api();
+    api.config.diagnostics = orchestrator_diagnostics::Diagnostics::memory();
+
+    assert_eq!(get(&api)["orchestrator_rules"], Value::Null);
+
+    let set_body = api
+        .dispatch(
+            "settings.set",
+            json!({
+                "idempotency_key": "rules-1",
+                "orchestrator_rules": "  Always summarize first.\r\nKeep diffs small.  ",
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        set_body["orchestrator_rules"],
+        "Always summarize first.\nKeep diffs small."
+    );
+    assert_eq!(
+        get(&api)["orchestrator_rules"],
+        "Always summarize first.\nKeep diffs small."
+    );
+    // Unrelated patch leaves rules untouched.
+    set(&api, "rules-keep", json!({"cpu_percent": 60})).unwrap();
+    assert_eq!(
+        get(&api)["orchestrator_rules"],
+        "Always summarize first.\nKeep diffs small."
+    );
+
+    // Reject oversized (>4096B) and control characters without mutating stored rules.
+    let too_long = "a".repeat(orchestrator_core::rules::MAX_RULES_BYTES + 1);
+    for (key, bad) in [
+        ("rules-long", too_long),
+        ("rules-ctrl", "bad\x00char".to_owned()),
+    ] {
+        assert_eq!(
+            api.dispatch(
+                "settings.set",
+                json!({"idempotency_key": key, "orchestrator_rules": bad}),
+            ),
+            Err(RpcError::InvalidParams)
+        );
+    }
+    assert_eq!(
+        get(&api)["orchestrator_rules"],
+        "Always summarize first.\nKeep diffs small."
+    );
+
+    // Whitespace-only clears.
+    let cleared_ws = api
+        .dispatch(
+            "settings.set",
+            json!({"idempotency_key": "rules-ws", "orchestrator_rules": "  \r\n\t  "}),
+        )
+        .unwrap();
+    assert_eq!(cleared_ws["orchestrator_rules"], Value::Null);
+    assert_eq!(get(&api)["orchestrator_rules"], Value::Null);
+
+    // Set again, then clear with JSON null.
+    let updated = api
+        .dispatch(
+            "settings.set",
+            json!({"idempotency_key": "rules-2", "orchestrator_rules": "Second rule"}),
+        )
+        .unwrap();
+    assert_eq!(updated["orchestrator_rules"], "Second rule");
+    let cleared_null = api
+        .dispatch(
+            "settings.set",
+            json!({"idempotency_key": "rules-null", "orchestrator_rules": null}),
+        )
+        .unwrap();
+    assert_eq!(cleared_null["orchestrator_rules"], Value::Null);
+    assert_eq!(get(&api)["orchestrator_rules"], Value::Null);
+
+    // Logs never leak raw rule text.
+    let logs = api.config.diagnostics.lines().join("\n");
+    assert!(!logs.contains("Always summarize first"));
+    assert!(!logs.contains("Second rule"));
+}

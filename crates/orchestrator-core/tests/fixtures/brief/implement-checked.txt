@@ -14,7 +14,7 @@ You run in an isolated copy of the project at /wt/slot-1. Before anything else, 
 
 ## Environment
 - Permission level: auto.
-- Shell: yes, with each command checked against this level's rules. Local git works in your working copy. `git push` and `gh` are denied.
+- Shell: yes, with each command checked against this level's rules. Local git works in your working copy. `git push` is denied.
 - Working copy: /wt/slot-1. Keep every edit inside it.
 
 ## Rules

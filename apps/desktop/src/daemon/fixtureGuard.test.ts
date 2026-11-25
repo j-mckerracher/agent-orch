@@ -121,13 +121,22 @@ const ROWS: Row[] = [
   row("memorySet", "memory.set", (a) => a.memorySet("learning", `project:${FX}`, "k", "t", "k"), (a) => a.memorySet("learning", "project:/p", "k", "t", "k")),
   row("memoryRemove", "memory.remove", (a) => a.memoryRemove("preference", `project:${FX}`, "k", "k"), (a) => a.memoryRemove("preference", "workstream:ws-1", "k", "k")),
   row("grantsRevoke", "grants.revoke", (a) => a.grantsRevoke(FX, "k"), (a) => a.grantsRevoke(REAL, "k")),
+  row("grantsDelete", "grants.delete", (a) => a.grantsDelete(FX, "k"), (a) => a.grantsDelete(REAL, "k")),
   row(
     "grantsCreate",
     "grants.create",
     (a) => a.grantsCreate({ ...GRANT_PARAMS, scope: { kind: "workstream", id: FX } }, "k"),
     (a) => a.grantsCreate({ ...GRANT_PARAMS, scope: { kind: "workstream", id: "ws-1" } }, "k"),
   ),
+  row("cliPermissionsRevoke", "cli_permissions.revoke", (a) => a.cliPermissionsRevoke(FX, "k"), (a) => a.cliPermissionsRevoke(REAL, "k")),
+  row(
+    "cliPermissionsGrant",
+    "cli_permissions.grant",
+    (a) => a.cliPermissionsGrant({ cli: "gh", scope: { kind: "project", id: FX }, duration: "30d", idempotency_key: "k" }),
+    (a) => a.cliPermissionsGrant({ cli: "gh", scope: { kind: "project", id: REAL }, duration: "30d", idempotency_key: "k" }),
+  ),
   row("projectsGetDefaults", "projects.get_defaults", (a) => a.projectsGetDefaults(FX), (a) => a.projectsGetDefaults(REAL)),
+  row("projectsRemove", "projects.remove", (a) => a.projectsRemove(FX, "k"), (a) => a.projectsRemove(REAL, "k")),
   row(
     "projectsSetDefaults",
     "projects.set_defaults",
@@ -177,6 +186,7 @@ const NO_ID_METHODS = new Set<string>([
   "decisionsList",
   "pullsList",
   "grantsList",
+  "cliPermissionsList",
   // The archive id is a daemon row number; no placeholder string can stand in for it.
   "memoryRestore",
   "settingsWorkClassesGet",

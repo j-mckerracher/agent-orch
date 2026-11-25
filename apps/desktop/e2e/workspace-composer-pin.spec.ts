@@ -60,3 +60,44 @@ test("does not overflow shell-main when an activity tool row sits below the chat
   expect(measured.overflow).toBeLessThanOrEqual(1);
   expect(measured.mainScrollTop).toBe(0);
 });
+
+test("shows at least 3 lines at rest and resizes the composer via its top handle", async ({ page }) => {
+  await page.setViewportSize({ width: 1333, height: 829 });
+  await page.goto("/?fixture=1#/workspace");
+  const handle = page.locator(".ws-composer-resize");
+  await expect(handle).toBeVisible();
+
+  const initial = await page.evaluate(() => {
+    const textarea = document.querySelector<HTMLTextAreaElement>(".ws-composer textarea")!;
+    return {
+      height: textarea.getBoundingClientRect().height,
+      lineHeight: parseFloat(getComputedStyle(textarea).lineHeight),
+    };
+  });
+  expect(initial.height).toBeGreaterThanOrEqual(3 * initial.lineHeight - 1);
+
+  const box = (await handle.boundingBox())!;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx, cy - 100, { steps: 5 });
+  await page.mouse.up();
+
+  const resized = await page.evaluate(() => {
+    const main = document.querySelector<HTMLElement>(".shell-main")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>(".ws-composer textarea")!;
+    return {
+      height: textarea.getBoundingClientRect().height,
+      overflow: main.scrollHeight - main.clientHeight,
+    };
+  });
+  expect(resized.height).toBeGreaterThan(initial.height + 50);
+  expect(resized.overflow).toBeLessThanOrEqual(1);
+
+  await handle.dblclick();
+  const resetHeight = await page.evaluate(
+    () => document.querySelector<HTMLTextAreaElement>(".ws-composer textarea")!.getBoundingClientRect().height,
+  );
+  expect(Math.abs(resetHeight - initial.height)).toBeLessThanOrEqual(1);
+});

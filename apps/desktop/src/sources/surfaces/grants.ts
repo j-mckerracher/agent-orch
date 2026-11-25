@@ -15,9 +15,9 @@ import type { GrantPolicyWire, GrantWire, GrantsCreateParams } from "../../daemo
 import type { SurfaceFixtureScenario } from "./fixtures";
 import { liveRead } from "./liveSupport";
 import { notOk, observation, okResult } from "./result";
-import type { GrantItem, GrantPolicy, GrantTerms, MergePolicy, GrantsSnapshot, GrantsSource, Provenance } from "./types";
+import type { GrantDeleteReceipt, GrantItem, GrantPolicy, GrantTerms, MergePolicy, GrantsSnapshot, GrantsSource, Provenance } from "./types";
 
-export const GRANTS_METHODS = ["grants.list", "grants.create", "grants.revoke"] as const;
+export const GRANTS_METHODS = ["grants.list", "grants.create", "grants.revoke", "grants.delete"] as const;
 
 export const FIXTURE_GRANT_NOTICE = "Fixture data: nothing was saved.";
 
@@ -83,7 +83,7 @@ export function createLiveGrants(
   now: () => number,
 ): GrantsSource {
   /** One user-only write: the key survives only an outcome the app cannot know. */
-  async function write<T extends { grant: GrantWire }>(scope: string, fingerprint: string, send: (key: string) => Promise<T>): Promise<T> {
+  async function write<T>(scope: string, fingerprint: string, send: (key: string) => Promise<T>): Promise<T> {
     const key = keys.keyFor(scope, fingerprint);
     try {
       const result = await send(key);
@@ -109,6 +109,10 @@ export function createLiveGrants(
     async revoke(grantId) {
       const result = await write(`grants:revoke:${grantId}`, "revoke", (key) => connection.api().grantsRevoke(grantId, key));
       return { simulated: false, provenance, notice: null, grant: mapGrant(result.grant), stopped: result.stopped };
+    },
+    async delete(grantId): Promise<GrantDeleteReceipt> {
+      const result = await write(`grants:delete:${grantId}`, "delete", (key) => connection.api().grantsDelete(grantId, key));
+      return { simulated: false, provenance, notice: null, deleted: result.deleted, stopped: result.stopped };
     },
   };
 }
@@ -176,6 +180,16 @@ export function createFixtureGrants(scenario: SurfaceFixtureScenario, now: () =>
         provenance,
         notice: FIXTURE_GRANT_NOTICE,
         grant: { ...fixtureGrant(), status: "revoked", revokedAtMs: now() },
+        stopped: 0,
+      });
+    },
+    delete(grantId): Promise<GrantDeleteReceipt> {
+      if (grantId !== fixtureGrant().id) return Promise.reject(new DaemonError("grant-not-found", "Fixture data has no such standing approval."));
+      return Promise.resolve({
+        simulated: true,
+        provenance,
+        notice: FIXTURE_GRANT_NOTICE,
+        deleted: true,
         stopped: 0,
       });
     },

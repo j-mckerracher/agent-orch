@@ -1,3 +1,4 @@
+import pkg from "../package.json" with { type: "json" };
 import { expect, test, type Page } from "@playwright/test";
 
 const vitePort = Number(process.env.VITE_PORT);
@@ -713,4 +714,30 @@ test("splitter and toggle colors resolve from theme tokens in light and dark", a
   for (const key of Object.keys(light.actual) as Array<keyof typeof light.actual>) {
     expect(dark.actual[key], key).not.toBe(light.actual[key]);
   }
+});
+
+test("app version stays visible in the bottom-left corner across expanded, collapsed, and narrow layouts", async ({ page }) => {
+  const expectBottomLeft = async (viewportHeight: number) => {
+    const version = page.getByTestId("shell-version");
+    await expect(version).toBeVisible();
+    await expect(version).toHaveText(`v${pkg.version}`);
+    const box = (await version.boundingBox())!;
+    const shell = (await page.locator(".shell").boundingBox())!;
+    expect(box.x - shell.x, "version near left edge of shell").toBeGreaterThanOrEqual(0);
+    expect(box.x - shell.x, "version within left corner").toBeLessThanOrEqual(32);
+    expect(box.y + box.height, "version inside viewport bottom").toBeLessThanOrEqual(viewportHeight);
+    expect(viewportHeight - (box.y + box.height), "version pinned near viewport bottom").toBeLessThanOrEqual(24);
+  };
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/?fixture=1#/workspace");
+  await expect(page.getByTestId("fixture-banner")).toBeVisible();
+  await expectBottomLeft(800);
+
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(page.getByTestId("shell-sidebar")).toBeHidden();
+  await expectBottomLeft(800);
+
+  await page.setViewportSize({ width: 760, height: 600 });
+  await expectBottomLeft(600);
 });

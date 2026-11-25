@@ -448,6 +448,21 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
+  async removeProject(projectId: string): Promise<MutationResult<boolean>> {
+    const scope = `project-remove:${projectId}`;
+    const key = this.tracker.keyFor(scope, projectId);
+    try {
+      const { removed } = await this.connection.api().projectsRemove(projectId, key);
+      this.tracker.settle(scope, null);
+      void this.refreshAll();
+      return { ok: true, value: removed };
+    } catch (error) {
+      const failure = asDaemonError(error);
+      this.tracker.settle(scope, failure);
+      return { ok: false, error: failure };
+    }
+  }
+
   async submitTask(submission: TaskSubmission): Promise<MutationResult<TaskRecord>> {
     const scope = `submit:${submission.project_id}`;
     const key = this.tracker.keyFor(scope, JSON.stringify(submission));

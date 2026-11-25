@@ -29,6 +29,7 @@ use orchestrator_store::{
 
 use super::conversation_agent::sanitize;
 use super::landing_api::landing_of;
+use super::conversation_runtime::Choice;
 use super::load::LoadReading;
 use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 
@@ -138,7 +139,7 @@ pub(crate) fn build_snapshot(
     actions: bool,
     load: &LoadReading,
 ) -> String {
-    build_snapshot_from(store, target, actions, load, true, &[])
+    build_snapshot_from(store, target, actions, load, true, &[], None)
 }
 
 /// [`build_snapshot`] for a turn of a known origin. `from_user` is false for a turn with no
@@ -151,6 +152,7 @@ pub(crate) fn build_snapshot_from(
     load: &LoadReading,
     from_user: bool,
     catalogs: &[AgentCatalog],
+    selected: Option<&Choice>,
 ) -> String {
     let scope = match target {
         ConversationTarget::Global => "Scope: the global orchestrator.",
@@ -196,6 +198,9 @@ pub(crate) fn build_snapshot_from(
         blocks.push(Block::text(format!(
             "Task dispatch default provider: {provider}"
         )));
+        if let Some(choice) = selected {
+            blocks.push(Block::text(format_selected_chat_model(choice)));
+        }
         blocks.push(dispatch_models(catalogs));
         // Each conversation is offered the kinds its scope allows.
         let kinds: Vec<&str> = ActionKind::ALL
@@ -214,6 +219,20 @@ pub(crate) fn build_snapshot_from(
     blocks.extend(memory(store, target));
     blocks.push(Block::text("END APP STATE"));
     lay_out(blocks)
+}
+
+fn format_selected_chat_model(choice: &Choice) -> String {
+    let mut line = format!("Selected chat model: {}", sanitize(&choice.agent));
+    if let Some(model) = choice.model.as_deref().filter(|m| !m.trim().is_empty()) {
+        line.push_str(" / ");
+        line.push_str(&sanitize(model));
+    }
+    if let Some(effort) = choice.effort.as_deref().filter(|e| !e.trim().is_empty()) {
+        line.push_str(" (");
+        line.push_str(&sanitize(effort));
+        line.push(')');
+    }
+    line
 }
 
 /// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch, the authority
@@ -630,6 +649,8 @@ fn this_workstream_tasks(store: &SqliteStore, workstream_id: &str, actions: bool
 fn projects(store: &SqliteStore) -> Block {
     match store.list_projects() {
         Ok(mut projects) => {
+            let archived = store.archived_project_ids().unwrap_or_default();
+            projects.retain(|project| !archived.contains(&project.id));
             // The mode only: a base branch, a prefix or a check command can look like a
             // path or a token. A project with no row, or a local-only one, shows none.
             let modes: HashMap<String, String> = store
@@ -1383,6 +1404,7 @@ mod tests {
             &open_load(),
             true,
             catalogs,
+            None,
         )
     }
 
@@ -1489,6 +1511,7 @@ mod tests {
             &load,
             true,
             &[],
+            None,
         ));
         for kind in [
             "workstream.create",
@@ -1514,6 +1537,7 @@ mod tests {
             &load,
             false,
             &[],
+            None,
         ));
         assert!(
             wake.starts_with("Run at once: task.retry, decision.ask, task.message, at most 5"),
@@ -1532,6 +1556,7 @@ mod tests {
             &load,
             true,
             &[],
+            None,
         ));
         assert!(
             coordinator_user.contains("coordinator.report"),
@@ -1552,6 +1577,7 @@ mod tests {
             &load,
             false,
             &[],
+            None,
         ));
         assert!(
             coordinator_wake.starts_with(
@@ -1573,6 +1599,7 @@ mod tests {
             &load,
             true,
             &[],
+            None,
         ));
         assert_eq!(
             off,
@@ -1944,6 +1971,7 @@ mod tests {
                 focused_checks: Vec::new(),
                 merge_method: "squash".to_owned(),
                 agent: None,
+                rules: None,
                 updated_at: String::new(),
             })
             .unwrap();
@@ -2622,5 +2650,58 @@ mod tests {
             );
             assert!(snapshot.contains("(2000 of 2048 bytes)"), "{snapshot}");
         }
+    }
+
+    #[test]
+    fn snapshot_includes_selected_chat_model_when_choice_is_present() {
+        let (_directory, store) = store();
+        let full = Choice {
+            agent: "claude-code".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: Some("high".into()),
+        };
+        let snapshot = build_snapshot_from(
+            &store,
+            &ConversationTarget::Global,
+            true,
+            &open_load(),
+            true,
+            &[],
+            Some(&full),
+        );
+        assert!(
+            snapshot.contains("Selected chat model: claude-code / claude-sonnet-4-6 (high)"),
+            "{snapshot}"
+        );
+
+        let no_effort = Choice {
+            agent: "codex".into(),
+            model: Some("o3".into()),
+            effort: None,
+        };
+        let snapshot_no_effort = build_snapshot_from(
+            &store,
+            &ConversationTarget::Global,
+            true,
+            &open_load(),
+            true,
+            &[],
+            Some(&no_effort),
+        );
+        assert!(
+            snapshot_no_effort.contains("Selected chat model: codex / o3\n"),
+            "{snapshot_no_effort}"
+        );
+
+        let no_actions = build_snapshot_from(
+            &store,
+            &ConversationTarget::Global,
+            false,
+            &open_load(),
+            true,
+            &[],
+            Some(&full),
+        );
+        assert!(!no_actions.contains("Selected chat model:"), "{no_actions}");
     }
 }

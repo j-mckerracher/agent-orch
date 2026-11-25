@@ -121,8 +121,10 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "holds.set",
     "holds.release",
     "projects.set_defaults",
+    "projects.remove",
     "grants.create",
     "grants.revoke",
+    "grants.delete",
     "memory.set",
     "memory.remove",
     "memory.restore",
@@ -139,6 +141,8 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "sessions.attach",
     "sessions.detach",
     "sessions.steer",
+    "cli_permissions.grant",
+    "cli_permissions.revoke",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

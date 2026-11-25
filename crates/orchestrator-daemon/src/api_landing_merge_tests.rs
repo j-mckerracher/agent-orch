@@ -130,6 +130,7 @@ fn set_method(l: &Landing, method: &str) {
             focused_checks: Vec::new(),
             merge_method: method.to_owned(),
             agent: None,
+            rules: None,
             updated_at: String::new(),
         })
         .unwrap();

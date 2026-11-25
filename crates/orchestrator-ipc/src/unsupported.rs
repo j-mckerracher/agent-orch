@@ -86,6 +86,9 @@ impl Client {
     pub fn projects_set_defaults(&mut self, _: Value) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
+    pub fn projects_remove(&mut self, _: Value) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
     pub fn tasks_submit(&mut self, _: Value) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
@@ -202,6 +205,9 @@ impl Client {
         Err(IpcError::Unsupported)
     }
     pub fn grants_revoke(&mut self, _: Value) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn grants_delete(&mut self, _: Value) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
     pub fn grants_list(&mut self, _: Value) -> Result<Value, IpcError> {

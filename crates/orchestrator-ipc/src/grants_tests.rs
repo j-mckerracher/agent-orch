@@ -90,7 +90,7 @@ fn stop(dir: &Path, daemon: JoinHandle<()>) {
 #[test]
 fn standing_approvals_is_named_and_round_trips() {
     assert!(Capability::ALL.contains(&Capability::StandingApprovals));
-    assert_eq!(Capability::ALL.len(), 25);
+    assert_eq!(Capability::ALL.len(), 26);
     assert_eq!(Capability::StandingApprovals.as_str(), "standing_approvals");
     assert_eq!(
         Capability::from_name("standing_approvals"),
@@ -112,7 +112,7 @@ fn grant_methods_need_the_standing_approvals_capability() {
     let daemon = serve(dir.path(), &recorder, &approver);
     for proof in [None, Some(&approver)] {
         let mut client = connect(dir.path(), &[Capability::Health], proof);
-        for method in ["grants.create", "grants.revoke", "grants.list"] {
+        for method in ["grants.create", "grants.revoke", "grants.delete", "grants.list"] {
             // `call` skips the client-side gate, so the server answers -32004.
             assert!(
                 matches!(
@@ -148,6 +148,10 @@ fn a_token_only_session_cannot_create_or_revoke_a_grant_but_lists_them() {
         token_only.grants_revoke(json!({"grant_id": "grant-1", "idempotency_key": "key-2"})),
         Err(IpcError::Forbidden)
     ));
+    assert!(matches!(
+        token_only.grants_delete(json!({"grant_id": "grant-1", "idempotency_key": "key-3"})),
+        Err(IpcError::Forbidden)
+    ));
     // The handler saw the list and nothing else: the two writes stopped at the gate.
     assert_eq!(recorder.calls(), ["grants.list"]);
     drop(token_only);
@@ -173,10 +177,13 @@ fn an_approver_session_reaches_the_handler_for_every_grant_method() {
     assert!(user
         .grants_revoke(json!({"grant_id": "grant-1", "idempotency_key": "key-2"}))
         .is_ok());
+    assert!(user
+        .grants_delete(json!({"grant_id": "grant-1", "idempotency_key": "key-3"}))
+        .is_ok());
     assert!(user.grants_list(json!({})).is_ok());
     assert_eq!(
         recorder.calls(),
-        ["grants.create", "grants.revoke", "grants.list"]
+        ["grants.create", "grants.revoke", "grants.delete", "grants.list"]
     );
     drop(user);
     stop(dir.path(), daemon);

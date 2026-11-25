@@ -64,6 +64,7 @@ pub(super) fn set_mode(api: &DaemonApi, project: &str, mode: &str) {
             focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
+            rules: None,
             updated_at: String::new(),
         })
         .unwrap();

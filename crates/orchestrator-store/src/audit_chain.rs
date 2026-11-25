@@ -6,7 +6,7 @@
 //! text, so it covers the sanitized payload, never the raw input.
 //!
 //! `audit_chain_anchor` names the boundary. Records at or below `anchor_sequence` sit outside the
-//! chain: legacy rows written before migration 0083, and rows removed by rotation. Verification
+//! chain: legacy rows written before migration 0086, and rows removed by rotation. Verification
 //! walks the chained records in sequence order, checks each sequence, link, and hash, then compares
 //! the last record with the pinned head, so a removed tail is caught too. Rows at or below the
 //! anchor are never read, so a writer who inserts old sequence numbers is not caught.

@@ -1,3 +1,4 @@
+import { version as APP_VERSION } from "../../../package.json";
 import type { CSSProperties, ReactNode } from "react";
 import { useLayoutSettings, type LayoutSettings } from "../layout/layoutSettings";
 import type { Route } from "../router";
@@ -112,6 +113,9 @@ export function AppShell({ route, connection, slots, mainLandmark, layout, child
             </div>
           )}
         </div>
+      </div>
+      <div className="shell-version" data-testid="shell-version" aria-label={`Version ${APP_VERSION}`}>
+        {`v${APP_VERSION}`}
       </div>
     </div>
   );

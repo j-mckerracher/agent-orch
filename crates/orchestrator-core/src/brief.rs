@@ -103,6 +103,11 @@ pub struct Environment<'a> {
     /// The staged pstack plugin the workflow agent runs from, when one is staged.
     pub plugin_dir: Option<&'a Path>,
     pub inputs: &'a [StagedInput],
+    /// Guarded CLIs currently denied for this launch context.
+    pub denied_clis: &'a [String],
+    /// True when the agent runtime enforces CLI denials directly (e.g. Claude disallow rules);
+    /// false when enforcement is policy-only (e.g. Codex).
+    pub cli_guard_enforced: bool,
 }
 
 /// The task kind decides what finished means. Delivery does not: it only says what MCAO does
@@ -163,18 +168,40 @@ fn docs_checks(shell: ShellAccess) -> &'static str {
 fn environment_section(env: &Environment<'_>) -> String {
     let shell = match env.shell {
         ShellAccess::None => {
-            "none. You cannot run commands, tests or git; you read and edit files only."
+            "none. You cannot run commands, tests or git; you read and edit files only.".to_owned()
         }
         ShellAccess::ReadOnlyGit => {
             "read-only git only (status, diff, log, show). You cannot run tests or commit."
+                .to_owned()
         }
         ShellAccess::Checked => {
-            "yes, with each command checked against this level's rules. Local git works in your \
-             working copy. `git push` and `gh` are denied."
+            let mut text = "yes, with each command checked against this level's rules. Local git \
+                            works in your working copy. `git push` is denied."
+                .to_owned();
+            if !env.denied_clis.is_empty() {
+                let list = env
+                    .denied_clis
+                    .iter()
+                    .map(|cli| format!("`{cli}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if env.cli_guard_enforced {
+                    text.push_str(&format!(
+                        " These CLIs are denied until the user approves them: {list}."
+                    ));
+                } else {
+                    text.push_str(&format!(
+                        " These CLIs are restricted by policy and must not be run without user \
+                         approval: {list}."
+                    ));
+                }
+            }
+            text
         }
         ShellAccess::Unchecked => {
             "yes, with no permission checks. Local git works in your working copy. Still never \
              push or open a pull request."
+                .to_owned()
         }
     };
     let mut section = format!(
@@ -410,6 +437,8 @@ mod tests {
             worktree,
             plugin_dir: None,
             inputs: &[],
+            denied_clis: &[],
+            cli_guard_enforced: false,
         }
     }
 
@@ -451,7 +480,8 @@ mod tests {
     }
 
     /// Each golden input's full brief must match the brief the daemon rendered before templates
-    /// existed (DPES-764). The fixtures were captured from that rendering.
+    /// existed (DPES-764), except the denial sentence DPES-1126 made data-driven. The fixtures
+    /// were captured from that rendering.
     #[test]
     fn the_full_brief_is_byte_identical_to_the_pre_template_brief() {
         let status = Path::new("/data/tasks/t-1/1/status");
@@ -474,6 +504,8 @@ mod tests {
             worktree: None,
             plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
             inputs: &inputs,
+            denied_clis: &[],
+            cli_guard_enforced: false,
         };
         assert_eq!(
             render(
@@ -504,6 +536,8 @@ mod tests {
             worktree: Some(Path::new("/wt/slot-1")),
             plugin_dir: None,
             inputs: &[],
+            denied_clis: &[],
+            cli_guard_enforced: false,
         };
         assert_eq!(
             render(&intake, &readonly, status, WorkerTemplate::Full),
@@ -515,6 +549,8 @@ mod tests {
             worktree: None,
             plugin_dir: None,
             inputs: &[],
+            denied_clis: &[],
+            cli_guard_enforced: false,
         };
         assert_eq!(
             render(
@@ -592,6 +628,8 @@ mod tests {
             worktree: Some(Path::new("/wt/slot-1")),
             plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
             inputs: &inputs,
+            denied_clis: &[],
+            cli_guard_enforced: false,
         };
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
@@ -625,9 +663,46 @@ mod tests {
         );
         assert!(brief.contains("run `pwd -P` and `git rev-parse --show-toplevel`"));
         assert!(brief.contains("Run the relevant tests before you finish."));
-        assert!(brief.contains("`git push` and `gh` are denied"));
+        assert!(brief.contains("`git push` is denied"));
         assert!(!brief.contains("- Workflow agent plugin"));
         assert!(!brief.contains("- Input files"));
+    }
+
+    #[test]
+    fn a_checked_shell_lists_denied_clis_according_to_enforcement() {
+        let denied = vec!["gh".to_owned(), "kubectl".to_owned()];
+        let enforced = Environment {
+            level: PermissionLevel::Auto,
+            shell: ShellAccess::Checked,
+            worktree: Some(Path::new("/wt/slot-1")),
+            plugin_dir: None,
+            inputs: &[],
+            denied_clis: &denied,
+            cli_guard_enforced: true,
+        };
+        let enforced_brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+            &enforced,
+            Path::new("/s"),
+            WorkerTemplate::Full,
+        );
+        assert!(enforced_brief.contains(
+            "These CLIs are denied until the user approves them: `gh`, `kubectl`."
+        ));
+
+        let policy_only = Environment {
+            cli_guard_enforced: false,
+            ..enforced
+        };
+        let policy_brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+            &policy_only,
+            Path::new("/s"),
+            WorkerTemplate::Full,
+        );
+        assert!(policy_brief.contains(
+            "These CLIs are restricted by policy and must not be run without user approval: `gh`, `kubectl`."
+        ));
     }
 
     #[test]

@@ -554,7 +554,7 @@ runs at. Rules:
   argv with the sandbox pinned. Full runs `exec --json` with the user's config.
 - **Claude and Copilot tasks.** Restricted keeps the argv these tasks already
   had. Extended, Auto and Full are mapped per the design file. Claude Auto
-  denies `git push` and `gh`. Copilot Auto denies `git push` and sends shell
+  denies `git push`. Copilot Auto denies `git push` and sends shell
   requests with no allow rule to the judge.
 - **Extended on Codex is refused.** `tasks.submit` returns `InvalidParams` and
   creates no task. The diagnostics log records `permission_level_unsupported`.

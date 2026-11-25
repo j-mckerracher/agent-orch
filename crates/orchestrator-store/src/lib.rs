@@ -58,6 +58,7 @@ mod sqlite_archive;
 mod sqlite_attempts;
 mod sqlite_authority;
 mod sqlite_brief;
+mod sqlite_cli_permissions;
 mod sqlite_conversation_usage;
 mod sqlite_conversations;
 mod sqlite_coordinators;
@@ -89,6 +90,7 @@ pub use sqlite_actions::{
 };
 pub use sqlite_archive::ArchiveError;
 pub use sqlite_authority::{AuthorityError, OriginKind, TaskOrigin, TaskOverride};
+pub use sqlite_cli_permissions::CliPermissionStoreError;
 pub use sqlite_conversation_usage::{ConversationUsageReceipt, TurnTrigger};
 pub use sqlite_conversations::{
     BegunTurn, ConversationEntry, ConversationError, ConversationPage, ConversationTarget,

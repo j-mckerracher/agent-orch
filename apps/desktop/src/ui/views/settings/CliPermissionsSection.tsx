@@ -1,0 +1,401 @@
+/** Settings > Autonomy: time-bound CLI permissions section. Hidden quietly when the daemon lacks `cli_permissions`. */
+import { useId, useRef, useState } from "react";
+import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
+import type { CliDurationCode } from "../../../daemon/types";
+import { notOk, observation } from "../../../sources/surfaces/result";
+import type { CliGrant, CliGrantPolicy, CliGrantsSnapshot } from "../../../sources/surfaces/types";
+import { CLEAR_MS } from "../../action";
+import { Dialog } from "../../Dialog";
+import { basename } from "../../format";
+import { useGate, useServices, useStore, useSurface } from "../../services";
+import { Badge, Button, Pill } from "../../theme";
+import { Notice } from "../../widgets";
+import {
+  CLI_CODEX_NOTE,
+  CLI_DURATION_OPTIONS,
+  CLI_FIXTURE_TEXT,
+  CLI_NOT_CONNECTED_REASON,
+  CLI_REVOKE_LOCKED_NOTE,
+  CLI_SECTION_TITLE,
+  CLI_STANCE_TEXT,
+  DEFAULT_CLI_DURATION,
+  GUARDED_CLIS_DEFAULT,
+  cliExpiryText,
+  cliGrantFailureText,
+  cliRevokeFailureText,
+  cliScopeText,
+  cliStatusChip,
+  isCliGrantActive,
+} from "./cliPermissionsModel";
+import { projectCode } from "./projectCode";
+
+export const CLI_PERMISSIONS_POLL_MS = 15_000;
+
+function CliPermissionsBody({
+  grants,
+  policy,
+  fixture,
+  reload,
+  headingId,
+}: {
+  grants: CliGrant[];
+  policy: CliGrantPolicy;
+  fixture: boolean;
+  reload: () => void;
+  headingId: string;
+}) {
+  const { surfaces, data } = useServices();
+  const gate = useGate();
+  const source = surfaces.cliPermissions;
+  const { projects } = useStore(data);
+  const guardedClis = policy.guardedClis.length > 0 ? policy.guardedClis : [...GUARDED_CLIS_DEFAULT];
+  const durationOptions =
+    policy.durations.length > 0
+      ? CLI_DURATION_OPTIONS.filter((opt) => policy.durations.includes(opt.value))
+      : CLI_DURATION_OPTIONS;
+
+  const [adding, setAdding] = useState(false);
+  const [showEnded, setShowEnded] = useState(false);
+  const [cli, setCli] = useState<string>(guardedClis[0] ?? "gh");
+  const [duration, setDuration] = useState<CliDurationCode>(DEFAULT_CLI_DURATION);
+  const [scopeKind, setScopeKind] = useState<"machine" | "project">("machine");
+  const [projectId, setProjectId] = useState<string>("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
+
+  const working = useRef(false);
+  const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const rows = useRef(new Map<string, HTMLLIElement>());
+  const ids = {
+    cli: useId(),
+    duration: useId(),
+    scope: useId(),
+    project: useId(),
+    reason: useId(),
+  };
+
+  const live = !fixture;
+  const locked = live && !(gate.connected && gate.connection.approver);
+  const projectOptions = (projects.data ?? [])
+    .filter((row) => row.archived !== true)
+    .map((row) => ({ value: projectCode(row.id), label: basename(row.id) }));
+
+  const invalid = !cli || (scopeKind === "project" && projectId === "");
+  const formBlocked =
+    live && !gate.connected
+      ? CLI_NOT_CONNECTED_REASON
+      : locked
+        ? APPROVER_REQUIRED_NOTICE
+        : invalid
+          ? "Choose a CLI and a project."
+          : null;
+
+  const nowMs = Date.now();
+  const activeGrants = grants.filter((grant) => isCliGrantActive(grant, nowMs));
+  const endedGrants = grants.filter((grant) => !isCliGrantActive(grant, nowMs));
+  const visibleGrants = showEnded ? grants : activeGrants;
+
+  const finish = (kind: "ok" | "bad", text: string, minor = false) => {
+    clearTimeout(clearTimer.current);
+    setAnnouncement({ kind, text });
+    if (minor && kind === "ok") clearTimer.current = setTimeout(() => setAnnouncement(null), CLEAR_MS);
+  };
+
+  const grantCli = async () => {
+    if (formBlocked !== null || working.current) return;
+    working.current = true;
+    setBusy("grant");
+    setAnnouncement(null);
+    try {
+      const scope = scopeKind === "machine" ? ({ kind: "machine" } as const) : ({ kind: "project", id: projectId } as const);
+      const receipt = await source.grant({ cli, scope, duration });
+      setAdding(false);
+      setCli(guardedClis[0] ?? "gh");
+      setDuration(DEFAULT_CLI_DURATION);
+      setScopeKind("machine");
+      setProjectId("");
+      finish(
+        "ok",
+        receipt.simulated ? `Allowed ${cli}. ${receipt.notice ?? CLI_FIXTURE_TEXT}` : `Allowed ${cli}.`,
+        !receipt.simulated,
+      );
+      reload();
+    } catch (error) {
+      finish("bad", cliGrantFailureText(asDaemonError(error)));
+    } finally {
+      working.current = false;
+      setBusy(null);
+    }
+  };
+
+  const revoke = async (grant: CliGrant) => {
+    if (locked || working.current) return;
+    working.current = true;
+    setBusy(`revoke:${grant.id}`);
+    setAnnouncement(null);
+    try {
+      const receipt = await source.revoke(grant.id);
+      finish(
+        "ok",
+        receipt.simulated ? `Revoked ${grant.cli}. ${receipt.notice ?? CLI_FIXTURE_TEXT}` : `Revoked ${grant.cli}.`,
+      );
+      reload();
+    } catch (error) {
+      finish("bad", cliRevokeFailureText(asDaemonError(error)));
+    } finally {
+      working.current = false;
+      setBusy(null);
+      rows.current.get(grant.id)?.focus();
+    }
+  };
+
+  const busyLabel = busy === null ? null : busy === "grant" ? "Allowing…" : "Revoking…";
+  const announced = (
+    <div className="settings-result">
+      <div role="status" aria-live="polite" aria-label="CLI permissions result">
+        {busyLabel !== null && <p className="ui-action-pending">{busyLabel}</p>}
+        {announcement?.kind === "ok" && <p>{announcement.text}</p>}
+      </div>
+      {announcement?.kind === "bad" && (
+        <Notice tone="bad" role="alert">
+          {announcement.text}
+        </Notice>
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      <div className="settings-head-row">
+        <h3 id={headingId}>
+          {CLI_SECTION_TITLE}
+          {fixture && (
+            <>
+              {" "}
+              <Badge tone="placeholder">Fixture data</Badge>
+            </>
+          )}
+        </h3>
+        <Button onClick={() => setAdding(true)}>Allow CLI</Button>
+      </div>
+      <p className="settings-hint">{CLI_STANCE_TEXT}</p>
+      <p className="settings-hint">{CLI_CODEX_NOTE}</p>
+
+      {adding && (
+        <Dialog
+          title="Allow CLI"
+          onClose={() => setAdding(false)}
+          footer={
+            <>
+              <Button onClick={() => setAdding(false)}>Cancel</Button>
+              <Button
+                variant="primary"
+                disabled={formBlocked !== null || busy !== null}
+                pending={busy === "grant"}
+                onClick={() => void grantCli()}
+              >
+                Save permission
+              </Button>
+            </>
+          }
+        >
+          <form
+            noValidate
+            aria-disabled={locked || undefined}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void grantCli();
+            }}
+          >
+            <fieldset className="settings-fieldset" disabled={locked || busy !== null}>
+              <div className="settings-row">
+                <label htmlFor={ids.cli} className="settings-label">
+                  CLI
+                </label>
+                <select id={ids.cli} value={cli} onChange={(event) => setCli(event.target.value)}>
+                  {guardedClis.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="settings-row">
+                <label htmlFor={ids.duration} className="settings-label">
+                  Duration
+                </label>
+                <select
+                  id={ids.duration}
+                  value={duration}
+                  onChange={(event) => setDuration(event.target.value as CliDurationCode)}
+                >
+                  {durationOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="settings-row" role="radiogroup" aria-labelledby={ids.scope}>
+                <span id={ids.scope} className="settings-label">
+                  Scope
+                </span>
+                <div className="settings-field">
+                  <label className="settings-choice">
+                    <input
+                      type="radio"
+                      name={`${ids.scope}-kind`}
+                      value="machine"
+                      checked={scopeKind === "machine"}
+                      onChange={() => {
+                        setScopeKind("machine");
+                        setProjectId("");
+                      }}
+                    />
+                    All projects (machine)
+                  </label>
+                  <label className="settings-choice">
+                    <input
+                      type="radio"
+                      name={`${ids.scope}-kind`}
+                      value="project"
+                      checked={scopeKind === "project"}
+                      onChange={() => setScopeKind("project")}
+                    />
+                    One project
+                  </label>
+                </div>
+              </div>
+              {scopeKind === "project" && (
+                <div className="settings-row">
+                  <label htmlFor={ids.project} className="settings-label">
+                    Project
+                  </label>
+                  <select id={ids.project} value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                    <option value="">{projectOptions.length === 0 ? "No projects to choose" : "Choose a project"}</option>
+                    {projectOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </fieldset>
+            {formBlocked !== null && <p className="settings-reason">{formBlocked}</p>}
+          </form>
+          {announced}
+        </Dialog>
+      )}
+
+      {endedGrants.length > 0 && (
+        <label className="settings-choice">
+          <input type="checkbox" checked={showEnded} onChange={(event) => setShowEnded(event.target.checked)} />
+          Show expired and revoked ({endedGrants.length})
+        </label>
+      )}
+
+      {visibleGrants.length === 0 ? (
+        <p className="settings-hint">No active CLI permissions. Guarded CLIs will prompt before running.</p>
+      ) : (
+        <ul className="settings-grants" aria-label="CLI permissions">
+          {visibleGrants.map((grant) => {
+            const chip = cliStatusChip(grant, nowMs);
+            const active = isCliGrantActive(grant, nowMs);
+            const scope = cliScopeText(grant);
+            return (
+              <li
+                key={grant.id}
+                ref={(node) => {
+                  if (node) rows.current.set(grant.id, node);
+                  else rows.current.delete(grant.id);
+                }}
+                tabIndex={-1}
+                className="settings-grant"
+              >
+                <div className="settings-grant-title">
+                  <code>{grant.cli}</code>
+                  <span>{scope}</span>
+                  <Pill tone={chip.tone}>{chip.text}</Pill>
+                </div>
+                <span className="settings-hint">{cliExpiryText(grant, nowMs)}</span>
+                {active && (
+                  <Button
+                    aria-label={`Revoke CLI permission: ${grant.cli} (${scope})`}
+                    aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
+                    disabled={locked || (busy !== null && busy !== `revoke:${grant.id}`)}
+                    pending={busy === `revoke:${grant.id}`}
+                    onClick={() => void revoke(grant)}
+                  >
+                    Revoke
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {locked && (
+        <p id={`${ids.reason}-revoke`} className="settings-reason">
+          {CLI_REVOKE_LOCKED_NOTE}
+        </p>
+      )}
+      {!adding && announced}
+    </>
+  );
+}
+
+export function CliPermissionsSection() {
+  const { surfaces } = useServices();
+  const gate = useGate();
+  const source = surfaces.cliPermissions;
+  const live = source.provenance.kind === "daemon";
+  const supported = !live || gate.connection.capabilities.includes("cli_permissions");
+  const [nonce, setNonce] = useState(0);
+  const headingId = useId();
+
+  const loaded = useSurface(
+    () =>
+      supported
+        ? source.list(true)
+        : Promise.resolve(
+            notOk<CliGrantsSnapshot>(
+              source.provenance,
+              "unsupported",
+              "This daemon has no CLI permissions.",
+              observation(Date.now()),
+            ),
+          ),
+    `cli-permissions#${nonce}`,
+    source.provenance,
+    supported ? { pollMs: CLI_PERMISSIONS_POLL_MS, onFocus: true } : undefined,
+  );
+
+  const last = useRef<typeof loaded | null>(null);
+  if (loaded.status !== "loading") last.current = loaded;
+  const result = loaded.status === "loading" && last.current !== null ? last.current : loaded;
+
+  if (!supported || result.status === "unsupported" || result.status === "loading") return null;
+  if (gate.settling && result.status !== "ok") return null;
+
+  return (
+    <section aria-labelledby={headingId} className="settings-section">
+      {result.status !== "ok" ? (
+        <>
+          <h3 id={headingId}>{CLI_SECTION_TITLE}</h3>
+          <Notice tone="warn" role="status">
+            CLI permissions could not be read. {result.reason}
+          </Notice>
+        </>
+      ) : (
+        <CliPermissionsBody
+          grants={result.data.grants}
+          policy={result.data.policy}
+          fixture={!live}
+          headingId={headingId}
+          reload={() => setNonce((value) => value + 1)}
+        />
+      )}
+    </section>
+  );
+}

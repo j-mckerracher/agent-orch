@@ -393,7 +393,7 @@ fn link_task(api: &DaemonApi, workstream: &str, task_id: &str, key: &str) {
     .unwrap();
 }
 
-/// Makes `task_id` a task admitted before migration 0087: its stored decision is gone.
+/// Makes `task_id` a task admitted before migration 0090: its stored decision is gone.
 pub(super) fn clear_assignment(directory: &std::path::Path, task_id: &str) {
     use sqlx::Connection;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -412,7 +412,7 @@ pub(super) fn clear_assignment(directory: &std::path::Path, task_id: &str) {
 }
 
 /// A task whose stored decision is the provisional Standard one, pinned to the base that
-/// admission resolves, as a copy of a pre-0087 task gets.
+/// admission resolves, as a copy of a pre-0090 task gets.
 pub(super) fn assert_provisional_standard(api: &DaemonApi, task_id: &str) {
     let assignment = api
         .store

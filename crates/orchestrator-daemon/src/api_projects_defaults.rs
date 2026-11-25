@@ -73,6 +73,8 @@ struct SetParams {
     focused_checks: Option<Vec<Vec<String>>>,
     merge_method: String,
     agent: Option<String>,
+    #[serde(default)]
+    rules: Option<String>,
     idempotency_key: String,
 }
 
@@ -197,6 +199,7 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "focused_checks": row.focused_checks,
         "merge_method": row.merge_method,
         "agent": row.agent,
+        "rules": row.rules,
     })
 }
 
@@ -336,6 +339,13 @@ impl DaemonApi {
                 BASE_BRANCH_REFUSED.to_owned(),
             ));
         }
+        let rules = request
+            .rules
+            .as_deref()
+            .and_then(orchestrator_core::rules::normalize_rules);
+        if let Some(text) = &rules {
+            orchestrator_core::rules::validate_rules(text).map_err(|_| RpcError::InvalidParams)?;
+        }
         let key = request.idempotency_key.clone();
         idempotency::run(
             &self.store,
@@ -390,6 +400,7 @@ impl DaemonApi {
                     focused_checks,
                     merge_method: merge_method.as_str().to_owned(),
                     agent: agent.clone(),
+                    rules: rules.clone(),
                     updated_at: String::new(),
                 };
                 self.store

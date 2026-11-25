@@ -6,8 +6,11 @@ import { ALL_CAPABILITIES, type ProjectDefaultsWire } from "../../daemon/types";
 import { FakeDaemon, until } from "../../test/fakeDaemon";
 import { FIXTURE_PROJECT_DEFAULTS, createFixtureSurfaces } from "./fixtures";
 import {
+  MAX_RULES_BYTES,
   NO_CHECKS_ERROR,
   PREFIX_ERROR,
+  RULES_CONTROL_CHAR_ERROR,
+  RULES_TOO_LONG_ERROR,
   commandsOf,
   createLiveProjectDefaults,
   defaultsOf,
@@ -29,7 +32,7 @@ const WIRE: ProjectDefaultsWire = {
   merge_method: "squash",
   agent: null,
 };
-const DRAFT: DefaultsDraft = { mode: "direct-pr", baseBranch: "", branchPrefix: "", checks: ["cargo test"], mergeMethod: "squash", agent: "" };
+const DRAFT: DefaultsDraft = { mode: "direct-pr", baseBranch: "", branchPrefix: "", checks: ["cargo test"], mergeMethod: "squash", agent: "", rules: "" };
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -63,24 +66,31 @@ describe("project defaults checks", () => {
   });
 
   it("project_defaults_validate_the_draft_before_sending", () => {
-    expect(validateDraft(DRAFT)).toEqual({ baseBranch: null, branchPrefix: null, checks: null });
+    expect(validateDraft(DRAFT)).toEqual({ baseBranch: null, branchPrefix: null, checks: null, rules: null });
     expect(validateDraft({ ...DRAFT, branchPrefix: "orchestrator/" }).branchPrefix).toBe(PREFIX_ERROR);
     expect(validateDraft({ ...DRAFT, mode: "no-mistakes", checks: [" "] }).checks).toBe(NO_CHECKS_ERROR);
     expect(validateDraft({ ...DRAFT, mode: "direct-pr", checks: [] }).checks).toBeNull();
     expect(validateDraft({ ...DRAFT, checks: Array.from({ length: 9 }, () => "x") }).checks).toMatch(/at most 8/);
     expect(validateDraft({ ...DRAFT, checks: [Array.from({ length: 17 }, () => "x").join(" ")] }).checks).toMatch(/more than 16/);
     expect(validateDraft({ ...DRAFT, checks: ["x".repeat(257)] }).checks).toMatch(/256 bytes/);
+    expect(validateDraft({ ...DRAFT, rules: "a".repeat(MAX_RULES_BYTES) }).rules).toBeNull();
+    expect(validateDraft({ ...DRAFT, rules: "a".repeat(MAX_RULES_BYTES + 1) }).rules).toBe(RULES_TOO_LONG_ERROR);
+    expect(validateDraft({ ...DRAFT, rules: "ok\twith\nlines" }).rules).toBeNull();
+    expect(validateDraft({ ...DRAFT, rules: "bad\u0007bell" }).rules).toBe(RULES_CONTROL_CHAR_ERROR);
+    expect(validateDraft({ ...DRAFT, rules: "bad\u0000nul" }).rules).toBe(RULES_CONTROL_CHAR_ERROR);
   });
 
   it("project_defaults_send_empty_text_as_null_and_round_trip_a_saved_value", () => {
-    expect(defaultsOf({ ...DRAFT, baseBranch: "  ", branchPrefix: " " })).toEqual({
+    expect(defaultsOf({ ...DRAFT, baseBranch: "  ", branchPrefix: " ", rules: "  \r\n  " })).toEqual({
       mode: "direct-pr",
       baseBranch: null,
       branchPrefix: null,
       checks: [["cargo", "test"]],
       mergeMethod: "squash",
       agent: null,
+      rules: null,
     });
+    expect(defaultsOf({ ...DRAFT, rules: "  line 1\r\nline 2  " }).rules).toBe("line 1\nline 2");
     const saved = FIXTURE_PROJECT_DEFAULTS["fixture:project-gamma"]!;
     expect(defaultsOf(draftOf(saved))).toEqual(saved);
   });
@@ -98,6 +108,7 @@ describe("live project defaults source", () => {
       checks: [["cargo", "test"]],
       mergeMethod: "squash",
       agent: null,
+      rules: null,
     });
     expect(fake.callsTo("projects.get_defaults")).toEqual([{ method: "projects.get_defaults", params: { project_id: PROJECT } }]);
   });
@@ -181,6 +192,7 @@ describe("live project defaults source", () => {
           checks: [["cargo", "test"]],
           merge_method: "squash",
           agent: null,
+          rules: null,
           idempotency_key: expect.any(String),
         },
       },

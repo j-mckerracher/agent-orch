@@ -86,7 +86,7 @@ are explicitly synthetic test inputs. This is store integration evidence. It doe
 
 ## Journal hash chain
 
-DPES-738. Migration `0083_audit_hash_chain.sql` chains every `durable_events` row appended
+DPES-738. Migration `0086_audit_hash_chain.sql` chains every `durable_events` row appended
 through `append_durable_event`. Each row stores `prev_hash` and `record_hash`, and the
 single-row `audit_chain_anchor` table records the boundary and the pinned head. The hash covers
 the stored sanitized payload text, never the raw input. These are store-local journal hashes. They

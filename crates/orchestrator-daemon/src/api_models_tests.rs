@@ -1326,6 +1326,7 @@ fn admission_refuses_a_base_branch_that_names_no_commit() {
             focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
+            rules: None,
             updated_at: String::new(),
         })
         .unwrap();

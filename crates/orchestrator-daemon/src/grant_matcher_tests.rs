@@ -705,6 +705,7 @@ fn a_grant_approval_still_hits_the_project_defaults_recheck() {
             focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
+            rules: None,
             updated_at: String::new(),
         })
         .unwrap();

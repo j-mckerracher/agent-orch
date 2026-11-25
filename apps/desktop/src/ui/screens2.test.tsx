@@ -760,7 +760,7 @@ describe("S4 task and session detail", () => {
     await mount(fake, { route: taskRoute("t-r") });
     const thread = within(await screen.findByRole("log", { name: /^Conversation with/ }));
     expect(await thread.findByText("reading the spec")).toBeInTheDocument();
-    // Worker output is plain text: markup stays literal and the stream is named.
+    // Worker stderr output stays plain text: markup stays literal and the stream is named.
     expect(thread.getByText("<b>warn</b> **x**")).toBeInTheDocument();
     expect(thread.getByText("stderr")).toBeInTheDocument();
     expect(thread.getByText(/best-effort redacted for common credential patterns/)).toBeInTheDocument();

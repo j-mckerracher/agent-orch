@@ -490,6 +490,62 @@ describe("Settings page, live", () => {
     expect(fake.callsTo("projects.register")).toHaveLength(0);
   });
 
+  it("deletes a registered repository after confirmation and cancels without calling the daemon", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/repo-a" }, { id: "/work/repo-b" }];
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await within(region).findByRole("list", { name: "Registered repositories" });
+
+    await user.click(within(region).getByRole("button", { name: "Delete repository: repo-a" }));
+    const cancelDialog = await screen.findByRole("dialog", { name: "Delete repository?" });
+    await user.click(within(cancelDialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(fake.callsTo("projects.remove")).toHaveLength(0);
+
+    await user.click(within(region).getByRole("button", { name: "Delete repository: repo-a" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete repository?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(fake.callsTo("projects.remove")).toHaveLength(1);
+    expect(fake.callsTo("projects.remove")[0]?.params).toMatchObject({ project_id: "/work/repo-a" });
+    expect(await within(region).findByText("Repository deleted.")).toBeInTheDocument();
+    await waitFor(() => expect(within(region).getByRole("list", { name: "Registered repositories" })).not.toHaveTextContent("/work/repo-a"));
+    expect(within(region).getByRole("list", { name: "Registered repositories" })).toHaveTextContent("/work/repo-b");
+  });
+
+  it("keeps the delete repository dialog open and explains conflict errors", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/busy-repo" }];
+      daemon.failNext("projects.remove", { code: -32011, message: "active tasks" });
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(await within(region).findByRole("button", { name: "Delete repository: busy-repo" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete repository?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Cannot delete this repository while it has active tasks or pending approvals.",
+    );
+    expect(screen.getByRole("dialog", { name: "Delete repository?" })).toBeInTheDocument();
+    expect(fake.callsTo("projects.remove")).toHaveLength(1);
+  });
+
+  it("disables repository delete with the approver notice when this app did not start the service", async () => {
+    const { services } = await connected(OPEN, (daemon) => {
+      daemon.approver = false;
+      daemon.projects = [{ id: "/work/locked-repo" }];
+    });
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    const del = await within(region).findByRole("button", { name: "Delete repository: locked-repo" });
+    expect(del).toBeDisabled();
+    expect(del).toHaveAccessibleDescription(APPROVER_REQUIRED_NOTICE);
+  });
+
   it("settings_page_shows_three_labelled_limit_fields_with_the_daemons_values_and_hints", async () => {
     const { services } = await connected();
     page(services);
