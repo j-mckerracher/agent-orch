@@ -285,12 +285,19 @@
 }
 
 .settings-view .settings-row select,
-.settings-view .settings-row input[type="text"] {
+.settings-view .settings-row input[type="text"],
+.settings-view .settings-row textarea {
   max-width: 100%;
 }
 
-.settings-row input[type="text"] {
+.settings-row input[type="text"],
+.settings-row textarea.settings-rules {
   width: min(40rem, 100%);
+}
+
+.settings-row textarea.settings-rules {
+  min-height: 9rem;
+  resize: vertical;
 }
 
 .settings-row input.settings-path {
@@ -324,6 +331,13 @@
   align-items: center;
   gap: 8px;
   font-weight: 600;
+}
+
+.settings-grant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 /* Agents inventory: a wide table inside a disclosure. */

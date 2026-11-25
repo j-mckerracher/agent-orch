@@ -49,6 +49,12 @@
   font-size: 13px;
 }
 
+.agents-view .ws-row-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .agents-output-log {
   max-height: 240px;
   overflow: auto;

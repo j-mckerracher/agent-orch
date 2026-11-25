@@ -60,6 +60,7 @@ async function section({ approver = true, surfaces, grants = [GRANT], configure,
   fake.stub("grants.list", () => ({ grants, more: false, policy: POLICY }));
   fake.stub("grants.create", () => ({ grant: GRANT }));
   fake.stub("grants.revoke", () => ({ grant: { ...GRANT, status: "revoked", revoked_at_ms: NOW }, stopped: 2 }));
+  fake.stub("grants.delete", () => ({ deleted: true, stopped: 0 }));
   configure?.(fake);
   const services = createServices({ connector: fake, surfaces, connection: { backoffMs: [5], requestTimeoutMs: 250 }, data: { coalesceMs: 10 } });
   stops.push(() => {
@@ -145,6 +146,9 @@ describe("standing approvals section", () => {
     const revoke = screen.getByRole("button", { name: /Revoke standing approval/ });
     expect(revoke).toBeDisabled();
     expect(revoke).toHaveAccessibleDescription(REVOKE_LOCKED_NOTE);
+    const del = screen.getByRole("button", { name: /Delete standing approval/ });
+    expect(del).toBeDisabled();
+    expect(del).toHaveAccessibleDescription(REVOKE_LOCKED_NOTE);
     // The list still reads.
     expect(screen.getByText("17 of 20 uses left", { exact: false })).toBeInTheDocument();
   });
@@ -242,6 +246,61 @@ describe("standing approvals section", () => {
     await waitFor(() => expect(region).toHaveTextContent("Fixture data: nothing was saved."));
     expect(fake.callsTo("grants.revoke")).toEqual([]);
     expect(fake.callsTo("grants.create")).toEqual([]);
+  });
+
+  it("grants_section_deletes_an_ended_grant_immediately_without_confirm_dialog", async () => {
+    let list: unknown[] = [{ ...GRANT, id: "grant-ended0001", status: "expired" }];
+    const { fake, user } = await section({
+      open: false,
+      configure: (daemon) => {
+        daemon.stub("grants.list", () => ({ grants: list, more: false, policy: POLICY }));
+        daemon.stub("grants.delete", () => {
+          list = [];
+          return { deleted: true, stopped: 0 };
+        });
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Project repo, grant-ende/ }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(fake.callsTo("grants.delete")).toHaveLength(1));
+    expect(fake.callsTo("grants.delete")[0]!.params).toMatchObject({ grant_id: "grant-ended0001" });
+    expect(await screen.findByRole("status", { name: "Standing approvals result" })).toHaveTextContent("Standing approval deleted.");
+    expect(await screen.findByText("None yet. Nothing runs without your approval.")).toBeInTheDocument();
+  });
+
+  it("grants_section_deletes_an_active_grant_after_confirmation_and_reports_stopped_actions", async () => {
+    let list: unknown[] = [GRANT];
+    const { fake, user } = await section({
+      open: false,
+      configure: (daemon) => {
+        daemon.stub("grants.list", () => ({ grants: list, more: false, policy: POLICY }));
+        daemon.stub("grants.delete", () => {
+          list = [];
+          return { deleted: true, stopped: 2 };
+        });
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Project repo/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete active standing approval?" });
+    expect(dialog).toHaveTextContent(/revokes it immediately/i);
+    expect(fake.callsTo("grants.delete")).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(fake.callsTo("grants.delete")).toHaveLength(1));
+    expect(fake.callsTo("grants.delete")[0]!.params).toMatchObject({ grant_id: GRANT.id });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("status", { name: "Standing approvals result" })).toHaveTextContent(
+      "Standing approval deleted. 2 pending actions stopped.",
+    );
+  });
+
+  it("grants_section_delete_failure_shows_an_alert", async () => {
+    const { user } = await section({
+      open: false,
+      grants: [{ ...GRANT, id: "grant-ended0001", status: "revoked" }],
+      configure: (daemon) => daemon.failNext("grants.delete", { code: -32024, message: "grant not found" }),
+    });
+    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Project repo/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This standing approval no longer exists. Refresh the list.");
   });
 });
 

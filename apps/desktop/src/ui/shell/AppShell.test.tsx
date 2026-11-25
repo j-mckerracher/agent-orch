@@ -1,3 +1,4 @@
+import { version as APP_VERSION } from "../../../package.json";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
@@ -48,6 +49,7 @@ function setViewport(width: number) {
 afterEach(() => {
   window.matchMedia = original;
   window.location.hash = "";
+  window.localStorage.clear();
 });
 
 /** Name, route, the view's h1 and the label of its nav link. */
@@ -418,5 +420,27 @@ describe("responsive behavior", () => {
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "agents" });
     expect(screen.getByRole("navigation", { name: "Primary views" })).toBeVisible();
     expect(screen.getByTestId("shell-connection")).toBeInTheDocument();
+  });
+});
+
+describe("app version indicator", () => {
+  it.each([
+    [1280, "full"],
+    [960, "stacked"],
+    [760, "narrow"],
+  ])("renders app version in the shell at %i px (%s tier) and stays visible when the sidebar collapses", async (width, tier) => {
+    setViewport(width);
+    const { user } = await mount(daemon());
+    expect(document.querySelector(".shell")).toHaveAttribute("data-shell-tier", tier);
+    const version = screen.getByTestId("shell-version");
+    expect(version).toHaveTextContent(`v${APP_VERSION}`);
+    expect(version).toHaveAttribute("aria-label", `Version ${APP_VERSION}`);
+
+    if (width > 760) {
+      await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+      expect(screen.getByTestId("shell-version")).toBeVisible();
+      expect(screen.getByTestId("shell-version")).toHaveTextContent(`v${APP_VERSION}`);
+      await user.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    }
   });
 });

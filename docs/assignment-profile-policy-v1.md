@@ -1,6 +1,6 @@
 # Assignment profile policy v1
 
-Status: policy definition with no runtime classifier. This document defines assignment classification and evidence records. DPES-763 persists the decision on the task record (`tasks.assignment_json`, migration 0087) and admission enforces it. This document does not add a runtime classifier, run checks, grant permissions, or select delivery, model, harness, or merge authority.
+Status: policy definition with no runtime classifier. This document defines assignment classification and evidence records. DPES-763 persists the decision on the task record (`tasks.assignment_json`, migration 0090) and admission enforces it. This document does not add a runtime classifier, run checks, grant permissions, or select delivery, model, harness, or merge authority.
 
 ## 1. Authority and immutable inputs
 

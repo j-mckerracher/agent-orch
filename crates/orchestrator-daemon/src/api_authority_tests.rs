@@ -200,6 +200,7 @@ fn a_pull_request_task_stays_a_card_when_chat_pr_delivery_is_on_by_default() {
             focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
             agent: None,
+            rules: None,
             updated_at: String::new(),
         })
         .unwrap();

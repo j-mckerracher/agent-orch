@@ -45,6 +45,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   health: "health",
   "projects.list": "projects",
   "projects.register": "projects",
+  "projects.remove": "projects",
   "projects.get_defaults": "projects",
   "projects.effective_policy": "projects",
   "projects.set_defaults": "projects",
@@ -129,11 +130,15 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "pulls.refresh": "landing",
   "grants.create": "standing_approvals",
   "grants.revoke": "standing_approvals",
+  "grants.delete": "standing_approvals",
   "grants.list": "standing_approvals",
   "memory.list": "standing_approvals",
   "memory.set": "standing_approvals",
   "memory.remove": "standing_approvals",
   "memory.restore": "standing_approvals",
+  "cli_permissions.list": "cli_permissions",
+  "cli_permissions.grant": "cli_permissions",
+  "cli_permissions.revoke": "cli_permissions",
 };
 
 interface Pending {

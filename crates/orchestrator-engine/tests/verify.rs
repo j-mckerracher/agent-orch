@@ -488,6 +488,7 @@ fn focus_first_check(store: &SqliteStore) {
             focused_checks,
             merge_method: "squash".to_owned(),
             agent: None,
+            rules: None,
             updated_at: String::new(),
         })
         .expect("store focused checks");

@@ -99,6 +99,14 @@ struct SetParams {
     /// default; off makes every action a card. User-only, like every field of this method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     autonomous_actions: Option<bool>,
+    /// Global user rules injected into every orchestrator turn. A JSON `null` or empty/whitespace
+    /// string clears it and an absent field leaves it unchanged.
+    #[serde(
+        default,
+        deserialize_with = "present_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    orchestrator_rules: Option<Option<String>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -295,6 +303,7 @@ impl DaemonApi {
             && request.dispatch_defaults.is_none()
             && request.policy_defaults.is_none()
             && request.autonomous_actions.is_none()
+            && request.orchestrator_rules.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -351,6 +360,18 @@ impl DaemonApi {
                 Some(Some(text))
             }
         };
+        let orchestrator_rules = match &request.orchestrator_rules {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(raw)) => match orchestrator_core::rules::normalize_rules(raw) {
+                None => Some(None),
+                Some(norm) => {
+                    orchestrator_core::rules::validate_rules(&norm)
+                        .map_err(|_| RpcError::InvalidParams)?;
+                    Some(Some(norm))
+                }
+            },
+        };
         let key = request.idempotency_key.clone();
         idempotency::run(
             &self.store,
@@ -387,6 +408,7 @@ impl DaemonApi {
                     dispatch_defaults: request.dispatch_defaults.clone(),
                     policy_defaults: request.policy_defaults.clone(),
                     autonomous_actions: request.autonomous_actions,
+                    orchestrator_rules: orchestrator_rules.clone(),
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));
@@ -428,6 +450,14 @@ impl DaemonApi {
                 }
                 if request.policy_defaults.is_some() {
                     fields.push(("policy_defaults", "updated".to_owned()));
+                }
+                // The log names the change or byte length, never the raw user text.
+                if let Some(rules) = &orchestrator_rules {
+                    let change = match rules {
+                        Some(text) => format!("{}B", text.len()),
+                        None => "cleared".to_owned(),
+                    };
+                    fields.push(("orchestrator_rules", change));
                 }
                 let saved = self.store.update_orchestrator_settings(&patch);
                 // The default agent may have changed: its cached selection goes, and a wake
@@ -508,6 +538,7 @@ impl DaemonApi {
             "dispatch_defaults": settings.dispatch_defaults,
             "policy_defaults": settings.policy_defaults,
             "autonomous_actions": settings.autonomous_actions,
+            "orchestrator_rules": settings.orchestrator_rules,
         }))
     }
 }

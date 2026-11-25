@@ -1,7 +1,15 @@
 /** The composer shared by the workspace and the task window: pinned input, round send button, Enter to send. */
-import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Button } from "../theme";
 import "./chat.css";
+
+export const COMPOSER_DEFAULT_ROWS = 3;
+export const COMPOSER_MIN_HEIGHT = 60;
+export const COMPOSER_MAX_HEIGHT = 400;
+export const COMPOSER_RESIZE_STEP = 20;
+export const COMPOSER_RESIZE_STEP_LARGE = 60;
+
+type ComposerHeight = number | null;
 
 export interface ChatComposerProps {
   /** Accessible name of the form and the text box. */
@@ -56,9 +64,65 @@ export function ChatComposer({
   queued,
 }: ChatComposerProps) {
   const blockedId = useId();
+  const textareaId = useId();
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [height, setHeight] = useState<ComposerHeight>(null);
+  const drag = useRef<{ startY: number; startHeight: number } | null>(null);
   const cursorIndex = useRef<number | null>(null);
   const savedDraft = useRef("");
   const describedBy = blocked ? blockedId : undefined;
+
+  const maxComposerHeight = () =>
+    Math.min(COMPOSER_MAX_HEIGHT, Math.max(COMPOSER_MIN_HEIGHT, Math.round(window.innerHeight * 0.5)));
+  const clampHeight = (next: number) => Math.max(COMPOSER_MIN_HEIGHT, Math.min(maxComposerHeight(), Math.round(next)));
+  // Measure the rendered height so the first drag or key nudge starts from the CSS default 3-row box.
+  const measureHeight = () => {
+    const rendered = textareaRef.current?.getBoundingClientRect().height ?? 0;
+    return rendered > 0 ? rendered : (height ?? COMPOSER_MIN_HEIGHT);
+  };
+
+  const onResizePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    drag.current = { startY: event.clientY, startHeight: measureHeight() };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  };
+
+  const onResizePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    setHeight(clampHeight(drag.current.startHeight - (event.clientY - drag.current.startY)));
+  };
+
+  const endResizeDrag = (event: PointerEvent<HTMLDivElement>) => {
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const onResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? COMPOSER_RESIZE_STEP_LARGE : COMPOSER_RESIZE_STEP;
+    switch (event.key) {
+      case "ArrowUp":
+        setHeight(clampHeight(measureHeight() + step));
+        break;
+      case "ArrowDown":
+        setHeight(clampHeight(measureHeight() - step));
+        break;
+      case "Home":
+        setHeight(COMPOSER_MIN_HEIGHT);
+        break;
+      case "End":
+        setHeight(maxComposerHeight());
+        break;
+      case "Enter":
+        setHeight(null);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
   // Enter sends (or queues while running). Shift+Enter keeps the default newline; Ctrl/Cmd+Enter also sends; Ctrl/Cmd+Shift+Enter
   // steers while running. Up/Down cycles sent history when the caret is on the first/last line, restoring the live draft on return.
   // Esc interrupts a running turn. Enter that confirms an IME composition is left to the IME. A send that is not allowed does nothing,
@@ -135,6 +199,23 @@ export function ChatComposer({
         }
       }}
     >
+      <div
+        className="ws-composer-resize"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize message input"
+        aria-controls={textareaId}
+        aria-valuemin={COMPOSER_MIN_HEIGHT}
+        aria-valuemax={COMPOSER_MAX_HEIGHT}
+        aria-valuenow={height ?? COMPOSER_MIN_HEIGHT}
+        tabIndex={0}
+        onPointerDown={onResizePointerDown}
+        onPointerMove={onResizePointerMove}
+        onPointerUp={endResizeDrag}
+        onPointerCancel={endResizeDrag}
+        onKeyDown={onResizeKeyDown}
+        onDoubleClick={() => setHeight(null)}
+      />
       {queued && queued.length > 0 && (
         <div className="ws-queued-list" aria-label="Queued messages">
           <span className="ws-queued-label">Queued ({queued.length})</span>
@@ -148,8 +229,11 @@ export function ChatComposer({
         </div>
       )}
       <textarea
+        id={textareaId}
+        ref={textareaRef}
         aria-label={label}
-        rows={1}
+        rows={COMPOSER_DEFAULT_ROWS}
+        style={height !== null ? { height: `${height}px` } : undefined}
         value={value}
         placeholder={placeholder}
         disabled={disabled}

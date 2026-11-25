@@ -149,6 +149,9 @@ pub(crate) struct TurnRequest {
     /// The coordinator charter (DPES-1108 phase 7), set only for a project coordinator's turn.
     /// It is instructions, so the prompt places it outside the app state.
     pub charter: Option<String>,
+    /// Rendered `=== USER RULES ===` block from global and/or project rules.
+    /// It is instructions, so the prompt places it outside the app state.
+    pub rules: Option<String>,
     /// Working directory for a Full-tier turn (DPES-1105): the project's folder for a project or
     /// single-project workstream chat, or the configured `home_directory` for a global chat.
     /// `None` (and any non-Full tier) runs in the per-turn scratch directory.
@@ -529,6 +532,57 @@ pub(crate) fn full_turn_working_dir(
     candidate.filter(|path| path.is_dir())
 }
 
+/// Resolves and renders user-defined rules (global + optional project) for one turn.
+pub(crate) fn turn_rules(store: &SqliteStore, target: &ConversationTarget) -> Option<String> {
+    let global = store
+        .orchestrator_settings()
+        .ok()
+        .and_then(|settings| settings.orchestrator_rules);
+    let project = match target {
+        ConversationTarget::Project(project_id) => store
+            .project_defaults(project_id)
+            .ok()
+            .flatten()
+            .and_then(|defaults| defaults.rules)
+            .map(|rules| {
+                (
+                    super::conversation_snapshot::project_label(project_id),
+                    rules,
+                )
+            }),
+        ConversationTarget::Workstream(workstream_id) => {
+            let tasks = store.list_workstream_tasks(workstream_id).ok();
+            let single_project = tasks.and_then(|tasks| {
+                let projects: BTreeSet<&str> =
+                    tasks.iter().map(|t| t.project_id.as_str()).collect();
+                (projects.len() == 1)
+                    .then(|| projects.into_iter().next().map(str::to_owned))
+                    .flatten()
+            });
+            single_project.and_then(|project_id| {
+                store
+                    .project_defaults(&project_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|defaults| defaults.rules)
+                    .map(|rules| {
+                        (
+                            super::conversation_snapshot::project_label(&project_id),
+                            rules,
+                        )
+                    })
+            })
+        }
+        ConversationTarget::Global => None,
+    };
+    orchestrator_core::rules::render(
+        global.as_deref(),
+        project
+            .as_ref()
+            .map(|(label, rules)| (label.as_str(), rules.as_str())),
+    )
+}
+
 /// The reply channel for one turn. Cloneable and safe to use from any thread.
 #[derive(Clone)]
 pub(crate) struct ReplySink {
@@ -678,8 +732,7 @@ impl ReplySink {
     pub(crate) fn complete(&self) {
         let end = std::mem::take(&mut *self.filter()).finish();
         // A failed tail append means the turn is already terminal, or the store
-        // is failing. A held block is never present with a tail, so the turn
-        // still completes without one.
+        // is failing; the turn still completes.
         if !end.tail.is_empty() {
             let _ = self.append(&end.tail);
         }
@@ -1223,6 +1276,7 @@ impl ConversationService {
                     // A turn with no user words: a wake, or a relay of an agent's report.
                     wake.is_none() && relay.is_none(),
                     &self.runtime.last_known_catalogs(),
+                    choice,
                 );
                 // A turn nobody asked for sees no path or token a task title may hold.
                 let snapshot = if wake.is_some() {
@@ -1245,6 +1299,7 @@ impl ConversationService {
                 }
                 _ => None,
             },
+            rules: turn_rules(&self.shared.store, target),
             working_dir: (tier == PermissionLevel::Full)
                 .then(|| full_turn_working_dir(&self.shared.store, target))
                 .flatten(),
@@ -1516,7 +1571,10 @@ impl ConversationService {
     }
 
     fn drain_next_queued(&self, target: &ConversationTarget) {
-        let Ok(Some(queued)) = self.shared.store.pop_next_queued_conversation_message(target)
+        let Ok(Some(queued)) = self
+            .shared
+            .store
+            .pop_next_queued_conversation_message(target)
         else {
             return;
         };
@@ -1581,7 +1639,10 @@ mod mcp_gate_tests {
         let b = repo_b.to_str().unwrap().to_owned();
         let h = home.to_str().unwrap().to_owned();
 
-        assert_eq!(full_turn_working_dir(&store, &ConversationTarget::Global), None);
+        assert_eq!(
+            full_turn_working_dir(&store, &ConversationTarget::Global),
+            None
+        );
         store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
                 home_directory: Some(Some(h.clone())),
@@ -1597,7 +1658,12 @@ mod mcp_gate_tests {
             full_turn_working_dir(&store, &ConversationTarget::Project(a.clone())),
             Some(repo_a.clone())
         );
-        let missing = temp.path().join("does-not-exist").to_str().unwrap().to_owned();
+        let missing = temp
+            .path()
+            .join("does-not-exist")
+            .to_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             full_turn_working_dir(&store, &ConversationTarget::Project(missing)),
             None

@@ -5,11 +5,14 @@ import { TASK_AGENT_IDS, agentDisplayName } from "../daemon/agentDisplayNames";
 import {
   FIXTURE_SAVE_TEXT,
   MAX_CHECKS,
+  MAX_RULES_BYTES,
   MERGE_OPTIONS,
   MODE_OPTIONS,
+  byteLength,
   defaultsOf,
   draftOf,
   hasErrors,
+  normalizeRules,
   saveFailureText,
   validateDraft,
   type DefaultsDraft,
@@ -26,6 +29,8 @@ const INVALID_REASON = "Fix the fields marked as invalid before saving.";
 const PREFIX_HINT =
   "Task branches start with this. Letters, digits, dot, dash, underscore and slash, ending with a slash (for example mcao/). Not orchestrator/. Leave empty to use the machine-wide prefix.";
 const CHECKS_HINT = `Each command runs without a shell: type the program and its arguments separated by spaces. Quotes and variables are not interpreted. Up to ${MAX_CHECKS} commands.`;
+const RULES_HINT =
+  "Standing instructions injected into orchestrator turns for this project. Leave empty to set none.";
 
 const describedBy = (...ids: Array<string | false | null | undefined>) => ids.filter(Boolean).join(" ") || undefined;
 
@@ -41,7 +46,7 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   const [result, setResult] = useState<{ kind: "saved" | "fixture" } | { kind: "failed"; message: string } | null>(null);
   const section = useRef<HTMLElement>(null);
   const busy = useRef(false);
-  const ids = { hint: useId(), prefix: useId(), base: useId(), checks: useId(), reason: useId(), mode: useId() };
+  const ids = { hint: useId(), prefix: useId(), base: useId(), checks: useId(), rules: useId(), reason: useId(), mode: useId() };
 
   const { tried, guard } = useSaveGuard();
   useEffect(() => setFresh(null), [loaded]);
@@ -241,6 +246,27 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
             ))}
           </select>
         </label>
+
+        <label className="ps-wide">
+          Project rules
+          <textarea
+            rows={6}
+            value={draft.rules}
+            disabled={locked}
+            aria-invalid={errors.rules !== null}
+            aria-describedby={describedBy(ids.rules, errors.rules !== null && `${ids.rules}-error`, locked && ids.reason)}
+            onChange={(e) => update({ rules: e.target.value })}
+          />
+        </label>
+        <p id={ids.rules} className="muted ps-wide">
+          {RULES_HINT} ({(normalizeRules(draft.rules) === null ? 0 : byteLength(normalizeRules(draft.rules)!)).toLocaleString()} /{" "}
+          {MAX_RULES_BYTES.toLocaleString()} bytes)
+        </p>
+        {errors.rules !== null && (
+          <Notice tone="bad" id={`${ids.rules}-error`} role="alert" className="ps-wide">
+            {errors.rules}
+          </Notice>
+        )}
 
         <div className="ps-form-footer">
           <SaveButton label="Save project defaults" reason={reason} saving={saving} tried={tried} reasonId={ids.reason} />

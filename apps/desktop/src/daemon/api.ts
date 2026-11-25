@@ -34,6 +34,7 @@ import type {
   DeliveryRequest,
   DeliveryResult,
   ProjectRow,
+  ProjectRemoveResultWire,
   ProjectDefaultsResultWire,
   ProjectDefaultsWire,
   EffectivePolicyParams,
@@ -86,8 +87,13 @@ import type {
   BriefResultWire,
   GrantCreateResultWire,
   GrantRevokeResultWire,
+  GrantDeleteResultWire,
   GrantsCreateParams,
   GrantsListWire,
+  CliGrantsGrantParams,
+  CliGrantsGrantResultWire,
+  CliGrantsListWire,
+  CliGrantsRevokeResultWire,
   MemoryKindWire,
   MemoryListWire,
   MemoryRemoveWire,
@@ -175,6 +181,11 @@ export class DaemonApi {
 
   projectsRegister(path: string): Promise<ProjectRow> {
     return this.session.request("projects.register", { path });
+  }
+
+  /** Archives a project so it no longer appears in the repository list. User-only. */
+  async projectsRemove(projectId: string, idempotencyKey: string): Promise<ProjectRemoveResultWire> {
+    return this.session.request("projects.remove", { project_id: realId(projectId), idempotency_key: idempotencyKey });
   }
 
   /** DPES-1105. A project's delivery defaults; `local-only` when none are saved. A daemon without the method rejects as a missing feature. */
@@ -887,7 +898,7 @@ export class DaemonApi {
    * must name at least one field. User-only, like `settingsSet`.
    */
   settingsSetGroups(
-    patch: Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults">,
+    patch: Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules">,
     idempotencyKey: string,
   ): Promise<SettingsWire> {
     return this.session.request("settings.set", { idempotency_key: idempotencyKey, ...patch });
@@ -982,6 +993,27 @@ export class DaemonApi {
   /** DPES-1105 Phase 5. Ends a standing approval now. User-only. */
   async grantsRevoke(grantId: string, idempotencyKey: string): Promise<GrantRevokeResultWire> {
     return this.session.request("grants.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
+  }
+
+  /** Soft-deletes a standing approval (revoking first if active). User-only. */
+  async grantsDelete(grantId: string, idempotencyKey: string): Promise<GrantDeleteResultWire> {
+    return this.session.request("grants.delete", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
+  }
+
+  /** Time-bound CLI permissions and guarded CLI policy. A read; needs `cli_permissions`. */
+  async cliPermissionsList(includeEnded = true, limit = 50): Promise<CliGrantsListWire> {
+    return this.session.request("cli_permissions.list", { include_ended: includeEnded, limit });
+  }
+
+  /** Grants one guarded CLI for a duration and scope. User-only. */
+  async cliPermissionsGrant(params: CliGrantsGrantParams): Promise<CliGrantsGrantResultWire> {
+    if (params.scope.kind === "project") realId(params.scope.id);
+    return this.session.request("cli_permissions.grant", params);
+  }
+
+  /** Revokes a CLI permission grant immediately. User-only. */
+  async cliPermissionsRevoke(grantId: string, idempotencyKey: string): Promise<CliGrantsRevokeResultWire> {
+    return this.session.request("cli_permissions.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
   }
 
   /** DPES-1108 phase 6. One memory document with its archive and limits. A read; needs `standing_approvals`. */

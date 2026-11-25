@@ -16,6 +16,7 @@ body:has(.shell) {
   --shell-panel: var(--panel, #fff);
   --shell-soft: var(--soft, #f2f7fc);
   --shell-muted: var(--muted, #3a4652);
+  position: relative;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   height: 100dvh;
@@ -122,13 +123,24 @@ body:has(.shell) {
   min-width: 0;
   grid-column: 1;
   grid-row: 1 / span 2;
-  padding: 24px 16px 14px;
+  padding: 24px 16px 32px;
   overflow-y: auto;
   /* Translucent tint of the theme surface (wireframe `.sidebar`): the ambient background shows through,
      and the theme tokens below supply the colors in both themes. */
   background: color-mix(in srgb, var(--soft) 45%, transparent);
   border-right: 1px solid var(--shell-line);
   color: var(--ink);
+}
+
+.shell-version {
+  position: absolute;
+  bottom: 8px;
+  left: 16px;
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+  color: var(--subtle);
+  font: 11px/1.2 var(--font-mono, ui-monospace, monospace);
 }
 
 .shell-brand {
@@ -318,7 +330,7 @@ body:has(.shell) {
   }
 
   .shell-sidebar {
-    padding: 20px 12px 12px;
+    padding: 20px 12px 32px;
   }
 
   .shell-topbar {
@@ -440,7 +452,8 @@ body:has(.shell) {
   }
 
   .shell-sidebar,
-  .shell-strip {
+  .shell-strip,
+  .shell-version {
     display: none;
   }
 }

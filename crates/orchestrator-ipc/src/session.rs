@@ -499,6 +499,7 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "projects.register"
         | "projects.get_defaults"
         | "projects.effective_policy"
+        | "projects.remove"
         | "projects.set_defaults" => Some(Capability::Projects),
         // DPES-673: draft normalization shares the capability of the submit it feeds.
         "tasks.submit" | "tasks.list" | "tasks.get" | "tasks.cancel" | "tasks.retry"
@@ -545,7 +546,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "decisions.list" | "decisions.answer" | "decisions.defer" | "decisions.reconcile" => {
             Some(Capability::Holds)
         }
-        "grants.create" | "grants.revoke" | "grants.list" => Some(Capability::StandingApprovals),
+        "grants.create" | "grants.revoke" | "grants.delete" | "grants.list" => {
+            Some(Capability::StandingApprovals)
+        }
         // DPES-1105 phase 5b: the return brief shares the grants capability. Both are open: the
         // brief reads, and the ack only clears the window the user has seen.
         "monitoring.brief" | "monitoring.brief_ack" => Some(Capability::StandingApprovals),
@@ -554,6 +557,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // persistent text every later prompt carries.
         "memory.list" | "memory.set" | "memory.remove" | "memory.restore" => {
             Some(Capability::StandingApprovals)
+        }
+        "cli_permissions.list" | "cli_permissions.grant" | "cli_permissions.revoke" => {
+            Some(Capability::CliPermissions)
         }
         // DPES-1105: watched pull requests. Both only read (a refresh asks the daemon for one
         // fresh view, which it rate limits), so neither is user-only.

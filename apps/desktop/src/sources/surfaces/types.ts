@@ -38,7 +38,7 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
+import type { ApprovalState, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
@@ -931,6 +931,8 @@ export interface GroupsPatch {
   /** The folder a task runs in when no project is clear. `null` clears it; a key left out leaves it alone. */
   homeDirectory?: string | null;
   dispatchDefaults?: DispatchDefaults;
+  /** Global standing rules for every orchestrator turn. `null` clears them; omitted leaves them unchanged. */
+  orchestratorRules?: string | null;
 }
 export interface DispatchDefaults {
   defaultAgent: string | null;
@@ -950,6 +952,8 @@ export interface SettingsSnapshot {
   homeDirectory?: string | null;
   /** Absent from older daemons. Shared by new tasks across projects. */
   dispatchDefaults?: DispatchDefaults;
+  /** Global standing rules for every orchestrator turn; `null` while none are set. Absent from an older daemon. */
+  orchestratorRules?: string | null;
   gate: { state: "open" | "closed"; hold: LoadHold | null; readings: Record<LoadMeterName, LoadReading> };
   /** `disabled_by_environment` only on a test daemon: no load check runs there, so tasks start whatever the load. */
   feed: "sampler" | "disabled_by_environment";
@@ -1247,6 +1251,8 @@ export interface ProjectDefaults {
   mergeMethod: string;
   /** Canonical agent id; null means the machine default agent. */
   agent: string | null;
+  /** Per-project standing rules injected into orchestrator turns; `null` when none are set. */
+  rules: string | null;
 }
 export interface ProjectDefaultsReceipt {
   /** True for fixture data: nothing was sent and nothing was saved. */
@@ -1337,6 +1343,17 @@ export interface GrantReceipt {
   stopped: number;
 }
 
+export interface GrantDeleteReceipt {
+  /** True for fixture data: nothing was sent and nothing was saved. */
+  simulated: boolean;
+  provenance: Provenance;
+  /** "Fixture data: nothing was saved." for a simulated receipt; null from the daemon. */
+  notice: string | null;
+  deleted: boolean;
+  /** Active-grant delete only: approved actions that had not started and were stopped. */
+  stopped: number;
+}
+
 export interface GrantsSource {
   readonly provenance: Provenance;
   /** The grants (ended ones included) and the policy. Derived: `grants.list`. Fixture: one fixture grant and the daemon's limits. */
@@ -1345,6 +1362,55 @@ export interface GrantsSource {
   create(terms: GrantTerms): Promise<GrantReceipt>;
   /** Derived: `grants.revoke`, user-only. Fixture: saves nothing. */
   revoke(grantId: string): Promise<GrantReceipt>;
+  /** Derived: `grants.delete`, user-only. Fixture: saves nothing. */
+  delete(grantId: string): Promise<GrantDeleteReceipt>;
+}
+
+// Time-bound CLI permissions (capability `cli_permissions`). Derived: cli_permissions.list / grant / revoke.
+export type CliGrantScope =
+  | { kind: "machine" }
+  | { kind: "project"; id: string; label: string | null };
+
+export interface CliGrant {
+  id: string;
+  cli: string;
+  scope: CliGrantScope;
+  duration: CliDurationCode | string;
+  createdAtMs: number;
+  expiresAtMs: number | null;
+  revokedAtMs: number | null;
+  status: string;
+}
+
+export interface CliGrantPolicy {
+  guardedClis: string[];
+  durations: CliDurationCode[];
+}
+
+export interface CliGrantsSnapshot {
+  grants: CliGrant[];
+  more: boolean;
+  policy: CliGrantPolicy;
+}
+
+export interface CliGrantInput {
+  cli: string;
+  scope: { kind: "machine" } | { kind: "project"; id: string };
+  duration: CliDurationCode;
+}
+
+export interface CliGrantReceipt {
+  simulated: boolean;
+  provenance: Provenance;
+  notice: string | null;
+  grant: CliGrant;
+}
+
+export interface CliPermissionsSurface {
+  readonly provenance: Provenance;
+  list(includeEnded?: boolean): Promise<SurfaceResult<CliGrantsSnapshot>>;
+  grant(input: CliGrantInput): Promise<CliGrantReceipt>;
+  revoke(grantId: string): Promise<CliGrantReceipt>;
 }
 
 // Preferences and learnings (DPES-1108 phase 6). Derived: memory.list / set / remove / restore (capability `standing_approvals`).
@@ -1437,5 +1503,6 @@ export interface SurfaceSources {
   pulls: PullsSource;
   projectDefaults: ProjectDefaultsSource;
   grants: GrantsSource;
+  cliPermissions: CliPermissionsSurface;
   memory: MemorySource;
 }

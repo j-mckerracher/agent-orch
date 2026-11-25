@@ -2238,7 +2238,7 @@ impl DaemonApi {
 /// names its project by: `p-` and the first four bytes of the SHA-256 of the project id,
 /// in lowercase hex, such as `p-3fa9c1d2`. The id is the repository path, which the code
 /// never reveals.
-pub(super) fn project_code(project_id: &str) -> String {
+pub(crate) fn project_code(project_id: &str) -> String {
     let hash = Sha256::digest(project_id.as_bytes());
     let short: String = hash[..4].iter().map(|byte| format!("{byte:02x}")).collect();
     format!("p-{short}")

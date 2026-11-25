@@ -257,6 +257,18 @@ describe("Agents, the task list", () => {
     expect(await screen.findByText("The last refresh failed; these rows may be out of date.")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Running 1" })).toBeInTheDocument();
   });
+
+  it("exposes the full objective via title on a long task row", async () => {
+    const objective =
+      "Investigate the flaky retry scheduler across multiple workstreams. Ensure queued tasks remain ordered and report the exact failure reason when a worker exits.";
+    const fake = seeded();
+    fake.tasks = [mkTask("t-long", REPO, { state: "Running", contract: { objective }, sessions: [mkSession("s-long")] })];
+    await liveView(fake);
+    const row = screen.getByTestId("agents-row");
+    const name = row.querySelector(".ws-row-name");
+    expect(name).toHaveAttribute("title", objective);
+    expect(name).toHaveTextContent(objective);
+  });
 });
 
 describe("Agents, the task view", () => {

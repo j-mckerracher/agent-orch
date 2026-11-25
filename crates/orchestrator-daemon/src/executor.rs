@@ -1045,6 +1045,7 @@ impl Inner {
         let number = task.attempts.len() as u32 + 1;
         let job = Job {
             task_id: task_id.clone(),
+            project_id: task.contract.project_id.clone(),
             attempt_id: format!("{task_id}-attempt-{number}"),
             session_id: format!("{task_id}-session-{number}"),
             agent: task.contract.agent.clone(),
@@ -1225,6 +1226,11 @@ impl Inner {
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
         let early: Vec<_> = early.iter().map(reply_for_worker).collect();
+        let denied_clis = denied_clis_for_launch(
+            store,
+            job.permission,
+            Some(&crate::api::project_code(&job.project_id)),
+        );
         // The agent launches with the brief, never the bare objective (DPES-1108).
         job.objective = orchestrator_core::brief::render(
             &task.contract,
@@ -1234,6 +1240,8 @@ impl Inner {
                 worktree: (!in_place).then_some(checkout.path.as_path()),
                 plugin_dir: Some(&plugin_dir),
                 inputs: &launch.inputs,
+                denied_clis: &denied_clis,
+                cli_guard_enforced: job.agent != CODEX_AGENT,
             },
             &status_file,
             template,
@@ -1418,6 +1426,7 @@ impl Inner {
         }
         let mut job = Job {
             task_id: task_id.clone(),
+            project_id: contract.project_id.clone(),
             attempt_id: target.attempt_id.clone(),
             session_id: format!("{task_id}-session-{number}-{}", target.sessions + 1),
             agent: contract.agent.clone(),
@@ -1533,6 +1542,7 @@ impl JobSession {
 #[derive(Clone)]
 struct Job {
     task_id: String,
+    project_id: String,
     attempt_id: String,
     session_id: String,
     agent: String,
@@ -1787,6 +1797,23 @@ impl RunChannel<'_> {
 /// cannot disagree; the selected model, effort, workflow agent, status directory and session
 /// are part of the vector, so the check measures them too. The channel flags come after the
 /// level's own, so a CLI that lacks a level flag is named for that flag first.
+pub(crate) fn denied_clis_for_launch(
+    store: &SqliteStore,
+    permission: PermissionLevel,
+    project_code: Option<&str>,
+) -> Vec<String> {
+    if permission == PermissionLevel::Full {
+        return Vec::new();
+    }
+    let now = unix_now_ms();
+    let grants = store
+        .active_cli_grants_for(project_code, now)
+        .unwrap_or_default();
+    orchestrator_core::cli_permission::CliGuardPolicy::default()
+        .project(&grants, project_code, now)
+        .denied_clis
+}
+
 pub(crate) fn agent_command(
     config: &ExecutorConfig,
     agent: &str,
@@ -1795,6 +1822,7 @@ pub(crate) fn agent_command(
     permission: PermissionLevel,
     workflow_agent: Option<&WorkflowAgent>,
     channel: RunChannel<'_>,
+    denied_clis: &[String],
 ) -> Option<(PathBuf, Vec<String>)> {
     let model = selection.and_then(|s| s.model.as_deref());
     let effort = selection.and_then(|s| s.effort.as_deref());
@@ -1840,6 +1868,7 @@ pub(crate) fn agent_command(
                 model,
                 effort,
                 workflow_agent,
+                denied_clis,
             );
             args.extend(task_session::add_dir_args(&channel.write_dirs()));
             if let Some(session) = channel.session {
@@ -1864,6 +1893,7 @@ pub(crate) fn agent_command(
                 permission,
                 config.copilot_credit_cap,
                 workflow_agent,
+                denied_clis,
             );
             args.extend(CopilotAdapter::selection_args(model, effort));
             extend_copilot_channel(&mut args, permission, channel);
@@ -1970,6 +2000,7 @@ async fn spawn_copilot(
     config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
+    denied_clis: &[String],
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     let mut adapter = CopilotAdapter::new();
     if let Some(program) = &config.copilot_program {
@@ -1996,6 +2027,7 @@ async fn spawn_copilot(
         job.permission,
         config.copilot_credit_cap,
         workflow_agent.as_ref(),
+        denied_clis,
     );
     let selection = job.model_selection.as_ref();
     args.extend(CopilotAdapter::selection_args(
@@ -2064,9 +2096,10 @@ async fn spawn_agent(
     config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
+    denied_clis: &[String],
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     if job.agent == COPILOT_AGENT {
-        return spawn_copilot(config, job, workflow_agent).await;
+        return spawn_copilot(config, job, workflow_agent, denied_clis).await;
     }
     let selection = job.model_selection.as_ref();
     let program = config
@@ -2088,6 +2121,7 @@ async fn spawn_agent(
         job.permission,
         workflow_agent.as_ref(),
         job.channel(support),
+        denied_clis,
     ) else {
         return Err(format!(
             "agent {:?} has no daemon launcher for this run at {} permission",
@@ -2137,10 +2171,12 @@ pub(crate) async fn launch_harness_check(
     agent: &str,
     objective: &str,
     scratch: &Scratch,
+    denied_clis: &[String],
 ) -> Result<Box<dyn AgentHandle>, String> {
     let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
     let job = Job {
         task_id: "harness-check".to_owned(),
+        project_id: String::new(),
         attempt_id: session_id.clone(),
         session_id: session_id.clone(),
         agent: agent.to_owned(),
@@ -2156,7 +2192,7 @@ pub(crate) async fn launch_harness_check(
         diag: config.diagnostics.clone(),
         output: Arc::new(OutputStore::default()),
     };
-    match spawn_agent(config, &job, None).await {
+    match spawn_agent(config, &job, None, denied_clis).await {
         Ok((handle, _support)) => Ok(handle),
         Err(LaunchFailure::Compatibility(error)) => Err(error.to_string()),
         Err(LaunchFailure::Other(detail)) => Err(detail),
@@ -2174,7 +2210,14 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
         return Ok(());
     };
-    let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow)).await {
+    let denied_clis = denied_clis_for_launch(
+        store,
+        job.permission,
+        Some(&crate::api::project_code(&job.project_id)),
+    );
+    let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow), &denied_clis)
+        .await
+    {
         Ok(spawned) => spawned,
         Err(error) => {
             let (reason, detail) = match error {

@@ -22,7 +22,7 @@ pub const POLICY_VERSION: &str = "assignment-profile-policy-v1";
 pub const POLICY_SOURCE: &str = "docs/assignment-profile-policy-v1.md";
 /// SHA-256 of `POLICY_SOURCE`, as `sha256:<hex>`.
 pub const POLICY_DIGEST: &str =
-    "sha256:f1d749830030907cf01bc6bde4ce019b11c3cc2093cacd0f08b43449e2f825ca";
+    "sha256:3d4b07cbb23241b5675cd184b781ce0ba9291124a038fd217e6e8c53afa543fe";
 
 /// Most reason codes one decision may name (schema `maxItems`).
 const MAX_REASON_CODES: usize = 16;

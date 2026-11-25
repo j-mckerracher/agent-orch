@@ -30,6 +30,7 @@ import { notOk, observation, okResult } from "./result";
 import { createSearchSource } from "./search";
 import { createLiveMonitoring, MONITORING_METHODS } from "./monitoringLive";
 import { createLiveGrants, GRANTS_METHODS } from "./grants";
+import { CLI_PERMISSIONS_METHODS, createLiveCliPermissions } from "./cliPermissions";
 import { createLiveMemory, MEMORY_METHODS } from "./memory";
 import { createLivePulls, PULLS_METHODS } from "./pulls";
 import { createLiveHolds, HOLDS_METHODS } from "./holds";
@@ -324,6 +325,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
   const pulls = createLivePulls(connection, prov("D16", PULLS_METHODS), now);
   const projectDefaults = createLiveProjectDefaults(connection, prov("D17", PROJECT_DEFAULTS_METHODS), keys, now);
   const grants = createLiveGrants(connection, prov("D17", GRANTS_METHODS), keys, now);
+  const cliPermissions = createLiveCliPermissions(connection, prov("D17", CLI_PERMISSIONS_METHODS), keys, now);
   const memory = createLiveMemory(connection, prov("D17", MEMORY_METHODS), keys, now);
 
   return {
@@ -343,6 +345,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     pulls,
     projectDefaults,
     grants,
+    cliPermissions,
     memory,
   };
 }

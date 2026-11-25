@@ -18,12 +18,13 @@ describe("Settings pages", () => {
       "Agents",
       "Limits",
       "Autonomy",
+      "Rules",
       "Repositories",
       "Memory",
       "Notifications",
       "Appearance",
     ]);
-    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "autonomy", "repositories", "memory", "notifications", "appearance"]);
+    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "autonomy", "rules", "repositories", "memory", "notifications", "appearance"]);
   });
 
   it("settings_opens_the_first_page_for_a_bare_or_unknown_route", () => {
@@ -134,7 +135,7 @@ describe("Find a setting", () => {
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
     expect(screen.getByRole("searchbox", { name: "Find a setting" })).toHaveValue("");
     expect(await screen.findByLabelText("CPU limit (percent)")).toBeInTheDocument();
-    expect(menu().getAllByRole("button")).toHaveLength(7);
+    expect(menu().getAllByRole("button")).toHaveLength(8);
   });
 
   it("search_matches_page_names_and_opens_the_first_result_on_enter", async () => {

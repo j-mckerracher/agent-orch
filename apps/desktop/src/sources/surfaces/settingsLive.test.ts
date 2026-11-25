@@ -42,6 +42,20 @@ describe("live D17 settings adapter", () => {
     });
   });
 
+  it("maps orchestrator rules and sends null to clear them", async () => {
+    const fake = new FakeDaemon();
+    const wire = { ...WIRE, orchestrator_rules: "Always delegate." };
+    fake.stub("settings.get", wire);
+    fake.stub("settings.set", { ...WIRE, orchestrator_rules: null });
+    const source = await settingsOf(fake);
+    expect(await source.get()).toMatchObject({ status: "ok", data: { orchestratorRules: "Always delegate." } });
+    await source.setGroups({ orchestratorRules: null });
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({
+      idempotency_key: expect.any(String),
+      orchestrator_rules: null,
+    });
+  });
+
   it("settings_live_maps_the_wire_to_limits_readings_and_a_hold_and_defaults_the_feed_to_the_sampler", async () => {
     const fake = new FakeDaemon();
     fake.stub("settings.get", WIRE);

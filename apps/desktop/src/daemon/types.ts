@@ -32,7 +32,8 @@ export type Capability =
   | "monitoring"
   | "holds"
   | "landing"
-  | "standing_approvals";
+  | "standing_approvals"
+  | "cli_permissions";
 
 export const ALL_CAPABILITIES: readonly Capability[] = [
   "health",
@@ -60,6 +61,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "holds",
   "landing",
   "standing_approvals",
+  "cli_permissions",
 ];
 
 /** The capabilities the UI requests: every capability the daemon offers (M5-02, M5-02b, M5-02c). */
@@ -85,6 +87,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "holds",
   "landing",
   "standing_approvals",
+  "cli_permissions",
 ];
 
 export interface Welcome {
@@ -236,6 +239,12 @@ export interface ProjectRow {
   archived?: true;
 }
 
+/** `projects.remove` result (user-only). `removed` is false when already archived. */
+export interface ProjectRemoveResultWire {
+  id: string;
+  removed: boolean;
+}
+
 /** A project's delivery defaults on the wire (`projects.get_defaults` and `projects.set_defaults`, DPES-1105). */
 export interface ProjectDefaultsWire {
   /** `local-only`, `direct-pr` or `no-mistakes`; kept a string so a newer mode survives. */
@@ -248,6 +257,10 @@ export interface ProjectDefaultsWire {
   merge_method: string;
   /** Canonical agent id; null inherits the machine default agent. */
   agent: string | null;
+  /** The checks a `small` task runs; a save without it keeps the stored marks. Absent from older daemons. */
+  focused_checks?: string[][];
+  /** Per-project standing rules injected into orchestrator turns; `null` when none are set. Absent from older daemons. */
+  rules?: string | null;
 }
 
 /** `projects.get_defaults` and `projects.set_defaults` result. */
@@ -1165,6 +1178,8 @@ export interface SettingsWire {
   /** The folder a task runs in when it is not clear which project it belongs to; `null` while none is set. Absent from an older daemon. */
   home_directory?: string | null;
   dispatch_defaults?: DispatchDefaultsWire;
+  /** Global standing rules injected into every orchestrator turn; `null` while none are set. Absent from an older daemon. */
+  orchestrator_rules?: string | null;
 }
 
 export interface DispatchDefaultsWire {
@@ -1202,6 +1217,8 @@ export interface SettingsPatchWire {
   /** The folder to run in when no project is clear; `null` clears it. The daemon refuses a folder that does not exist. */
   home_directory?: string | null;
   dispatch_defaults?: DispatchDefaultsWire;
+  /** Global standing rules injected into every orchestrator turn; `null` clears them. */
+  orchestrator_rules?: string | null;
 }
 
 /** Automatic monitoring is limited to Global and workstream conversation targets. */
@@ -1478,6 +1495,66 @@ export interface GrantCreateResultWire {
 export interface GrantRevokeResultWire {
   grant: GrantWire;
   stopped: number;
+}
+
+/** `grants.delete` result (user-only). `deleted` is false when already deleted; `stopped` counts pending approved actions stopped. */
+export interface GrantDeleteResultWire {
+  deleted: boolean;
+  stopped: number;
+}
+
+/** Time-bound CLI permission duration code (capability `cli_permissions`). */
+export type CliDurationCode = "1h" | "1d" | "30d" | "6m" | "1y" | "forever";
+
+/** Status of a CLI permission grant. */
+export type CliGrantStatus = "active" | "expired" | "revoked";
+
+/** Scope of a CLI permission grant: machine-wide or a single project code. */
+export type CliGrantScopeWire =
+  | { kind: "machine" }
+  | { kind: "project"; id: string; label?: string };
+
+/** One CLI permission grant (capability `cli_permissions`). `status` stays open so newer states survive. */
+export interface CliGrantWire {
+  id: string;
+  cli: string;
+  scope: CliGrantScopeWire;
+  duration: CliDurationCode | (string & {});
+  created_at_ms: number;
+  expires_at_ms: number | null;
+  revoked_at_ms: number | null;
+  status: CliGrantStatus | (string & {});
+}
+
+/** Guarded CLIs and allowed duration codes advertised by the daemon. */
+export interface CliGrantPolicyWire {
+  guarded_clis: string[];
+  durations: CliDurationCode[];
+}
+
+/** `cli_permissions.list` result. */
+export interface CliGrantsListWire {
+  grants: CliGrantWire[];
+  more: boolean;
+  policy: CliGrantPolicyWire;
+}
+
+/** `cli_permissions.grant` params (user-only). */
+export interface CliGrantsGrantParams {
+  cli: string;
+  scope: { kind: "machine" } | { kind: "project"; id: string };
+  duration: CliDurationCode;
+  idempotency_key: string;
+}
+
+/** `cli_permissions.grant` result. */
+export interface CliGrantsGrantResultWire {
+  grant: CliGrantWire;
+}
+
+/** `cli_permissions.revoke` result (user-only). */
+export interface CliGrantsRevokeResultWire {
+  grant: CliGrantWire;
 }
 
 /** A memory document's kind (capability `standing_approvals`, DPES-1108 phase 6). */

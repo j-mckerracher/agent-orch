@@ -46,7 +46,7 @@ function TaskRow({ row, wait, onOpen }: { row: WorkRow; wait?: QueueWait; onOpen
       <button type="button" className="ws-row-card" data-testid="agents-row" onClick={() => onOpen(row.id)}>
         <span className="ws-dot" data-tone={stateTone(row.state)} aria-hidden="true" />
         <span className="ws-row-main">
-          <span className="ws-row-name">{row.objective}</span>
+          <span className="ws-row-name" title={row.objective}>{row.objective}</span>
           <small>{taskSubtitle(row)}</small>
           <QueueWaitNote state={row.state} wait={wait} />
           {row.stalled && <small>{stallText(row.stalled)}</small>}
