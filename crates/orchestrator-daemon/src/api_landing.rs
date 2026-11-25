@@ -235,7 +235,7 @@ pub(super) fn with_project_merge_methods(store: &SqliteStore, block: ActionBlock
         let row = store
             .project_defaults_or_local(&task.contract.project_id)
             .ok()?;
-        Some(super::projects_defaults::typed(&row).merge_method)
+        Some(row.typed().merge_method)
     })
 }
 
@@ -248,7 +248,7 @@ pub(super) fn landing_of(
 ) -> Result<(ProjectMode, MergeMethod), StoreError> {
     Ok(match store.project_defaults(project_id)? {
         Some(row) => {
-            let defaults = super::projects_defaults::typed(&row);
+            let defaults = row.typed();
             (defaults.mode, defaults.merge_method)
         }
         None => (

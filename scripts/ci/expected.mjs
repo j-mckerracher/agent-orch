@@ -205,7 +205,8 @@ export const MACOS = {
   // Interactive-session contract tests (DPES-1180) add 72 tests in interactive_contract_suite and 5 adapter edge tests (copilot_acp_adapter +3, claude_code_stream_adapter +2): 1135 becomes 1212. Measured on macOS with `cargo test --locked --workspace` excluding daemon, store and ipc.
   // Agent locate fallback folders (DPES-1106) add 2 portable tests in orchestrator-agents (locate::tests): 1212 becomes 1214.
   // DPES-767 adds five workspace tests (orchestrator-core verification_selection 1, orchestrator-engine tests/verify 4): 1329 becomes 1334.
-  workspace: { passed: 1356, ignored: 2 },
+  // DPES-1044 adds three workspace tests in orchestrator-cli (tests/cli.rs 2, src/cli.rs unit 1): 1356 becomes 1359. Measured on macOS, CI run 45570460004.
+  workspace: { passed: 1359, ignored: 2 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
   // DPES-1106 macOS read-only parent Contents swap adds 2 macOS-only updater tests: 71 becomes 73.
   tauri: { passed: 83, sequence: [83, 0, 0] },

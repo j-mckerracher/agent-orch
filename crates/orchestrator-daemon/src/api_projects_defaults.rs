@@ -107,18 +107,6 @@ fn branch_prefix_refused(error: &orchestrator_git::Error) -> RpcError {
     })
 }
 
-/// The typed defaults of a stored row. The table refuses an unknown mode or method, so the
-/// fallbacks only name the least authority.
-pub(super) fn typed(row: &ProjectDefaultsRow) -> ProjectDefaults {
-    ProjectDefaults {
-        mode: ProjectMode::parse(&row.mode).unwrap_or(ProjectMode::LocalOnly),
-        base_branch: row.base_branch.clone(),
-        branch_prefix: row.branch_prefix.clone(),
-        checks: row.checks.clone(),
-        merge_method: MergeMethod::parse(&row.merge_method).unwrap_or_default(),
-    }
-}
-
 /// The envelope a task of `kind` proposed from chat is checked against, for the project
 /// `project_id` (`None` when it is unknown). No project, no row and `local-only` all give the
 /// fixed chat envelope, so a project that never set a default behaves as before. A pull-request
@@ -142,7 +130,7 @@ pub(super) fn envelope_for(
     let Some(row) = store.project_defaults(project_id)? else {
         return Ok(chat_task_envelope());
     };
-    let defaults = typed(&row);
+    let defaults = row.typed();
     if defaults.mode == ProjectMode::LocalOnly {
         return Ok(chat_task_envelope());
     }
@@ -250,7 +238,7 @@ impl DaemonApi {
             .project_defaults(project_id)
             .map_err(map_store_error)?
             .as_ref()
-            .map(typed);
+            .map(ProjectDefaultsRow::typed);
         let machine = self
             .store
             .orchestrator_settings()
@@ -472,7 +460,7 @@ impl DaemonApi {
         }
         let project_id = project_id_for_code(&self.store, &propose.project)?;
         let row = self.store.project_defaults(&project_id).ok()??;
-        let defaults = typed(&row);
+        let defaults = row.typed();
         if defaults.mode == ProjectMode::LocalOnly {
             return None;
         }

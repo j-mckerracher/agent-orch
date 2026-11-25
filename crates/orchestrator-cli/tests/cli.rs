@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use orchestrator_private_fs::DataDirectoryLock;
 use orchestrator_runtime::is_process_running;
-use orchestrator_store::{SqliteStore, Store};
+use orchestrator_store::{ProjectDefaultsRow, SqliteStore, Store};
 use tempfile::TempDir;
 
 const CLI: &str = env!("CARGO_BIN_EXE_orchestrator-cli");
@@ -68,6 +68,10 @@ fn successful_script() -> &'static str {
 }
 
 fn run_success(fixture: &Fixture, task_id: &str) -> Output {
+    run_success_with(fixture, task_id, &[])
+}
+
+fn run_success_with(fixture: &Fixture, task_id: &str, extra: &[&str]) -> Output {
     let output = Command::new(CLI)
         .arg("--data-dir")
         .arg(&fixture.data)
@@ -82,6 +86,7 @@ fn run_success(fixture: &Fixture, task_id: &str) -> Output {
         .arg("main")
         .arg("--agent-program")
         .arg(&fixture.agent)
+        .args(extra)
         .output()
         .expect("run CLI");
     assert!(
@@ -93,6 +98,19 @@ fn run_success(fixture: &Fixture, task_id: &str) -> Output {
     output
 }
 
+#[test]
+fn run_records_the_requested_profile_on_the_assignment() {
+    let fixture = fixture(successful_script());
+    register_project_with_checks(&fixture, "direct-pr", vec![vec!["true".to_owned()]]);
+    run_success_with(&fixture, "high-risk-task", &["--profile", "high-risk"]);
+    let store = SqliteStore::new(&fixture.data.join("store.sqlite")).unwrap();
+    let task = store.get("high-risk-task").unwrap();
+    assert_eq!(
+        task.assignment.map(|assignment| assignment.profile()),
+        Some(AssignmentProfile::HighRisk)
+    );
+}
+
 fn run_cli(fixture: &Fixture, command: &str, task_id: &str) -> Output {
     Command::new(CLI)
         .arg("--data-dir")
@@ -101,6 +119,53 @@ fn run_cli(fixture: &Fixture, command: &str, task_id: &str) -> Output {
         .arg(task_id)
         .output()
         .expect("run CLI command")
+}
+
+fn register_project_with_checks(fixture: &Fixture, mode: &str, checks: Vec<Vec<String>>) {
+    let store = SqliteStore::new(&fixture.data.join("store.sqlite")).unwrap();
+    let project_id = fs::canonicalize(&fixture.repo)
+        .unwrap()
+        .display()
+        .to_string();
+    store
+        .register_project(&Project {
+            id: project_id.clone(),
+            root_path: project_id.clone(),
+            settings: serde_json::json!({}),
+        })
+        .unwrap();
+    store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id,
+            mode: mode.to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks,
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn run_admits_task_with_project_checks_and_standard_profile() {
+    let fixture = fixture(successful_script());
+    register_project_with_checks(&fixture, "direct-pr", vec![vec!["true".to_owned()]]);
+    run_success(&fixture, "checked-task");
+    let store = SqliteStore::new(&fixture.data.join("store.sqlite")).unwrap();
+    let task = store.get("checked-task").unwrap();
+    assert_eq!(
+        task.contract.verification,
+        VerificationPolicy::Commands {
+            commands: vec![vec!["true".to_owned()]],
+        }
+    );
+    assert_eq!(
+        task.assignment.map(|assignment| assignment.profile()),
+        Some(AssignmentProfile::Standard)
+    );
 }
 
 fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {

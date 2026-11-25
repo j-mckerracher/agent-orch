@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use orchestrator_core::assignment_profile::AssignmentProfile;
 
 use crate::workflow;
 
@@ -40,6 +41,9 @@ enum Commands {
         /// Codex executable path or name resolved through PATH.
         #[arg(long, default_value = "codex")]
         agent_program: PathBuf,
+        /// Verification profile: docs-only, small, standard, or high-risk.
+        #[arg(long, value_parser = parse_profile, default_value = "standard")]
+        profile: AssignmentProfile,
     },
     /// List stored task IDs and states.
     Tasks,
@@ -85,6 +89,12 @@ enum Commands {
     },
 }
 
+fn parse_profile(value: &str) -> Result<AssignmentProfile, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned())).map_err(|_| {
+        format!("unknown profile `{value}`: use docs-only, small, standard, or high-risk")
+    })
+}
+
 pub async fn execute(cli: Cli) -> Result<i32, String> {
     let data_dir = workflow::data_dir(cli.data_dir)?;
     match cli.command {
@@ -94,6 +104,7 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             objective,
             base_ref,
             agent_program,
+            profile,
         } => {
             workflow::run_task(
                 &data_dir,
@@ -102,6 +113,7 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
                 &objective,
                 &base_ref,
                 &agent_program,
+                profile,
             )
             .await
         }
@@ -195,5 +207,46 @@ mod tests {
     fn rejects_run_without_repository_or_objective() {
         assert!(Cli::try_parse_from(["agent-orch", "run"]).is_err());
         assert!(Cli::try_parse_from(["agent-orch", "run", "--repo", "/tmp/repo",]).is_err());
+    }
+
+    #[test]
+    fn run_profile_defaults_to_standard_and_accepts_wire_names() {
+        let run_profile = |extra: &[&str]| {
+            let args = [
+                "agent-orch",
+                "run",
+                "--repo",
+                "/tmp/repo",
+                "--objective",
+                "edit file",
+            ]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect::<Vec<_>>();
+            match Cli::try_parse_from(args).expect("run parses").command {
+                Commands::Run { profile, .. } => profile,
+                _ => panic!("expected the run command"),
+            }
+        };
+        assert_eq!(run_profile(&[]), AssignmentProfile::Standard);
+        assert_eq!(
+            run_profile(&["--profile", "docs-only"]),
+            AssignmentProfile::DocsOnly
+        );
+        assert_eq!(
+            run_profile(&["--profile", "high-risk"]),
+            AssignmentProfile::HighRisk
+        );
+        assert!(Cli::try_parse_from([
+            "agent-orch",
+            "run",
+            "--repo",
+            "/tmp/repo",
+            "--objective",
+            "edit file",
+            "--profile",
+            "docs",
+        ])
+        .is_err());
     }
 }

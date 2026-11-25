@@ -36,7 +36,7 @@ use orchestrator_store::{
 
 use super::actions::map_resolve_error;
 use super::conversation_runtime::level_may_act_unattended;
-use super::projects_defaults::{envelope_for, project_id_for_code, typed};
+use super::projects_defaults::{envelope_for, project_id_for_code};
 use super::*;
 
 /// The approver an autonomous run records: the orchestrator agent itself. Its proposal names the
@@ -333,7 +333,7 @@ impl DaemonApi {
             .store
             .project_defaults(project_id)
             .ok()?
-            .map(|row| typed(&row).mode.delivery());
+            .map(|row| row.typed().mode.delivery());
         let preferred = match (kind, mode) {
             (TaskKind::Investigate, _) => DeliveryPolicy::ReportOnly,
             (TaskKind::Implement, Some(delivery)) => delivery,

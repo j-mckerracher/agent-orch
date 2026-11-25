@@ -28,10 +28,13 @@ The task runs in a new worktree under the data directory, never in your checkout
 | `--task-id` | generated | Stable task ID |
 | `--base-ref` | `main` | Commit or branch to start the worktree from |
 | `--agent-program` | `codex` | Codex executable path or name |
+| `--profile` | `standard` | Verification profile: `docs-only`, `small`, `standard`, or `high-risk` |
+
+Project checks apply. A project's `direct-pr` or `no-mistakes` defaults run their checks as the task's verification, narrowed by the profile as for daemon tasks. The profile is a floor: a candidate whose changes need more than the profile raises it, and a change set that cannot be classified runs every check. So `docs-only` runs none only while every changed path is ordinary prose. `small` runs the focused checks (or all of them when none is focused), and `standard` and `high-risk` run all of them. CLI tasks always deliver to local review, whatever the project's `direct-pr` or `no-mistakes` default.
 
 ### Result
 
-When Codex finishes, the CLI records the candidate commit and prints `candidate: <commit>`. It exits 0 on success, 130 after a confirmed cancellation, and nonzero on failure.
+When Codex finishes, the CLI records the candidate commit and prints `candidate: <commit>`. It exits 0 on success, 130 after a confirmed cancellation, and nonzero on failure. A verification failure prints `status: VerificationFailed (<reason>)`, exits nonzero, and keeps the worktree.
 
 ## Inspect and review
 

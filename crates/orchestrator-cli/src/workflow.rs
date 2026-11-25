@@ -28,14 +28,15 @@ use orchestrator_agents::{
     CodexAdapter,
 };
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
-use orchestrator_core::contract::{
-    AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
-};
+#[cfg(test)]
+use orchestrator_core::contract::VerificationPolicy;
+use orchestrator_core::contract::{AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind};
 use orchestrator_core::identity::{
     plan_process_reconciliation, ProcessClassification, ProcessIdentity, ProcessObservation,
     ProcessPlatform,
 };
 use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
+use orchestrator_core::policy_layers::{self, TaskChoice};
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState};
 #[cfg(test)]
@@ -282,6 +283,7 @@ pub async fn run_task(
     objective: &str,
     base_ref: &str,
     agent_program: &Path,
+    profile: AssignmentProfile,
 ) -> Result<i32, String> {
     let repository = Repository::new(repo_path)
         .map_err(|error| format!("cannot use repository {}: {error}", repo_path.display()))?;
@@ -325,15 +327,35 @@ pub async fn run_task(
     let store = open_store(&data_target.path)?;
     ensure_project_registered(&store, &repository)?;
     reconcile_before_scheduling(&store)?;
+    let project_id = repository.path().display().to_string();
+    let project = store
+        .get_project(&project_id)
+        .map_err(|error| format!("cannot read project {project_id}: {error}"))?;
+    let stored = store
+        .project_defaults(&project_id)
+        .map_err(|error| format!("cannot read defaults of project {project_id}: {error}"))?
+        .map(|row| row.typed());
+    let machine = store
+        .orchestrator_settings()
+        .map_err(|error| format!("cannot read machine defaults: {error}"))?
+        .policy_defaults;
+    // The layers a daemon submission resolves (DPES-692): the project's stored row, else the
+    // machine default. A CLI task names no choice, so every field inherits.
+    let effective = policy_layers::resolve(
+        &TaskChoice::default(),
+        stored.as_ref(),
+        &machine,
+        project.is_in_place(),
+    );
     let contract = TaskContract {
         id: task_id.clone(),
-        project_id: repository.path().display().to_string(),
+        project_id,
         parent_id: None,
         objective: objective.to_string(),
         kind: TaskKind::Implement,
         agent: "codex".to_string(),
         dependencies: Vec::new(),
-        verification: VerificationPolicy::None,
+        verification: effective.verification.value,
         delivery: DeliveryPolicy::LocalReview,
         autonomy: AutonomyPolicy::WorkspaceWrites,
         max_retries: 0,
@@ -345,9 +367,8 @@ pub async fn run_task(
     let base_commit = repository
         .resolve_base_ref(base_ref)
         .map_err(|error| format!("cannot resolve base {base_ref} for task {task_id}: {error}"))?;
-    let assignment =
-        TaskAssignment::provisional(AssignmentProfile::Standard, &contract, &base_commit)
-            .map_err(|error| format!("cannot admit task {task_id}: {error}"))?;
+    let assignment = TaskAssignment::provisional(profile, &contract, &base_commit)
+        .map_err(|error| format!("cannot admit task {task_id}: {error}"))?;
     store
         .create(&contract, &assignment)
         .map_err(|error| format!("cannot record task {task_id}: {error}"))?;

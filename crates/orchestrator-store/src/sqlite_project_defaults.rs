@@ -2,10 +2,11 @@
 //!
 //! A project has a row only when the user sets a default. A project with no row reads as
 //! [`ProjectDefaultsRow::local`], and a read never writes. The mode is stored as its wire name
-//! (`local-only`, `direct-pr`, `no-mistakes`); the typed mode lives in core, and the daemon
-//! converts. The database bounds each text column and refuses control characters; the store
-//! checks the same rules first, so bad input is a [`ProjectDefaultsError`] and never a raw
-//! constraint message. The Git ref rules for a branch name are the daemon's
+//! (`local-only`, `direct-pr`, `no-mistakes`); the typed mode lives in core, and
+//! [`ProjectDefaultsRow::typed`] converts it. The database bounds each text column and refuses
+//! control characters; the store checks the same rules first, so bad input is a
+//! [`ProjectDefaultsError`] and never a raw constraint message. The Git ref rules for a branch
+//! name are the daemon's
 //! (`is_safe_branch_name`), not repeated here.
 //!
 //! A row is replaced, never deleted: the delete gate in the migration refuses it.
@@ -14,6 +15,7 @@
 use std::fmt;
 use std::io;
 
+use orchestrator_core::project_mode::{MergeMethod, ProjectDefaults, ProjectMode};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqliteConnection};
 
@@ -65,6 +67,18 @@ impl ProjectDefaultsRow {
             merge_method: "squash".to_owned(),
             agent: None,
             updated_at: String::new(),
+        }
+    }
+
+    /// The typed defaults of this row. The table refuses an unknown mode or method, so the
+    /// fallbacks only name the least authority.
+    pub fn typed(&self) -> ProjectDefaults {
+        ProjectDefaults {
+            mode: ProjectMode::parse(&self.mode).unwrap_or(ProjectMode::LocalOnly),
+            base_branch: self.base_branch.clone(),
+            branch_prefix: self.branch_prefix.clone(),
+            checks: self.checks.clone(),
+            merge_method: MergeMethod::parse(&self.merge_method).unwrap_or_default(),
         }
     }
 }
