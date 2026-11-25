@@ -22,7 +22,7 @@ const EMPTY_TEXT: Record<TaskTab, string> = {
 function matchesQuery(row: WorkRow, query: string): boolean {
   const needle = query.trim().toLowerCase();
   if (needle === "") return true;
-  return [row.id, row.objective, row.project ?? "", row.agent, agentDisplayName(row.agent)].some((text) =>
+  return [row.id, row.title, row.objective, row.project ?? "", row.agent, agentDisplayName(row.agent)].some((text) =>
     text.toLowerCase().includes(needle),
   );
 }
@@ -45,7 +45,7 @@ function TaskRow({ row, wait, onOpen }: { row: WorkRow; wait?: QueueWait; onOpen
       <button type="button" className="ws-row-card" data-testid="agents-row" onClick={() => onOpen(row.id)}>
         <span className="ws-dot" data-tone={stateTone(row.state)} aria-hidden="true" />
         <span className="ws-row-main">
-          <span className="ws-row-name" title={row.objective}>{row.objective}</span>
+          <span className="ws-row-name" title={row.objective}>{row.title}</span>
           <small>{taskSubtitle(row)}</small>
           <QueueWaitNote state={row.state} wait={wait} />
           <ToolsNotice notice={row.toolsNotice} />

@@ -1,5 +1,5 @@
 /** Pure derivations for the Agents view (M7-14). No React, no I/O. */
-import type { Approval, SessionEntry, TaskRecord, TaskState, ToolsNoticeWire } from "../../../daemon/types";
+import { taskDisplayTitle, type Approval, type SessionEntry, type TaskRecord, type TaskState, type ToolsNoticeWire } from "../../../daemon/types";
 import type { PreviewTask, TaskRef } from "../../../sources/types";
 import type { PermissionLevel } from "../../../sources/surfaces/types";
 import { basename, matchesFilter } from "../../format";
@@ -33,6 +33,7 @@ export interface WorkAttempt {
 export interface WorkRow {
   id: string;
   origin: "real" | "fixture";
+  title: string;
   objective: string;
   agent: string;
   /** Repository name; null for a preview task, which has none. */
@@ -79,6 +80,7 @@ export function rowFromTask(task: TaskRecord, entries: readonly SessionEntry[] |
   return {
     id: task.contract.id,
     origin: "real",
+    title: taskDisplayTitle(task.contract),
     objective: task.contract.objective,
     agent: task.contract.agent,
     project: basename(task.contract.project_id),
@@ -104,6 +106,7 @@ export function rowsFromPreview(previews: readonly PreviewTask[]): WorkRow[] {
   return previews.map((task) => ({
     id: task.id,
     origin: "fixture",
+    title: task.objective,
     objective: task.objective,
     agent: task.agent,
     project: null,

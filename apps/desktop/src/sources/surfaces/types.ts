@@ -73,6 +73,8 @@ export interface WorkstreamTask {
   projectId: string;
   /** The objective this task is linked under; null when linked to the workstream only. */
   objectiveId: string | null;
+  /** Optional short display title from the task contract. */
+  title?: string;
   /** Task contract objective text; empty when `tasks.list` no longer returns the linked task. */
   objective: string;
   state: TaskState;

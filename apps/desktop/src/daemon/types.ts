@@ -131,6 +131,8 @@ export interface TaskContract {
   id: string;
   project_id: string;
   parent_id: string | null;
+  /** Optional orchestrator-written summary of at most 5 words; absent on older tasks. */
+  title?: string;
   objective: string;
   kind: TaskKind;
   agent: string;
@@ -144,6 +146,11 @@ export interface TaskContract {
   permission?: PermissionLevelWire;
   /** DPES-673. The confirmed intake record; absent on tasks submitted without one. */
   work_item?: WorkItemWire;
+}
+
+/** The task's short display title when present, falling back to its full objective. */
+export function taskDisplayTitle(contract: { title?: string | null; objective: string }): string {
+  return contract.title?.trim() || contract.objective;
 }
 
 export interface Attempt {
