@@ -206,6 +206,7 @@ fn a_patch_changes_only_the_named_defaults() {
                 branch_prefix: Some(Some("team/".to_owned())),
                 checks: Some(checks.clone()),
                 merge_method: Some("rebase".to_owned()),
+                rules: None,
             },
         )
         .unwrap();

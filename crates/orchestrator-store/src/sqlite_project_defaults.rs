@@ -14,6 +14,7 @@
 use std::fmt;
 use std::io;
 
+use orchestrator_core::rules::validate_rules;
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
@@ -27,7 +28,7 @@ const MAX_ARG_BYTES: usize = 256;
 const MAX_CHECKS_JSON_BYTES: usize = 4096;
 
 const COLUMNS: &str =
-    "project_id, mode, base_branch, branch_prefix, checks_json, merge_method, updated_at";
+    "project_id, mode, base_branch, branch_prefix, checks_json, merge_method, rules, updated_at";
 
 /// One project's defaults.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +44,8 @@ pub struct ProjectDefaultsRow {
     pub checks: Vec<Vec<String>>,
     /// `merge`, `squash` or `rebase`.
     pub merge_method: String,
+    /// Per-project user rules injected into orchestrator turns; `None` means unset.
+    pub rules: Option<String>,
     /// Empty for a project with no row.
     pub updated_at: String,
 }
@@ -57,6 +60,7 @@ impl ProjectDefaultsRow {
             branch_prefix: None,
             checks: Vec::new(),
             merge_method: "squash".to_owned(),
+            rules: None,
             updated_at: String::new(),
         }
     }
@@ -71,6 +75,7 @@ pub struct ProjectDefaultsPatch {
     pub branch_prefix: Option<Option<String>>,
     pub checks: Option<Vec<Vec<String>>>,
     pub merge_method: Option<String>,
+    pub rules: Option<Option<String>>,
 }
 
 /// Why the store refused a default. Carried inside a `StoreError::Io` of kind `InvalidInput`.
@@ -81,6 +86,7 @@ pub enum ProjectDefaultsError {
     BaseBranch,
     BranchPrefix,
     Checks,
+    Rules,
 }
 
 impl fmt::Display for ProjectDefaultsError {
@@ -97,6 +103,9 @@ impl fmt::Display for ProjectDefaultsError {
             Self::Checks => {
                 "checks must be at most 8 commands of 1 to 16 arguments, \
                  each 1 to 256 bytes with no NUL, and at most 4096 bytes in all"
+            }
+            Self::Rules => {
+                "project rules must be 1 to 4096 bytes with no control characters other than newline, carriage return, or tab"
             }
         })
     }
@@ -144,6 +153,9 @@ fn validate(row: &ProjectDefaultsRow) -> Result<(), ProjectDefaultsError> {
     }
     if matches!(&row.branch_prefix, Some(value) if !valid_text(value, 2..=64)) {
         return Err(ProjectDefaultsError::BranchPrefix);
+    }
+    if matches!(&row.rules, Some(value) if validate_rules(value).is_err()) {
+        return Err(ProjectDefaultsError::Rules);
     }
     validate_checks(&row.checks)
 }
@@ -197,12 +209,12 @@ impl SqliteStore {
             require_project(&mut transaction, &row.project_id).await?;
             sqlx::query(
                 "INSERT INTO project_defaults \
-                 (project_id, mode, base_branch, branch_prefix, checks_json, merge_method) \
-                 VALUES (?, ?, ?, ?, ?, ?) \
+                 (project_id, mode, base_branch, branch_prefix, checks_json, merge_method, rules) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT(project_id) DO UPDATE SET mode = excluded.mode, \
                  base_branch = excluded.base_branch, branch_prefix = excluded.branch_prefix, \
                  checks_json = excluded.checks_json, merge_method = excluded.merge_method, \
-                 updated_at = CURRENT_TIMESTAMP",
+                 rules = excluded.rules, updated_at = CURRENT_TIMESTAMP",
             )
             .bind(&row.project_id)
             .bind(&row.mode)
@@ -210,6 +222,7 @@ impl SqliteStore {
             .bind(&row.branch_prefix)
             .bind(checks)
             .bind(&row.merge_method)
+            .bind(&row.rules)
             .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;
@@ -260,6 +273,10 @@ impl SqliteStore {
                 merged.merge_method.clone_from(&method);
                 named.push(("merge_method", Some(method)));
             }
+            if let Some(rules) = patch.rules {
+                merged.rules.clone_from(&rules);
+                named.push(("rules", rules));
+            }
             validate(&merged)?;
 
             // The row exists with its defaults before the named columns are set.
@@ -301,7 +318,7 @@ impl SqliteStore {
             sqlx::query(
                 "UPDATE project_defaults SET mode = 'local-only', base_branch = NULL, \
                  branch_prefix = NULL, checks_json = '[]', merge_method = 'squash', \
-                 updated_at = CURRENT_TIMESTAMP WHERE project_id = ?",
+                 rules = NULL, updated_at = CURRENT_TIMESTAMP WHERE project_id = ?",
             )
             .bind(&project_id)
             .execute(&pool)
@@ -353,6 +370,82 @@ fn decode_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectDefaultsRow, Store
         branch_prefix: row.try_get("branch_prefix")?,
         checks,
         merge_method: row.try_get("merge_method")?,
+        rules: row.try_get("rules")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orchestrator_core::Project;
+
+    fn refusal(error: &StoreError) -> Option<ProjectDefaultsError> {
+        match error {
+            StoreError::Io(cause) if cause.kind() == io::ErrorKind::InvalidInput => cause
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<ProjectDefaultsError>())
+                .copied(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn project_rules_can_be_set_cleared_and_validated() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        store
+            .register_project(&Project {
+                id: "p1".to_owned(),
+                root_path: "/work/p1".to_owned(),
+                settings: serde_json::json!({}),
+            })
+            .unwrap();
+
+        assert_eq!(store.project_defaults_or_local("p1").unwrap().rules, None);
+
+        let updated = store
+            .update_project_defaults(
+                "p1",
+                &ProjectDefaultsPatch {
+                    rules: Some(Some("Always run tests.".to_owned())),
+                    ..ProjectDefaultsPatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.rules.as_deref(), Some("Always run tests."));
+
+        for bad in ["", "bad\0rule", &"x".repeat(4097)] {
+            let error = store
+                .update_project_defaults(
+                    "p1",
+                    &ProjectDefaultsPatch {
+                        rules: Some(Some(bad.to_owned())),
+                        ..ProjectDefaultsPatch::default()
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(refusal(&error), Some(ProjectDefaultsError::Rules));
+        }
+        assert_eq!(
+            store
+                .project_defaults("p1")
+                .unwrap()
+                .unwrap()
+                .rules
+                .as_deref(),
+            Some("Always run tests.")
+        );
+
+        let cleared = store
+            .update_project_defaults(
+                "p1",
+                &ProjectDefaultsPatch {
+                    rules: Some(None),
+                    ..ProjectDefaultsPatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared.rules, None);
+    }
 }
