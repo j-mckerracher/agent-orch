@@ -221,10 +221,8 @@ impl DaemonApi {
                     Err(ConversationError::TurnRunning { turn_id: running })
                         if delivery == SendDelivery::Queue =>
                     {
-                        let queued_id = idempotency::stable_id(
-                            "conversation-queued",
-                            &request.idempotency_key,
-                        );
+                        let queued_id =
+                            idempotency::stable_id("conversation-queued", &request.idempotency_key);
                         let queued = self
                             .conversations
                             .enqueue(
@@ -452,6 +450,17 @@ impl DaemonApi {
             if let Some(activity) = self.conversations.board().snapshot(&turn.id) {
                 result["activity"] = activity;
             }
+        }
+        if let Some(notice) = self
+            .store
+            .conversation_retention_status(&target)
+            .map_err(map_store_error)?
+            .filter(|status| status.pruned_count > 0)
+        {
+            result["retention_notice"] = json!({
+                "pruned_count": notice.pruned_count,
+                "retention_days": notice.retention_days,
+            });
         }
         if let (true, ConversationTarget::Workstream(workstream_id)) = (actions, &target) {
             let routed = self.routed_in_wire(workstream_id)?;

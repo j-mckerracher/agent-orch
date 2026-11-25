@@ -17,9 +17,9 @@ use orchestrator_core::task_envelope::{check_task, CHAT_TASK_MAX_REPAIRS, CHAT_T
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ArchiveError, AuthorityError, ConversationTarget,
-    CoordinatorError, GrantOutcome, HoldSubject, LineageError, LineageRelation, MemoryWriteOutcome,
-    MemoryWriter, MessageAuthor, ProposalState, ResolveError, TaskOverride, TaskRecord, WaitError,
-    WorkstreamStoreError,
+    CoordinatorError, DecisionRecord, GrantOutcome, HoldSubject, LineageError, LineageRelation,
+    MemoryWriteOutcome, MemoryWriter, MessageAuthor, ProposalState, ResolveError, TaskOverride,
+    TaskRecord, WaitError, WorkstreamStoreError,
 };
 
 use super::authority::AUTONOMOUS_ACTOR;
@@ -963,6 +963,16 @@ pub(super) fn proposal_memory_scope(
         .ok_or(INVALID)
 }
 
+/// The decision log's scope of a conversation scope: its kind and, for a workstream or a project,
+/// its id.
+pub(super) fn decision_scope(scope: &MemoryScope) -> (&'static str, Option<&str>) {
+    match scope {
+        MemoryScope::Global => ("global", None),
+        MemoryScope::Workstream(id) => ("workstream", Some(id.as_str())),
+        MemoryScope::Project(id) => ("project", Some(id.as_str())),
+    }
+}
+
 fn hold_id(key: &str) -> String {
     idempotency::stable_id("hold", key)
 }
@@ -1102,6 +1112,49 @@ impl DaemonApi {
         )
     }
 
+    /// Writes the decision-log row of one resolution of a proposal: what was decided, by whom and
+    /// why, in the proposal's conversation scope, with the task it is about and the workstream when
+    /// the scope is one. The choice already stands when this runs, so a row that cannot be written
+    /// is reported, not returned as a failure of the choice.
+    pub(super) fn record_decision(
+        &self,
+        proposal: &ActionProposal,
+        decision: &str,
+        actor: &str,
+        reason: Option<&str>,
+    ) {
+        let Ok(scope) = proposal_memory_scope(proposal) else {
+            self.config
+                .diagnostics
+                .warn("api", "decision_not_recorded", &[("reason", "scope")]);
+            return;
+        };
+        let (scope_kind, scope_id) = decision_scope(&scope);
+        let task_id = serde_json::from_str::<Action>(&proposal.params_json)
+            .ok()
+            .and_then(|action| action.target_task().map(str::to_owned));
+        let workstream_id = match &scope {
+            MemoryScope::Workstream(id) => Some(id.clone()),
+            _ => None,
+        };
+        let record = DecisionRecord {
+            id: idempotency::stable_id("decision", &format!("{}:{decision}", proposal.id)),
+            scope_kind: scope_kind.to_owned(),
+            scope_id: scope_id.map(str::to_owned),
+            task_id,
+            workstream_id,
+            actor: actor.to_owned(),
+            decision: decision.to_owned(),
+            reason: reason.map(str::to_owned),
+            created_at_ms: crate::executor::unix_now_ms(),
+        };
+        if self.store.record_decision(&record).is_err() {
+            self.config
+                .diagnostics
+                .warn("api", "decision_not_recorded", &[]);
+        }
+    }
+
     /// `actions.resolve`. Any session that negotiated `orchestrator_actions` may
     /// call it; `resolve_as` decides whether the caller may approve.
     pub(super) fn actions_resolve(&self, params: Value) -> Result<Value, RpcError> {
@@ -1163,6 +1216,7 @@ impl DaemonApi {
                             .store
                             .deny_action_proposal(&request.proposal_id, denial.as_str(), APPROVER)
                             .map_err(map_resolve_error)?;
+                        self.record_decision(&denied, "denied", APPROVER, Some(denial.as_str()));
                         return Ok(json!({"proposal_id": denied.id, "denied": denial.as_str()}));
                     }
                 }
@@ -1175,6 +1229,11 @@ impl DaemonApi {
                         .reject_action_proposal(&request.proposal_id, APPROVER),
                 };
                 let proposal = decided.map_err(map_resolve_error)?;
+                let word = match request.decision {
+                    Decision::Approve => "approved",
+                    Decision::Reject => "rejected",
+                };
+                self.record_decision(&proposal, word, APPROVER, None);
                 Ok(json!({"proposal_id": proposal.id}))
             },
         )?;

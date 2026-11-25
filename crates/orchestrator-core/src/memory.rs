@@ -73,7 +73,8 @@ pub enum MemoryKind {
     Learning,
     /// The orchestrator's standing brief of its scope. A replaced brief is archived as a version.
     StandingBrief,
-    /// Something committed to. Removing it closes it; the archive keeps it.
+    /// Something committed to. Removing it, or setting its text to `done`, closes it; the archive
+    /// keeps it.
     Commitment,
 }
 
@@ -172,6 +173,10 @@ pub enum MemoryDocument {
     Local,
     /// This conversation's own learnings.
     Learnings,
+    /// This conversation's standing brief: where its scope stands. Replaced in place.
+    Brief,
+    /// This conversation's open commitments. Its text `done` closes one.
+    Commitment,
 }
 
 impl MemoryDocument {
@@ -180,6 +185,8 @@ impl MemoryDocument {
             Self::Shared => "shared",
             Self::Local => "local",
             Self::Learnings => "learnings",
+            Self::Brief => "brief",
+            Self::Commitment => "commitment",
         }
     }
 }
@@ -221,7 +228,16 @@ pub fn resolve(
         (MemoryDocument::Local, MemoryScope::Global) => Err(MemoryDenial::NoLocalScope),
         (MemoryDocument::Local, scope) => Ok((MemoryKind::Preference, scope.clone())),
         (MemoryDocument::Learnings, scope) => Ok((MemoryKind::Learning, scope.clone())),
+        (MemoryDocument::Brief, scope) => Ok((MemoryKind::StandingBrief, scope.clone())),
+        (MemoryDocument::Commitment, scope) => Ok((MemoryKind::Commitment, scope.clone())),
     }
+}
+
+/// Whether a write closes a commitment instead of setting its text: a commitment whose text is
+/// `done`, in any letter case and with the spaces around it ignored. The store removes the
+/// entry, and the archive keeps it.
+pub fn closes_commitment(kind: MemoryKind, text: &str) -> bool {
+    kind == MemoryKind::Commitment && text.trim().eq_ignore_ascii_case("done")
 }
 
 /// Why an entry was refused.
@@ -795,6 +811,37 @@ mod tests {
         for denial in MemoryDenial::ALL {
             assert!((1..=64).contains(&denial.as_str().len()));
         }
+    }
+
+    #[test]
+    fn a_brief_and_a_commitment_are_written_in_the_conversations_own_scope() {
+        let global = MemoryScope::Global;
+        let project = MemoryScope::Project("/srv/repo".to_owned());
+        assert_eq!(MemoryDocument::Brief.as_str(), "brief");
+        assert_eq!(MemoryDocument::Commitment.as_str(), "commitment");
+        for writer in [&global, &project] {
+            assert_eq!(
+                resolve(MemoryDocument::Brief, writer),
+                Ok((MemoryKind::StandingBrief, writer.clone()))
+            );
+            assert_eq!(
+                resolve(MemoryDocument::Commitment, writer),
+                Ok((MemoryKind::Commitment, writer.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_commitment_whose_text_is_done_closes_it() {
+        assert!(closes_commitment(MemoryKind::Commitment, "done"));
+        assert!(closes_commitment(MemoryKind::Commitment, "  DONE  "));
+        assert!(!closes_commitment(
+            MemoryKind::Commitment,
+            "done with the spike"
+        ));
+        assert!(!closes_commitment(MemoryKind::Commitment, "done."));
+        assert!(!closes_commitment(MemoryKind::StandingBrief, "done"));
+        assert!(!closes_commitment(MemoryKind::Learning, "done"));
     }
 
     #[test]

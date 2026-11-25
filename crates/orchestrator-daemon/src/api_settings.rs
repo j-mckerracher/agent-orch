@@ -401,6 +401,7 @@ impl DaemonApi {
                     dispatch_defaults: request.dispatch_defaults.clone(),
                     autonomous_actions: request.autonomous_actions,
                     orchestrator_rules: orchestrator_rules.clone(),
+                    retention: None,
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));

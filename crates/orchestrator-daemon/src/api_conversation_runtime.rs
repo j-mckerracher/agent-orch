@@ -34,9 +34,9 @@ use orchestrator_core::orchestrator_action::{
 use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTED};
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
-    BegunTurn, ConversationError, ConversationTarget, ConversationTurn, ConversationUsageReceipt,
-    QueuedConversationMessage, SqliteStore, Store, TurnBlock, TurnOutcome, TurnPermission,
-    TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
+    BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
+    ConversationUsageReceipt, QueuedConversationMessage, SqliteStore, Store, TurnBlock,
+    TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::task_denial;
@@ -899,15 +899,106 @@ fn chunks(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Most exchanges, bytes per reply and bytes in total that a runtime is told
-/// about. A prompt larger than this would only slow every turn down.
+/// Completed exchanges a runtime is told about: the newest user exchanges and the newest wake
+/// exchanges. Each trigger is read in a window of its own, so a run of wake turns never pushes an
+/// older user exchange out (DPES-1220).
 const MAX_HISTORY_TURNS: usize = 6;
+const MAX_WAKE_HISTORY_TURNS: usize = 3;
 const MAX_HISTORY_REPLY_BYTES: usize = 4 * 1024;
-/// Kept well under the Windows 32,767-character command line, with room for
-/// an 8 KiB message and the frame.
-const MAX_HISTORY_BYTES: usize = 12 * 1024;
-/// How many of the newest user, reply and completion entries are scanned for history.
-const HISTORY_SCAN_ENTRIES: i64 = 400;
+/// Kept well under the Windows 32,767-character command line, with room for the snapshot, the
+/// instructions and an 8 KiB message. Over it, wake exchanges go first.
+const MAX_HISTORY_BYTES: usize = 10 * 1024;
+/// Turns read per trigger, newest first: more than the exchanges kept, because a turn that
+/// failed, was cancelled or said nothing does not count.
+const HISTORY_USER_SCAN: usize = 12;
+const HISTORY_WAKE_SCAN: usize = 6;
+
+/// A turn's entries as the store returns them, before the turn is judged an exchange.
+#[derive(Default)]
+struct PendingTurn {
+    /// The sequence of the turn's first entry.
+    sequence: i64,
+    turn_id: String,
+    user: Option<String>,
+    reply: String,
+    completed: bool,
+}
+
+/// One completed exchange of a conversation, as a prompt's history carries it.
+struct Exchange {
+    /// The sequence of the exchange's first entry, which orders the exchanges of both triggers.
+    sequence: i64,
+    wake: bool,
+    turn: HistoryTurn,
+}
+
+impl Exchange {
+    fn bytes(&self) -> usize {
+        self.turn.user.len() + self.turn.reply.len()
+    }
+}
+
+/// The newest `keep` completed exchanges among `entries`, which hold one trigger's turns oldest
+/// first. A turn still running, the current turn and a turn with no reply are not exchanges. A
+/// quiet wake turn is not one either, so the next turn is not shown it.
+fn exchanges(
+    entries: &[ConversationEntry],
+    wake: bool,
+    current_turn: &str,
+    keep: usize,
+) -> Vec<Exchange> {
+    let mut pending: Vec<PendingTurn> = Vec::new();
+    for entry in entries {
+        if pending
+            .last()
+            .is_none_or(|turn| turn.turn_id != entry.turn_id)
+        {
+            pending.push(PendingTurn {
+                sequence: entry.sequence,
+                turn_id: entry.turn_id.clone(),
+                ..PendingTurn::default()
+            });
+        }
+        let Some(turn) = pending.last_mut() else {
+            continue;
+        };
+        match entry.kind.as_str() {
+            "user_message" => turn.user = Some(entry.body.clone()),
+            "reply_chunk" => turn.reply.push_str(&entry.body),
+            "turn_completed" => turn.completed = true,
+            _ => {}
+        }
+    }
+    let mut kept: Vec<Exchange> = pending
+        .into_iter()
+        .filter_map(|turn| {
+            let completed =
+                turn.completed && turn.turn_id != current_turn && !turn.reply.is_empty();
+            let (true, Some(user)) = (completed, turn.user) else {
+                return None;
+            };
+            if wake && turn.reply.trim() == QUIET_TOKEN {
+                return None;
+            }
+            let user = if wake {
+                format!("{WAKE_HISTORY_PREFIX}{user}")
+            } else {
+                user
+            };
+            Some(Exchange {
+                sequence: turn.sequence,
+                wake,
+                turn: HistoryTurn {
+                    user,
+                    reply: truncate_to(&turn.reply, MAX_HISTORY_REPLY_BYTES),
+                },
+            })
+        })
+        .collect();
+    let surplus = kept.len().saturating_sub(keep);
+    kept.drain(..surplus);
+    kept
+}
 
 /// Starts, tracks and cancels turns for both conversation scopes. Cloning shares the
 /// running-turn registry, so the wake service drives the same turns the API does.
@@ -1348,61 +1439,33 @@ impl ConversationService {
         (!self.pinned).then_some(RuntimeFailure::Unpinned)
     }
 
-    /// The newest completed exchanges before `current_turn`, oldest first.
+    /// The newest completed exchanges before `current_turn`, oldest first: up to
+    /// [`MAX_HISTORY_TURNS`] user exchanges and [`MAX_WAKE_HISTORY_TURNS`] wake exchanges, each
+    /// read in a window of its own. Over [`MAX_HISTORY_BYTES`] the oldest wake exchanges go first;
+    /// a user exchange goes only when none is left, and the newest one is always kept.
     /// Best effort: an unreadable transcript yields no history, not a failure.
     fn history(&self, target: &ConversationTarget, current_turn: &str) -> Vec<HistoryTurn> {
         let store = &self.shared.store;
-        let limit = usize::try_from(HISTORY_SCAN_ENTRIES).unwrap_or(400);
-        let Ok(entries) = store.conversation_history_entries(target, limit) else {
+        let (Ok(user), Ok(wake)) = (
+            store.conversation_history_by_trigger(target, TurnTrigger::User, HISTORY_USER_SCAN),
+            store.conversation_history_by_trigger(target, TurnTrigger::Wake, HISTORY_WAKE_SCAN),
+        ) else {
             return Vec::new();
         };
-        let mut turns: Vec<(String, Option<String>, String, bool)> = Vec::new();
-        for entry in &entries {
-            if turns.last().map(|turn| &turn.0) != Some(&entry.turn_id) {
-                turns.push((entry.turn_id.clone(), None, String::new(), false));
-            }
-            let Some(turn) = turns.last_mut() else {
-                continue;
-            };
-            match entry.kind.as_str() {
-                "user_message" => turn.1 = Some(entry.body.clone()),
-                "reply_chunk" => turn.2.push_str(&entry.body),
-                "turn_completed" => turn.3 = true,
-                _ => {}
-            }
-        }
-        let mut kept: Vec<HistoryTurn> = Vec::new();
-        let mut bytes = 0usize;
-        for (id, user, reply, completed) in turns.into_iter().rev() {
-            let (true, Some(user)) = (completed && id != current_turn, user) else {
-                continue;
-            };
-            if reply.is_empty() {
-                continue;
-            }
-            let wake = store
-                .conversation_turn(&id)
-                .ok()
-                .flatten()
-                .is_some_and(|turn| turn.trigger == TurnTrigger::Wake);
-            // A quiet wake turn said nothing, so the next turn is not shown it.
-            if wake && reply.trim() == QUIET_TOKEN {
-                continue;
-            }
-            let user = if wake {
-                format!("{WAKE_HISTORY_PREFIX}{user}")
-            } else {
-                user
-            };
-            let reply = truncate_to(&reply, MAX_HISTORY_REPLY_BYTES);
-            bytes += user.len() + reply.len();
-            if kept.len() >= MAX_HISTORY_TURNS || bytes > MAX_HISTORY_BYTES {
+        let mut turns = exchanges(&user, false, current_turn, MAX_HISTORY_TURNS);
+        turns.extend(exchanges(&wake, true, current_turn, MAX_WAKE_HISTORY_TURNS));
+        turns.sort_by_key(|turn| turn.sequence);
+        let mut bytes: usize = turns.iter().map(Exchange::bytes).sum();
+        while bytes > MAX_HISTORY_BYTES {
+            let Some(oldest_wake) = turns.iter().position(|turn| turn.wake) else {
                 break;
-            }
-            kept.push(HistoryTurn { user, reply });
+            };
+            bytes -= turns.remove(oldest_wake).bytes();
         }
-        kept.reverse();
-        kept
+        while bytes > MAX_HISTORY_BYTES && turns.len() > 1 {
+            bytes -= turns.remove(0).bytes();
+        }
+        turns.into_iter().map(|turn| turn.turn).collect()
     }
 
     /// Record the level of a turn whose agent has just started. A store error

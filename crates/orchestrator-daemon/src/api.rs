@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
-    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
-    COPILOT_AGENT,
+    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord, COPILOT_AGENT,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
@@ -516,10 +515,8 @@ impl RpcHandler for DaemonApi {
             }
             "conversations.cancel" => self.conversations_cancel(params),
             "conversations.interrupt" => self.conversations_interrupt(params),
-            "conversations.steer" => self.conversations_steer(
-                params,
-                context.negotiated(Capability::OrchestratorActions),
-            ),
+            "conversations.steer" => self
+                .conversations_steer(params, context.negotiated(Capability::OrchestratorActions)),
             "conversations.clear" => self.conversations_clear(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
@@ -1142,7 +1139,7 @@ impl DaemonApi {
             .map_err(map_store_error)?;
         self.wake_executor();
         let record = self.store.get(&contract.id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 
     /// Queues a new attempt for a `Failed` or `VerificationFailed` task. The
@@ -1193,7 +1190,7 @@ impl DaemonApi {
             .map_err(map_store_error)?;
         self.wake_executor();
         let record = self.store.get(task_id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 
     /// `tasks.force_start` (user-only): the user's word that a queued task starts now, past the
@@ -1394,16 +1391,29 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .into_iter()
             .filter(|task| !archived.contains(&task.contract.id))
-            .map(|task| crate::task_view::task_view(&task))
+            .map(|task| self.task_json(&task))
             .collect::<Result<_, _>>()
             .map_err(|_| RpcError::Internal)?;
         Ok(Value::Array(tasks))
     }
 
+    /// A task as the desktop reads it: the stored record with its permission and notices, and the
+    /// words the user asked with when the user started it (DPES-1220).
+    fn task_json(&self, record: &orchestrator_store::TaskRecord) -> Result<Value, RpcError> {
+        let mut value = crate::task_view::task_view(record).map_err(|_| RpcError::Internal)?;
+        let request = self
+            .store
+            .task_origin(&record.contract.id)
+            .map_err(map_store_error)?
+            .and_then(|origin| origin.request_text);
+        value["request_text"] = json!(request);
+        Ok(value)
+    }
+
     fn get_task(&self, params: Value) -> Result<Value, RpcError> {
         let params: TaskIdParams = parse_params(params)?;
         let record = self.store.get(&params.task_id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 }
 
@@ -1495,11 +1505,7 @@ impl DaemonApi {
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
                 if delivery == TaskMessageDelivery::Steer {
-                    return self.steer_running_task(
-                        &task,
-                        &request.idempotency_key,
-                        &request.text,
-                    );
+                    return self.steer_running_task(&task, &request.idempotency_key, &request.text);
                 }
                 let finished = matches!(
                     task.state,
@@ -1698,7 +1704,7 @@ impl DaemonApi {
     pub(super) fn cancel_task_inner(&self, task_id: &str) -> Result<Value, RpcError> {
         self.cancel_task_record(task_id)?;
         let record = self.store.get(task_id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 
     fn cancel_task_record(&self, task_id: &str) -> Result<(), RpcError> {
@@ -2240,7 +2246,8 @@ fn map_wait_error(error: StoreError) -> RpcError {
             WaitError::NotWaiting
             | WaitError::QueueFull
             | WaitError::QuestionOpen
-            | WaitError::NoSession,
+            | WaitError::NoSession
+            | WaitError::TaskPruned,
         ) => RpcError::Conflict,
         Some(WaitError::BadLine) => RpcError::InvalidParams,
         _ => map_store_error(error),
@@ -2585,6 +2592,9 @@ mod actions_tests;
 #[path = "api_authority_tests.rs"]
 mod authority_tests;
 #[cfg(test)]
+#[path = "api_cli_grants_tests.rs"]
+mod cli_grants_tests;
+#[cfg(test)]
 #[path = "api_coordinator_tests.rs"]
 mod coordinator_tests;
 #[cfg(test)]
@@ -2596,9 +2606,6 @@ mod grant_matcher_tests;
 #[cfg(test)]
 #[path = "api_grants_tests.rs"]
 mod grants_tests;
-#[cfg(test)]
-#[path = "api_cli_grants_tests.rs"]
-mod cli_grants_tests;
 #[cfg(test)]
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;
