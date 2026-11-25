@@ -121,6 +121,7 @@ fn create_task(store: &SqliteStore, project: &Project, verification: Verificatio
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .expect("create task");
     store

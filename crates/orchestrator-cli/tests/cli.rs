@@ -149,6 +149,7 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     store.transition(task_id, TaskEvent::Admit).unwrap();

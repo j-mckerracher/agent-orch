@@ -63,13 +63,13 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
     );
 
   return (
-    <section className="ws-detail" aria-label={`Task ${row.objective}`} data-testid="agents-detail">
+    <section className="ws-detail" aria-label={`Task ${row.title}`} data-testid="agents-detail">
       <header className="ws-detail-head">
         <button type="button" className="ws-back" onClick={onBack}>
           <span aria-hidden="true">←</span> Agents
         </button>
         <div className="ws-title-row">
-          <h1>{row.objective}</h1>
+          <h1>{row.title}</h1>
           <StatePill state={row.state} />
           <ToolsNotice notice={row.toolsNotice} />
           <TaskPermissionBadge level={row.permission} />
@@ -98,7 +98,7 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
       )}
 
       <WsTabs
-        label={`Views of ${row.objective}`}
+        label={`Views of ${row.title}`}
         tabs={[
           {
             // Always the first tab, so the window opens on it every time (WsTabs starts on the first tab).
@@ -167,6 +167,12 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
           <dd>
             <code>{row.id}</code>
           </dd>
+          {row.objective !== row.title && (
+            <>
+              <dt>Objective</dt>
+              <dd>{row.objective}</dd>
+            </>
+          )}
           <dt>Agent</dt>
           <dd>
             {agentDisplayName(row.agent)} (<code>{row.agent}</code>)

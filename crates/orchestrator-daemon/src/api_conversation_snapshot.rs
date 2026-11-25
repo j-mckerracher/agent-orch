@@ -934,7 +934,8 @@ fn proposal_detail(kind: ActionKind, params: &serde_json::Value) -> Option<Strin
         ActionKind::TaskPropose => Some(format!(
             "project {}: {}",
             text("project", TEXT_BYTES)?,
-            text("objective", TASK_OBJECTIVE_BYTES)?,
+            text("title", TASK_OBJECTIVE_BYTES)
+                .or_else(|| text("objective", TASK_OBJECTIVE_BYTES))?,
         )),
         ActionKind::TaskCancel
         | ActionKind::TaskRetry
@@ -1837,6 +1838,7 @@ mod tests {
                 model_selection: None,
                 permission: Default::default(),
                 work_item: None,
+                title: None,
             })
             .unwrap();
     }

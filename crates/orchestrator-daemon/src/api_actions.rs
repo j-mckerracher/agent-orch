@@ -1889,6 +1889,7 @@ impl DaemonApi {
                         project_id: old.contract.project_id,
                         parent_id: old.contract.parent_id,
                         objective,
+                        title: old.contract.title,
                         kind: old.contract.kind,
                         agent: old.contract.agent,
                         dependencies: old.contract.dependencies,
@@ -2002,6 +2003,7 @@ impl DaemonApi {
                     project_id,
                     parent_id: propose.parent_id,
                     objective: propose.objective,
+                    title: propose.title,
                     kind: propose.task_kind,
                     agent,
                     dependencies: propose.dependencies,
@@ -2177,7 +2179,7 @@ impl DaemonApi {
                 // A promotion shows the scout it comes from, by title.
                 let promoted_from_title = propose.promote_from.as_deref().and_then(|source| {
                     self.store.get(source).ok().map(|task| {
-                        cut_at_char(&task.contract.objective, TARGET_TITLE_BYTES).to_owned()
+                        cut_at_char(task.contract.display_title(), TARGET_TITLE_BYTES).to_owned()
                     })
                 });
                 // Advisory: the gate as it is now, which can change before the user decides.
@@ -2224,7 +2226,7 @@ impl DaemonApi {
         };
         match self.store.get(task_id) {
             Ok(task) => json!({
-                "task_title": cut_at_char(&task.contract.objective, TARGET_TITLE_BYTES),
+                "task_title": cut_at_char(task.contract.display_title(), TARGET_TITLE_BYTES),
                 "task_state": serde_json::to_value(task.state).unwrap_or(Value::Null),
             }),
             Err(_) => Value::Null,

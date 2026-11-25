@@ -385,6 +385,7 @@ mod tests {
             model_selection: None,
             permission: PermissionLevel::Restricted,
             work_item: None,
+            title: None,
         }
     }
 

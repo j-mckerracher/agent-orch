@@ -1700,6 +1700,7 @@ mod mcp_gate_tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         };
         store.create(&make_task("task-1", &a)).unwrap();
         store.link_task(&ws.id, "task-1", None).unwrap();

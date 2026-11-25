@@ -142,6 +142,7 @@ pub fn seed_review(data_dir: &Path, repo: &Path, worktrees: &Path, task_id: &str
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .expect("task");
     for event in [

@@ -48,6 +48,7 @@ fn new_store() -> (TempDir, SqliteStore) {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .expect("create task");
     (directory, store)

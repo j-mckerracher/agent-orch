@@ -255,6 +255,29 @@ describe("Agents, the task list", () => {
     expect(name).toHaveAttribute("title", objective);
     expect(name).toHaveTextContent(objective);
   });
+
+  it("displays contract.title in the list and detail header while exposing objective in Technical details", async () => {
+    const title = "Create Phase 3 board.json";
+    const objective = "Build the Phase 3 board.json manifest with every verified task and its acceptance checks.";
+    const fake = seeded();
+    fake.tasks = [
+      mkTask("t-titled", REPO, { state: "Running", contract: { title, objective }, sessions: [mkSession("s-titled")] }),
+      mkTask("t-fallback", REPO, { state: "Running", contract: { objective: "Fallback objective text" }, sessions: [mkSession("s-fallback")] }),
+    ];
+    const { user } = await mountAgents(fake, { live: true });
+    await screen.findByRole("tab", { name: "Running 2" });
+
+    const rows = screen.getAllByTestId("agents-row");
+    const titledName = rows[0]!.querySelector(".ws-row-name");
+    expect(titledName).toHaveTextContent(title);
+    expect(titledName).toHaveAttribute("title", objective);
+    expect(rows[1]!.querySelector(".ws-row-name")).toHaveTextContent("Fallback objective text");
+
+    await user.click(rows[0]!);
+    const detail = within(await screen.findByTestId("agents-detail"));
+    expect(detail.getByRole("heading", { level: 1, name: title })).toBeInTheDocument();
+    expect(detail.getByTestId("agents-technical")).toHaveTextContent(objective);
+  });
 });
 
 describe("Agents, the task view", () => {

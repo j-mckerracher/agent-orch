@@ -2,6 +2,7 @@
 // Approval, Question, Candidate or PR. Three tabs split it into Needs you, Held and Resolved; a project filter and a
 // type filter narrow it. Simple items are decided in their row; a candidate opens its own page.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { taskDisplayTitle } from "../../../daemon/types";
 import type { ReviewClient } from "../../../review/client";
 import type { ReviewSession } from "../../../review/reviewSession";
 import { heldSets } from "../../../sources/surfaces/holds";
@@ -140,7 +141,10 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
       startedFrom.current = key;
     },
     open: (taskId) => router.navigate({ name: "global", view: "review", taskId }),
-    taskTitle: (taskId) => taskById.get(taskId)?.contract.objective ?? null,
+    taskTitle: (taskId) => {
+      const task = taskById.get(taskId);
+      return task ? taskDisplayTitle(task.contract) : null;
+    },
   };
 
   const tabs = TABS.filter((tab) => tab.id !== "held" || holds.supported);

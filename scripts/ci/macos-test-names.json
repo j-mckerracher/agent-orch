@@ -1163,7 +1163,8 @@
    "api::conversation_agent::tests::prompt_content_places_user_rules_outside_app_state",
    "api::conversation_snapshot::tests::snapshot_includes_selected_chat_model_when_choice_is_present",
    "api::projects_defaults_tests::projects_defaults_rules_round_trip_clear_and_reject_invalid",
-   "api::settings_tests::orchestrator_rules_round_trip_clear_and_reject_invalid"
+   "api::settings_tests::orchestrator_rules_round_trip_clear_and_reject_invalid",
+   "api::actions_task_tests::a_proposed_task_title_is_persisted_and_used_in_proposal_target"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",

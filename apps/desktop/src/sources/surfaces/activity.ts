@@ -23,7 +23,7 @@ import type { DaemonApi } from "../../daemon/api";
 import type { ConnectionManager } from "../../daemon/connection";
 import { DaemonError, asDaemonError, isMissingFeature, presentError } from "../../daemon/errors";
 import type { QueueQueuedEntry, QueueSnapshotWire } from "../../daemon/queue";
-import type { Approval, TaskRecord } from "../../daemon/types";
+import { taskDisplayTitle, type Approval, type TaskRecord } from "../../daemon/types";
 import { measured, notOk, observation, okResult, unsupportedValue } from "./result";
 import type {
   ActivitySnapshot,
@@ -214,21 +214,24 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
   const byId = new Map(tasks.map((task) => [task.contract.id, task]));
   const projects = new Map(tasks.map((task) => [task.contract.id, task.contract.project_id]));
 
-  const running: QueueEntry[] = snapshot.running.map((entry) => ({
-    taskId: entry.task_id,
-    projectId: entry.project_id,
-    objective: byId.get(entry.task_id)?.contract.objective ?? OBJECTIVE_UNAVAILABLE,
-    agent: entry.agent,
-    state: "Running",
-    waiting: null,
-  }));
+  const running: QueueEntry[] = snapshot.running.map((entry) => {
+    const task = byId.get(entry.task_id);
+    return {
+      taskId: entry.task_id,
+      projectId: entry.project_id,
+      objective: task ? taskDisplayTitle(task.contract) : OBJECTIVE_UNAVAILABLE,
+      agent: entry.agent,
+      state: "Running",
+      waiting: null,
+    };
+  });
   // Verifying tasks hold no slot, so the snapshot omits them; they are still active work.
   for (const task of tasks) {
     if (task.state !== "Verifying") continue;
     running.push({
       taskId: task.contract.id,
       projectId: task.contract.project_id,
-      objective: task.contract.objective,
+      objective: taskDisplayTitle(task.contract),
       agent: task.contract.agent,
       state: "Verifying",
       waiting: null,
@@ -239,7 +242,7 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
     return {
       taskId: entry.task_id,
       projectId: entry.project_id,
-      objective: task?.contract.objective ?? OBJECTIVE_UNAVAILABLE,
+      objective: task ? taskDisplayTitle(task.contract) : OBJECTIVE_UNAVAILABLE,
       agent: task?.contract.agent ?? AGENT_UNAVAILABLE,
       state: "Queued",
       waiting: waitingOf(entry, snapshot),
@@ -287,7 +290,7 @@ function taskListSnapshotOf(reading: Extract<Reading, { source: "tasks.list" }>)
     .map((task): QueueEntry => ({
       taskId: task.contract.id,
       projectId: task.contract.project_id,
-      objective: task.contract.objective,
+      objective: taskDisplayTitle(task.contract),
       agent: task.contract.agent,
       state: task.state,
       waiting: null,
@@ -297,7 +300,7 @@ function taskListSnapshotOf(reading: Extract<Reading, { source: "tasks.list" }>)
     .map((task): QueueEntry => ({
       taskId: task.contract.id,
       projectId: task.contract.project_id,
-      objective: task.contract.objective,
+      objective: taskDisplayTitle(task.contract),
       agent: task.contract.agent,
       state: "Queued",
       waiting: {

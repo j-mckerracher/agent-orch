@@ -38,6 +38,7 @@ fn running_task_with_live_session() -> (TempDir, SqliteStore) {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     store.transition("task-1", TaskEvent::Admit).unwrap();

@@ -110,6 +110,8 @@ struct TaskSubmission {
     #[serde(default)]
     parent_id: Option<String>,
     objective: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     kind: TaskKind,
     /// Optional when a work class or the saved dispatch defaults set the agent.
     #[serde(default)]
@@ -1084,6 +1086,7 @@ impl DaemonApi {
             model_selection: request.contract.model_selection.clone(),
             permission,
             work_item: request.contract.work_item.clone(),
+            title: request.contract.title.clone(),
         };
         let project = self
             .store

@@ -41,6 +41,7 @@ fn create(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
 }

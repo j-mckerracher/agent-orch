@@ -609,6 +609,7 @@ mod tests {
                 model_selection: None,
                 permission: Default::default(),
                 work_item: None,
+                title: None,
             })
             .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
