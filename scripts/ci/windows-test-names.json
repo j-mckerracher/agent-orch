@@ -1007,7 +1007,9 @@
    "api::cli_grants_tests::cli_permissions_grant_supports_machine_and_project_scopes_timed_and_forever_and_replays",
    "api::cli_grants_tests::cli_permissions_list_returns_default_policy",
    "api::cli_grants_tests::cli_permissions_writes_are_in_user_only_methods",
-   "api::cli_grants_tests::cli_permissions_revoke_revokes_once_is_idempotent_and_missing_returns_not_found"
+   "api::cli_grants_tests::cli_permissions_revoke_revokes_once_is_idempotent_and_missing_returns_not_found",
+   "api::grants_tests::grants_delete_hides_ended_and_active_grants_stops_proposals_and_replays",
+   "api::home_directory_tests::projects_remove_archives_project_blocks_on_active_tasks_clears_home_and_rejects_unknown"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1683,7 +1685,10 @@
    "chat_pr_delivery_is_on_by_default_and_changes_only_by_a_patch",
    "sqlite_cli_permissions::tests::active_filtering_by_scope_and_expiry_boundary",
    "sqlite_cli_permissions::tests::revoke_is_idempotent_and_triggers_enforce_immutability",
-   "sqlite_cli_permissions::tests::create_timed_and_forever_grants_and_idempotency"
+   "sqlite_cli_permissions::tests::create_timed_and_forever_grants_and_idempotency",
+   "deleting_a_grant_is_idempotent_and_rejects_unknown_ids",
+   "deleting_an_active_grant_revokes_it_stops_waiting_proposals_and_hides_it",
+   "deleting_an_ended_grant_hides_it_from_lists_while_preserving_row_and_events"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
