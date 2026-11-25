@@ -75,6 +75,7 @@ mod tests {
                 model_selection: None,
                 permission,
                 work_item: None,
+                title: None,
             },
             state: TaskState::Created,
             attempts: Vec::new(),

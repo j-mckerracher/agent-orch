@@ -43,6 +43,7 @@ fn task_with_sessions(api: &DaemonApi, sessions: &[(&str, &str)]) {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();

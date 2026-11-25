@@ -96,6 +96,7 @@ pub(super) fn succeeded_task(
             model_selection: None,
             permission: PermissionLevel::Restricted,
             work_item: None,
+            title: None,
         })
         .unwrap();
     api.store.transition(id, TaskEvent::Admit).unwrap();
@@ -156,6 +157,7 @@ pub(super) fn failed_pr_task(api: &DaemonApi, id: &str, project: &str) {
             model_selection: None,
             permission: PermissionLevel::Restricted,
             work_item: None,
+            title: None,
         })
         .unwrap();
     api.store.transition(id, TaskEvent::Admit).unwrap();
@@ -457,6 +459,7 @@ pub(super) fn submit_pr_task_not_finished(api: &DaemonApi, project: &str) -> Str
             model_selection: None,
             permission: PermissionLevel::Restricted,
             work_item: None,
+            title: None,
         })
         .unwrap();
     api.store.transition(&id, TaskEvent::Admit).unwrap();

@@ -1542,6 +1542,7 @@ fn queued_contract(fixture: &Fixture, id: &str) -> TaskContract {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     }
 }
 
@@ -3067,6 +3068,7 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     store

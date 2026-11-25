@@ -61,6 +61,7 @@ fn create_running_task(api: &DaemonApi, task_id: &str) {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     api.store.transition(task_id, TaskEvent::Admit).unwrap();
@@ -327,6 +328,7 @@ fn task_submission_accepts_an_existing_parent() {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
 
@@ -378,6 +380,7 @@ fn session_events_replay_task_and_only_selected_session_events() {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
@@ -855,6 +858,7 @@ fn approval_resolution_uses_allowlisted_actor_and_is_idempotent() {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     let allowlist = ApproverAllowlist::new("local-user", Vec::<String>::new()).unwrap();

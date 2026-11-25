@@ -3451,6 +3451,7 @@ fn seed_idle_task(layout: &Layout, task_id: &str) {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
 }
@@ -4531,6 +4532,7 @@ fn seed_merge_target(layout: &Layout) {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     store.transition(SEEDED_TASK, TaskEvent::Admit).unwrap();
