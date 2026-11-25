@@ -340,6 +340,7 @@ pub async fn run_task(
         model_selection: None,
         permission: TASK_DEFAULT_PERMISSION,
         work_item: None,
+        title: None,
     };
     store
         .create(&contract)
@@ -2289,6 +2290,7 @@ mod tests {
                 model_selection: None,
                 permission: Default::default(),
                 work_item: None,
+                title: None,
             })
             .unwrap();
         store.transition(task_id, TaskEvent::Admit).unwrap();
@@ -3408,6 +3410,7 @@ mod tests {
                 model_selection: None,
                 permission: Default::default(),
                 work_item: None,
+                title: None,
             })
             .unwrap();
         store.transition(task_id, TaskEvent::Admit).unwrap();

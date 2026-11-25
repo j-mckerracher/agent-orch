@@ -123,6 +123,7 @@ fn make_task(store: &SqliteStore, id: &str, project_id: &str) {
             model_selection: None,
             work_item: None,
             permission: Default::default(),
+            title: None,
         })
         .unwrap();
     store.transition(id, TaskEvent::Admit).unwrap();

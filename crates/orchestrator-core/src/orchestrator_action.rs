@@ -451,6 +451,9 @@ pub struct ProposeTask {
     /// The `p-xxxxxxxx` code the snapshot shows after a project's folder name.
     pub project: String,
     pub objective: String,
+    /// Optional short summary title (1 to 5 words). Left out when absent so digests stay valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default = "default_task_agent")]
     pub agent: String,
     #[serde(default = "default_task_kind")]
@@ -1283,6 +1286,10 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
         || propose.objective.chars().any(is_disallowed_objective_char)
     {
         return Err(BlockError::InvalidField("objective"));
+    }
+    if let Some(title) = &propose.title {
+        crate::contract::validate_task_title(title)
+            .map_err(|_| BlockError::InvalidField("title"))?;
     }
     if propose.agent != "default" && !TASK_AGENTS.contains(&propose.agent.as_str()) {
         return Err(BlockError::InvalidField("agent"));
@@ -4629,5 +4636,31 @@ mod coordinator_tests {
             .actions()[0]
             .canonical(None);
         assert!(!canonical.json.contains("request"));
+    }
+
+    #[test]
+    fn a_task_propose_title_is_validated_and_omitted_when_absent() {
+        let without =
+            r#"{"kind":"task.propose","project":"p-3fa9c1d2","objective":"Fix the export."}"#;
+        let canonical_without = parse_block(&block(without), BlockScope::Global)
+            .unwrap()
+            .actions()[0]
+            .canonical(None);
+        assert!(!canonical_without.json.contains("\"title\""));
+
+        let with_valid = r#"{"kind":"task.propose","project":"p-3fa9c1d2","title":"Fix nightly export failure","objective":"Fix the export."}"#;
+        let canonical_with = parse_block(&block(with_valid), BlockScope::Global)
+            .unwrap()
+            .actions()[0]
+            .canonical(None);
+        assert!(canonical_with
+            .json
+            .contains(r#""title":"Fix nightly export failure""#));
+
+        let too_long = r#"{"kind":"task.propose","project":"p-3fa9c1d2","title":"one two three four five six","objective":"Fix the export."}"#;
+        assert_eq!(
+            sole_refusal(&block(too_long), BlockScope::Global).unwrap_err(),
+            BlockError::InvalidField("title")
+        );
     }
 }

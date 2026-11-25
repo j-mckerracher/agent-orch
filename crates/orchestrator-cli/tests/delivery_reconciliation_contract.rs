@@ -160,6 +160,7 @@ fn seed_task(store: &SqliteStore, project: &str, task: &str) {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     store.transition(task, TaskEvent::Admit).unwrap();

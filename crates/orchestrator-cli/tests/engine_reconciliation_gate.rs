@@ -384,6 +384,7 @@ fn create_admitted_task(fixture: &Fixture, task_id: &str, project_id: &str, proj
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
     store.transition(task_id, TaskEvent::Admit).unwrap();
@@ -975,6 +976,7 @@ fn planned_and_admitted_tasks_without_attempts_do_not_block_scheduling() {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         })
         .unwrap();
 
