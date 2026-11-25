@@ -2,11 +2,13 @@
 //! prints the lines of `script.txt` from its working directory, records every
 //! stdin line to `stdin.log`, and exits when stdin closes.
 
+use orchestrator_agents::modes::{self, ModeRequest};
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
-    CopilotAcpAdapter, CopilotAcpHandle, InteractiveAgentHandle, SteerOutcome, TurnControlSupport,
-    TurnOutcome,
+    CopilotAcpAdapter, CopilotAcpHandle, CopilotAdapter, InteractiveAgentHandle, SteerOutcome,
+    TurnControlSupport, TurnOutcome,
 };
+use orchestrator_core::permission::PermissionLevel;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -457,6 +459,234 @@ async fn interrupt_sends_cancel_notification_and_steer_is_unsupported() {
             "jsonrpc": "2.0",
             "method": "session/cancel",
             "params": {"sessionId": SESSION},
+        })
+    );
+}
+
+/// Joins reply blocks into a `script.txt` in a fresh directory. Block 0 prints at startup, and
+/// each later block is the reply to one frame the adapter writes (see fake_copilot.rs).
+fn reactive(blocks: Vec<Vec<String>>) -> tempfile::TempDir {
+    let mut lines: Vec<String> = Vec::new();
+    for (index, block) in blocks.into_iter().enumerate() {
+        if index > 0 {
+            lines.push("---".to_owned());
+        }
+        lines.extend(block.into_iter().map(|line| line.trim().to_owned()));
+    }
+    let dir = tempfile::tempdir().expect("working directory");
+    std::fs::write(dir.path().join("script.txt"), lines.join("\n")).expect("script");
+    dir
+}
+
+async fn spawn_with_args(
+    dir: &tempfile::TempDir,
+    args: Vec<String>,
+) -> Result<CopilotAcpHandle, AgentError> {
+    let mut request = launch(dir);
+    request.args = args;
+    CopilotAcpAdapter
+        .spawn_interactive(request, "gpt-5", None)
+        .await
+}
+
+/// The argv a Copilot session launches with at `level`, with `scratch` as its write folder.
+fn session_argv(level: PermissionLevel, scratch: &std::path::Path) -> Vec<String> {
+    let mode = modes::resolve("github-copilot", &ModeRequest::Legacy(level)).expect("copilot mode");
+    CopilotAdapter::args_for_session(&mode, scratch, &[]).expect("session argv")
+}
+
+fn recorded_argv(dir: &tempfile::TempDir) -> Vec<String> {
+    std::fs::read_to_string(dir.path().join("argv.txt"))
+        .expect("argv log")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn chunk(text: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
+        },
+    })
+    .to_string()
+}
+
+fn counts(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Value {
+    json!({
+        "inputTokens": input,
+        "outputTokens": output,
+        "totalTokens": input + output,
+        "cachedReadTokens": cache_read,
+        "cachedWriteTokens": cache_write,
+    })
+}
+
+fn prompt_result(id: u64, usage: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn", "usage": usage}})
+        .to_string()
+}
+
+#[tokio::test]
+async fn session_id_names_the_acp_session_for_state_cleanup() {
+    let dir = workdir(&[INITIALIZE, SESSION_NEW, SET_CONFIG_ACK]);
+    let handle = spawn(&dir, None).await.expect("spawn");
+    assert_eq!(handle.session_id(), SESSION);
+    finish(handle, &dir).await;
+}
+
+/// Each level's session argv runs two prompts on one child, and the child records that argv.
+#[tokio::test]
+async fn level_argv_runs_two_prompts_on_one_process() {
+    for level in [PermissionLevel::Restricted, PermissionLevel::Auto] {
+        let dir = reactive(vec![
+            vec![],
+            vec![INITIALIZE.to_owned()],
+            vec![SESSION_NEW.to_owned()],
+            vec![SET_CONFIG_ACK.to_owned()],
+            vec![chunk("one"), prompt_result(4, counts(120, 9, 80, 5))],
+            vec![chunk("two"), prompt_result(5, counts(40, 3, 0, 0))],
+        ]);
+        let argv = session_argv(level, dir.path());
+        let mut handle = spawn_with_args(&dir, argv.clone()).await.expect("spawn");
+        started(&mut handle).await;
+
+        handle.send_turn("first").await.expect("first prompt");
+        assert_eq!(
+            expect_event(&mut handle).await,
+            AgentEvent::MessageDelta {
+                text: "one".to_owned()
+            }
+        );
+        assert_eq!(
+            expect_event(&mut handle).await,
+            AgentEvent::TurnFinished {
+                outcome: TurnOutcome::Success
+            }
+        );
+        handle.send_turn("second").await.expect("second prompt");
+        assert_eq!(
+            expect_event(&mut handle).await,
+            AgentEvent::MessageDelta {
+                text: "two".to_owned()
+            }
+        );
+        assert_eq!(
+            expect_event(&mut handle).await,
+            AgentEvent::TurnFinished {
+                outcome: TurnOutcome::Success
+            }
+        );
+
+        assert_eq!(recorded_argv(&dir), argv, "{level:?}");
+        assert_eq!(
+            finish(handle, &dir).await.len(),
+            5,
+            "three handshake requests, then one per prompt"
+        );
+    }
+}
+
+/// Each prompt's usage is taken once, under its own receipt key.
+#[tokio::test]
+async fn each_prompt_reports_its_own_usage() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![chunk("one"), prompt_result(4, counts(120, 9, 80, 5))],
+        vec![chunk("two"), prompt_result(5, counts(40, 3, 0, 0))],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+
+    handle.send_turn("first").await.expect("first prompt");
+    expect_event(&mut handle).await;
+    expect_event(&mut handle).await;
+    let first = handle.take_usage();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].receipt_key, "prompt:4");
+    assert_eq!(first[0].input_tokens, Some(120));
+    assert_eq!(first[0].output_tokens, Some(9));
+    assert_eq!(first[0].cache_read_tokens, Some(80));
+    assert_eq!(first[0].cache_write_tokens, Some(5));
+
+    handle.send_turn("second").await.expect("second prompt");
+    expect_event(&mut handle).await;
+    expect_event(&mut handle).await;
+    let second = handle.take_usage();
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].receipt_key, "prompt:5");
+    assert_eq!(second[0].input_tokens, Some(40));
+    assert!(handle.take_usage().is_empty());
+    finish(handle, &dir).await;
+}
+
+/// A permission request the caller does not expect is denied, and the next prompt still runs.
+#[tokio::test]
+async fn unexpected_permission_request_is_denied_and_the_session_continues() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![PERMISSION_EDIT.to_owned()],
+        vec![prompt_result(4, counts(10, 1, 0, 0))],
+        vec![chunk("two"), prompt_result(5, counts(10, 1, 0, 0))],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+
+    handle.send_turn("first").await.expect("first prompt");
+    let AgentEvent::ApprovalRequested { approval_id, .. } = expect_event(&mut handle).await else {
+        panic!("expected an approval request");
+    };
+    handle
+        .respond_approval(
+            approval_id,
+            ApprovalDecision::Deny {
+                reason: "not in this session".to_owned(),
+            },
+        )
+        .await
+        .expect("deny accepted");
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success
+        }
+    );
+
+    handle.send_turn("second").await.expect("second prompt");
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::MessageDelta {
+            text: "two".to_owned()
+        }
+    );
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success
+        }
+    );
+
+    let frames = finish(handle, &dir).await;
+    assert_eq!(
+        frames.len(),
+        6,
+        "handshake, prompt, deny, prompt: {frames:?}"
+    );
+    assert_eq!(
+        frames[4],
+        json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "result": {"outcome": {"outcome": "selected", "optionId": "reject_once"}},
         })
     );
 }

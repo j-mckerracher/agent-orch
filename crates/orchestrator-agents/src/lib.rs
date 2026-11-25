@@ -39,7 +39,9 @@ pub use catalog::{
 pub use claude_code_adapter::ClaudeCodeAdapter;
 pub use claude_code_stream_adapter::{ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle};
 pub use codex_adapter::CodexAdapter;
-pub use codex_app_server_adapter::{CodexAppServerAdapter, CodexAppServerHandle};
+pub use codex_app_server_adapter::{
+    CodexAppServerAdapter, CodexAppServerHandle, CodexSessionProfile,
+};
 pub use codex_parser::{Parser, ProtocolViolation};
 pub use contract::{
     is_web_tool, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle,

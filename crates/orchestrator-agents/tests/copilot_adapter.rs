@@ -76,15 +76,8 @@ fn conversation(prompt: &str) -> Vec<String> {
 }
 
 fn conversation_at(level: PermissionLevel, prompt: &str) -> Vec<String> {
-    CopilotAdapter::conversation_args(
-        &chat(level),
-        prompt,
-        &usage_path(),
-        &cwd_path(),
-        false,
-        &[],
-    )
-    .expect("every level but Extended has a mapping")
+    CopilotAdapter::conversation_args(&chat(level), prompt, &usage_path(), &cwd_path(), false, &[])
+        .expect("every level but Extended has a mapping")
 }
 
 fn task(objective: &str) -> Vec<String> {
