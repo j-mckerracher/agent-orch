@@ -5,6 +5,26 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.54](https://github.com/mc-innersource/motif-mcao/compare/v0.1.53...v0.1.54) (2026-11-25)
+
+
+### Features
+
+* **core:** DPES-1105 - Add optional 5-word task title to TaskContract and ProposeTask ([75946a5](https://github.com/mc-innersource/motif-mcao/commit/75946a5146bac68debe591b468d381da658df5e2))
+* **daemon:** DPES-1105 - Propagate and prompt for 5-word agent task titles ([018b747](https://github.com/mc-innersource/motif-mcao/commit/018b7472297087f5f926d38d16a0d566e3b4207c))
+* **desktop:** DPES-1105 - Display short task titles in Agents and task views ([7d1e5df](https://github.com/mc-innersource/motif-mcao/commit/7d1e5df476a716f926dcc6611d0a74f2409b815b))
+* **orchestrator:** DPES-1105 - Add 5-word orchestrator summaries for agent titles ([86669f9](https://github.com/mc-innersource/motif-mcao/commit/86669f9321a5a3168750668fe6ce66cc4a0e71a9))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1105 - Avoid runtime daemon import in search surface ([49fb376](https://github.com/mc-innersource/motif-mcao/commit/49fb37689800710c2044dfed32eb9ded355a72bd))
+
+
+### CI
+
+* **gates:** DPES-1105 - Regenerate Rust gate pins for short agent title tests ([ec09e01](https://github.com/mc-innersource/motif-mcao/commit/ec09e01f8e7c2cd7238ea3725ac9135bbd5991dc))
+
 ## [0.1.53](https://github.com/mc-innersource/motif-mcao/compare/v0.1.52...v0.1.53) (2026-11-25)
 
 
