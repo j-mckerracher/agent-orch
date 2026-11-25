@@ -63,6 +63,14 @@ describe("OutputTail", () => {
     expect(within(panel).queryByRole("textbox")).toBeNull();
   });
 
+  it("tags each stream label with its stream, so stderr has a hook of its own", async () => {
+    const { fake, services } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "building"), line(2, "careful", { stream: "stderr" })] });
+    await start(services);
+    expect(screen.getByText("stdout")).toHaveClass("agents-output-stream-stdout");
+    expect(screen.getByText("stderr")).toHaveClass("agents-output-stream-stderr");
+  });
+
   it("marks truncated lines and dropped older lines", async () => {
     const { fake, services } = setup();
     fake.outputs.set("s1", { lines: [line(5, "long", { line_truncated: true })], lastSequence: 5 });
@@ -77,6 +85,14 @@ describe("OutputTail", () => {
     expect(screen.getByText(/No output is available for this session/)).toBeInTheDocument();
     expect(screen.getByText(/daemon restarted/)).toBeInTheDocument();
     expect(screen.queryByRole("log")).toBeNull();
+  });
+
+  it("shows only the error when the first read fails, not the unavailable note", async () => {
+    const { fake, services } = setup();
+    fake.failNext("sessions.output_tail", { code: -32010, message: "session not found" });
+    await start(services);
+    expect(screen.getByRole("alert")).toHaveTextContent("Refreshing recent output failed");
+    expect(screen.queryByText(/No output is available for this session/)).toBeNull();
   });
 
   it("explains ended:true, with and without output", async () => {

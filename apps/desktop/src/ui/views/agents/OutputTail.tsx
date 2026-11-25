@@ -18,11 +18,13 @@ export function OutputTail({ taskId, sessionId, running }: { taskId: string; ses
       {!tail.loaded ? (
         <p role="status">Loading recent output…</p>
       ) : !tail.available ? (
-        <p role="status">
-          {tail.ended ? "The session ended and no output is retained. " : ""}
-          No output is available for this session: it has not started, its output was evicted after it ended, or the
-          daemon restarted.
-        </p>
+        tail.error ? null : (
+          <p role="status">
+            {tail.ended ? "The session ended and no output is retained. " : ""}
+            No output is available for this session: it has not started, its output was evicted after it ended, or the
+            daemon restarted.
+          </p>
+        )
       ) : (
         <>
           {tail.olderDropped && <p role="status">Older lines were dropped and are not shown.</p>}
@@ -32,7 +34,8 @@ export function OutputTail({ taskId, sessionId, running }: { taskId: string; ses
             <div role="log" aria-label="Recent worker output" tabIndex={0} className="agents-output-log">
               {tail.lines.map((line) => (
                 <div key={line.sequence} className="agents-output-line" data-stream={line.stream}>
-                  <span className="agents-output-stream">{line.stream}</span> <span className="agents-sub">#{line.sequence}</span>{" "}
+                  <span className={`agents-output-stream agents-output-stream-${line.stream}`}>{line.stream}</span>{" "}
+                  <span className="agents-sub">#{line.sequence}</span>{" "}
                   <code>{line.text}</code>
                   {line.line_truncated && <span className="agents-flag"> [line truncated]</span>}
                 </div>
