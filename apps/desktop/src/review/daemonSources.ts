@@ -6,7 +6,7 @@
 import type { DaemonApi } from "../daemon/api";
 import { asDaemonError, DaemonError } from "../daemon/errors";
 import { IdempotencyTracker } from "../daemon/idempotency";
-import type { ReviewEvidenceWire, ReviewTestEvidenceWire, ReviewVerificationRun } from "../daemon/types";
+import { isAssignmentProfile, type ReviewEvidenceWire, type ReviewTestEvidenceWire, type ReviewVerificationRun } from "../daemon/types";
 import { reviewCandidateBlocker } from "./binding";
 import type {
   ChangeRequestHistory,
@@ -17,6 +17,7 @@ import type {
   ReviewEvidenceResult,
   ReviewEvidenceSource,
   ReviewTestEvidence,
+  VerificationEscalation,
 } from "./sources";
 
 type Outcome = "passed" | "failed" | "unknown";
@@ -44,6 +45,29 @@ function checksOf(details: unknown): { name: string; outcome: Outcome }[] {
     const { name, status, outcome } = check as { name?: unknown; status?: unknown; outcome?: unknown };
     return typeof name === "string" ? [{ name, outcome: outcomeOf(status ?? outcome) }] : [];
   });
+}
+
+/** The escalation the verifier recorded on the run. Absent or null is none; a record that does not match its shape is `unreadable`, never dropped. */
+function escalationOf(details: unknown): VerificationEscalation | "unreadable" | null {
+  const escalation = (details as { selection?: { escalation?: unknown } } | null)?.selection?.escalation;
+  if (escalation === undefined || escalation === null) return null;
+  if (typeof escalation !== "object") return "unreadable";
+  const { status, from, to, reason_codes, paths, paths_total } = escalation as Record<string, unknown>;
+  const classification = status === "classified" || status === "unresolved" ? status : null;
+  const reasonCodes = Array.isArray(reason_codes) && reason_codes.every((code) => typeof code === "string") ? reason_codes : null;
+  const pathList = Array.isArray(paths) && paths.every((path) => typeof path === "string") ? paths : null;
+  const profileFrom = from === null ? null : isAssignmentProfile(from) ? from : undefined;
+  if (
+    classification === null ||
+    !isAssignmentProfile(to) ||
+    profileFrom === undefined ||
+    reasonCodes === null ||
+    pathList === null ||
+    typeof paths_total !== "number"
+  ) {
+    return "unreadable";
+  }
+  return { status: classification, from: profileFrom, to, reasonCodes, paths: pathList, pathsTotal: paths_total };
 }
 
 function pickVerification(runs: ReviewVerificationRun[], candidate: string): ReviewVerificationRun | null {
@@ -108,6 +132,7 @@ export function toReviewEvidence(
       outcome: outcomeOf(run.status),
       summary: `Verification run ${run.id} reported "${run.status}" for ${run.commit}.`,
       checks: checksOf(run.details),
+      escalation: escalationOf(run.details),
     },
     attempts: wire.attempts,
     testEvidence: testEvidenceOf(wire.test_evidence),

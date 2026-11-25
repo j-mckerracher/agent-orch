@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../daemon/errors";
 import { ConnectionManager } from "../daemon/connection";
-import type { ReviewAttemptWire, ReviewEvidenceWire } from "../daemon/types";
+import type { ReviewAttemptWire, ReviewEvidenceWire, ReviewVerificationRun } from "../daemon/types";
 import { FakeDaemon, until } from "../test/fakeDaemon";
 import { createDaemonChangeRequestSource, createDaemonReviewEvidenceSource, toReviewEvidence } from "./daemonSources";
 
@@ -45,6 +45,17 @@ const wire = (overrides: Partial<ReviewEvidenceWire> = {}): ReviewEvidenceWire =
   ...overrides,
 });
 
+const run = (details: unknown): ReviewVerificationRun => ({
+  id: "run-1",
+  status: "passed",
+  commit: COMMIT,
+  started_at_ms: 1,
+  finished_at_ms: 2,
+  matches_candidate: true,
+  details,
+  details_truncated: false,
+});
+
 const disposables: Array<() => void> = [];
 afterEach(() => {
   while (disposables.length) disposables.pop()!();
@@ -75,6 +86,19 @@ describe("toReviewEvidence (D7)", () => {
     });
   });
 
+  it("carries the verifier's recorded escalation into the evidence", () => {
+    const escalation = { status: "classified", from: "docs-only", to: "standard", reason_codes: ["CODE_PATH"], paths: ["src/lib.rs"], paths_total: 1 };
+    const result = toReviewEvidence(wire({ verification: [run({ selection: { profile: "standard", escalation } })] }), request);
+    expect(result).toMatchObject({
+      state: "available",
+      evidence: {
+        verification: {
+          escalation: { status: "classified", from: "docs-only", to: "standard", reasonCodes: ["CODE_PATH"], paths: ["src/lib.rs"], pathsTotal: 1 },
+        },
+      },
+    });
+  });
+
   it("carries the zero-test record and its PR-body section into the evidence", () => {
     const testEvidence = {
       run_id: "run-1",
@@ -99,6 +123,13 @@ describe("toReviewEvidence (D7)", () => {
         },
       },
     });
+  });
+
+  it("reads a run with no escalation as null and a malformed one as unreadable", () => {
+    const none = toReviewEvidence(wire({ verification: [run({ selection: { escalation: null } })] }), request);
+    const broken = toReviewEvidence(wire({ verification: [run({ selection: { escalation: { status: "bogus" } } })] }), request);
+    expect(none).toMatchObject({ state: "available", evidence: { verification: { escalation: null } } });
+    expect(broken).toMatchObject({ state: "available", evidence: { verification: { escalation: "unreadable" } } });
   });
 
   it("withholds the digest unless the daemon says it matches", () => {

@@ -97,6 +97,7 @@ export function evidenceFor(a: Approval, overrides: Partial<ReviewEvidence> = {}
       outcome: "passed",
       summary: "ok",
       checks: [{ name: "tests", outcome: "passed" }],
+      escalation: null,
     },
     ...overrides,
   };

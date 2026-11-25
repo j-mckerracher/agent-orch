@@ -48,6 +48,15 @@ fn candidate_with_profile(
     verification: VerificationPolicy,
     profile: AssignmentProfile,
 ) -> Candidate {
+    candidate_editing(verification, profile, "candidate.rs")
+}
+
+/// A candidate whose one commit changes `path`, so a test chooses the surface it classifies to.
+fn candidate_editing(
+    verification: VerificationPolicy,
+    profile: AssignmentProfile,
+    path: &str,
+) -> Candidate {
     let root = tempfile::tempdir().expect("create isolated directory");
     let primary = root.path().join("primary");
     fs::create_dir_all(&primary).expect("create primary checkout");
@@ -81,7 +90,7 @@ fn candidate_with_profile(
         TASK,
     )
     .expect("create task worktree");
-    let sha = commit_file(worktree.path(), "candidate.txt", "candidate\n", "candidate");
+    let sha = commit_file(worktree.path(), path, "candidate\n", "candidate");
     store
         .add_workspace(&Workspace {
             id: "workspace-1".into(),
@@ -227,7 +236,9 @@ fn git(directory: &Path, args: &[&str]) -> String {
 }
 
 fn commit_file(worktree: &Path, path: &str, contents: &str, message: &str) -> String {
-    fs::write(worktree.join(path), contents).expect("write candidate file");
+    let file = worktree.join(path);
+    fs::create_dir_all(file.parent().unwrap()).expect("create candidate directory");
+    fs::write(file, contents).expect("write candidate file");
     git(worktree, &["add", "--", path]);
     git(worktree, &["commit", "--quiet", "-m", message]);
     git(worktree, &["rev-parse", "HEAD"])
@@ -484,11 +495,12 @@ fn focus_first_check(store: &SqliteStore) {
 
 #[test]
 fn docs_only_task_runs_no_checks_and_records_why() {
-    let candidate = candidate_with_profile(
+    let candidate = candidate_editing(
         VerificationPolicy::Commands {
             commands: two_checks(),
         },
         AssignmentProfile::DocsOnly,
+        "docs/candidate.md",
     );
     let cancel = AtomicBool::new(false);
 
@@ -535,12 +547,97 @@ fn code_task_with_no_checks_verifies_but_its_run_is_not_delivery_evidence() {
 }
 
 #[test]
-fn small_task_runs_only_its_focused_checks() {
+fn docs_task_that_edits_code_is_escalated_and_runs_the_standard_set() {
     let candidate = candidate_with_profile(
+        VerificationPolicy::Commands {
+            commands: vec![git_argv(&["rev-parse", "--verify", "--quiet", "HEAD"])],
+        },
+        AssignmentProfile::DocsOnly,
+    );
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    let selection = &runs[0].1["details"]["selection"];
+    assert_eq!(selection["profile"], "standard");
+    assert_eq!(selection["approved_profile"], "docs-only");
+    assert_eq!(selection["commands"].as_array().map(Vec::len), Some(1));
+    assert_eq!(selection["escalation"]["status"], "classified");
+    assert_eq!(selection["escalation"]["from"], "docs-only");
+    assert_eq!(selection["escalation"]["to"], "standard");
+    assert_eq!(
+        selection["escalation"]["reason_codes"],
+        json!(["NONTRIVIAL_BEHAVIOR"])
+    );
+    assert_eq!(selection["escalation"]["paths"], json!(["candidate.rs"]));
+}
+
+#[test]
+fn untracked_code_file_is_escalated_and_refused_as_uncommitted_work() {
+    let candidate = candidate_editing(
+        VerificationPolicy::Commands {
+            commands: vec![git_argv(&["rev-parse", "--verify", "--quiet", "HEAD"])],
+        },
+        AssignmentProfile::DocsOnly,
+        "docs/candidate.md",
+    );
+    let workspace = candidate
+        .store
+        .workspaces_for_task(TASK)
+        .unwrap()
+        .pop()
+        .expect("task workspace");
+    let untracked = Path::new(&workspace.path).join("src/extra.rs");
+    fs::create_dir_all(untracked.parent().unwrap()).unwrap();
+    fs::write(&untracked, "pub fn extra() {}\n").unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    // The clean-worktree guard refuses the candidate, but the classifier still counts the
+    // untracked file and the refused run records the escalation.
+    let Verified::Failed { reason, .. } = &verified else {
+        panic!("an untracked file must refuse the candidate, got {verified:?}");
+    };
+    assert_eq!(reason, "worktree has uncommitted changes: ?? src/extra.rs");
+    let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(runs[0].0.status, "rejected");
+    let escalation = &runs[0].1["details"]["selection"]["escalation"];
+    assert_eq!(escalation["to"], "standard");
+    assert_eq!(escalation["paths"], json!(["src/extra.rs"]));
+}
+
+#[test]
+fn standard_task_that_edits_docs_keeps_its_checks() {
+    let candidate = candidate_editing(
+        VerificationPolicy::Commands {
+            commands: vec![git_argv(&["rev-parse", "--verify", "--quiet", "HEAD"])],
+        },
+        AssignmentProfile::Standard,
+        "docs/candidate.md",
+    );
+    let cancel = AtomicBool::new(false);
+
+    let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    let selection = &runs[0].1["details"]["selection"];
+    assert_eq!(selection["profile"], "standard");
+    assert_eq!(selection["commands"].as_array().map(Vec::len), Some(1));
+    assert_eq!(selection["escalation"], json!(null));
+}
+
+#[test]
+fn small_task_runs_only_its_focused_checks() {
+    let candidate = candidate_editing(
         VerificationPolicy::Commands {
             commands: two_checks(),
         },
         AssignmentProfile::Small,
+        "docs/candidate.md",
     );
     focus_first_check(&candidate.store);
     let cancel = AtomicBool::new(false);

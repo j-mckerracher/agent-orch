@@ -89,7 +89,7 @@ pub enum ReasonCode {
 impl ReasonCode {
     /// The lowest profile this reason allows (policy section 6, profile floors). `None` for a
     /// reason that sets no floor.
-    fn floor(self) -> Option<AssignmentProfile> {
+    pub(crate) fn floor(self) -> Option<AssignmentProfile> {
         match self {
             Self::OrdinaryProseOnly => Some(AssignmentProfile::DocsOnly),
             Self::BoundedLowRisk => Some(AssignmentProfile::Small),

@@ -50,3 +50,20 @@ test("workflow, dependency, policy and authorization changes are high-risk", () 
     assert.equal(classifyChangedPaths([path]).profile, "high-risk", path);
   }
 });
+
+test("the parity corpus is what this script classifies, the contract the Rust mirror is checked against", () => {
+  const corpus = JSON.parse(
+    readFileSync(new URL("../../docs/fixtures/assignment-change-corpus-v1.json", import.meta.url), "utf8"),
+  );
+  for (const { path, kind, codes } of corpus.paths) {
+    const surface = surfaceOf(path);
+    assert.equal(surface?.kind ?? null, kind, path);
+    assert.deepEqual(surface ? [...surface.codes].sort() : [], codes, path);
+  }
+  for (const { paths, status, profile, codes, unknown } of corpus.sets) {
+    const result = classifyChangedPaths(paths);
+    assert.deepEqual([result.status, result.profile], [status, profile], JSON.stringify(paths));
+    assert.deepEqual([...result.codes].sort(), codes, JSON.stringify(paths));
+    assert.deepEqual(result.unknown, unknown, JSON.stringify(paths));
+  }
+});

@@ -22,6 +22,7 @@ const evidence: ReviewEvidence = {
     outcome: "passed",
     summary: 'Verification run run-1 reported "passed".',
     checks: [],
+    escalation: null,
   },
 };
 

@@ -16,6 +16,7 @@
 
 pub mod approval;
 pub mod assignment_profile;
+pub mod assignment_reassessment;
 pub mod authorization;
 pub mod brief;
 pub mod charter;

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+use orchestrator_core::assignment_reassessment::{reassess, Reassessment};
 use orchestrator_core::contract::VerificationPolicy;
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{AttemptState, TaskState};
@@ -80,13 +81,14 @@ pub fn verify_attempt(
         })?
         .map(|defaults| defaults.focused_checks)
         .unwrap_or_default();
-    let selected = select_checks(&task, &focused);
     // A retried task owns one workspace per attempt; the newest one is the candidate.
     let workspace = store
         .workspaces_for_task(task_id)
         .map_err(|error| format!("cannot list workspaces for task {task_id}: {error}"))?
         .into_iter()
         .last();
+    let judgment = judge_candidate(&task, &project, workspace.as_ref());
+    let selected = select_checks(&task, &focused, &judgment);
     let started_at_ms = unix_millis();
     let run_id = format!("{attempt_id}-verification-{started_at_ms}");
     let evidence = if project.is_in_place() {
@@ -218,14 +220,97 @@ struct Selected {
     record: Value,
 }
 
-/// Narrows the contract's checks to what the task's stored profile requires. The profile is
-/// written at admission and the agent cannot change it, so a run never executes fewer checks
-/// than its profile requires.
-fn select_checks(task: &TaskRecord, focused: &[Vec<String>]) -> Selected {
-    let assignment = task.assignment.as_ref();
-    let profile = assignment.map(TaskAssignment::profile);
+/// What the candidate's change set requires, judged against the stored profile.
+struct Judgment {
+    approved: Option<AssignmentProfile>,
+    reassessment: Reassessment,
+    /// Why the change set could not be read. The reassessment is then unresolved: every check runs.
+    unreadable: Option<String>,
+}
+
+impl Judgment {
+    /// The selection record: the profile that chose the checks, the stored profile, and the escalation
+    /// (or why the change set could not be read). Review reads it to show why a run ran more checks.
+    fn record(&self, reason: &str, commands: Value, decision: Value) -> Value {
+        json!({
+            "profile": self.reassessment.effective,
+            "approved_profile": self.approved,
+            "escalation": self.reassessment.escalation,
+            "unreadable_change_set": self.unreadable,
+            "reason": reason,
+            "commands": commands,
+            "decision": decision,
+        })
+    }
+}
+
+/// Judges the candidate's full change set against the stored profile. A change set the verifier
+/// cannot read is judged as empty, which the classifier reports as unresolved, so every check runs.
+fn judge_candidate(
+    task: &TaskRecord,
+    project: &Project,
+    workspace: Option<&Workspace>,
+) -> Judgment {
+    let approved = task.assignment.as_ref().map(TaskAssignment::profile);
+    // An in-place task has no candidate commit to diff, and its gates are rejected in place, so the
+    // stored profile stands: a raised profile could only add commands that cannot run here.
+    if project.is_in_place() {
+        return Judgment {
+            approved,
+            reassessment: Reassessment {
+                effective: approved,
+                escalation: None,
+            },
+            unreadable: None,
+        };
+    }
+    let (reassessment, unreadable) = match candidate_change_set(project, workspace) {
+        Ok(paths) => (reassess(approved, &paths), None),
+        Err(error) => (reassess(approved, &[]), Some(error)),
+    };
+    Judgment {
+        approved,
+        reassessment,
+        unreadable,
+    }
+}
+
+/// Every path the candidate changes: its commits since the recorded base, then its work tree's
+/// uncommitted and untracked files.
+fn candidate_change_set(
+    project: &Project,
+    workspace: Option<&Workspace>,
+) -> Result<Vec<String>, String> {
+    let workspace = workspace.ok_or("task has no recorded workspace")?;
+    let repository = Repository::new(Path::new(&project.root_path))
+        .map_err(|error| format!("project repository is unusable: {error}"))?;
+    let candidate = repository
+        .resolve_base_ref(&format!("refs/heads/{}", workspace.branch))
+        .map_err(|error| {
+            format!(
+                "candidate branch {} does not resolve: {error}",
+                workspace.branch
+            )
+        })?;
+    let mut paths = repository
+        .changed_files_between(&workspace.base_commit, &candidate)
+        .map_err(|error| format!("cannot list candidate commits: {error}"))?;
+    paths.extend(
+        repository
+            .uncommitted_paths(Path::new(&workspace.path))
+            .map_err(|error| format!("cannot list uncommitted files: {error}"))?,
+    );
+    Ok(paths)
+}
+
+/// Narrows the contract's checks to what the candidate's effective profile requires. The effective
+/// profile is never below the stored one, which the agent cannot change, so a run never executes
+/// fewer checks than the stored profile requires. A candidate that raises it runs the raised set.
+fn select_checks(task: &TaskRecord, focused: &[Vec<String>], judgment: &Judgment) -> Selected {
+    let profile = judgment.reassessment.effective;
     // The citation names the admitted decision this run was verified under; delivery checks it.
-    let decision = assignment.map(|assignment| assignment.reference(&task.contract.id));
+    let assignment = task.assignment.as_ref();
+    let decision = json!(assignment.map(|assignment| assignment.reference(&task.contract.id)));
     match &task.contract.verification {
         VerificationPolicy::None => {
             // A docs-only task needs no tests even when the project configures no gate.
@@ -236,12 +321,7 @@ fn select_checks(task: &TaskRecord, focused: &[Vec<String>]) -> Selected {
             };
             Selected {
                 verification: VerificationPolicy::None,
-                record: json!({
-                    "profile": profile,
-                    "reason": reason,
-                    "commands": [],
-                    "decision": decision,
-                }),
+                record: judgment.record(reason, json!([]), decision),
             }
         }
         VerificationPolicy::Commands { commands } => {
@@ -249,12 +329,7 @@ fn select_checks(task: &TaskRecord, focused: &[Vec<String>]) -> Selected {
                 commands: selected,
                 reason,
             } = select_verification_commands(profile, commands, focused);
-            let record = json!({
-                "profile": profile,
-                "reason": reason,
-                "commands": redacted_argv(&selected),
-                "decision": decision,
-            });
+            let record = judgment.record(&reason, json!(redacted_argv(&selected)), decision);
             // `has_gate` is true for every `Commands` variant, so an empty selection must
             // become `None`, or a docs-only run is rejected in place as gated.
             let verification = if selected.is_empty() {

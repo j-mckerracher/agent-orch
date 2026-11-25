@@ -1,0 +1,752 @@
+{
+  "source": "scripts/ci/assignment-profile.mjs (DPES-768)",
+  "paths": [
+    {
+      "path": "docs/assignment-profile-policy-v1.md",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "docs/fixtures/assignment-profile-cases-v1.json",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "docs/fixtures/check-assignment-profile-cases-v1.mjs",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "scripts/ci/assignment-profile.mjs",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "scripts/ci/assignment-profile.test.mjs",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "scripts/ci/check-assignment-profile.mjs",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "docs/assignment-profile-decision-v1.schema.json",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "docs/assignment-profile.md",
+      "kind": "policy_definition",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ]
+    },
+    {
+      "path": "docs/assignment-profile/x.md",
+      "kind": "ordinary_prose",
+      "codes": []
+    },
+    {
+      "path": "docs/evidence/run.md",
+      "kind": "generated_code",
+      "codes": [
+        "GENERATED_CODE_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/evidence/x.txt",
+      "kind": "generated_code",
+      "codes": [
+        "GENERATED_CODE_SURFACE"
+      ]
+    },
+    {
+      "path": "src/generated/api.rs",
+      "kind": "generated_code",
+      "codes": [
+        "GENERATED_CODE_SURFACE"
+      ]
+    },
+    {
+      "path": "src/api.generated.ts",
+      "kind": "generated_code",
+      "codes": [
+        "GENERATED_CODE_SURFACE"
+      ]
+    },
+    {
+      "path": "src/generated_types.rs",
+      "kind": "generated_code",
+      "codes": [
+        "GENERATED_CODE_SURFACE"
+      ]
+    },
+    {
+      "path": "src/regenerated.rs",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "x.generated.md",
+      "kind": "generated_code",
+      "codes": [
+        "GENERATED_CODE_SURFACE"
+      ]
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": ".github/workflows/x.md",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": ".cargo/config.toml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "apps/desktop/src-tauri/sidecars/treehouse/treehouse-pin.json",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "deny.toml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "crates/x/Cargo.toml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "Cargo.lock",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "apps/desktop/package.json",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "apps/desktop/package-lock.json",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "rust-toolchain",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ]
+    },
+    {
+      "path": "config/runtime.yaml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE"
+      ]
+    },
+    {
+      "path": "config/app.toml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE"
+      ]
+    },
+    {
+      "path": "config/x.md",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE"
+      ]
+    },
+    {
+      "path": "settings.json",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE"
+      ]
+    },
+    {
+      "path": "docker-compose.yml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE"
+      ]
+    },
+    {
+      "path": "crates/x/src/config.toml",
+      "kind": "configuration",
+      "codes": [
+        "CONFIGURATION_SURFACE"
+      ]
+    },
+    {
+      "path": "README.md",
+      "kind": "ordinary_prose",
+      "codes": []
+    },
+    {
+      "path": "AGENTS.md",
+      "kind": "behavioral_markdown",
+      "codes": [
+        "BEHAVIORAL_MARKDOWN_SURFACE"
+      ]
+    },
+    {
+      "path": "CHANGELOG.md",
+      "kind": "behavioral_markdown",
+      "codes": [
+        "BEHAVIORAL_MARKDOWN_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/cli.md",
+      "kind": "ordinary_prose",
+      "codes": []
+    },
+    {
+      "path": "docs/Examples/x.md",
+      "kind": "ordinary_prose",
+      "codes": []
+    },
+    {
+      "path": "docs/config/x.md",
+      "kind": "ordinary_prose",
+      "codes": []
+    },
+    {
+      "path": "docs/third-party/notice.md",
+      "kind": "behavioral_markdown",
+      "codes": [
+        "BEHAVIORAL_MARKDOWN_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/example-usage.md",
+      "kind": "executable_example",
+      "codes": [
+        "EXECUTABLE_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/example-run.md",
+      "kind": "executable_example",
+      "codes": [
+        "EXECUTABLE_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/AGENTS-guide.md",
+      "kind": "behavioral_markdown",
+      "codes": [
+        "BEHAVIORAL_MARKDOWN_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/AGENTS.md",
+      "kind": "behavioral_markdown",
+      "codes": [
+        "BEHAVIORAL_MARKDOWN_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/release-notes.md",
+      "kind": "behavioral_markdown",
+      "codes": [
+        "BEHAVIORAL_MARKDOWN_SURFACE"
+      ]
+    },
+    {
+      "path": "docs/Policy notes/überblick.md",
+      "kind": "ordinary_prose",
+      "codes": []
+    },
+    {
+      "path": "docs/ünicode.md",
+      "kind": "ordinary_prose",
+      "codes": []
+    },
+    {
+      "path": "docs/.md",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "a/b.md",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": ".md",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "docs/x.MD",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "apps/desktop/README.md",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "crates/orchestrator-git/src/lib.rs",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "apps/desktop/src/ui/App.tsx",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "src/auth.rs",
+      "kind": "authorization_policy",
+      "codes": [
+        "AUTHORIZATION_CHANGE"
+      ]
+    },
+    {
+      "path": "src/Authz.rs",
+      "kind": "authorization_policy",
+      "codes": [
+        "AUTHORIZATION_CHANGE"
+      ]
+    },
+    {
+      "path": "src/AUTH/x.ts",
+      "kind": "authorization_policy",
+      "codes": [
+        "AUTHORIZATION_CHANGE"
+      ]
+    },
+    {
+      "path": "src/oauth_client.rs",
+      "kind": "security_sensitive",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ]
+    },
+    {
+      "path": "src/tokens/mod.rs",
+      "kind": "security_sensitive",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ]
+    },
+    {
+      "path": "src/session/token.rs",
+      "kind": "security_sensitive",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ]
+    },
+    {
+      "path": "src/authorization_policy.rs",
+      "kind": "authorization_policy",
+      "codes": [
+        "AUTHORIZATION_CHANGE"
+      ]
+    },
+    {
+      "path": "src/authors.rs",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "src/acl/mod.rs",
+      "kind": "authorization_policy",
+      "codes": [
+        "AUTHORIZATION_CHANGE"
+      ]
+    },
+    {
+      "path": "src/permissions.ts",
+      "kind": "authorization_policy",
+      "codes": [
+        "AUTHORIZATION_CHANGE"
+      ]
+    },
+    {
+      "path": "src/secret-store.rs",
+      "kind": "security_sensitive",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ]
+    },
+    {
+      "path": "src/login_flow.rs",
+      "kind": "security_sensitive",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ]
+    },
+    {
+      "path": "src/keychain.rs",
+      "kind": "security_sensitive",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ]
+    },
+    {
+      "path": "src/crypto.py",
+      "kind": "security_sensitive",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ]
+    },
+    {
+      "path": "scripts/run.sh",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "tools/setup.ps1",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "web/app.jsx",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "lib/x.cjs",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "x.mjs",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "styles.css",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "index.html",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "tests/x_test.py",
+      "kind": "source_code",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ]
+    },
+    {
+      "path": "src/main.go",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "Dockerfile",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "src/data.bin",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "assets/logo.png",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "Makefile",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "src\\win.rs",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "/abs/path.rs",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "C:/x/y.rs",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "../x.rs",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "docs/../x.md",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "src/LIB.RS",
+      "kind": null,
+      "codes": []
+    },
+    {
+      "path": "",
+      "kind": null,
+      "codes": []
+    }
+  ],
+  "sets": [
+    {
+      "paths": [
+        "docs/cli.md",
+        "README.md",
+        "docs/Policy notes/überblick.md"
+      ],
+      "status": "classified",
+      "profile": "docs-only",
+      "codes": [
+        "ORDINARY_PROSE_ONLY"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "docs/cli.md",
+        "crates/orchestrator-git/src/lib.rs"
+      ],
+      "status": "classified",
+      "profile": "standard",
+      "codes": [
+        "NONTRIVIAL_BEHAVIOR"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "docs/release-ci.md"
+      ],
+      "status": "classified",
+      "profile": "standard",
+      "codes": [
+        "BEHAVIORAL_MARKDOWN_SURFACE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "docs/cli.md"
+      ],
+      "status": "classified",
+      "profile": "docs-only",
+      "codes": [
+        "ORDINARY_PROSE_ONLY"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "config/app.toml"
+      ],
+      "status": "classified",
+      "profile": "standard",
+      "codes": [
+        "CONFIGURATION_SURFACE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        ".github/workflows/ci.yml"
+      ],
+      "status": "classified",
+      "profile": "high-risk",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "apps/desktop/package-lock.json"
+      ],
+      "status": "classified",
+      "profile": "high-risk",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "scripts/ci/assignment-profile.mjs"
+      ],
+      "status": "classified",
+      "profile": "high-risk",
+      "codes": [
+        "POLICY_SELF_CHANGE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "src/auth.rs"
+      ],
+      "status": "classified",
+      "profile": "high-risk",
+      "codes": [
+        "AUTHORIZATION_CHANGE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "src/session/token.rs"
+      ],
+      "status": "classified",
+      "profile": "high-risk",
+      "codes": [
+        "SECURITY_SENSITIVE_CHANGE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "docs/cli.md",
+        "src/x.rs",
+        "Cargo.lock"
+      ],
+      "status": "classified",
+      "profile": "high-risk",
+      "codes": [
+        "CONFIGURATION_SURFACE",
+        "NONTRIVIAL_BEHAVIOR",
+        "SUPPLY_CHAIN_TRUST_CHANGE"
+      ],
+      "unknown": []
+    },
+    {
+      "paths": [
+        "docs/x.MD"
+      ],
+      "status": "unresolved",
+      "profile": null,
+      "codes": [
+        "UNKNOWN_SURFACE"
+      ],
+      "unknown": [
+        "docs/x.MD"
+      ]
+    },
+    {
+      "paths": [
+        "docs/a.md",
+        "src/data.bin"
+      ],
+      "status": "unresolved",
+      "profile": null,
+      "codes": [
+        "UNKNOWN_SURFACE"
+      ],
+      "unknown": [
+        "src/data.bin"
+      ]
+    },
+    {
+      "paths": [],
+      "status": "unresolved",
+      "profile": null,
+      "codes": [
+        "INCOMPLETE_DIFF_EVIDENCE"
+      ],
+      "unknown": []
+    }
+  ]
+}

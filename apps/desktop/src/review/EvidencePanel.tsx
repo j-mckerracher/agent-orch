@@ -1,4 +1,5 @@
 import type { ReviewEvidence, ReviewEvidenceResult } from "./sources";
+import { escalationText } from "../ui/format";
 
 /** A run that executed no command is not a passing test run; say so instead of showing "passed". */
 function verificationLine(evidence: ReviewEvidence): string {
@@ -59,6 +60,8 @@ export function EvidencePanel({ evidence, loading }: { evidence: ReviewEvidenceR
               ))}
             </ul>
           </dd>
+          <dt>Escalation</dt>
+          <dd>{escalationText(evidence.evidence.verification.escalation)}</dd>
           {evidence.evidence.testEvidence ? (
             <>
               <dt>PR-body verification</dt>

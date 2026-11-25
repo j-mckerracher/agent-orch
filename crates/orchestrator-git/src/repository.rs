@@ -217,6 +217,52 @@ impl Repository {
         self.list_changed_files(base_sha, candidate_sha)
     }
 
+    /// Lists the paths a work tree changes beyond its commits: edited, staged and deleted files,
+    /// and untracked files. A rename lists both of its names. Ignored files are not changes.
+    pub fn uncommitted_paths(&self, slot: &Path) -> Result<Vec<String>, Error> {
+        let output = crate::git::slot_git_bytes(
+            "list uncommitted files",
+            slot,
+            [
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
+        )?;
+        Self::parse_porcelain_z(&output)
+    }
+
+    /// Parses `git status --porcelain=v1 -z`: entries are `XY path`, NUL-terminated. A rename or
+    /// copy is followed by its source path as another field, and that path is a change too.
+    fn parse_porcelain_z(output: &[u8]) -> Result<Vec<String>, Error> {
+        let malformed = |field: &[u8]| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "unexpected git status entry {:?}",
+                    String::from_utf8_lossy(field)
+                ),
+            ))
+        };
+        let mut paths = Vec::new();
+        let mut fields = output
+            .split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty());
+        while let Some(field) = fields.next() {
+            let [index, _, b' ', path @ ..] = field else {
+                return Err(malformed(field));
+            };
+            paths.push(String::from_utf8_lossy(path).into_owned());
+            if matches!(*index, b'R' | b'C') {
+                let source = fields.next().ok_or_else(|| malformed(field))?;
+                paths.push(String::from_utf8_lossy(source).into_owned());
+            }
+        }
+        Ok(paths)
+    }
+
     /// Reads a diff between two commits, restricted to one relative path.
     ///
     /// The diff is pinned to the named commits, so later work-tree edits or new

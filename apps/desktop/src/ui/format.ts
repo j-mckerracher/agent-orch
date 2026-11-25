@@ -2,6 +2,7 @@ import type { Approval, Session, SessionEntry, TaskAssignmentWire, TaskRecord, T
 import { NO_HELD, type HeldSets } from "../sources/surfaces/holds";
 import type { TaskStall } from "../sources/surfaces/types";
 import type { TaskFilter } from "./router";
+import type { VerificationEscalation } from "../review/sources";
 
 /** Local-only match for the top bar, the Agents view and the project list: not the project list's three filters. */
 export type TaskMatch = "all" | "queued" | "running" | "blocked" | "review" | "terminal" | `state:${string}`;
@@ -30,6 +31,18 @@ export function assignmentText(assignment: TaskAssignmentWire): string {
   const reasons = assignment.reason_codes.length === 0 ? "none" : assignment.reason_codes.join(", ");
   const base = assignment.base_commit === null ? "in place, no base" : `base ${assignment.base_commit.slice(0, 12)}`;
   return `${assignment.profile} · ${assignment.stage} · reasons: ${reasons} · ${base}`;
+}
+
+/** The verifier's escalation on one line: `none` when the run raised nothing; a record this view cannot read is shown as unreadable. */
+export function escalationText(escalation: VerificationEscalation | "unreadable" | null): string {
+  if (escalation === null) return "none";
+  if (escalation === "unreadable") return "recorded but unreadable";
+  const change = escalation.status === "unresolved" ? "unresolved change set, every check runs" : "raised";
+  const from = escalation.from ?? "no stored profile";
+  const reasons = escalation.reasonCodes.length === 0 ? "none" : escalation.reasonCodes.join(", ");
+  const paths = escalation.paths.length === 0 ? "none" : escalation.paths.join(", ");
+  const more = escalation.pathsTotal > escalation.paths.length ? ` (+${escalation.pathsTotal - escalation.paths.length} more)` : "";
+  return `${change}: ${from} -> ${escalation.to} · reasons: ${reasons} · paths: ${paths}${more}`;
 }
 
 /** The evidence kinds the stored decision obliges, comma separated. */
