@@ -1076,7 +1076,7 @@ function TranscriptBody({
     );
   }
   if (transcript.status !== "ok") return <>{sim}</>;
-  const { truncated, repliesExpected, proposalsMore } = transcript.data;
+  const { truncated, repliesExpected, proposalsMore, retentionNotice } = transcript.data;
   // Only the latest turn carries its runtime, so only its entries can name the agent.
   const latestTurn = transcript.data.turn ?? null;
   const wake = transcript.data.wake ?? [];
@@ -1085,16 +1085,29 @@ function TranscriptBody({
   const entries = transcript.data.entries.filter((entry) => entry.turnId === undefined || !quiet.has(entry.turnId));
   const wakeTurns = new Set(entries.flatMap((entry) => (entry.origin === "wake" && entry.turnId ? [entry.turnId] : [])));
   const placement = placeWake(entries, wake);
+  // A removed message is still a notice: say how long the conversation keeps its messages (DPES-1220).
+  const retentionLine =
+    retentionNotice && retentionNotice.prunedCount > 0 ? (
+      <p className="ws-small">
+        {retentionNotice.retentionDays === null
+          ? "Older messages were removed."
+          : `Older messages were removed (kept for ${retentionNotice.retentionDays} days).`}
+      </p>
+    ) : null;
   if (entries.length === 0 && sim.length === 0 && !leading && wake.length === 0) {
     return (
-      <EmptyState
-        title="No messages yet"
-        description={`Nothing is recorded for ${label}.${repliesExpected ? "" : " The coordinator does not reply."}`}
-      />
+      <>
+        {retentionLine}
+        <EmptyState
+          title="No messages yet"
+          description={`Nothing is recorded for ${label}.${repliesExpected ? "" : " The coordinator does not reply."}`}
+        />
+      </>
     );
   }
   return (
     <>
+      {retentionLine}
       {truncated && <p className="ws-small">Older messages are not shown: the log was cut off.</p>}
       {proposalsMore && <p className="ws-small">Older proposals are not shown.</p>}
       {leading}

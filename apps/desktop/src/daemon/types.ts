@@ -1102,6 +1102,8 @@ export interface SettingsWire {
   dispatch_defaults?: DispatchDefaultsWire;
   /** Global standing rules injected into every orchestrator turn; `null` while none are set. Absent from an older daemon. */
   orchestrator_rules?: string | null;
+  /** Record retention: how long each kind of record is kept (DPES-1220). Absent from an older daemon. */
+  retention?: RetentionSettings;
 }
 
 export interface DispatchDefaultsWire {
@@ -1141,6 +1143,97 @@ export interface SettingsPatchWire {
   dispatch_defaults?: DispatchDefaultsWire;
   /** Global standing rules injected into every orchestrator turn; `null` clears them. */
   orchestrator_rules?: string | null;
+  /** Record retention, always the whole group (DPES-1220): every field is sent. */
+  retention?: RetentionSettings;
+}
+
+/** How long each kind of record is kept (DPES-1220). `null` is Forever, Off or Never, as the field's choices say. */
+export interface RetentionSettings {
+  transcript_days: number | null;
+  activity_days: number;
+  decision_log_days: number | null;
+  session_handoffs_keep: number;
+  brief_versions_keep: number;
+  finished_task_days: number | null;
+  idle_deps_days: number | null;
+  idle_worktree_days: number | null;
+  database_cap_mb: number | null;
+  max_live_sessions: number;
+  session_idle_minutes: number;
+}
+
+/** The notice a conversation carries when retention removed some of its older messages (DPES-1220). */
+export interface RetentionNoticeWire {
+  pruned_count: number;
+  retention_days: number | null;
+}
+
+/** `storage.usage` and `storage.usage.refresh` result: what Motif keeps on this machine (DPES-1220). */
+export interface StorageUsageReport {
+  measured_at_ms: number;
+  database_bytes: number;
+  task_status_bytes: number;
+  worktrees_bytes: number;
+  by_kind: StorageRecordKindUsage[];
+  by_orchestrator: StorageOrchestratorUsage[];
+  worktrees_by_repo: StorageWorktreeRepoUsage[];
+  cap_mb: number | null;
+  cap_exceeded_protected_only: boolean;
+}
+
+export interface StorageRecordKindUsage {
+  kind: string;
+  label: string;
+  bytes: number;
+  rows: number;
+}
+
+export interface StorageOrchestratorUsage {
+  target_kind: string;
+  target_id: string | null;
+  label: string;
+  bytes: number;
+  entries: number;
+}
+
+export interface StorageWorktreeRepoUsage {
+  project_id: string;
+  project_name: string;
+  total_bytes: number;
+  deps_bytes: number;
+  slot_count: number;
+  idle_slot_count: number;
+}
+
+/** `storage.preview` result: what the proposed retention would remove now. Removes nothing. */
+export interface StoragePreviewReport {
+  total_estimated_bytes: number;
+  items: StoragePreviewItem[];
+}
+
+export interface StoragePreviewItem {
+  kind: string;
+  label: string;
+  rows_to_remove: number;
+  estimated_bytes: number;
+  summary: string;
+}
+
+/** `storage.cleanup` result: what one pruning pass removed (DPES-1220). */
+export interface StorageCleanupReport {
+  ran_at_ms: number;
+  freed_database_bytes: number;
+  freed_task_status_bytes: number;
+  freed_worktree_bytes: number;
+  transcript_rows_removed: number;
+  activity_rows_removed: number;
+  decision_rows_removed: number;
+  handoffs_removed: number;
+  brief_versions_removed: number;
+  tasks_pruned: number;
+  deps_dirs_removed: number;
+  worktree_slots_removed: number;
+  vacuumed: boolean;
 }
 
 /** Automatic monitoring is limited to Global and workstream conversation targets. */
@@ -1480,7 +1573,7 @@ export interface CliGrantsRevokeResultWire {
 }
 
 /** A memory document's kind (capability `standing_approvals`, DPES-1108 phase 6). */
-export type MemoryKindWire = "preference" | "learning";
+export type MemoryKindWire = "preference" | "learning" | "brief" | "commitment";
 
 /** Who wrote a memory entry: the user in Settings, or the orchestrator through an approved proposal. */
 export type MemoryAuthorWire = "user" | "orchestrator";
@@ -1615,6 +1708,8 @@ export interface ConversationWirePage {
   routed_in?: ConversationRoutedInWire[];
   /** Project target only: the coordinator's scope, open work and parent channel. Absent from older daemons (DPES-1108). */
   coordinator?: ConversationCoordinatorWire;
+  /** Set only when retention removed some of this scope's older messages (DPES-1220). Absent from older daemons. */
+  retention_notice?: RetentionNoticeWire | null;
   /** Messages queued behind a running turn, oldest first (DPES-1133). Absent from older daemons. */
   queued?: QueuedConversationMessageWire[];
 }

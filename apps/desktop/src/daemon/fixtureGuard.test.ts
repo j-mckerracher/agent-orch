@@ -179,6 +179,10 @@ const NO_ID_METHODS = new Set<string>([
   "memoryRestore",
   "settingsWorkClassesGet",
   "intakeNormalize",
+  "storageUsage",
+  "storageUsageRefresh",
+  "storagePreview",
+  "storageCleanup",
 ]);
 
 async function api(fake: FakeDaemon) {
