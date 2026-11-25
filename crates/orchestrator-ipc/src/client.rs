@@ -192,6 +192,12 @@ impl Client {
         self.call_feature(Capability::Projects, "projects.set_defaults", params)
     }
 
+    /// `projects.remove`: archives one project by id. The daemon refuses a session
+    /// that did not prove the approver secret.
+    pub fn projects_remove(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Projects, "projects.remove", params)
+    }
+
     pub fn tasks_submit(&mut self, params: Value) -> Result<Value, IpcError> {
         self.call_feature(Capability::Tasks, "tasks.submit", params)
     }
@@ -560,6 +566,13 @@ impl Client {
     /// from `params`. The daemon refuses a session that did not prove the approver secret.
     pub fn grants_revoke(&mut self, params: Value) -> Result<Value, IpcError> {
         self.call_feature(Capability::StandingApprovals, "grants.revoke", params)
+    }
+
+    /// `grants.delete`: hides one standing grant (revoking it first if still active),
+    /// taking `grant_id` and an idempotency key from `params`. The daemon refuses a
+    /// session that did not prove the approver secret.
+    pub fn grants_delete(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::StandingApprovals, "grants.delete", params)
     }
 
     /// `grants.list`: the standing grants and the policy limits.
