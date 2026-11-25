@@ -930,6 +930,7 @@ fn migration_0052_rebuilds_the_grant_table_keeping_rows_and_triggers_and_allows_
              ORDER BY name"
         ),
         vec![
+            "standing_grants_delete_once",
             "standing_grants_fixed_terms",
             "standing_grants_no_delete",
             "standing_grants_revoke_once",
@@ -1078,4 +1079,110 @@ fn a_merge_grant_is_stored_whole_and_the_database_holds_its_rules() {
         &[]
     )
     .is_err());
+}
+
+#[test]
+fn deleting_an_ended_grant_hides_it_from_lists_while_preserving_row_and_events() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_at(directory.path());
+    store
+        .create_standing_grant("g-revoked", &terms(5), now())
+        .unwrap();
+    store
+        .revoke_standing_grant("g-revoked", now() + 10)
+        .unwrap();
+    store
+        .create_standing_grant("g-expired", &terms(5), now())
+        .unwrap();
+    store
+        .create_standing_grant("g-keep", &terms(5), now() + HOUR_MS)
+        .unwrap();
+
+    let (deleted, stopped) = store
+        .delete_standing_grant("g-revoked", now() + HOUR_MS + 1)
+        .unwrap();
+    assert!(deleted);
+    assert_eq!(stopped, 0);
+    let (deleted_exp, stopped_exp) = store
+        .delete_standing_grant("g-expired", now() + HOUR_MS + 1)
+        .unwrap();
+    assert!(deleted_exp);
+    assert_eq!(stopped_exp, 0);
+
+    let listed = store
+        .standing_grants(true, now() + HOUR_MS + 1, 10)
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "g-keep");
+    assert!(store.standing_grant("g-revoked").unwrap().is_some());
+    assert!(store.standing_grant("g-expired").unwrap().is_some());
+    let events = store.grant_events("g-revoked", 0, 100).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].event, GrantEventKind::Created);
+    assert_eq!(events[1].event, GrantEventKind::Revoked);
+    // Trigger refuses restoring or changing deleted_at_ms once set.
+    assert!(try_sql(
+        &path,
+        "UPDATE standing_grants SET deleted_at_ms = NULL WHERE id = 'g-revoked'",
+        &[]
+    )
+    .is_err());
+}
+
+#[test]
+fn deleting_an_active_grant_revokes_it_stops_waiting_proposals_and_hides_it() {
+    use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
+    use orchestrator_store::{ConversationTarget, ProposalState, TurnBlock};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = store_at(directory.path());
+    store
+        .create_standing_grant("g-active", &terms(5), now())
+        .unwrap();
+    store
+        .begin_conversation_turn(&ConversationTarget::Global, "t1", "hi", "test", "1.0")
+        .unwrap();
+    let held = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"task.propose\", \"project\": \"p-3fa9c1d2\", \"objective\": \"Run unit tests for the module.\", \"agent\": \"codex\"}]}\n```";
+    let block = parse_block(held, BlockScope::Global).unwrap();
+    let ids = store
+        .complete_conversation_turn("t1", TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    let proposal = store.action_proposal(&ids[0]).unwrap().unwrap();
+    store
+        .approve_action_proposal_by_grant(&proposal.id, &proposal.digest, "g-active", now() + 1)
+        .unwrap();
+
+    let (deleted, stopped) = store.delete_standing_grant("g-active", now() + 2).unwrap();
+    assert!(deleted);
+    assert_eq!(stopped, 1);
+    assert!(store.standing_grants(true, now() + 3, 10).unwrap().is_empty());
+    assert!(store.standing_grants(false, now() + 3, 10).unwrap().is_empty());
+    let stored = store.standing_grant("g-active").unwrap().unwrap();
+    assert_eq!(stored.revoked_at_ms, Some(now() + 2));
+    let failed = store.action_proposal(&proposal.id).unwrap().unwrap();
+    assert_eq!(failed.state, ProposalState::Failed);
+    assert_eq!(failed.error_code.as_deref(), Some("grant_revoked"));
+    let events = store.grant_events("g-active", 0, 100).unwrap();
+    assert_eq!(events.last().unwrap().event, GrantEventKind::Stopped);
+}
+
+#[test]
+fn deleting_a_grant_is_idempotent_and_rejects_unknown_ids() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = store_at(directory.path());
+    store
+        .create_standing_grant("g-1", &terms(2), now())
+        .unwrap();
+
+    assert_eq!(
+        store.delete_standing_grant("g-1", now() + 1).unwrap(),
+        (true, 0)
+    );
+    assert_eq!(
+        store.delete_standing_grant("g-1", now() + 2).unwrap(),
+        (false, 0)
+    );
+    let missing = store.delete_standing_grant("g-missing", now()).unwrap_err();
+    assert_eq!(refusal(&missing), Some(GrantError::NotFound));
 }
