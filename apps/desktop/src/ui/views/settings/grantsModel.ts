@@ -15,7 +15,7 @@ export const NEVER_GRANTED_TEXT = "These always need your approval: cancel a tas
 export const TOKEN_NOTE =
   "The most tokens the tasks started under this approval may use. It counts the tokens reported so far, and tasks whose agent reports none count as zero. It blocks only new uses. It does not stop a task that is already running.";
 export const UPDATE_NOTE = "Updating a workstream covers its title and summary only.";
-export const REVOKE_LOCKED_NOTE = "Only the app that started the service can create or revoke standing approvals.";
+export const REVOKE_LOCKED_NOTE = "Only the app that started the service can create, revoke, or delete standing approvals.";
 export const CREATED_TEXT = "Standing approval created.";
 export const FIXTURE_TEXT = "Fixture data: nothing was saved.";
 export const INVALID_REASON = "Choose a project or workstream, at least one kind of action, and limits within the ranges shown.";
@@ -239,6 +239,33 @@ export function revokedText(stopped: number): string {
   return stopped === 0
     ? "Standing approval revoked."
     : `Standing approval revoked. ${stopped} pending ${stopped === 1 ? "action" : "actions"} stopped.`;
+}
+
+export function deletedText(stopped: number): string {
+  return stopped === 0
+    ? "Standing approval deleted."
+    : `Standing approval deleted. ${stopped} pending ${stopped === 1 ? "action" : "actions"} stopped.`;
+}
+
+export function deleteFailureText(error: DaemonError): string {
+  switch (error.kind) {
+    case "forbidden":
+      return "Only the app that started the service can delete standing approvals. Nothing was changed.";
+    case "grant-not-found":
+      return "This standing approval no longer exists. Refresh the list.";
+    case "method-unavailable":
+      return "This daemon does not support deleting standing approvals yet.";
+    case "timeout":
+      return "The daemon did not answer. Check the list to see whether the standing approval was deleted.";
+    default: {
+      const { reason, nextStep } = presentError(error);
+      return `${reason} ${nextStep}`;
+    }
+  }
+}
+
+export function deleteActiveConfirmText(grant: GrantItem): string {
+  return `This standing approval (${scopeText(grant)}, ${shortGrantId(grant.id)}) is still active. Deleting it revokes it immediately, stops any pending actions it approved, and removes it from this list.`;
 }
 
 /** The sentence the polite region says once a grant is created. */

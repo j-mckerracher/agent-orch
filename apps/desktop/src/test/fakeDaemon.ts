@@ -271,6 +271,27 @@ export class FakeDaemon implements DaemonConnector {
         if (!this.projects.some((p) => p.id === path)) this.projects.push({ ...row, coordinator_active: false });
         return reply(row);
       }
+      case "projects.remove": {
+        if (!this.approver) return fail(-32012, "approver secret required");
+        const id = String(params.project_id);
+        const idx = this.projects.findIndex((p) => p.id === id);
+        if (idx === -1) return fail(-32010, "project not found");
+        this.projects.splice(idx, 1);
+        return reply({ id, removed: true });
+      }
+      case "grants.delete": {
+        const stub = this.stubs.get("grants.delete");
+        if (stub) {
+          try {
+            return reply(stub(params));
+          } catch (error) {
+            if (error instanceof StubRpcError) return fail(error.code, error.message);
+            throw error;
+          }
+        }
+        if (!this.approver) return fail(-32012, "approver secret required");
+        return reply({ deleted: true, stopped: 0 });
+      }
       case "tasks.list":
         return reply(this.tasks.filter((t) => !this.archived.has(t.contract.id)));
       case "tasks.get": {
