@@ -310,11 +310,13 @@ fn record_zero_check_run(store: &SqliteStore, task_id: &str, run_id: &str, detai
         .expect("persist zero-check run");
 }
 
-fn zero_check_details(decision: Value, reason: &str) -> Value {
+/// Details of a run that executed no command. `judged` is the profile the engine judged it by: a
+/// raised run records the raised profile.
+fn zero_check_details(judged: Option<AssignmentProfile>, decision: Value, reason: &str) -> Value {
     json!({
         "gate": "none",
         "commands": [],
-        "selection": {"commands": [], "reason": reason, "decision": decision},
+        "selection": {"profile": judged, "commands": [], "reason": reason, "decision": decision},
     })
 }
 
@@ -360,7 +362,11 @@ fn docs_only_run_with_no_commands_is_delivery_evidence_when_it_cites_its_decisio
         &store,
         "task-docs",
         "docs-run",
-        zero_check_details(decision, "tests not required"),
+        zero_check_details(
+            Some(AssignmentProfile::DocsOnly),
+            decision,
+            "tests not required",
+        ),
     );
 
     assert!(store
@@ -376,7 +382,11 @@ fn zero_check_run_is_refused_for_a_code_task_even_with_its_own_citation() {
         &store,
         "task-1",
         "code-run",
-        zero_check_details(decision, "full command set"),
+        zero_check_details(
+            Some(AssignmentProfile::Standard),
+            decision,
+            "full command set",
+        ),
     );
 
     assert!(!store
@@ -394,7 +404,11 @@ fn zero_check_run_is_refused_when_it_cites_another_tasks_decision() {
         &store,
         "task-docs",
         "foreign-run",
-        zero_check_details(foreign, "tests not required"),
+        zero_check_details(
+            Some(AssignmentProfile::DocsOnly),
+            foreign,
+            "tests not required",
+        ),
     );
 
     assert!(!store
@@ -410,7 +424,7 @@ fn zero_check_run_is_refused_when_the_task_has_no_admitted_profile() {
         &store,
         "task-1",
         "unprofiled-run",
-        zero_check_details(Value::Null, "tests not required"),
+        zero_check_details(None, Value::Null, "tests not required"),
     );
 
     assert!(!store

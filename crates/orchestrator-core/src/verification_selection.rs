@@ -69,9 +69,10 @@ fn every_check(checks: &[Vec<String>], reason: &'static str) -> VerificationSele
 /// Whether a passed run may stand as delivery evidence for `task_id`.
 ///
 /// A run that executed a command proves its result. A run that executed none proves no test
-/// result, so it stands only when the task's admitted decision is `docs-only` and the run cites
-/// exactly that decision. Fails closed: a missing decision, another profile, or a missing or
-/// stale citation all refuse.
+/// result, so it stands only when the task's admitted decision is `docs-only`, the run was judged
+/// `docs-only` (an escalated run, or one whose change set could not be read, records a higher
+/// profile), and the run cites exactly that decision. Fails closed: a missing decision, another
+/// profile, or a missing or stale citation all refuse.
 pub fn run_admits_delivery(
     task_id: &str,
     assignment: Option<&TaskAssignment>,
@@ -86,7 +87,11 @@ pub fn run_admits_delivery(
     let Some(assignment) = assignment else {
         return false;
     };
+    let judged = serde_json::from_value::<Option<AssignmentProfile>>(
+        details["selection"]["profile"].clone(),
+    );
     assignment.profile() == AssignmentProfile::DocsOnly
+        && judged.is_ok_and(|profile| profile == Some(AssignmentProfile::DocsOnly))
         && serde_json::from_value::<DecisionReference>(details["selection"]["decision"].clone())
             .is_ok_and(|cited| cited == assignment.reference(task_id))
 }

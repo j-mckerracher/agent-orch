@@ -9,6 +9,7 @@ Start with [Install](install.md) and [Getting started](getting-started.md). The 
 - [Chat](chat.md): talk to Codex, Claude Code, or Copilot in the workspace.
 - [Permission levels](permission-levels.md): what Restricted, Extended, Auto, and Full allow.
 - [Tasks](tasks.md): submit work that runs in an isolated worktree, then review it.
+- [Verification profiles](verification-profiles.md): what each profile runs, how escalation and evidence work, and how to read the regression matrix.
 - [Project defaults](project-defaults.md): delivery mode, base branch, branch prefix, checks, and merge method.
 - [Settings](settings.md): load limits, standing approvals, preferences and learnings, and monitoring.
 - [SIEM export](siem-export.md): send audit events to a SIEM receiver with a durable spool and replay.
