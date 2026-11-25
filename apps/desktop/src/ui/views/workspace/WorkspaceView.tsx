@@ -66,6 +66,10 @@ const globalOption = (live: boolean): TargetOption => ({
 export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdcaf4a3d3e40116e6cdab78c5ed1a0ff0a84d3e80";
 const POLL_MS = 1000;
 const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan…";
+// MAX_CONVERSATION_MESSAGE_BYTES in crates/orchestrator-store/src/sqlite_conversations.rs; the daemon refuses longer text
+// as invalid-params because the prompt must fit a Windows command line.
+const MAX_MESSAGE_BYTES = 8 * 1024;
+const utf8 = new TextEncoder();
 
 interface SimulatedEntry {
   id: string;
@@ -583,6 +587,7 @@ function Conversation({
         }
       : null;
 
+  const draftBytes = utf8.encode(draft).length;
   let blocked: string | null = null;
   if (live) {
     const id = targetId(target);
@@ -593,6 +598,8 @@ function Conversation({
       blocked =
         'This daemon cannot use a chosen model or effort. Open model settings and choose "Use the daemon default", or update the daemon.';
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
+    else if (draftBytes > MAX_MESSAGE_BYTES)
+      blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
   }
   const empty = draft.trim() === "";
   const canSend = blocked === null && !empty && !busy;
