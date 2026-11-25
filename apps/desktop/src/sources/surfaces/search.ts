@@ -10,7 +10,6 @@
  * every input is not `ok`, the result takes the most actionable status
  * (unavailable, then unknown, then unsupported). The index is rebuilt per call.
  */
-import { taskDisplayTitle } from "../../daemon/types";
 import { notOk, observation, okResult, oldest } from "./result";
 import type {
   DecisionQueueSource,
@@ -82,7 +81,7 @@ export function createSearchSource(
             }
             for (const task of workstream.tasks) {
               if (matches(terms, task.id, task.title ?? "", task.objective, task.agent)) {
-                hits.push({ kind: "task", id: task.id, title: taskDisplayTitle(task), detail: `${task.state} - ${task.agent}`, origin });
+                hits.push({ kind: "task", id: task.id, title: task.title?.trim() || task.objective, detail: `${task.state} - ${task.agent}`, origin });
               }
             }
           }
