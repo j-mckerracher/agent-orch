@@ -416,7 +416,13 @@ mod tests {
 
     #[test]
     fn status_boundaries_and_revoked_precedence() {
-        let timed = grant("gh", CliGrantScope::Machine, CliDuration::OneHour, 1_000, None);
+        let timed = grant(
+            "gh",
+            CliGrantScope::Machine,
+            CliDuration::OneHour,
+            1_000,
+            None,
+        );
         let exp = 1_000 + 3_600_000;
         assert_eq!(timed.status(exp - 1), CliGrantStatus::Active);
         assert_eq!(timed.status(exp), CliGrantStatus::Expired);
@@ -429,9 +435,18 @@ mod tests {
             1_000,
             Some(2_000),
         );
-        assert_eq!(revoked_and_expired.status(exp + 10_000), CliGrantStatus::Revoked);
+        assert_eq!(
+            revoked_and_expired.status(exp + 10_000),
+            CliGrantStatus::Revoked
+        );
 
-        let forever = grant("gh", CliGrantScope::Machine, CliDuration::Forever, 1_000, None);
+        let forever = grant(
+            "gh",
+            CliGrantScope::Machine,
+            CliDuration::Forever,
+            1_000,
+            None,
+        );
         assert_eq!(forever.status(u64::MAX), CliGrantStatus::Active);
     }
 
@@ -460,7 +475,13 @@ mod tests {
     fn policy_projection_partitions_allowed_and_denied() {
         let policy = CliGuardPolicy::default();
         let grants = vec![
-            grant("gh", CliGrantScope::Machine, CliDuration::OneHour, 1_000, None),
+            grant(
+                "gh",
+                CliGrantScope::Machine,
+                CliDuration::OneHour,
+                1_000,
+                None,
+            ),
             grant(
                 "aws",
                 CliGrantScope::Project {
@@ -481,7 +502,10 @@ mod tests {
 
         let proj = policy.project(&grants, Some("p-aaaaaaaa"), 2_000);
         assert_eq!(proj.allowed_clis, vec!["gh", "aws"]);
-        assert_eq!(proj.denied_clis, vec!["az", "gcloud", "kubectl", "terraform"]);
+        assert_eq!(
+            proj.denied_clis,
+            vec!["az", "gcloud", "kubectl", "terraform"]
+        );
 
         let other = policy.project(&grants, Some("p-bbbbbbbb"), 2_000);
         assert_eq!(other.allowed_clis, vec!["gh"]);
@@ -540,7 +564,10 @@ mod tests {
     fn extract_guarded_cli_and_detect_blocked_cli() {
         assert_eq!(extract_guarded_cli("gh pr view"), Some("gh"));
         assert_eq!(extract_guarded_cli("GH_TOKEN=x gh api"), Some("gh"));
-        assert_eq!(extract_guarded_cli("/opt/homebrew/bin/gh auth status"), Some("gh"));
+        assert_eq!(
+            extract_guarded_cli("/opt/homebrew/bin/gh auth status"),
+            Some("gh")
+        );
         assert_eq!(
             extract_guarded_cli("env FOO=1 sudo -n /usr/local/bin/kubectl get pods"),
             Some("kubectl")

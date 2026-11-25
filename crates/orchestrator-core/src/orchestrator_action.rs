@@ -160,7 +160,9 @@ impl ProposeTask {
         if self.permission.is_some_and(permission_above_auto) {
             return Some(AutonomyRefusal::ElevatedPermission);
         }
-        self.work_item.is_some().then_some(AutonomyRefusal::WorkItem)
+        self.work_item
+            .is_some()
+            .then_some(AutonomyRefusal::WorkItem)
     }
 }
 
@@ -1895,9 +1897,7 @@ impl ReplyFilter {
         }
         match self.held {
             Some(held) => match split_closed(&held) {
-                Some((block_text, after))
-                    if !after.lines().any(|line| is_fence_line(line)) =>
-                {
+                Some((block_text, after)) if !after.lines().any(|line| is_fence_line(line)) => {
                     let tail = if after.trim().is_empty() {
                         String::new()
                     } else {
@@ -2879,7 +2879,10 @@ mod tests {
 
     #[test]
     fn a_block_with_one_capitalized_permission_word_is_refused_whole() {
-        let text = block(&format!("{CREATE},{}", propose(&[("permission", json!("Auto"))])));
+        let text = block(&format!(
+            "{CREATE},{}",
+            propose(&[("permission", json!("Auto"))])
+        ));
         assert_eq!(
             parse_block(&text, BlockScope::Global).map(|_| ()),
             Err(BlockError::Malformed)

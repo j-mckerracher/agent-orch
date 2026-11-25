@@ -503,9 +503,8 @@ mod tests {
             &enforced,
             Path::new("/s"),
         );
-        assert!(enforced_brief.contains(
-            "These CLIs are denied until the user approves them: `gh`, `kubectl`."
-        ));
+        assert!(enforced_brief
+            .contains("These CLIs are denied until the user approves them: `gh`, `kubectl`."));
 
         let policy_only = Environment {
             cli_guard_enforced: false,
