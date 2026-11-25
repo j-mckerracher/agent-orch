@@ -23,7 +23,7 @@ Basis: `motif-mcao/main` at `cc2b17d36`. PR #75 (removes the Copilot sandbox gat
 - **O5. Label.** Working default: "Auto", with an agent-specific subtitle. Cost: Copilot's `--auto-tier` routing uses the same word.
 - **O6. Older daemon.** Working default: chats fall back to Restricted with a notice. Tasks are blocked with a message. See "Wire contract and older daemon".
 - **O7. Claude spend cap on tasks (new).** `--max-budget-usd` works only with `--print` (help), which MCAO uses. Working default: no cap. No Claude run passes the flag, and no switch for it exists yet. Whether to add one is open. Codex `exec` help lists no spend flag, so MCAO sets no Codex cap.
-- **O8. Delivery by the agent (new).** Working default: task runs deny `git push` (and git remote/credential/config), where the CLI can match a rule; `gh` is allowed. Otherwise a task agent could publish a branch outside MCAO's delivery path. Copilot: `--deny-tool 'shell(git push)'` (rule form from help). Claude: `--disallowedTools "Bash(git push *)"`. Codex: no per-command deny exists, and network under `workspace-write` is unverified.
+- **O8. Delivery by the agent (new).** Working default: task runs deny `git push` (and git remote/credential/config), where the CLI can match a rule; `gh` is denied unless a CLI grant (DPES-1126) covers it. Otherwise a task agent could publish a branch outside MCAO's delivery path. Copilot: `--deny-tool 'shell(git push)'` (rule form from help). Claude: `--disallowedTools "Bash(git push *)"`. Codex: no per-command deny exists, and network under `workspace-write` is unverified.
 
 ### Settled in this design. Reviewable, no user input needed
 
@@ -109,7 +109,7 @@ These are argv or environment limits, so they hold when the review fails. Each i
 5. **No autopilot or experimental features, except chat Autopilot.** Autopilot answers the agent's own questions and continues up to five times by default, each continuation billed [CP-billing]. The one exception is a chat turn that picks the Copilot Autopilot option, which passes `--autopilot --max-autopilot-continues 2`. Tasks never pass it. `--experimental` and `--allow-all-mcp-server-instructions` widen what the run loads.
 6. **No human in the loop.** `--permission-prompts none`, `--no-ask-user`, `--no-auto-update`.
 7. **Git and settings writes need a person.** Claude `--restricted`: "lets only a person or the configured permission handler approve writes to settings, git and tool-configuration files" [CL3].
-8. **Delivery stays with MCAO.** No `git push` by a task agent (O8). Enforced by rule on Copilot and Claude. Unverified on Codex.
+8. **Delivery stays with MCAO.** No `git push` by a task agent, and no `gh` unless a CLI grant covers it (O8). Enforced by rule on Copilot and Claude. Unverified on Codex.
 9. **Spend caps on paid runs.** O2 for Copilot, off by default behind a switch. O7 for Claude tasks, not implemented. Codex has no MCAO cap.
 
 ## When the review cannot answer (fail closed)
@@ -232,7 +232,7 @@ Order: #75 and #76, then A, then B and C together. Every PR uses the org templat
 
 - **Argv, per level and agent.** Exact vectors, in A for chats and in C for tasks. Assert: no `--sandbox` on any Copilot argv (matches #75), the Auto vectors above, and Full dropping the listed flags.
 - **Hard limits.** Below Full: no `--allow-all*`, `--dangerously-*`, `--ignore-rules`, `--experimental`, `--allow-all-mcp-server-instructions`, `--add-dir` or `--allow-all-paths`. `--autopilot` only for the chat Autopilot option, capped at two continues. No `COPILOT_*` name in any forwarded environment.
-- **Caps and delivery.** Copilot runs carry `--max-ai-credits 30` only when the O2 switch is on (`AGENT_ORCH_COPILOT_CREDIT_CAP=1`). Claude task runs carry no spend cap (O7 open). Task runs carry the `git push` denies (O8).
+- **Caps and delivery.** Copilot runs carry `--max-ai-credits 30` only when the O2 switch is on (`AGENT_ORCH_COPILOT_CREDIT_CAP=1`). Claude task runs carry no spend cap (O7 open). Task runs carry the `git push` denies, and the `gh` deny unless a CLI grant covers it (O8).
 - **Codex task pin.** Restricted and Auto tasks pass `--sandbox workspace-write` and no `--dangerously-*` flag.
 - **Wire, in-process.** Absent means `restricted` for chats and tasks. An unknown `permission` value is rejected with no turn or task. Codex Extended is refused with `permission_level_unsupported`. Capability gating. The idempotency key includes `permission`.
 - **Store.** Migration `0035` is nullable, and the CHECK holds. Old turn rows read NULL. An old contract with no field reads as `restricted`.
