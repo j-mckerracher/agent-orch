@@ -1270,7 +1270,9 @@
    "tool_audit::tests::copilot_tool_calls_are_journaled_with_masked_path_and_no_output",
    "api::review_tests::code_task_pr_section_with_no_command_run_is_refused",
    "api::review_tests::docs_only_pr_section_names_no_run_and_its_admitted_decision",
-   "api::review_tests::pr_section_pairs_each_required_command_with_its_status"
+   "api::review_tests::pr_section_pairs_each_required_command_with_its_status",
+   "executor::tests::profile_brief_docs_only_is_lightweight_and_recorded",
+   "executor::tests::profile_brief_standard_is_full_and_recorded"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -2072,7 +2074,8 @@
    "docs_only_run_with_no_commands_is_delivery_evidence_when_it_cites_its_decision",
    "zero_check_run_is_refused_for_a_code_task_even_with_its_own_citation",
    "zero_check_run_is_refused_when_it_cites_another_tasks_decision",
-   "zero_check_run_is_refused_when_the_task_has_no_admitted_profile"
+   "zero_check_run_is_refused_when_the_task_has_no_admitted_profile",
+   "an_attempt_records_the_worker_template_it_launched_with"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

@@ -1159,6 +1159,15 @@ impl Inner {
                 },
             )
             .map_err(|error| format!("cannot record attempt: {error}"))?;
+        // DPES-764: only the stored profile picks the worker's brief; the attempt records which.
+        let template = orchestrator_core::brief::template_for(
+            task.assignment
+                .as_ref()
+                .map(|assignment| assignment.profile()),
+        );
+        store
+            .record_attempt_worker_template(&task_id, &job.attempt_id, template.id())
+            .map_err(|error| format!("cannot record worker template: {error}"))?;
         // The status file is the worker's only channel back (DPES-1108 phase 4).
         let prepared = checkout
             .map_err(|error| {
@@ -1227,6 +1236,7 @@ impl Inner {
                 inputs: &launch.inputs,
             },
             &status_file,
+            template,
         );
         job.objective
             .push_str(&orchestrator_core::brief::render_launch_messages(&early));

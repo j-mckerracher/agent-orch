@@ -3,6 +3,7 @@
 //! Attempt state lives in `attempts`, not in the event journal.
 //! Updated: 2026-11-08T09:09:22Z.
 
+use crate::sqlite_ops::{bump_task_version, current_task_state, validate_task_id};
 use orchestrator_core::task::Attempt;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -63,6 +64,67 @@ impl SqliteStore {
             rows.iter()
                 .map(|row| attempt_from_row(&task_id, row))
                 .collect()
+        })
+    }
+
+    /// Records the worker template selected for an attempt (DPES-764). Called once per attempt,
+    /// when it is prepared. Like the summary, it moves the task version.
+    pub fn record_attempt_worker_template(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        template: &str,
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let attempt_id = attempt_id.to_owned();
+        let template = template.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            current_task_state(&mut transaction, &task_id).await?;
+            let updated =
+                sqlx::query("UPDATE attempts SET worker_template = ? WHERE task_id = ? AND id = ?")
+                    .bind(&template)
+                    .bind(&task_id)
+                    .bind(&attempt_id)
+                    .execute(&mut *transaction)
+                    .await?
+                    .rows_affected();
+            if updated != 1 {
+                return Err(StoreError::NoAttempt {
+                    attempt_id,
+                    task_id,
+                });
+            }
+            bump_task_version(&mut transaction, &task_id).await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// The worker template selected for an attempt, or `None` for an attempt recorded before
+    /// templates existed. An unknown attempt returns `NoAttempt`.
+    pub fn attempt_worker_template(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let task_id = task_id.to_owned();
+        let attempt_id = attempt_id.to_owned();
+        self.call(move |pool| async move {
+            let row =
+                sqlx::query("SELECT worker_template FROM attempts WHERE task_id = ? AND id = ?")
+                    .bind(&task_id)
+                    .bind(&attempt_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            match row {
+                Some(row) => Ok(row.try_get::<Option<String>, _>("worker_template")?),
+                None => Err(StoreError::NoAttempt {
+                    attempt_id,
+                    task_id,
+                }),
+            }
         })
     }
 }

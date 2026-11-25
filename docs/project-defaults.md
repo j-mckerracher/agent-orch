@@ -35,6 +35,8 @@ npm test
 
 A task's assignment profile decides which checks it runs. `standard` and `high-risk` tasks run all of them, and `docs-only` tasks run none. A `small` task runs only the checks marked focused, or all of them when none is marked. Set the marks with `focused_checks` in `projects.set_defaults`; each must be one of `checks`. A save without `focused_checks` keeps the marks whose checks are still configured.
 
+A `docs-only` task's agent gets the lightweight brief: a short read, edit and read-back loop, with no plan file, sub-tasks or subagents. Every other profile gets the full brief, unchanged. The stored profile alone picks the brief, and the attempt records which template was selected.
+
 ## Merge method
 
 Squash, Merge commit, or Rebase. This is the method used when a pull request is merged.

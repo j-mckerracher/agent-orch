@@ -1938,6 +1938,72 @@ fn launch_contract(fixture: &Fixture, agent: &str) -> Value {
     })
 }
 
+/// A recorder that keeps each argument whole. `recording_agent` keeps only each argument's first
+/// line, which would drop the brief's sections.
+fn recording_brief_agent(fixture: &Fixture, record: &Path) -> PathBuf {
+    fixture.script(
+        "recording-brief-agent",
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'GitHub Copilot CLI 1.0.109'; exit 0; fi\n\
+             for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{0}.tmp' && mv '{0}.tmp' '{0}'\n\
+             {THREAD_STARTED}{TURN_COMPLETED}",
+            record.display()
+        ),
+    )
+}
+
+/// Submits one Implement task at `profile`, waits for its agent to launch, and returns the
+/// fixture its store lives in, the task id, and the full argv the agent launched with.
+fn launch_at_profile(profile: &str) -> (Fixture, String, String) {
+    let fixture = Fixture::new();
+    let record = fixture.marker("argv");
+    let api = fixture.api_with(&recording_brief_agent(&fixture, &record), |_| {});
+    let mut contract = launch_contract(&fixture, "codex");
+    contract["profile"] = json!(profile);
+    let task = api
+        .dispatch(
+            "tasks.submit",
+            json!({"idempotency_key": "launch", "contract": contract}),
+        )
+        .unwrap();
+    wait_until("the agent to record its argv", || record.exists());
+    api.shutdown();
+    let task_id = task["contract"]["id"].as_str().unwrap().to_owned();
+    (fixture, task_id, fs::read_to_string(&record).unwrap())
+}
+
+#[test]
+fn profile_brief_docs_only_is_lightweight_and_recorded() {
+    let (fixture, task_id, argv) = launch_at_profile("docs-only");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let attempt = &store.attempts_for_task(&task_id).unwrap()[0];
+    assert_eq!(
+        store
+            .attempt_worker_template(&task_id, &attempt.id)
+            .unwrap()
+            .as_deref(),
+        Some("lightweight")
+    );
+    assert!(argv.contains(BRIEF_FIRST_LINE), "{argv}");
+    assert!(argv.contains("## Approach"), "{argv}");
+}
+
+#[test]
+fn profile_brief_standard_is_full_and_recorded() {
+    let (fixture, task_id, argv) = launch_at_profile("standard");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let attempt = &store.attempts_for_task(&task_id).unwrap()[0];
+    assert_eq!(
+        store
+            .attempt_worker_template(&task_id, &attempt.id)
+            .unwrap()
+            .as_deref(),
+        Some("full")
+    );
+    assert!(argv.contains(BRIEF_FIRST_LINE), "{argv}");
+    assert!(!argv.contains("## Approach"), "{argv}");
+}
+
 #[test]
 fn a_copilot_launch_checks_its_selection_against_a_fresh_sign_in_before_the_cli_starts() {
     let fixture = Fixture::new();
