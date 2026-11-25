@@ -36,6 +36,14 @@ MCAO finds `codex`, `claude`, and `copilot` on `PATH`. Set a variable to use ano
 | `AGENT_ORCH_PI_PROGRAM` | The Pi agent CLI |
 | `AGENT_ORCH_GH_PROGRAM` | The `gh` CLI used for pull requests |
 
+## GitHub access
+
+The daemon never stores or asks for a GitHub token. It runs `gh` with the sign-in on this machine, so `gh auth status` decides what it can read. `AGENT_ORCH_GH_PROGRAM` names another `gh` binary. The daemon does not pass `GH_TOKEN` or `GITHUB_TOKEN` to `gh`.
+
+Review feedback needs read access to the repository (its pull requests, reviews, review threads, and comments) and nothing more. The daemon reads each open pull request of a delivered task about every five minutes. A failed read backs off for up to 15 minutes, and a rate limit holds reads until its reset time. Cloud agents do not poll for feedback.
+
+When `gh` is missing, not signed in, or lacks access, Review & Decisions shows the reason on that pull request instead of an empty list.
+
 ## Variables passed to agents
 
 An agent process gets a short allowlist of your environment, not all of it. The allowlist covers `PATH`, `HOME`, locale, temp, proxy, and CA settings, plus the provider's own key variables.

@@ -185,6 +185,7 @@ const NO_ID_METHODS = new Set<string>([
   "holdsList",
   "decisionsList",
   "pullsList",
+  "pullsFeedback",
   "grantsList",
   "cliPermissionsList",
   // The archive id is a daemon row number; no placeholder string can stand in for it.

@@ -1,0 +1,26 @@
+{
+  "fixture_provenance": {
+    "kind": "recorded_api_response",
+    "source": "gh api graphql, repository cli/dpes852-no-such-repo",
+    "captured_date": "2026-11-25",
+    "sanitized_fields": []
+  },
+  "data": {
+    "repository": null
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": [
+        "repository"
+      ],
+      "locations": [
+        {
+          "line": 1,
+          "column": 73
+        }
+      ],
+      "message": "Could not resolve to a Repository with the name 'cli/dpes852-no-such-repo'."
+    }
+  ]
+}

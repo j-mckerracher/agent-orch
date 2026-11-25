@@ -6,6 +6,8 @@
 //! [`DaemonApi::landing_tick`] polls the pull requests of tasks that deliver by pull request:
 //! the user opens each pull request by hand and the daemon only reads it. The poller never
 //! opens, closes, comments on, or merges a pull request.
+//! [`DaemonApi::feedback_tick`] then reads the review feedback of those pull requests, on its
+//! own schedule (see `landing_feedback`).
 //!
 //! Bounds: at most 20 `GitHub` calls a tick; a tick every 120 seconds while a pull request is
 //! watched and every 600 seconds when none is; a failing pull request backs off by doubling up
@@ -68,6 +70,8 @@ pub(super) struct Schedule {
     pub(super) next_poll_ms: u64,
     /// No poll at all before this time (a `RateLimited` answer).
     pub(super) paused_until_ms: u64,
+    /// No feedback pass before this time (see `landing_feedback`).
+    pub(super) feedback_next_ms: u64,
     /// No poll of this task before this time.
     pub(super) next_due: BTreeMap<String, u64>,
     /// Consecutive failed reads per task.
@@ -145,6 +149,7 @@ impl DaemonApi {
                     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         api.merge_pending(now_ms);
                         api.landing_tick(now_ms);
+                        api.feedback_tick(now_ms);
                     }));
                     if passed.is_err() {
                         api.config

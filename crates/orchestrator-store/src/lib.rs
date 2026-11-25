@@ -69,6 +69,7 @@ mod sqlite_holds;
 mod sqlite_lineage;
 mod sqlite_memory;
 mod sqlite_ops;
+mod sqlite_pr_feedback;
 mod sqlite_project_defaults;
 mod sqlite_pull_requests;
 mod sqlite_questions;

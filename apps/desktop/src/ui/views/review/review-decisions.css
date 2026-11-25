@@ -248,3 +248,74 @@
   margin: 0;
   padding-left: 1.25rem;
 }
+
+/* Pull request feedback (DPES-852): read only; the daemon reads it through the operator's own gh. */
+.rf {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 24px;
+}
+
+.rf h2 {
+  margin: 0;
+  font: 600 18px/1.2 var(--font-display);
+}
+
+.rf-item {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+
+.rf-item h3,
+.rf-item h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.rf-item h4 {
+  color: var(--subtle);
+  font-size: 12px;
+}
+
+.rf-fault {
+  margin: 0;
+  font-weight: 600;
+}
+
+.rf-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rf-entry {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.rf-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.rf-body {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

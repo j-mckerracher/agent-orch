@@ -1,0 +1,50 @@
+{
+  "fixture_provenance": {
+    "kind": "recorded_public_capture",
+    "source_url": "https://github.com/cli/cli/pull/13982",
+    "captured_date": "2026-11-25",
+    "captured_with": "gh api graphql, the production selections combined into one query",
+    "sanitized_fields": [],
+    "derivation": "reviewThreads node 13 of the same capture, served as the second page"
+  },
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "author": {
+          "login": "offbyone"
+        },
+        "reviewThreads": {
+          "nodes": [
+            {
+              "id": "PRRT_kwDODKw3uc6US81m",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/http.go",
+              "line": 178,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhkJ",
+                    "body": ":nail_care: These are probably safe but it's probably best they be path encoded anyway.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075593",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0wNy0yOFQwNTo0MjoxMVrOlEvNZg=="
+          }
+        }
+      }
+    }
+  }
+}

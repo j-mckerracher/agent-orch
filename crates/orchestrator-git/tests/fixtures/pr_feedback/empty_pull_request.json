@@ -1,0 +1,40 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "url": "https://github.com/cli/cli/pull/14765",
+        "author": {
+          "login": "MauroDruwel"
+        },
+        "latestReviews": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        },
+        "comments": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        },
+        "reviewThreads": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        }
+      }
+    }
+  },
+  "fixture_provenance": {
+    "kind": "recorded_public_capture",
+    "source_url": "https://github.com/cli/cli/pull/14765",
+    "captured_date": "2026-11-25",
+    "captured_with": "gh api graphql, the production selections combined into one query",
+    "sanitized_fields": []
+  }
+}

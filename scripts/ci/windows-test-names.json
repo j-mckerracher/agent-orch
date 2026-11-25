@@ -1103,7 +1103,13 @@
    "tool_audit::tests::codex_command_calls_are_journaled_with_masked_command_and_no_output",
    "tool_audit::tests::copilot_tool_calls_are_journaled_with_masked_path_and_no_output",
    "an_invalid_limit_refuses_to_start_and_names_the_variable",
-   "task_stderr_reaches_output_tail_and_limit_applies"
+   "task_stderr_reaches_output_tail_and_limit_applies",
+   "api::landing_feedback_tests::a_failed_read_is_a_typed_fault_per_pull_request_that_backs_off_by_doubling",
+   "api::landing_feedback_tests::a_pass_waits_for_its_gate_and_a_read_waits_for_its_interval",
+   "api::landing_feedback_tests::a_project_switched_to_local_only_is_neither_read_nor_listed",
+   "api::landing_feedback_tests::a_pull_request_not_read_yet_is_not_listed_and_an_empty_one_lists_complete_and_empty",
+   "api::landing_feedback_tests::a_rate_limit_is_recorded_on_every_pull_request_with_one_call_and_holds_passes_to_its_reset",
+   "api::landing_feedback_tests::the_first_read_observes_and_each_later_item_is_alerted_once"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1292,7 +1298,17 @@
    "worktree::tests::slot_git_dirs_grant_the_configured_prefix_the_branch_was_created_under",
    "worktree::tests::slot_git_dirs_grant_the_slot_objects_and_the_branch_refs_only",
    "process::tests::bounded_child_runs_without_a_console_window",
-   "verification::tests::validation_command_runs_without_a_console_window"
+   "verification::tests::validation_command_runs_without_a_console_window",
+   "github::feedback::tests::a_response_without_a_connection_is_unreadable_not_empty",
+   "github::feedback::tests::a_list_past_the_item_limit_keeps_the_limit_and_is_marked_incomplete",
+   "github::feedback::tests::an_empty_pull_request_reads_as_complete_and_empty",
+   "github::feedback::tests::a_thread_with_more_comments_than_its_first_page_marks_the_read_incomplete",
+   "github::feedback::tests::gh_failures_become_typed_faults_and_never_carry_gh_text",
+   "github::feedback::tests::feedback_keeps_what_reviewers_wrote_and_drops_the_authors_own_items",
+   "github::feedback::tests::graphql_args_send_the_first_page_as_null_and_later_pages_with_their_cursor",
+   "github::feedback::tests::graphql_errors_and_a_missing_repository_are_typed",
+   "github::feedback::tests::the_graphql_quota_reset_is_read_in_unix_milliseconds",
+   "github::feedback::tests::resolved_threads_are_dropped_and_bot_items_are_kept"
   ],
   "cli-cleanup-safety": [
    "cleanup_refuses_staged_deleted_and_unlanded_work_in_a_landed_worktree",
@@ -1897,7 +1913,13 @@
    "policy_replace_commits_cancel_replacement_link_lineage_and_policy_change_together",
    "failed_policy_change_journal_write_rolls_back_the_whole_replace",
    "replace_refuses_a_source_that_started_before_the_transaction",
-   "unknown_workstream_rolls_back_the_cancel_and_the_replacement"
+   "unknown_workstream_rolls_back_the_cancel_and_the_replacement",
+   "a_recorded_read_comes_back_whole",
+   "a_later_write_replaces_every_field_including_a_cleared_fault",
+   "each_pull_request_keeps_its_own_state",
+   "a_stored_read_that_does_not_decode_is_an_error_not_an_empty_view",
+   "feedback_for_a_task_with_no_pull_request_is_refused",
+   "feedback_is_none_until_the_first_read"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",

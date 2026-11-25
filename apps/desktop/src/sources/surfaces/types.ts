@@ -1194,6 +1194,63 @@ export interface PullsSource {
   list(): Promise<SurfaceResult<PullItem[]>>;
   /** Derived: `pulls.refresh`, a read the daemon rate limits per task; it rejects on failure. Fixture: the row as it was. */
   refresh(taskId: string): Promise<PullItem>;
+  /** Derived: `pulls.feedback`, a read the daemon answers from its last reads; the daemon runs `gh`. Fixture: sample items. */
+  feedback(): Promise<SurfaceResult<PullFeedbackItem[]>>;
+}
+
+/** A feedback item's fault: why `gh` could not read the pull request. `message` is `gh`'s text: plain text only. */
+export type PullFeedbackFault =
+  | { kind: "not_installed" }
+  | { kind: "not_authenticated" }
+  | { kind: "forbidden" }
+  | { kind: "rate_limited"; resetAtMs: number | null }
+  | { kind: "other"; message: string };
+
+/** A review. `reviewer`, `body` and `path` are remote text: plain text only. */
+export interface PullFeedbackReview {
+  id: string;
+  reviewer: string | null;
+  state: "changes_requested" | "commented";
+  body: string;
+  url: string;
+  submittedAt: string | null;
+}
+
+/** A conversation comment, or a comment in a review thread. `author` and `body` are remote text: plain text only. */
+export interface PullFeedbackComment {
+  id: string;
+  author: string | null;
+  body: string;
+  url: string;
+  createdAt: string;
+}
+
+/** An unresolved review thread (the daemon drops resolved ones). */
+export interface PullFeedbackThread {
+  id: string;
+  path: string;
+  line: number | null;
+  isOutdated: boolean;
+  url: string;
+  comments: PullFeedbackComment[];
+}
+
+/** The last successful read. `complete: false` means a limit was reached, or nothing was read yet: the lists are partial. */
+export interface PullFeedbackView {
+  reviews: PullFeedbackReview[];
+  comments: PullFeedbackComment[];
+  threads: PullFeedbackThread[];
+  complete: boolean;
+}
+
+/** One watched pull request's feedback. `newKeys` are the keys first seen on the latest successful read. */
+export interface PullFeedbackItem {
+  taskId: string;
+  number: number;
+  url: string | null;
+  fault: PullFeedbackFault | null;
+  feedback: PullFeedbackView;
+  newKeys: string[];
 }
 
 export interface HoldsSource {

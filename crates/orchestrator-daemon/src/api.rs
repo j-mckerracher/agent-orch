@@ -636,6 +636,7 @@ impl RpcHandler for DaemonApi {
             }
             "pulls.list" => self.pulls_list(params),
             "pulls.refresh" => self.pulls_refresh(params),
+            "pulls.feedback" => self.pulls_feedback(params),
             _ => Err(RpcError::InvalidParams),
         });
         // Only the method and the error class are reported, never parameters.
@@ -2629,6 +2630,8 @@ mod intake;
 mod landing;
 #[path = "api_landing.rs"]
 mod landing_api;
+#[path = "landing_feedback.rs"]
+mod landing_feedback;
 #[path = "api_load.rs"]
 pub(crate) mod load;
 #[path = "api_memory.rs"]
@@ -2720,6 +2723,9 @@ mod cli_grants_tests;
 #[cfg(test)]
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;
+#[cfg(test)]
+#[path = "landing_feedback_tests.rs"]
+mod landing_feedback_tests;
 #[cfg(test)]
 #[path = "api_landing_merge_tests.rs"]
 mod landing_merge_tests;

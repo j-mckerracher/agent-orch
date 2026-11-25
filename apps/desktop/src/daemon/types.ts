@@ -1424,6 +1424,70 @@ export interface PullsListWire {
 /** `pulls.refresh` result: the one row, after a fresh read. */
 export type PullsRefreshWire = PullWire;
 
+/** Why `pulls.feedback` could not read a pull request. `message` is text from `gh`: show it as plain text. */
+export type PullRequestFeedbackFaultWire =
+  | { kind: "not_installed" }
+  | { kind: "not_authenticated" }
+  | { kind: "forbidden" }
+  | { kind: "rate_limited"; reset_at_ms: number | null }
+  | { kind: "other"; message: string };
+
+/** A review of a pull request. `reviewer` and `body` are remote text. */
+export interface PullRequestReviewWire {
+  id: string;
+  reviewer: string | null;
+  state: "changes_requested" | "commented";
+  body: string;
+  url: string;
+  submitted_at: string | null;
+}
+
+/** A conversation comment, or a comment inside a review thread. `author` and `body` are remote text. */
+export interface PullRequestCommentWire {
+  id: string;
+  author: string | null;
+  body: string;
+  url: string;
+  created_at: string;
+}
+
+/** An unresolved review thread (the daemon drops resolved ones). `path` is remote text. */
+export interface PullRequestThreadWire {
+  id: string;
+  path: string;
+  line: number | null;
+  is_outdated: boolean;
+  url: string;
+  comments: PullRequestCommentWire[];
+}
+
+/** The last successful read of a pull request's feedback. `complete: false` means a limit was reached and the lists are partial. */
+export interface PullRequestFeedbackViewWire {
+  reviews: PullRequestReviewWire[];
+  comments: PullRequestCommentWire[];
+  threads: PullRequestThreadWire[];
+  complete: boolean;
+}
+
+/** One watched pull request's feedback. `new_keys` are `review:<id>`, `comment:<id>`, `thread:<id>` and `thread_comment:<id>`; always empty on the first read. */
+export interface PullRequestFeedbackItemWire {
+  task_id: string;
+  project_id: string;
+  number: number;
+  url: string | null;
+  fetched_at_ms: number | null;
+  next_poll_at_ms: number;
+  observed_at_ms: number | null;
+  fault: PullRequestFeedbackFaultWire | null;
+  feedback: PullRequestFeedbackViewWire;
+  new_keys: string[];
+}
+
+/** `pulls.feedback` result (capability `landing`). A read; the daemon runs the operator's own `gh`. */
+export interface PullsFeedbackWire {
+  items: PullRequestFeedbackItemWire[];
+}
+
 /** What a standing approval is bound to: one project (by its short code) or one workstream. `label` is a folder name or a title, never a path. */
 export interface GrantScopeWire {
   kind: "project" | "workstream" | (string & {});

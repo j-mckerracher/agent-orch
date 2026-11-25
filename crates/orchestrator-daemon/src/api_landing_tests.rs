@@ -42,7 +42,7 @@ pub(super) fn now() -> u64 {
 }
 
 /// A Git work tree with no commit, which is all `Repository::new` needs.
-fn empty_repository() -> tempfile::TempDir {
+pub(super) fn empty_repository() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let status = std::process::Command::new("git")
         .args(["init", "-q"])

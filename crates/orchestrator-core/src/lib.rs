@@ -31,6 +31,7 @@ pub mod memory;
 pub mod orchestrator_action;
 pub mod permission;
 pub mod policy_layers;
+pub mod pr_feedback;
 pub mod project_mode;
 pub mod question;
 pub mod records;

@@ -11,11 +11,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use orchestrator_core::landing::{CheckState, MergeMethod, PrState};
+use orchestrator_core::pr_feedback::{Feedback, FeedbackFault};
 
 use crate::github::{CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
 use crate::Repository;
 
-/// The four trait methods, for scripting a failure.
+/// The four methods that fail with a `GitHubError`, for scripting a failure. A feedback read
+/// answers through [`FakeGitHub::set_feedback`] instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     RepoOf,
@@ -78,6 +80,10 @@ struct FakeState {
     failures: Vec<(Method, VecDeque<GitHubError>)>,
     after_next_view: Vec<AfterView>,
     lose_next_merge_reply: bool,
+    /// What each pull request's feedback read answers. Unset, a read is `Forbidden`, as the
+    /// host answers for a pull request it does not show.
+    feedback: BTreeMap<(RepoRef, u64), Result<Feedback, FeedbackFault>>,
+    feedback_calls: Vec<(RepoRef, u64)>,
 }
 
 impl FakeState {
@@ -137,6 +143,21 @@ impl FakeGitHub {
         if let Some(view) = self.lock().pulls.get_mut(&(repo.clone(), number)) {
             view.checks = checks;
         }
+    }
+
+    /// What the feedback reads of `number` answer from now on, until replaced.
+    pub fn set_feedback(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        answer: Result<Feedback, FeedbackFault>,
+    ) {
+        self.lock().feedback.insert((repo.clone(), number), answer);
+    }
+
+    /// Every feedback read so far, in order.
+    pub fn feedback_calls(&self) -> Vec<(RepoRef, u64)> {
+        self.lock().feedback_calls.clone()
     }
 
     /// The next call of `method` fails with `error`; later calls are not affected. Failures
@@ -268,6 +289,16 @@ impl GitHub for FakeGitHub {
             }
         }
         Ok(seen)
+    }
+
+    fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        let mut state = self.lock();
+        state.feedback_calls.push((repo.clone(), number));
+        state
+            .feedback
+            .get(&(repo.clone(), number))
+            .cloned()
+            .unwrap_or(Err(FeedbackFault::Forbidden))
     }
 
     fn merge(

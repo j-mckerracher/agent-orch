@@ -1,0 +1,29 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": null
+    }
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": [
+        "repository",
+        "pullRequest"
+      ],
+      "locations": [
+        {
+          "line": 1,
+          "column": 114
+        }
+      ],
+      "message": "Could not resolve to a PullRequest with the number of 999999999."
+    }
+  ],
+  "fixture_provenance": {
+    "kind": "recorded_api_response",
+    "source": "gh api graphql, repository cli/cli, pull request number 999999999",
+    "captured_date": "2026-11-25",
+    "sanitized_fields": []
+  }
+}

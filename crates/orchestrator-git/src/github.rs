@@ -27,6 +27,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use orchestrator_core::landing::{CheckState, MergeMethod, PrState};
+use orchestrator_core::pr_feedback::{Feedback, FeedbackFault};
 use serde_json::Value;
 
 use crate::branch_prefix::is_safe_branch_name;
@@ -34,6 +35,8 @@ use crate::env_policy::EnvPolicy;
 use crate::git::git;
 use crate::process::{run_bounded, RunError};
 use crate::Repository;
+
+mod feedback;
 
 /// Variable that names a different `gh` program (tests and unusual installs).
 pub const GH_PROGRAM_VARIABLE: &str = "AGENT_ORCH_GH_PROGRAM";
@@ -284,6 +287,10 @@ pub trait GitHub: Send + Sync {
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError>;
 
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError>;
+
+    /// The review feedback of `number`: what reviewers asked for or commented, and the unresolved
+    /// threads, minus the author's own items. A failed read is a typed fault, never host output.
+    fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault>;
 
     /// Merges `number` ONLY if its head is still `head_sha`; the host enforces it. A
     /// `Timeout` or `Failed` error may follow a merge that landed (see
@@ -696,6 +703,10 @@ impl GitHub for GhCli {
             Err(other) => return Err(other),
         }
         Ok(view)
+    }
+
+    fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        feedback::read(self, repo, number)
     }
 
     fn merge(

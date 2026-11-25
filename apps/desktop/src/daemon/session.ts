@@ -128,6 +128,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "decisions.reconcile": "holds",
   "pulls.list": "landing",
   "pulls.refresh": "landing",
+  "pulls.feedback": "landing",
   "grants.create": "standing_approvals",
   "grants.revoke": "standing_approvals",
   "grants.delete": "standing_approvals",

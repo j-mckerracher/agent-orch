@@ -24,6 +24,7 @@ import { useServices, useStore } from "../../services";
 import type { AttemptsLoader } from "./Attempts";
 import { HoldControl } from "./HoldControl";
 import { ReviewQueue } from "./ReviewQueue";
+import { PullRequestFeedback } from "./PullRequestFeedback";
 import { SixFactsRecord } from "./ReviewRecord";
 import { useHolds } from "./useHolds";
 import "./review-decisions.css";
@@ -90,7 +91,10 @@ export function ReviewDecisionsView({
   return (
     <div className="review-decisions" data-testid="review-decisions">
       {taskId === undefined ? (
-        <ReviewQueue client={client} session={session} projectId={projectId} />
+        <>
+          <ReviewQueue client={client} session={session} projectId={projectId} />
+          <PullRequestFeedback />
+        </>
       ) : (
         <ReviewScreen
           key={taskId}

@@ -8,6 +8,7 @@ use orchestrator_core::landing::CheckState;
 use orchestrator_core::landing::MergeMethod;
 use orchestrator_core::orchestrator_action::{parse_block, Action, BlockScope};
 use orchestrator_core::policy_layers::PolicyDefaults;
+use orchestrator_core::pr_feedback::{Feedback, FeedbackFault};
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_git::github::{CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::github_fake::{Call, Method};
@@ -156,6 +157,10 @@ impl GitHub for QueueingHost {
         self.inner.view(repo, number)
     }
 
+    fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        self.inner.feedback(repo, number)
+    }
+
     fn merge(
         &self,
         _repo: &RepoRef,
@@ -191,6 +196,10 @@ impl GitHub for RevokingHost {
             hook();
         }
         seen
+    }
+
+    fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        self.inner.feedback(repo, number)
     }
 
     fn merge(

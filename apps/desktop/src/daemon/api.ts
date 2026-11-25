@@ -104,6 +104,7 @@ import type {
   QuestionResultWire,
   QuestionsListWire,
   PullsListWire,
+  PullsFeedbackWire,
   PullsRefreshWire,
 } from "./types";
 import type { HostMetricsWire } from "./hostMetrics";
@@ -977,6 +978,11 @@ export class DaemonApi {
   /** DPES-1105 Phase 4c. Reads one task's pull request again. A read; the daemon allows it once per 10 seconds per task. */
   async pullsRefresh(taskId: string): Promise<PullsRefreshWire> {
     return this.session.request("pulls.refresh", { task_id: realId(taskId) });
+  }
+
+  /** DPES-852. The review feedback the daemon last read for each delivered pull request. A read; needs `landing`. */
+  async pullsFeedback(): Promise<PullsFeedbackWire> {
+    return this.session.request("pulls.feedback", {});
   }
 
   /** DPES-1105 Phase 5. The standing approvals and the limits for a new one. A read; needs `standing_approvals`. */
