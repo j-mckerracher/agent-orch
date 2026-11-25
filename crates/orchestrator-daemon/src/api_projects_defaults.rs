@@ -46,6 +46,8 @@ struct SetParams {
     branch_prefix: Option<String>,
     checks: Vec<Vec<String>>,
     merge_method: String,
+    #[serde(default)]
+    rules: Option<String>,
     idempotency_key: String,
 }
 
@@ -149,6 +151,7 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "branch_prefix": row.branch_prefix,
         "checks": row.checks,
         "merge_method": row.merge_method,
+        "rules": row.rules,
     })
 }
 
@@ -205,6 +208,13 @@ impl DaemonApi {
         if matches!(&request.base_branch, Some(branch) if !is_safe_branch_name(branch)) {
             return Err(RpcError::InvalidParams);
         }
+        let rules = request
+            .rules
+            .as_deref()
+            .and_then(orchestrator_core::rules::normalize_rules);
+        if let Some(text) = &rules {
+            orchestrator_core::rules::validate_rules(text).map_err(|_| RpcError::InvalidParams)?;
+        }
         let key = request.idempotency_key.clone();
         idempotency::run(
             &self.store,
@@ -243,6 +253,7 @@ impl DaemonApi {
                     branch_prefix: branch_prefix.clone(),
                     checks: request.checks.clone(),
                     merge_method: merge_method.as_str().to_owned(),
+                    rules: rules.clone(),
                     updated_at: String::new(),
                 };
                 self.store

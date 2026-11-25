@@ -2736,6 +2736,7 @@ fn project_defaults_row(
         branch_prefix: Some("team/".to_owned()),
         checks: Vec::new(),
         merge_method: "squash".to_owned(),
+        rules: None,
         updated_at: String::new(),
     }
 }
