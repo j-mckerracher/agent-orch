@@ -5,6 +5,32 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.53](https://github.com/mc-innersource/motif-mcao/compare/v0.1.52...v0.1.53) (2026-11-25)
+
+
+### Features
+
+* **daemon:** DPES-1105 - Add grants.delete and projects.remove user-only RPCs ([aa8e0bc](https://github.com/mc-innersource/motif-mcao/commit/aa8e0bcedb4c638fec57bc8aeed31cb6807d5364))
+* **daemon:** DPES-1105 - Enforce orchestrator delegation and inject user rules ([a7729b0](https://github.com/mc-innersource/motif-mcao/commit/a7729b0426a935017984ab2c4f3cfa53f8991a60))
+* **desktop:** DPES-1105 - Add delete actions for standing approvals and repositories in Settings ([f567db6](https://github.com/mc-innersource/motif-mcao/commit/f567db6ef335962e70a5236e87c6fd8a24b94c98))
+* **desktop:** DPES-1105 - Add Settings Rules page and per-project rules editor ([a5bba30](https://github.com/mc-innersource/motif-mcao/commit/a5bba30431c08327a1c543eb2fd0072ef09f1c84))
+* **desktop:** DPES-1105 - Make chat composer 3 lines and resizable ([54072aa](https://github.com/mc-innersource/motif-mcao/commit/54072aa6e64113699c2336e585fdeeeb2961a80d))
+* **desktop:** DPES-1105 - Make chat composer 3 lines and resizable ([b861ee1](https://github.com/mc-innersource/motif-mcao/commit/b861ee1ea18265268cad3cf6fe16a45e5305f085))
+* **desktop:** DPES-1105 - Render Agents Chat stdout output as Markdown ([e41fc15](https://github.com/mc-innersource/motif-mcao/commit/e41fc1575767c98eb04fe89810a3e6fd66ab5d2b))
+* **desktop:** DPES-1105 - Truncate Agents task titles to one line with ellipsis ([7e2de7c](https://github.com/mc-innersource/motif-mcao/commit/7e2de7cff7f7af31ed0a2e9fdff09a0b83509ef5))
+* **desktop:** DPES-1105 - Truncate Agents titles and render Chat output as Markdown ([644dd06](https://github.com/mc-innersource/motif-mcao/commit/644dd064c2e8f2eee4986f707f948692fdade0d5))
+* **orchestrator:** DPES-1105 - Enforce agent delegation and add global and project rules ([f134ac4](https://github.com/mc-innersource/motif-mcao/commit/f134ac4ca88083296d2ebf1d0fb339f40cb8c3f7))
+* **settings:** DPES-1105 - Delete standing approvals and repositories ([7a74942](https://github.com/mc-innersource/motif-mcao/commit/7a749423816c774d2956514564774b09143e7984))
+* **store:** DPES-1105 - Add global and per-project orchestrator rules ([99b24b6](https://github.com/mc-innersource/motif-mcao/commit/99b24b6c1f504eddd650c2e0ed4151c6b84431b9))
+* **store:** DPES-1105 - Soft-delete standing grants while preserving audit trail ([8dfc2fc](https://github.com/mc-innersource/motif-mcao/commit/8dfc2fcffba2131b02084a935b0d35dc6cd4861f))
+
+
+### CI
+
+* **gates:** DPES-1105 - Regenerate gate pins after grants.delete and projects.remove tests ([0ba52a8](https://github.com/mc-innersource/motif-mcao/commit/0ba52a88ce78838a1e5d5e0e7484ebae1c3f1980))
+* **gates:** DPES-1105 - Regenerate gate pins after main sync ([8e61e3b](https://github.com/mc-innersource/motif-mcao/commit/8e61e3b7184d1150a458ed86878e04fba59047c3))
+* **gates:** DPES-1105 - Regenerate gate pins after orchestrator rules tests ([5d62b79](https://github.com/mc-innersource/motif-mcao/commit/5d62b7981bedf77ee6ec112a19f447690a359e3f))
+
 ## [0.1.52](https://github.com/mc-innersource/motif-mcao/compare/v0.1.51...v0.1.52) (2026-11-24)
 
 
