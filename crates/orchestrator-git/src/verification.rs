@@ -26,7 +26,7 @@ use crate::Error;
 /// Toolchain locations validation commands need beyond the baseline
 /// allowlist. Credentials are deliberately absent; forward those with
 /// `AGENT_ORCH_ENV_PASSTHROUGH`.
-const TOOLCHAIN_ENV: &[&str] = &[
+pub const TOOLCHAIN_ENV: &[&str] = &[
     "CARGO_HOME",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",

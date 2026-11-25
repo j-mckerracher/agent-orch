@@ -94,3 +94,15 @@ The matrix configures two checks and marks the first as focused. A `small` row t
 - An in-place project runs report-only. Its run records `reason` `in_place` and no candidate commit, so it never counts as delivery evidence.
 - A task admitted before decisions were recorded has none. Verification runs every check as a provisional `standard`, and its run counts as delivery evidence only if it executes at least one check.
 - The Rust reassessment mirrors the JavaScript classifier. Both copies are tested against the same change corpus, `docs/fixtures/assignment-change-corpus-v1.json`, so a change that makes one copy disagree with the corpus fails its test. The matrix's CI column runs the JavaScript classifier, so it compares the engine and CI only for its own rows.
+
+## Unattended readiness
+
+Before an unattended run is admitted, the daemon checks that its selected verification commands can run. The check never runs the project's checks. For each selected command it:
+
+- resolves the program on the PATH the verifier launches with; a path such as `./tool` is resolved against the project root and never run;
+- checks that the project root exists;
+- for `cargo`, `rustc`, `npm`, `node` and `git` found by name on that PATH, runs `--version` under the verifier's environment, with 2 seconds per probe and 5 seconds for the whole admission.
+
+A command that fails a check makes the run not ready, and an unattended run is refused. The error names each failing command and its fix. An attended run is still admitted, and the finding is logged as `verification_not_ready`. A ready result is reused for 30 seconds for the same project and command set. A refusal is checked again on every submit, so a fixed tool passes at once.
+
+Other tools are only resolved. A script whose interpreter is missing therefore passes this check and fails at launch.

@@ -1,7 +1,8 @@
 //! Per-project defaults served and enforced (DPES-1105 phase 4b). Every test drives an
 //! in-process `DaemonApi` over a real store. The project root the proposal tests use is a
-//! path that does not exist (`ALPHA`), so no agent CLI can start: a task admitted here fails
-//! while it prepares the worktree. The two tests that register a real repository never submit
+//! path that does not exist (`ALPHA`). Unattended admission refuses a missing root whose
+//! project has checks (DPES-782), so the two tests that approve a task with checks root
+//! `ALPHA` at a real directory. The two tests that register a real repository never submit
 //! a task.
 
 use orchestrator_core::task_envelope::chat_task_envelope;
@@ -34,8 +35,23 @@ fn task_action_for(code: &str, delivery: &str, objective: &str) -> String {
     .to_string()
 }
 
+/// `git` resolves wherever the daemon runs and its readiness probe is cheap. These tests
+/// never run it.
 fn checks() -> Vec<Vec<String>> {
-    vec![vec!["cargo".to_owned(), "test".to_owned()]]
+    vec![vec!["git".to_owned(), "--version".to_owned()]]
+}
+
+/// Registers `ALPHA` at a real directory, so unattended admission finds its root.
+fn register_alpha_in_directory(api: &DaemonApi) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    api.store
+        .register_project(&Project {
+            id: ALPHA.to_owned(),
+            root_path: root.path().display().to_string(),
+            settings: json!({}),
+        })
+        .unwrap();
+    root
 }
 
 /// Writes the defaults row of `ALPHA`, as the user's `projects.set_defaults` would.
@@ -180,7 +196,7 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
 #[test]
 fn a_pr_mode_without_the_chat_setting_asks_for_local_review_and_says_so() {
     let (_directory, api) = new_api();
-    register_project(&api, ALPHA);
+    let _root = register_alpha_in_directory(&api);
     set_row(&api, "direct-pr");
     chat_pr_delivery(&api, false);
     let code = project_code(ALPHA);
@@ -222,7 +238,7 @@ fn a_pr_mode_without_the_chat_setting_asks_for_local_review_and_says_so() {
 #[test]
 fn a_pr_mode_with_the_chat_setting_allows_pull_request_delivery() {
     let (_directory, api) = new_api();
-    register_project(&api, ALPHA);
+    let _root = register_alpha_in_directory(&api);
     set_row(&api, "direct-pr");
     chat_pr_delivery(&api, true);
     let code = project_code(ALPHA);

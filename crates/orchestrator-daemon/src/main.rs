@@ -22,6 +22,7 @@ mod steer;
 mod task_view;
 mod tool_audit;
 mod turn_command;
+mod verification_readiness;
 
 use api::{admission::AdmissionConfig, DaemonApi};
 use executor::ExecutorConfig;

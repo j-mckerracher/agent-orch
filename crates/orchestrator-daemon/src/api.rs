@@ -5,7 +5,7 @@
 //! Updated: 2026-11-08T12:21:37-07:00.
 
 use std::path::{Component, Path};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
@@ -26,6 +26,7 @@ use orchestrator_core::policy_layers::TaskChoice;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
+use orchestrator_core::verification_selection::select_verification_commands;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
     DeliveryRequest, DeliveryStep, VerificationCheck,
@@ -50,6 +51,7 @@ use crate::executor::{
     Executor, ExecutorConfig, StopGate, COPILOT_RUNS_DIR,
 };
 use crate::idempotency;
+use crate::verification_readiness::{self, Readiness};
 use orchestrator_diagnostics::Level;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
@@ -84,6 +86,8 @@ pub(crate) struct DaemonApi {
     /// Absent for API-only use (tests); `main` always starts one.
     executor: Option<Executor>,
     idempotency_gate: Mutex<()>,
+    /// Recent verification readiness results per project (DPES-782).
+    readiness_cache: Mutex<verification_readiness::ReadinessCache>,
     approval_actor: Actor,
     approval_allowlist: ApproverAllowlist,
     host: host::HostService,
@@ -373,6 +377,7 @@ impl DaemonApi {
             config,
             executor: None,
             idempotency_gate: Mutex::new(()),
+            readiness_cache: Mutex::new(verification_readiness::ReadinessCache::default()),
             approval_actor,
             approval_allowlist,
             host,
@@ -1202,6 +1207,7 @@ impl DaemonApi {
         self.validate_scheduler(&contract)?;
         let assignment =
             self.admitted_assignment(&contract, request.contract.profile, project.is_in_place())?;
+        self.check_verification_readiness(&contract, request.contract.profile, &project)?;
         Ok(CheckedTask {
             contract,
             assignment,
@@ -1233,6 +1239,74 @@ impl DaemonApi {
             .resolve(&contract.project_id, base_branch.as_deref())
             .map_err(|_| RpcError::InvalidParamsDetail(BASE_UNSELECTABLE.to_owned()))?;
         TaskAssignment::provisional(profile, contract, &base).map_err(|_| RpcError::Internal)
+    }
+
+    /// Refuses an unattended task whose selected verification commands cannot run (DPES-782).
+    /// The check is a dry resolve and a `--version` probe, never a run of the project's checks.
+    /// An attended task only logs the finding, so the operator can still start it.
+    fn check_verification_readiness(
+        &self,
+        contract: &TaskContract,
+        profile: Option<AssignmentProfile>,
+        project: &Project,
+    ) -> Result<(), RpcError> {
+        let VerificationPolicy::Commands { commands } = &contract.verification else {
+            return Ok(());
+        };
+        let focused = self
+            .store
+            .project_defaults(&contract.project_id)
+            .map_err(map_store_error)?
+            .map(|row| row.focused_checks)
+            .unwrap_or_default();
+        let selected = select_verification_commands(profile, commands, &focused).commands;
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let cached = self
+            .readiness_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .fresh(&contract.project_id, &selected, now);
+        let readiness = match cached {
+            Some(readiness) => readiness,
+            None => {
+                let readiness = verification_readiness::check(
+                    &selected,
+                    Path::new(&project.root_path),
+                    verification_readiness::launch_path().as_deref(),
+                    &verification_readiness::SystemProbe,
+                );
+                self.readiness_cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .store(&contract.project_id, &selected, now, readiness.clone());
+                readiness
+            }
+        };
+        let Readiness::NotReady(failures) = readiness else {
+            return Ok(());
+        };
+        let unattended = conversation_runtime::level_may_act_unattended(contract.permission);
+        let detail = verification_readiness::describe(&failures);
+        let unattended_flag = if unattended { "true" } else { "false" };
+        self.config.diagnostics.warn(
+            "api",
+            verification_readiness::NOT_READY,
+            &[
+                ("project", contract.project_id.as_str()),
+                ("unattended", unattended_flag),
+                ("detail", detail.as_str()),
+            ],
+        );
+        if !unattended {
+            return Ok(());
+        }
+        Err(RpcError::InvalidParamsDetail(format!(
+            "verification commands are not ready for an unattended run: {detail}. \
+             Fix them, or start the task attended. See docs/verification-profiles.md#unattended-readiness"
+        )))
     }
 
     /// Creates and admits a contract `checked_contract` built, then wakes the executor.
@@ -2761,3 +2835,7 @@ mod archive_tests;
 #[cfg(test)]
 #[path = "api_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "api_readiness_tests.rs"]
+mod readiness_tests;
