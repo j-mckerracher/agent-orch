@@ -2,7 +2,15 @@ import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ChatComposer, type ChatComposerProps } from "./ChatComposer";
+import {
+  ChatComposer,
+  COMPOSER_DEFAULT_ROWS,
+  COMPOSER_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  COMPOSER_RESIZE_STEP,
+  COMPOSER_RESIZE_STEP_LARGE,
+  type ChatComposerProps,
+} from "./ChatComposer";
 
 function Harness(props: Partial<ChatComposerProps> & { initial?: string }) {
   const [value, setValue] = useState(props.initial ?? "");
@@ -132,5 +140,54 @@ describe("ChatComposer", () => {
 
     await user.click(screen.getByRole("button", { name: "Interrupt turn" }));
     expect(onInterrupt).toHaveBeenCalledTimes(2);
+  });
+
+  it("defaults to 3 rows with no inline height", () => {
+    render(<Harness />);
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    expect(box.rows).toBe(COMPOSER_DEFAULT_ROWS);
+    expect(box.style.height).toBe("");
+  });
+
+  it("resizes via separator keyboard shortcuts and resets on Enter", () => {
+    render(<Harness />);
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    const handle = screen.getByRole("separator", { name: "Resize message input" });
+    const expectedMax = Math.min(COMPOSER_MAX_HEIGHT, Math.max(COMPOSER_MIN_HEIGHT, Math.round(window.innerHeight * 0.5)));
+
+    fireEvent.keyDown(handle, { key: "ArrowUp" });
+    expect(box.style.height).toBe(`${COMPOSER_MIN_HEIGHT + COMPOSER_RESIZE_STEP}px`);
+
+    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
+    expect(box.style.height).toBe(`${COMPOSER_MIN_HEIGHT + COMPOSER_RESIZE_STEP + COMPOSER_RESIZE_STEP_LARGE}px`);
+
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    expect(box.style.height).toBe(`${COMPOSER_MIN_HEIGHT + COMPOSER_RESIZE_STEP_LARGE}px`);
+
+    fireEvent.keyDown(handle, { key: "Home" });
+    expect(box.style.height).toBe(`${COMPOSER_MIN_HEIGHT}px`);
+
+    fireEvent.keyDown(handle, { key: "End" });
+    expect(box.style.height).toBe(`${expectedMax}px`);
+
+    fireEvent.keyDown(handle, { key: "Enter" });
+    expect(box.style.height).toBe("");
+  });
+
+  it("resizes via pointer drag and resets on double-click", () => {
+    render(<Harness />);
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    const handle = screen.getByRole("separator", { name: "Resize message input" });
+
+    fireEvent.pointerDown(handle, { button: 0, clientY: 300, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 200, pointerId: 1 });
+    expect(box.style.height).toBe(`${COMPOSER_MIN_HEIGHT + 100}px`);
+
+    fireEvent.pointerMove(handle, { clientY: 260, pointerId: 1 });
+    expect(box.style.height).toBe(`${COMPOSER_MIN_HEIGHT + 40}px`);
+
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    fireEvent.doubleClick(handle);
+    expect(box.style.height).toBe("");
   });
 });

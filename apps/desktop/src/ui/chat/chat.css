@@ -67,9 +67,44 @@
   box-shadow: 0 0 0 var(--focus-width, 2px) var(--focus);
 }
 
-/* One line at rest (rows={1}); a longer draft scrolls inside the box. */
+.ws-composer-resize {
+  position: relative;
+  height: 10px;
+  margin: -4px 0 0;
+  cursor: row-resize;
+  touch-action: none;
+  border-radius: 4px;
+}
+
+.ws-composer-resize::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 32px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--control-border);
+}
+
+.ws-composer-resize:hover::after,
+.ws-composer-resize:focus-visible::after,
+.ws-composer-resize:active::after {
+  background: var(--blue);
+}
+
+.ws-composer-resize:focus-visible {
+  outline: var(--focus-width, 2px) solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* Three lines at rest (rows={3}); user can drag the top handle to resize up to half the viewport. */
 .ws-composer textarea {
   width: 100%;
+  min-height: 60px;
+  max-height: min(400px, 50vh);
+  box-sizing: border-box;
   resize: none;
   border: 0;
   background: transparent;
@@ -210,6 +245,10 @@
 @media (forced-colors: active) {
   .ws-composer {
     border: 1px solid CanvasText;
+  }
+
+  .ws-composer-resize::after {
+    background: CanvasText;
   }
 }
 
