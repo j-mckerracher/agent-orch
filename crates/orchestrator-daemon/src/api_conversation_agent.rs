@@ -2969,7 +2969,6 @@ mod tests {
         assert_eq!(sanitize("می\u{200c}خواهم"), "می\u{200c}خواهم");
     }
 
-    #[cfg(unix)]
     /// A scripted agent: it yields `events` in order, and then ends as `exit` says. It answers
     /// no approval and reads no prompt, so a test sees the pump's own behavior only.
     struct Script {
@@ -3184,6 +3183,7 @@ mod tests {
             .any(|call| call == "tool_started Read"));
     }
 
+    #[cfg(unix)]
     mod launch {
         use super::*;
         use std::fs;

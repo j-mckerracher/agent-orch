@@ -142,7 +142,8 @@
    "session::tests::shutdown_if_idle_closes_admission_for_connections_opened_before_it",
    "session::tests::shutdown_if_idle_is_refused_when_the_handler_vetoes_and_the_server_keeps_serving",
    "session::tests::shutdown_if_idle_is_busy_while_a_handler_is_in_flight_then_stops_when_idle",
-   "session::tests::shutdown_if_idle_needs_the_health_capability_and_an_authenticated_session"
+   "session::tests::shutdown_if_idle_needs_the_health_capability_and_an_authenticated_session",
+   "approver_tests::storage_cleanup_is_refused_to_a_token_only_session"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1196,7 +1197,18 @@
    "worktree::tests::slot_git_dirs_grant_the_configured_prefix_the_branch_was_created_under",
    "worktree::tests::slot_git_dirs_grant_the_slot_objects_and_the_branch_refs_only",
    "process::tests::bounded_child_runs_without_a_console_window",
-   "verification::tests::validation_command_runs_without_a_console_window"
+   "verification::tests::validation_command_runs_without_a_console_window",
+   "maintenance::tests::a_dependency_folder_git_does_not_ignore_is_kept",
+   "maintenance::tests::a_dependency_folder_inside_a_matched_one_is_not_reported_on_its_own",
+   "maintenance::tests::a_folder_outside_git_is_refused_rather_than_removed",
+   "maintenance::tests::a_folder_holding_a_tracked_file_is_kept_whole",
+   "maintenance::tests::measure_splits_the_whole_worktree_from_its_removable_folders",
+   "maintenance::tests::ignored_dependency_folders_are_removed_and_their_bytes_reported",
+   "treehouse::tests::destroy_passes_only_yes_so_treehouse_refuses_anything_risky",
+   "treehouse::tests::status_json_becomes_typed_slots",
+   "treehouse::tests::status_output_that_is_not_json_is_an_error",
+   "treehouse::tests::destroy_refuses_a_leased_slot_and_keeps_it",
+   "treehouse::tests::status_shows_a_lease_then_a_return_and_destroy_removes_the_slot"
   ],
   "cli-cleanup-safety": [
    "cleanup_refuses_staged_deleted_and_unlanded_work_in_a_landed_worktree",
@@ -1697,7 +1709,30 @@
    "deleting_an_active_grant_revokes_it_stops_waiting_proposals_and_hides_it",
    "deleting_an_ended_grant_hides_it_from_lists_while_preserving_row_and_events",
    "sqlite_project_defaults::tests::project_rules_can_be_set_cleared_and_validated",
-   "sqlite_settings::tests::orchestrator_rules_can_be_set_updated_cleared_and_validated"
+   "sqlite_settings::tests::orchestrator_rules_can_be_set_updated_cleared_and_validated",
+   "sqlite_supervision::tests::a_wake_fact_carries_the_request_the_task_was_started_from",
+   "three_hundred_wake_turns_do_not_hide_an_older_user_turn_from_the_history",
+   "a_conversation_reads_its_own_brief_and_commitments_only",
+   "a_commitment_done_closes_it_and_archives_it_as_removed",
+   "done_closes_only_a_commitment_and_only_as_the_whole_text",
+   "a_session_handoff_is_listed_newest_first_within_its_scope",
+   "a_decision_is_listed_newest_first_and_only_its_task_link_may_change",
+   "a_task_origin_keeps_the_users_request_after_the_transcript_is_cleared",
+   "the_migrations_keep_every_memory_row_and_take_the_two_new_kinds",
+   "worktree_slots_record_use_release_and_dependency_cleaning",
+   "agent_activity_older_than_its_cutoff_goes_except_for_active_sessions",
+   "a_finished_archived_task_loses_its_activity_and_notes_but_keeps_its_row_and_audit_and_refuses_a_follow_up",
+   "brief_versions_beyond_the_newest_go_and_preference_versions_never_do",
+   "dbstat_is_compiled_into_the_bundled_sqlite",
+   "idle_worktree_slots_and_their_dependencies_are_listed_for_the_git_layer",
+   "old_decisions_go_unless_their_task_or_workstream_is_still_open",
+   "retention_settings_are_saved_read_back_and_bad_values_are_refused",
+   "session_handoffs_keep_the_newest_per_scope_and_never_zero",
+   "over_the_cap_the_oldest_unprotected_rows_go_first_and_vacuum_gives_the_file_back",
+   "the_preview_counts_what_cleanup_removes_and_writes_nothing",
+   "transcripts_older_than_the_cutoff_go_but_the_newest_user_exchanges_stay_and_a_second_pass_changes_nothing",
+   "usage_names_each_kind_and_orchestrator_from_the_rows_that_are_there",
+   "when_only_protected_rows_are_over_the_cap_the_cleanup_says_so_and_no_decision_goes"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
