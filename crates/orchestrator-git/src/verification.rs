@@ -1565,20 +1565,42 @@ mod tests {
         );
     }
 
+    /// Passed as a `--skip` filter so the child run of the test below reports instead of spawning.
+    #[cfg(windows)]
+    const CONSOLE_PROBE_MARKER: &str = "console-window-probe-child";
+
     #[cfg(windows)]
     #[test]
     fn validation_command_runs_without_a_console_window() {
+        if std::env::args().any(|arg| arg == CONSOLE_PROBE_MARKER) {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                #[link_name = "GetConsoleWindow"]
+                fn get_console_window() -> *mut std::ffi::c_void;
+            }
+            // SAFETY: GetConsoleWindow takes no arguments and only reads this process's console.
+            let window = unsafe { get_console_window() };
+            println!("\nconsole-window={}", window as usize);
+            return;
+        }
+        // The child is this test binary: a PowerShell child compiling C# with Add-Type under the
+        // filtered environment took most of the timeout on CI runners.
         let temp = TempDir::new().unwrap();
         let result = run_command(
             temp.path(),
             &ValidationCommand {
                 command: CommandSpec {
-                    program: "powershell.exe".into(),
+                    program: std::env::current_exe()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
                     args: vec![
-                        "-NoProfile".into(),
-                        "-NonInteractive".into(),
-                        "-Command".into(),
-                        "Add-Type -Name Native -Namespace Test -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'; [Test.Native]::GetConsoleWindow().ToInt64()".into(),
+                        "verification::tests::validation_command_runs_without_a_console_window"
+                            .into(),
+                        "--exact".into(),
+                        "--nocapture".into(),
+                        "--skip".into(),
+                        CONSOLE_PROBE_MARKER.into(),
                     ],
                 },
                 timeout: Duration::from_secs(45),
@@ -1586,6 +1608,10 @@ mod tests {
             None,
         );
         assert_eq!(result.status, CommandStatus::Passed, "{:?}", result.detail);
-        assert_eq!(result.stdout.trim(), "0");
+        assert!(
+            result.stdout.lines().any(|line| line == "console-window=0"),
+            "{}",
+            result.stdout
+        );
     }
 }
