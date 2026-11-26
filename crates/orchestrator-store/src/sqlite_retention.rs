@@ -376,7 +376,7 @@ async fn transcript_chunk(
     days: Option<u32>,
 ) -> Result<u64, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-    set_gate(&mut *transaction, true).await?;
+    set_gate(&mut transaction, true).await?;
     let removed: Vec<String> = sqlx::query_scalar(TRANSCRIPT_CHUNK)
         .bind(cutoff)
         .bind(cutoff)
@@ -384,13 +384,13 @@ async fn transcript_chunk(
         .bind(CHUNK_ROWS)
         .fetch_all(&mut *transaction)
         .await?;
-    set_gate(&mut *transaction, false).await?;
+    set_gate(&mut transaction, false).await?;
     let mut per_conversation: BTreeMap<&str, i64> = BTreeMap::new();
     for conversation in &removed {
         *per_conversation.entry(conversation).or_insert(0) += 1;
     }
     for (conversation, count) in per_conversation {
-        record_pruned(&mut *transaction, conversation, count, now_ms, days).await?;
+        record_pruned(&mut transaction, conversation, count, now_ms, days).await?;
     }
     transaction.commit().await?;
     Ok(ms(i64::try_from(removed.len()).unwrap_or(i64::MAX)))
@@ -404,7 +404,7 @@ async fn activity_chunk(
     active: &str,
 ) -> Result<u64, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-    set_gate(&mut *transaction, true).await?;
+    set_gate(&mut transaction, true).await?;
     let removed = sqlx::query(ACTIVITY_CHUNK)
         .bind(cutoff)
         .bind(cutoff)
@@ -413,7 +413,7 @@ async fn activity_chunk(
         .execute(&mut *transaction)
         .await?
         .rows_affected();
-    set_gate(&mut *transaction, false).await?;
+    set_gate(&mut transaction, false).await?;
     transaction.commit().await?;
     Ok(removed)
 }
@@ -425,14 +425,14 @@ async fn decision_chunk(pool: &SqlitePool, cutoff: i64) -> Result<u64, StoreErro
          WHERE d.created_at_ms < ? AND NOT {DECISION_OPEN} ORDER BY d.created_at_ms LIMIT ?)"
     );
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-    set_gate(&mut *transaction, true).await?;
+    set_gate(&mut transaction, true).await?;
     let removed = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(cutoff)
         .bind(CHUNK_ROWS)
         .execute(&mut *transaction)
         .await?
         .rows_affected();
-    set_gate(&mut *transaction, false).await?;
+    set_gate(&mut transaction, false).await?;
     transaction.commit().await?;
     Ok(removed)
 }
@@ -440,14 +440,14 @@ async fn decision_chunk(pool: &SqlitePool, cutoff: i64) -> Result<u64, StoreErro
 /// Deletes one chunk of rows of `trim` (a statement that keeps the newest `keep` per scope).
 async fn trim_chunk(pool: &SqlitePool, trim: &'static str, keep: u32) -> Result<u64, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-    set_gate(&mut *transaction, true).await?;
+    set_gate(&mut transaction, true).await?;
     let removed = sqlx::query(trim)
         .bind(i64::from(keep))
         .bind(CHUNK_ROWS)
         .execute(&mut *transaction)
         .await?
         .rows_affected();
-    set_gate(&mut *transaction, false).await?;
+    set_gate(&mut transaction, false).await?;
     transaction.commit().await?;
     Ok(removed)
 }
@@ -523,14 +523,14 @@ async fn prune_task(
     now_ms: u64,
 ) -> Result<Option<TaskPrune>, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if !still_prunable(&mut *transaction, task_id, cutoff).await? {
+    if !still_prunable(&mut transaction, task_id, cutoff).await? {
         return Ok(None);
     }
     let status_bytes: i64 = sqlx::query_scalar(TASK_PAYLOAD_BYTES)
         .bind(task_id)
         .fetch_one(&mut *transaction)
         .await?;
-    set_gate(&mut *transaction, true).await?;
+    set_gate(&mut transaction, true).await?;
     let activity_rows = sqlx::query(
         "DELETE FROM session_activity WHERE session_id IN \
          (SELECT id FROM sessions WHERE task_id = ?)",
@@ -547,7 +547,7 @@ async fn prune_task(
         .bind(task_id)
         .execute(&mut *transaction)
         .await?;
-    set_gate(&mut *transaction, false).await?;
+    set_gate(&mut transaction, false).await?;
     sqlx::query("UPDATE decision_log SET task_id = NULL WHERE task_id = ?")
         .bind(task_id)
         .execute(&mut *transaction)
@@ -899,7 +899,8 @@ async fn usage(
         }
     };
 
-    let conversations: Vec<(String, Option<String>, Option<String>, i64, i64)> = sqlx::query_as(
+    type ConversationUsageRow = (String, Option<String>, Option<String>, i64, i64);
+    let conversations: Vec<ConversationUsageRow> = sqlx::query_as(
         "SELECT c.target_kind, c.workstream_id, c.project_id, COUNT(e.sequence), \
          COALESCE(SUM(LENGTH(CAST(e.body AS BLOB))), 0) FROM conversations c \
          JOIN conversation_entries e ON e.conversation_id = c.id \

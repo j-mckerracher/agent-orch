@@ -912,7 +912,7 @@ impl Session {
 
     /// True when there is no live process: none was started, or it has exited.
     fn child_gone(&self) -> bool {
-        self.child.as_ref().map_or(true, Child::exited)
+        self.child.as_ref().is_none_or(Child::exited)
     }
 
     /// The prompt of a turn. The first prompt of a process carries the instructions where the
