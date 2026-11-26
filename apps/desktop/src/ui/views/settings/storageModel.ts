@@ -81,7 +81,7 @@ export const RETENTION_CONTROLS: Record<RetentionField, Control> = {
   },
   idleDepsDays: {
     label: "Dependency folders removed after idle",
-    hint: "node_modules, target and .venv in a worktree slot that is clean and unused.",
+    hint: "Git-ignored node_modules, target and .venv in an unused worktree slot.",
     choices: [1, 7, 30, null],
     nullLabel: "Never",
     unit: "days",

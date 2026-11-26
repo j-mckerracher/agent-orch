@@ -6,10 +6,10 @@
 //! is destroyed, one slot at a time.
 //!
 //! A slot is touched only while the slot gate is held, which task starts also take to lease a slot,
-//! and only when all of these hold at that moment: the store still lists it as idle, treehouse lists
-//! it available with no lease, `git status` in it is empty, and no task that used it has an unlanded
-//! candidate. A leased or dirty slot is never removed, and a slot cannot be leased in the middle of
-//! its removal.
+//! and only when the store still lists it as idle and treehouse lists it available with no lease.
+//! Dependency folders are removed once idle even if the slot holds unlanded work; slot destruction
+//! additionally requires an empty `git status` and no unlanded candidate. A leased slot is never
+//! touched, and a slot cannot be leased in the middle of cleanup.
 //!
 //! Time comes only from the injected [`Clock`] or the `now_ms` a caller passes, so a test runs a pass
 //! at the time it chooses.
