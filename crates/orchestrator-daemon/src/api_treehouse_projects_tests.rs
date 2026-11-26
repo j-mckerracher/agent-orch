@@ -16,11 +16,12 @@ fn slot(base: &Path, pool: &str, slot: &str) -> String {
         .status()
         .unwrap();
     assert!(status.success());
-    home_directory::resolve(tree.to_str().unwrap())
+    // The daemon's id is the work-tree root git reports, which uses `/` on Windows too.
+    orchestrator_git::Repository::new(&tree)
         .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned()
+        .path()
+        .display()
+        .to_string()
 }
 
 fn listed(api: &DaemonApi) -> Vec<String> {
