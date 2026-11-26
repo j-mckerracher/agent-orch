@@ -104,6 +104,37 @@ pub(crate) fn target_of(scope: &str) -> Option<ConversationTarget> {
         .map(|id| ConversationTarget::Workstream(id.to_owned()))
 }
 
+/// Where a wake turn runs. A session turn joins its conversation's live agent session, so the
+/// agent keeps the conversation it has. A one-shot turn is a fresh process at Restricted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WakeRoute {
+    Session,
+    OneShot,
+}
+
+/// The route of a wake of `kind`. A failure, a stall, a decision, a block, a routed request and a
+/// coordinator report join the session. A delivery, a scout report, a candidate and a routine
+/// check run one-shot at Restricted, as they always did. A notice-only kind never starts a turn,
+/// so its route is unused. The match has no wildcard arm: a new kind must choose its route here.
+pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
+    match kind {
+        WakeKind::TaskFailed
+        | WakeKind::TaskStalled
+        | WakeKind::ProposalWaiting
+        | WakeKind::SignInNeeded
+        | WakeKind::AgentFailing
+        | WakeKind::WorkerNeedsDecision
+        | WakeKind::WorkerBlocked
+        | WakeKind::RoutedRequest
+        | WakeKind::CoordinatorReport => WakeRoute::Session,
+        WakeKind::DeliveryWaiting
+        | WakeKind::ScoutReportReady
+        | WakeKind::CandidateReady
+        | WakeKind::WorkCheck
+        | WakeKind::DaemonStart => WakeRoute::OneShot,
+    }
+}
+
 /// The durable fact a coordinator's parent channel gets for one event of a task it owns
 /// (DPES-1108 phase 7), from the same classification that drives the wake. A task that
 /// succeeded has no wake of its own, so its transition is read here. `None` for an event that
@@ -1038,15 +1069,24 @@ impl WakeService {
                 Ok(Some(_)) | Err(_) => continue,
             }
             let ids = self.state().debounce.take(&scope);
+            let queued: Vec<&WakeRecord> = ids.iter().filter_map(|id| pending.get(id)).collect();
+            // A turn runs one route: the first queued record's. Records of the other route wait
+            // for a window of their own, so no turn carries both kinds of work.
+            let Some(route) = queued.first().map(|record| wake_route(record.kind)) else {
+                continue;
+            };
             // One report per turn keeps the relay prompt bound. Other reports stay pending rather
             // than being marked handled without their text reaching the model. Candidates are not
             // deferred: their notices always go in the batch.
             let mut has_report = false;
             let mut deferred = Vec::new();
-            let records: Vec<&WakeRecord> = ids
-                .iter()
-                .filter_map(|id| pending.get(id))
+            let records: Vec<&WakeRecord> = queued
+                .into_iter()
                 .filter(|record| {
+                    if wake_route(record.kind) != route {
+                        deferred.push(record.id.clone());
+                        return false;
+                    }
                     if record.kind == WakeKind::ScoutReportReady {
                         if has_report {
                             deferred.push(record.id.clone());
@@ -1119,7 +1159,7 @@ impl WakeService {
             };
             match self
                 .conversations
-                .start_wake(&target, &turn_id, &brief, evidence.as_ref())
+                .start_wake(&target, &turn_id, &brief, evidence.as_ref(), route)
             {
                 Ok(_) => {
                     report.started += 1;

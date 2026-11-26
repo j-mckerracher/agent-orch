@@ -2,8 +2,9 @@
 //!
 //! One long-lived `claude` process reads user turns as stream-json on stdin and
 //! reports tool approvals and plans as `can_use_tool` control requests on stdout.
-//! The one-shot `ClaudeCodeAdapter` is unchanged. Argv is fixed here, so
-//! `AgentLaunchRequest::args` is ignored. Only Deny answers approvals; Approve is
+//! The one-shot `ClaudeCodeAdapter` is unchanged. `spawn_interactive_with_args` launches
+//! `AgentLaunchRequest::args` verbatim (empty means the fixed argv), and `spawn_interactive`
+//! always uses the fixed argv. Only Deny answers approvals; Approve is
 //! refused until its allow frame is verified on the raw wire.
 //!
 //! A protocol violation does not end the session. `StreamParser` latches on its
@@ -28,6 +29,7 @@ use crate::contract::{
 use crate::locate_program;
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::input_summary;
+use crate::usage::UsageReport;
 
 /// Argv for one interactive session, verified on CLI 2.1.311 (DPES-1181 spec 5.1).
 /// `-p` is absent on purpose: the verified run omitted it, and adding it changes behavior.
@@ -65,13 +67,36 @@ const PROVIDER_ENV: &[&str] = &[
 pub struct ClaudeCodeStreamAdapter;
 
 impl ClaudeCodeStreamAdapter {
-    /// Start one session. `resume` appends `--resume <id>` after the fixed argv.
+    /// Start one session with the fixed argv. `resume` appends `--resume <id>` after it. Any
+    /// `request.args` is dropped, as `spawn` always has.
     pub async fn spawn_interactive(
         &self,
         request: AgentLaunchRequest,
         resume: Option<Uuid>,
     ) -> Result<ClaudeCodeStreamHandle> {
-        let mut args: Vec<String> = ARGV.iter().map(|arg| (*arg).to_owned()).collect();
+        self.spawn_interactive_with_args(
+            AgentLaunchRequest {
+                args: Vec::new(),
+                ..request
+            },
+            resume,
+        )
+        .await
+    }
+
+    /// Start one session launching `request.args` verbatim, such as the argv from
+    /// `ClaudeCodeAdapter::args_for_session`, so the caller owns the policy. Empty args launch the
+    /// fixed argv. `resume` appends `--resume <id>` after the argv.
+    pub async fn spawn_interactive_with_args(
+        &self,
+        request: AgentLaunchRequest,
+        resume: Option<Uuid>,
+    ) -> Result<ClaudeCodeStreamHandle> {
+        let mut args = if request.args.is_empty() {
+            ARGV.iter().map(|arg| (*arg).to_owned()).collect()
+        } else {
+            request.args
+        };
         if let Some(id) = resume {
             args.push("--resume".to_owned());
             args.push(id.to_string());
@@ -95,6 +120,7 @@ impl ClaudeCodeStreamAdapter {
             cancelled: false,
             exited: false,
             code: None,
+            usage_turns: 0,
         })
     }
 }
@@ -146,6 +172,8 @@ pub struct ClaudeCodeStreamHandle {
     cancelled: bool,
     exited: bool,
     code: Option<i32>,
+    /// Usage reports taken so far. Each takes the next number as its receipt key.
+    usage_turns: u64,
 }
 
 impl ClaudeCodeStreamHandle {
@@ -176,7 +204,7 @@ impl ClaudeCodeStreamHandle {
                     self.turn_open = false;
                 }
                 // ponytail: a violation resets the parser, so `last_message` is lost for this session.
-                self.parser = StreamParser::new();
+                self.parser.recover();
                 Some(self.protocol_error(violation.to_string()))
             }
         }
@@ -263,6 +291,21 @@ impl AgentHandle for ClaudeCodeStreamHandle {
 
     fn try_exited(&self) -> std::io::Result<bool> {
         self.supervisor.try_exited()
+    }
+
+    /// Usage the session reported since the last drain. Each report takes the next number as its
+    /// receipt key, so keys follow turn order and never repeat within a session.
+    fn take_usage(&mut self) -> Vec<UsageReport> {
+        let mut usage = self.parser.take_usage();
+        for report in &mut usage {
+            self.usage_turns += 1;
+            report.receipt_key = format!("result:{}", self.usage_turns);
+        }
+        usage
+    }
+
+    fn context_window(&self) -> Option<u64> {
+        self.parser.context_window()
     }
 
     async fn next_event(&mut self) -> Result<Option<AgentEvent>> {

@@ -36,12 +36,16 @@
 //!   JSON `null` clears it and an absent field leaves it. Setting it registers the directory as
 //!   an in-place project unless it is already a project (see `api_home_directory.rs`). The log
 //!   line says the setting was set or cleared, never where.
+//! - DPES-1220 adds `retention`, the stored cleanup settings (`RetentionSettings`). It is always
+//!   present in both answers, and an optional group of `settings.set` that replaces every field. A
+//!   value out of range is `InvalidParams`, and nothing is written.
 
 use std::time::Instant;
 
 use orchestrator_core::load_gate::{
     LoadLimits, LoadMeter, LoadStatus, Reading, Unknown, MIN_LIMIT, OFF,
 };
+use orchestrator_core::retention::RetentionSettings;
 use orchestrator_store::{
     DispatchDefaults, LoadPatch, McpPatch, OrchestratorSettings, SettingsPatch, SupervisionPatch,
     WakeLimitsPatch,
@@ -102,8 +106,56 @@ struct SetParams {
         skip_serializing_if = "Option::is_none"
     )]
     orchestrator_rules: Option<Option<String>>,
+    /// The retention settings (DPES-1220). The group replaces every field, so it names them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retention: Option<RetentionParams>,
 }
 
+/// RPC-boundary form of [`RetentionSettings`] requiring all eleven keys (including nullable ones)
+/// so a partial payload cannot silently overwrite unlimited/disabled values with defaults.
+/// Serde treats an absent `Option<T>` key as `None`, so each nullable key uses `Option<Option<u32>>`
+/// with [`present_null`] and no `#[serde(default)]` to require the key to be present on the wire.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RetentionParams {
+    #[serde(deserialize_with = "present_null")]
+    transcript_days: Option<Option<u32>>,
+    activity_days: u32,
+    #[serde(deserialize_with = "present_null")]
+    decision_log_days: Option<Option<u32>>,
+    session_handoffs_keep: u32,
+    brief_versions_keep: u32,
+    #[serde(deserialize_with = "present_null")]
+    finished_task_days: Option<Option<u32>>,
+    #[serde(deserialize_with = "present_null")]
+    idle_deps_days: Option<Option<u32>>,
+    #[serde(deserialize_with = "present_null")]
+    idle_worktree_days: Option<Option<u32>>,
+    #[serde(deserialize_with = "present_null")]
+    database_cap_mb: Option<Option<u32>>,
+    max_live_sessions: u32,
+    session_idle_minutes: u32,
+}
+
+impl RetentionParams {
+    pub(super) fn into_validated(self) -> Result<RetentionSettings, RpcError> {
+        let settings = RetentionSettings {
+            transcript_days: self.transcript_days.ok_or(RpcError::InvalidParams)?,
+            activity_days: self.activity_days,
+            decision_log_days: self.decision_log_days.ok_or(RpcError::InvalidParams)?,
+            session_handoffs_keep: self.session_handoffs_keep,
+            brief_versions_keep: self.brief_versions_keep,
+            finished_task_days: self.finished_task_days.ok_or(RpcError::InvalidParams)?,
+            idle_deps_days: self.idle_deps_days.ok_or(RpcError::InvalidParams)?,
+            idle_worktree_days: self.idle_worktree_days.ok_or(RpcError::InvalidParams)?,
+            database_cap_mb: self.database_cap_mb.ok_or(RpcError::InvalidParams)?,
+            max_live_sessions: self.max_live_sessions,
+            session_idle_minutes: self.session_idle_minutes,
+        };
+        settings.validate().map_err(|_| RpcError::InvalidParams)?;
+        Ok(settings)
+    }
+}
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct McpParams {
@@ -298,6 +350,7 @@ impl DaemonApi {
             && request.dispatch_defaults.is_none()
             && request.autonomous_actions.is_none()
             && request.orchestrator_rules.is_none()
+            && request.retention.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -313,6 +366,10 @@ impl DaemonApi {
         if let Some(mcp) = &request.mcp {
             mcp.validate()?;
         }
+        let retention = request
+            .retention
+            .map(RetentionParams::into_validated)
+            .transpose()?;
         if let Some(defaults) = &request.dispatch_defaults {
             defaults.validate().map_err(settings_store_error)?;
             for agent in defaults
@@ -401,6 +458,7 @@ impl DaemonApi {
                     dispatch_defaults: request.dispatch_defaults.clone(),
                     autonomous_actions: request.autonomous_actions,
                     orchestrator_rules: orchestrator_rules.clone(),
+                    retention,
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));
@@ -439,6 +497,9 @@ impl DaemonApi {
                 }
                 if request.dispatch_defaults.is_some() {
                     fields.push(("dispatch_defaults", "updated".to_owned()));
+                }
+                if request.retention.is_some() {
+                    fields.push(("retention", "updated".to_owned()));
                 }
                 // The log names the change or byte length, never the raw user text.
                 if let Some(rules) = &orchestrator_rules {
@@ -527,6 +588,7 @@ impl DaemonApi {
             "dispatch_defaults": settings.dispatch_defaults,
             "autonomous_actions": settings.autonomous_actions,
             "orchestrator_rules": settings.orchestrator_rules,
+            "retention": settings.retention,
         }))
     }
 }

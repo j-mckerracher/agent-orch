@@ -7,6 +7,7 @@ These tests walk every operation in **Settings**, page by page. Each test names 
 How the settings save:
 
 - Each page has one **Save changes** bar. It saves every section on the page that you changed. **Autonomy** has no Save button: its switches save when you click them.
+- The **Storage** page has its own **Save storage settings** button. A save that makes something shorter shows what it would remove first (TC-ST-24).
 - The values live in the daemon, so they stay across an app restart. **Theme** and **Background animation** live in the app's own storage instead. TC-ST-05 restarts the app and checks both.
 - The app has no reload control. To read a value back, open another page and come back. For a restart, quit, wait and start as `00-setup.md` section 4 says. Do not use the reset of section 9: it deletes the data folder.
 
@@ -23,7 +24,9 @@ How the settings save:
 | | `Memory` | TC-ST-18, TC-ST-19 |
 | | `Notifications` | TC-ST-20 |
 | | `Appearance` | TC-ST-21 |
+| | `Storage` | TC-ST-23, TC-ST-24, TC-ST-25 |
 | Find a setting, page menu, page switching | **Find a setting** | TC-ST-01, TC-ST-02 |
+| Storage search entries | `Storage use`, `Record retention`, `Database size limit`, `Live orchestrator sessions`, `Clean up now` | TC-ST-23, TC-ST-24, TC-ST-25 |
 | Default provider, model, effort; no default; Clear defaults | `Default provider`, `Default model`, `Default effort` | TC-ST-07 |
 | Per-provider overrides, the "N set" count, reset, Clear provider choice | `Per-provider overrides` | TC-ST-08 |
 | Installed adapters, Refresh models | `Installed adapters` | TC-ST-09 |
@@ -38,6 +41,7 @@ How the settings save:
 | Home directory | `Home directory` | TC-ST-17 |
 | Preferences: shared, project, workstream; add, edit, remove, restore | `Preferences` | TC-ST-18, TC-ST-19 |
 | Learnings: remove, restore | `Learnings` | TC-ST-19 |
+| Standing brief and open commitments: add, remove, restore | `Standing brief`, `Open commitments` | TC-ST-26 |
 | Decision notifications | `Decision notifications` | TC-ST-20 |
 | Theme | `Theme` | TC-ST-21 |
 | Background animation | `Background animation` | TC-ST-21 |
@@ -49,6 +53,8 @@ How the settings save:
 | Group sent by **Limits** | `load`, `supervision`, `wakeLimits`, `wake_limits` | TC-ST-10, TC-ST-11, TC-ST-12 |
 | Groups sent by **Autonomy** | `autonomousActions`, `autonomous_actions`, `chatPrDelivery`, `chat_pr_delivery`, `mcpEnabled`, `mcp` | TC-ST-13 |
 | Group sent by **Repositories** | `homeDirectory`, `home_directory` | TC-ST-17 |
+| Group sent by **Storage** | `retention` | TC-ST-23, TC-ST-24 |
+| Storage report, preview and cleanup | `storage.usage`, `storage.usage.refresh`, `storage.preview`, `storage.cleanup` | TC-ST-23, TC-ST-24, TC-ST-25 |
 | Read and write of the settings | `settings.get`, `settings.set` | TC-ST-05, TC-ST-07 to TC-ST-13, TC-ST-17 |
 | Work-class settings: no Settings control | `settings.workClasses.get`, `settings.workClasses.set` | TC-ST-22 |
 
@@ -859,3 +865,121 @@ Purpose: no Settings page shows or changes the named work-class settings. This t
 - `docs/settings.md` describes named work classes, but this build has no UI for them. A task's provider and model cannot be set per work class from the app.
 - The project page's **Defaults** tab uses the project defaults calls (`projects.get_defaults` and `projects.set_defaults`). That is a project page, not a Settings page, and this test does not check it.
 - This runner has no CLI or daemon-level step for this item, so none is written.
+
+## TC-ST-23 Storage: use and retention figures
+
+Purpose: the Storage page reads what Motif keeps and shows the database, the record kinds, the orchestrators and the worktrees. Nothing is saved.
+**Source:** `apps/desktop/src/ui/views/settings/StorageSection.tsx` (`UsageFigures`); `apps/desktop/src/ui/views/settings/storageModel.ts` (`databaseText`, `taskStatusText`, `worktreesText`, `kindText`, `orchestratorText`, `repoText`); `apps/desktop/src/ui/views/settings/settingsPages.tsx` (page `storage`); `crates/orchestrator-daemon/src/api_storage.rs` (`storage.usage`, `storage.usage.refresh`).
+**Real agent:** none. Cost: low.
+**Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The data folder is fresh, so the saved settings are the defaults.
+
+1. Sidebar **Settings**. Click **Storage** in the Settings menu.
+2. Read the heading, the intro and the section heading **Use and retention**.
+3. Read the lines that start **Database:**, **Task status files:** and **Worktrees:**.
+4. Read the lists **Use by record kind**, **Use by orchestrator** and **Worktrees by repository**.
+5. Click **Refresh figures**. Read the lines in step 3 again.
+
+**Expected:**
+
+- Step 1: the page heading reads **Storage**. The intro reads "What Motif keeps on this machine, and for how long." The menu item **Storage** is the current one.
+- Step 2: the intro reads "What Motif keeps on this machine, and how long it keeps each kind of record. Saving removes nothing by itself." The text "Measuring storage." may show briefly before the figures.
+- Step 3: **Database:** shows a size, then "Size limit 250 MB." **Task status files:** and **Worktrees:** each show a size in bytes, KB, MB or GB.
+- Step 4: **Use by record kind** always lists seven lines, labelled **Messages and replies**, **Agent activity**, **Decision log**, **Session handoffs**, **Memory**, **Tasks** and **Everything else**. Each line shows a size and a row count. **Use by orchestrator** lists only conversations that have messages, so it can be empty on a fresh folder. **Worktrees by repository** can be empty too, because a worktree pool is made when the first task starts.
+- Step 5: the figures are measured again. They can differ from step 3 if other work ran.
+
+**Persistence:** nothing is saved. The figures come from the daemon at the time of the read.
+
+**Reset:** none. Nothing was saved.
+
+**Known limitations:**
+
+- The database size counts pages, and the per-kind sizes use `dbstat` when the SQLite build has it. Two reads can differ by a few pages. Record what you see.
+- On a fresh folder the per-kind sizes are small, so they are only a rough check against the figures in step 3.
+
+## TC-ST-24 Storage: a shorter setting previews what it removes
+
+Purpose: a save that makes something shorter lists what it would remove first. Cancel saves nothing. A longer setting and the session settings save at once.
+**Source:** `apps/desktop/src/ui/views/settings/StorageSection.tsx` (`RetentionForm`, `review`, `saveNow`, the section **What these settings remove**); `apps/desktop/src/ui/views/settings/storageModel.ts` (`shortenedFields`, `proposedRetention`, `parseWhole`); `crates/orchestrator-daemon/src/api_storage.rs` (`storage.preview`); `crates/orchestrator-store/src/sqlite_retention.rs` (`preview`, the summary lines).
+**Real agent:** none. Cost: low.
+**Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The data folder is fresh. **Conversation messages kept** reads **90 days**, and **Live orchestrator sessions at most** reads `4`.
+
+1. Sidebar **Settings** > **Storage**. In **Conversation messages kept**, choose `30 days`. Click **Save storage settings**.
+2. Read the list under **What these settings remove**. Click **Cancel**.
+3. Read **Conversation messages kept**. It must read `90 days`.
+4. In **Conversation messages kept**, choose `30 days` again. Click **Save storage settings**, then **Confirm and save**.
+5. In **Conversation messages kept**, choose `180 days`. Click **Save storage settings**.
+6. In **Live orchestrator sessions at most**, clear the field and type `0`. Read the message under the field. Then clear the field and type `3`. Click **Save storage settings**.
+
+**Expected:**
+
+- Step 1: the section **What these settings remove** appears, with a list and two buttons, **Confirm and save** and **Cancel**. The list has one line for each record kind. On a fresh folder each line says that nothing is old enough, for example "No messages are older than 30 days." Nothing is saved yet.
+- Step 2: the section closes. No line reads "Saved".
+- Step 3: **Conversation messages kept** reads `90 days`.
+- Step 4: the line below the form reads "Saved. Removal follows these settings from the next cleanup pass." The section closes.
+- Step 5: the same saved line shows. No preview appears, because 180 days keeps more.
+- Step 6: under **Live orchestrator sessions at most**, the message reads "Enter a whole number from 1 to 16." The save bar reads "Fix the numbers marked above before saving." Nothing is saved. Then the setting `3` saves at once with the same saved line, and no preview appears.
+
+**Persistence:** after step 6, leave **Storage** and come back. **Live orchestrator sessions at most** reads `3`, and **Conversation messages kept** reads `180 days`.
+
+**Reset:** set **Conversation messages kept** to `90 days` and **Live orchestrator sessions at most** to `4`. Click **Save storage settings**. A longer setting saves at once, so no preview appears.
+
+**Known limitations:**
+
+- The preview lists every record kind, even one with nothing to remove. The page shows "Nothing would be removed now." only when the list is empty, and the daemon always sends one line per kind, so that text does not appear here. Record what you see.
+- The preview counts rows and sizes at the moment of the preview. Rows written later are not in it. The save removes nothing itself. The next cleanup pass does.
+
+## TC-ST-25 Storage: Clean up now runs one pass and reports what it freed
+
+Purpose: **Clean up now** runs one pass with the saved settings, reports what it freed, and removes nothing else. It is disabled when the app is not the approver.
+**Source:** `apps/desktop/src/ui/views/settings/StorageSection.tsx` (`CleanupPass`, `cleanUpOutcome`, `useStorageLock`); `apps/desktop/src/ui/views/settings/storageModel.ts` (`cleanupText`); `apps/desktop/src/daemon/session.ts` (`storage.cleanup`, capability `settings`); `crates/orchestrator-ipc/src/approver.rs` (`USER_ONLY_METHODS`); `crates/orchestrator-daemon/src/api_storage.rs` (`storage.cleanup`); `crates/orchestrator-daemon/src/retention.rs` (the pass order).
+**Real agent:** none. Cost: low.
+**Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The data folder is fresh and the saved settings are the defaults.
+
+1. Sidebar **Settings** > **Storage**. Scroll to the heading **Clean up now**. Read the sentence under it.
+2. Click **Clean up now**. Wait for the result.
+3. Click **Refresh figures** in **Use and retention**. Read **Database:**.
+
+**Expected:**
+
+- Step 1: the sentence reads "Runs one pass with the saved settings, and reports what it freed. Nothing else is removed."
+- Step 2: the button shows "Cleaning up…" while it runs. The result reads "Freed", then a size, then "Nothing was old enough to remove.", for example "Freed 0 bytes. Nothing was old enough to remove." on a fresh folder. It can add "The database file was compacted." when the pass compacted the file.
+- Step 3: **Database:** shows the same size or a smaller one.
+
+**Persistence:** the pass changes stored rows only for records older than the saved settings. A fresh folder has none, so nothing changes.
+
+**Reset:** none. A pass on a fresh folder removes nothing.
+
+**Known limitations:**
+
+- Removal of old records is not run in this runner, because it needs records older than the settings. The automated tests cover it: `storage_cleanup_runs_a_pass_and_a_second_one_removes_nothing` and the retention tests in `crates/orchestrator-store/tests/retention.rs`.
+- When the app is not the approver, **Clean up now** is disabled, and the reason shows beside **Save storage settings**. Run that state as TC-ST-04 describes, and record what you see.
+
+## TC-ST-26 Memory: standing brief and open commitments
+
+Purpose: the two lists under **Memory** add, remove and restore entries for the scope chosen in their picker. Removing an entry archives it under **Removed entries**.
+**Source:** `apps/desktop/src/ui/views/settings/PreferencesSection.tsx` (`MemoryList` with `BRIEF_LIST` and `COMMITMENT_LIST`, and the pickers **Standing brief for** and **Open commitments for**); `apps/desktop/src/ui/views/settings/preferencesModel.ts` (`BRIEF_LIST`, `COMMITMENT_LIST`, `setOutcomeText`); `crates/orchestrator-core/src/memory.rs` (`STANDING_BRIEF_BUDGET`, `COMMITMENT_BUDGET`, `MAX_TEXT_BYTES`); `crates/orchestrator-core/src/orchestrator_action.rs` (`SetMemory`).
+**Real agent:** none. Cost: low.
+**Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The data folder is fresh. **Standing brief for** reads **Global**.
+
+1. Sidebar **Settings** > **Memory**. Read the caption under each of the two lists, **Standing brief** and **Open commitments**.
+2. Open the disclosure **Add standing brief entry**. In **New standing brief entry key**, type `goal`. In **New standing brief entry text**, type `Ship the storage tests.`. Click **Add standing brief entry**.
+3. Open the disclosure **Add commitment**. In **New commitment key**, type `docs`. In **New commitment text**, type `Update the storage docs.`. Click **Add commitment**.
+4. In the **Open commitments** list, click **Remove** on the entry `docs`. Read the result. Open **Removed entries: Open commitments**, then click **Restore** on `docs`.
+5. In the **Standing brief** list, click **Remove** on the entry `goal`. Read the result.
+
+**Expected:**
+
+- Step 1: the caption under **Standing brief** reads "Goals, direction, constraints and the current plan for one conversation. The orchestrator keeps it current." The caption under **Open commitments** reads "Things promised and not yet done. Remove one when it is done."
+- Step 2: the result reads "Added goal." The entry shows its text, and the list shows "N of 2048 bytes used."
+- Step 3: the result reads "Added docs." The entry appears under **Open commitments**, and the list shows "N of 1024 bytes used."
+- Step 4: the result reads "Removed docs. It is under Removed entries." After **Restore**, it reads "Restored docs."
+- Step 5: the result reads "Removed goal. It is under Removed entries."
+
+**Persistence:** the entries are saved in the daemon. This test does not restart the app. Leave **Memory** and come back, and both lists read the same.
+
+**Reset:** **Removed entries** keeps `goal` and `docs` until the data folder is reset. Nothing else depends on them.
+
+**Known limitations:**
+
+- A standing brief entry or commitment that the orchestrator wrote shows "the orchestrator" as its writer. Writing one from a chat needs a chat turn, which this runner does not run.
+- A text longer than 280 bytes is refused. Record the message you see, because the exact wording is not fixed by the source this test cites.

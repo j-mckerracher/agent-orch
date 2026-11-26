@@ -30,7 +30,7 @@ use crate::contract::{
 };
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::{input_summary, result_summary};
-use crate::usage::{claude_result_usage, UsageReport};
+use crate::usage::{claude_context_window, claude_result_usage, UsageReport};
 
 const ALLOWED_TOOLS: &str = "Read,Edit,Write";
 
@@ -257,6 +257,8 @@ pub struct StreamParser {
     turn_failure: Option<String>,
     violation: Option<ProtocolViolation>,
     usage: Vec<UsageReport>,
+    /// Context window the latest `result` named, if it named one.
+    context_window: Option<u64>,
     /// Events from a line that carried more than one tool block.
     pending: VecDeque<AgentEvent>,
     started_tools: HashSet<String>,
@@ -272,6 +274,21 @@ impl StreamParser {
     /// Drain usage reported by terminal `result` events fed so far.
     pub fn take_usage(&mut self) -> Vec<UsageReport> {
         std::mem::take(&mut self.usage)
+    }
+
+    /// The context window the latest `result` named, if it named one.
+    pub fn context_window(&self) -> Option<u64> {
+        self.context_window
+    }
+
+    /// Clears protocol state after a violation so the next line parses. Usage and the context
+    /// window survive: the session goes on, and the caller has not drained them yet.
+    pub(crate) fn recover(&mut self) {
+        *self = Self {
+            usage: std::mem::take(&mut self.usage),
+            context_window: self.context_window,
+            ..Self::default()
+        };
     }
 
     /// True after a successful terminal `result` event.
@@ -477,8 +494,12 @@ impl StreamParser {
         if let Some(result) = object.get("result").and_then(Value::as_str) {
             self.last_message = Some(result.to_owned());
         }
-        // An error result still spent tokens and money, so usage is kept.
-        if let Some(report) = claude_result_usage(&Value::Object(object.clone())) {
+        // An error result still spent tokens and money, so usage and the window are kept.
+        let record = Value::Object(object.clone());
+        if let Some(window) = claude_context_window(&record) {
+            self.context_window = Some(window);
+        }
+        if let Some(report) = claude_result_usage(&record) {
             self.usage.push(report);
         }
         // Only a successful result completes the turn; an error result stays

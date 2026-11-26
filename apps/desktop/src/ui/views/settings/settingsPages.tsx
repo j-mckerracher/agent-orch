@@ -21,6 +21,7 @@ import { PreferencesSection } from "./PreferencesSection";
 import { RepositoriesSection } from "./RepositoriesSection";
 import { RulesSection } from "./RulesSection";
 import { SupervisionSections } from "./SupervisionSection";
+import { StorageSection } from "./StorageSection";
 import type { SettingsModel } from "./useSettings";
 
 export interface SettingsPageDef {
@@ -40,6 +41,7 @@ export const PAGES: readonly SettingsPageDef[] = [
   { id: "rules", label: "Rules", intro: "Standing instructions every orchestrator follows.", sections: [RulesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
   { id: "memory", label: "Memory", intro: "What the orchestrator remembers.", sections: [PreferencesSection] },
+  { id: "storage", label: "Storage", intro: "What Motif keeps on this machine, and for how long.", sections: [StorageSection] },
   { id: "notifications", label: "Notifications", intro: "How you hear about decisions.", sections: [Notifications] },
   { id: "appearance", label: "Appearance", intro: "Theme and background.", sections: [AppearanceSection] },
 ];
@@ -71,6 +73,13 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "repositories", label: "Home directory", keywords: "folder where tasks run" },
   { page: "memory", label: "Preferences", keywords: "shared project workstream" },
   { page: "memory", label: "Learnings", keywords: "removed entries restore" },
+  { page: "memory", label: "Standing brief", keywords: "goals direction constraints plan" },
+  { page: "memory", label: "Open commitments", keywords: "promised done close" },
+  { page: "storage", label: "Storage use", keywords: "disk space database worktrees size" },
+  { page: "storage", label: "Record retention", keywords: "keep days transcript decision log handoffs brief versions finished tasks" },
+  { page: "storage", label: "Database size limit", keywords: "cap megabytes mb" },
+  { page: "storage", label: "Live orchestrator sessions", keywords: "sessions at most idle stop minutes" },
+  { page: "storage", label: "Clean up now", keywords: "remove prune free space cleanup" },
   { page: "agents", label: "Agent detection", keywords: "detected agents launch available" },
   { page: "notifications", label: "Decision notifications", keywords: "reminder interval permission enable desktop" },
   { page: "appearance", label: "Theme", keywords: "dark light" },

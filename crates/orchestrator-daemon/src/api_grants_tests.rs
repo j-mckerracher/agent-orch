@@ -181,7 +181,12 @@ fn grants_create_replays_by_key_and_list_shows_the_policy() {
     assert_eq!(policy["merge_max_expires_in_secs"], 86400);
     assert_eq!(
         policy["never_grantable_kinds"],
-        json!(["project.remove", "task.cancel", "task.revise", "task.discard"])
+        json!([
+            "project.remove",
+            "task.cancel",
+            "task.revise",
+            "task.discard"
+        ])
     );
     let one = call(&api, "grants.list", json!({"limit": 1})).unwrap();
     assert_eq!(one["grants"].as_array().unwrap().len(), 1);
@@ -447,7 +452,11 @@ fn grants_delete_hides_ended_and_active_grants_stops_proposals_and_replays() {
     .unwrap();
     assert_eq!(active_del, json!({"deleted": true, "stopped": 1}));
     assert_eq!(
-        api.store.action_proposal(&proposal.id).unwrap().unwrap().state,
+        api.store
+            .action_proposal(&proposal.id)
+            .unwrap()
+            .unwrap()
+            .state,
         ProposalState::Failed
     );
     let all = call(&api, "grants.list", json!({"include_ended": true})).unwrap();

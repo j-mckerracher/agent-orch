@@ -98,10 +98,10 @@ export function SettingsPage({ children }: { children: ReactNode }) {
     }
   };
 
-  // Enter in a text or number field saves, as the sections' own forms did. A field in a dialog is outside the frame.
+  // Enter in a text or number field saves the page when it has a Save bar; without one, a section's own form keeps Enter. A field in a dialog is outside the frame.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target;
-    if (event.key !== "Enter" || !(target instanceof HTMLInputElement) || !event.currentTarget.contains(target)) return;
+    if (event.key !== "Enter" || !hasBar || !(target instanceof HTMLInputElement) || !event.currentTarget.contains(target)) return;
     if (target.type !== "text" && target.type !== "number") return;
     event.preventDefault();
     void save();

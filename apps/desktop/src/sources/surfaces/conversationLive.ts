@@ -25,6 +25,7 @@ import type {
   ActionProposalWire,
   ConversationCoordinatorWire,
   ConversationRoutedInWire,
+  RetentionNoticeWire,
   ConversationWireEntry,
   ConversationWireTarget,
   ConversationWireTurn,
@@ -524,6 +525,7 @@ export function createLiveConversation(
           let routedIn: ConversationRoutedInWire[] | undefined;
           let coordinator: ConversationCoordinatorWire | undefined;
           let queued: QueuedConversationMessageWire[] | undefined;
+          let retentionNotice: RetentionNoticeWire | null | undefined;
           let jumpedTo: number | null = null;
           // The first read starts at the beginning and learns `latest_sequence`. A long log is then
           // read from `latest_sequence - MAX_LIVE_SEQUENCE_SPAN`, so the newest entries and the
@@ -545,6 +547,7 @@ export function createLiveConversation(
             routedIn = result.routed_in;
             coordinator = result.coordinator;
             queued = result.queued;
+            retentionNotice = result.retention_notice;
             more = result.more;
             cursor = result.next_after_sequence;
             if (!more) break;
@@ -580,6 +583,7 @@ export function createLiveConversation(
             ...(wakeRecords ? { wake: wakeRecords.map(mapWakeRecord) } : {}),
             wakeMore: wakeMore ?? false,
             ...(routedIn && routedIn.length > 0 ? { routedIn: routedIn.map(mapRoutedIn) } : {}),
+            ...(retentionNotice ? { retentionNotice: { prunedCount: retentionNotice.pruned_count, retentionDays: retentionNotice.retention_days } } : {}),
             ...(coordinator ? { coordinator: mapCoordinator(coordinator) } : {}),
             ...(queued && queued.length > 0
               ? { queued: queued.map((item): QueuedConversationMessage => ({ id: item.id, text: item.text, createdAt: item.created_at })) }

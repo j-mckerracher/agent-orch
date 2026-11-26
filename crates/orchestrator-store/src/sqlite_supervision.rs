@@ -66,12 +66,17 @@ pub struct TaskWakeFacts {
     /// The note of the latest attempt's newest `needs-decision` or `blocked` status line, cut
     /// to 160 bytes. Worker text, already redacted when stored. `None` when there is none.
     pub wait_note: Option<String>,
+    /// The user's words the task was started from, on one line, cut to 160 bytes. `None` for a
+    /// task the user did not start, such as one a coordinator started for a routed request.
+    pub request_text: Option<String>,
 }
 
 /// Longest failure reason a wake fact carries, in bytes.
 const FAILURE_REASON_BYTES: usize = 160;
 /// Longest summary a wake fact carries, in bytes.
 const SUMMARY_BYTES: usize = 4096;
+/// Longest request a wake fact carries, in bytes.
+const REQUEST_BYTES: usize = 160;
 
 /// `text` cut to at most `max` bytes, on a character boundary.
 fn cut_bytes(mut text: String, max: usize) -> String {
@@ -277,7 +282,8 @@ impl SqliteStore {
                         (SELECT e.note FROM task_status_events e \
                           WHERE e.task_id = t.id AND e.attempt_id = latest.id \
                             AND e.verb IN ('needs-decision', 'blocked') \
-                          ORDER BY e.line_no DESC LIMIT 1) AS wait_note \
+                          ORDER BY e.line_no DESC LIMIT 1) AS wait_note, \
+                          (SELECT o.request_text FROM task_origins o WHERE o.task_id = t.id) AS request_text \
                  FROM tasks t LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
                  LEFT JOIN projects p ON p.id = t.project_id \
                  LEFT JOIN attempts latest ON latest.task_id = t.id \
@@ -327,6 +333,10 @@ impl SqliteStore {
                     wait_note: row
                         .try_get::<Option<String>, _>("wait_note")?
                         .map(|note| cut_bytes(note, FAILURE_REASON_BYTES)),
+                    request_text: row
+                        .try_get::<Option<String>, _>("request_text")?
+                        .map(|text| cut_bytes(one_line(&text), REQUEST_BYTES))
+                        .filter(|text| !text.is_empty()),
                 })
             })
             .transpose()
@@ -577,6 +587,38 @@ mod tests {
         assert!(facts.objective.starts_with("fix the thing é"));
         assert!(facts.objective.len() <= 80 && !facts.objective.contains('\n'));
         assert!(store.task_wake_facts("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_wake_fact_carries_the_request_the_task_was_started_from() {
+        let (_directory, store) = open();
+        make_task(&store, "t1", "fix the thing");
+        store
+            .begin_conversation_turn_as(
+                &crate::ConversationTarget::Global,
+                "user-turn",
+                "Add retry to the uploader.\nAnd a test.",
+                "runtime",
+                "1.0.0",
+                crate::TurnTrigger::User,
+            )
+            .unwrap();
+        store
+            .finish_conversation_turn("user-turn", &crate::TurnOutcome::Completed)
+            .unwrap();
+        store.record_task_origin("t1", "user-turn", "p-1").unwrap();
+        let facts = store.task_wake_facts("t1").unwrap().unwrap();
+        // One line, like the objective, so a notice line never breaks in two.
+        assert_eq!(
+            facts.request_text.as_deref(),
+            Some("Add retry to the uploader. And a test.")
+        );
+        // A task the user did not start has no request to name.
+        make_task(&store, "t2", "routed");
+        assert_eq!(
+            store.task_wake_facts("t2").unwrap().unwrap().request_text,
+            None
+        );
     }
 
     #[test]

@@ -274,7 +274,8 @@ impl CatalogCache {
             cache_file: Some(cache_file.clone()),
         };
         if let Ok(bytes) = std::fs::read(&cache_file) {
-            if let Ok(mut stored) = serde_json::from_slice::<HashMap<String, AgentCatalog>>(&bytes) {
+            if let Ok(mut stored) = serde_json::from_slice::<HashMap<String, AgentCatalog>>(&bytes)
+            {
                 stored.retain(|_, catalog| catalog.is_definitive());
                 for catalog in stored.values_mut() {
                     catalog.modes = modes::groups(&catalog.agent);

@@ -741,6 +741,44 @@ impl SqliteStore {
         })
     }
 
+    /// The newest `turns` turns opened by `trigger` in a conversation, with their history
+    /// entries (`user_message`, `reply_chunk`, `turn_completed`), oldest first. Each trigger has
+    /// its own window, so a run of wake turns never pushes an older user turn out (DPES-1220).
+    pub fn conversation_history_by_trigger(
+        &self,
+        target: &ConversationTarget,
+        trigger: TurnTrigger,
+        turns: usize,
+    ) -> Result<Vec<ConversationEntry>, ConversationError> {
+        target.validate()?;
+        let turns = i64::try_from(turns).map_err(|_| StoreError::InvalidEventLimit)?;
+        let conversation_id = target.id();
+        let trigger = trigger.as_str();
+        conversation_call(self, move |pool| async move {
+            let rows = sqlx::query(concat!(
+                "SELECT ",
+                entry_columns!(),
+                " FROM conversation_entries WHERE conversation_id = ?1 \
+                 AND kind IN ('user_message', 'reply_chunk', 'turn_completed') \
+                 AND turn_id IN (SELECT e.turn_id FROM conversation_entries e \
+                 JOIN conversation_turns t ON t.id = e.turn_id \
+                 WHERE e.conversation_id = ?1 AND e.kind = 'user_message' \
+                 AND t.trigger_kind = ?2 ORDER BY e.sequence DESC LIMIT ?3) \
+                 ORDER BY sequence"
+            ))
+            .bind(&conversation_id)
+            .bind(trigger)
+            .bind(turns)
+            .fetch_all(&pool)
+            .await?;
+            let entries = rows
+                .into_iter()
+                .map(decode_entry)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(entries)
+        })
+    }
+
     /// Record the permission level and profile a turn launched with. Called once,
     /// after the agent started, so a turn that never launched records none.
     /// Recording does not depend on the turn's state: the agent may finish
@@ -1863,7 +1901,10 @@ mod tests {
             .unwrap();
         assert!(first.created_at.ends_with('Z'));
         assert!(first.created_at.contains('T'));
-        assert_eq!(first.selection_json.as_deref(), Some(r#"{"agent":"codex"}"#));
+        assert_eq!(
+            first.selection_json.as_deref(),
+            Some(r#"{"agent":"codex"}"#)
+        );
         assert!(first.actions);
 
         let dup = store

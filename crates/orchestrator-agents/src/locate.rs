@@ -60,10 +60,7 @@ fn locate_in(
     if program.components().count() > 1 {
         return None;
     }
-    let path_dirs = pathvar
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten();
+    let path_dirs = pathvar.map(std::env::split_paths).into_iter().flatten();
     path_dirs
         .chain(fallback.iter().cloned())
         .flat_map(|dir| candidates(&dir, program, windows))

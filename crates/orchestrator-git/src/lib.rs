@@ -10,7 +10,7 @@
 //! delivery outcomes. A task worktree is source isolation, not a security
 //! sandbox.
 //!
-//! Updated: 2026-11-08T09:43:13Z.
+//! Updated: 2026-11-25T21:12:03Z.
 
 mod branch_prefix;
 pub mod delivery;
@@ -21,6 +21,7 @@ mod git;
 mod git_path;
 pub mod github;
 pub mod github_fake;
+pub mod maintenance;
 mod process;
 pub mod reconcile;
 mod repository;
@@ -37,7 +38,7 @@ pub use branch_prefix::{
 pub use error::Error;
 pub use git::{slot_git_command, AGENT_EMAIL, AGENT_NAME, TASK_GIT_GUARD_ENV};
 pub use repository::Repository;
-pub use treehouse::{Released, Treehouse};
+pub use treehouse::{Released, SlotStatus, Treehouse, TreehouseSlotStatus};
 pub use worktree::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     slot_git_dirs, SlotDirs, TaskWorktree,

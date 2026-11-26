@@ -11,7 +11,8 @@
 use std::io;
 
 use orchestrator_core::memory::{
-    budget, check_budget, check_entry, entry_bytes, MemoryKind, MemoryScope, OverBudget,
+    budget, check_budget, check_entry, closes_commitment, entry_bytes, MemoryKind, MemoryScope,
+    OverBudget,
 };
 use sqlx::SqliteConnection;
 
@@ -87,6 +88,9 @@ pub enum MemoryWriteOutcome {
     Confirmed,
     /// Nothing was written: the document would have grown past its budget.
     OverBudget(OverBudget),
+    /// The commitment under the key is closed: a `done` removed an open one, archived as
+    /// `removed`, or none was open. Nothing else is written.
+    Closed,
 }
 
 impl MemoryWriteOutcome {
@@ -96,6 +100,7 @@ impl MemoryWriteOutcome {
             Self::Updated => "updated",
             Self::Confirmed => "confirmed",
             Self::OverBudget(_) => "over_budget",
+            Self::Closed => "closed",
         }
     }
 }
@@ -114,12 +119,15 @@ pub enum MemoryRestoreOutcome {
 }
 
 /// The documents one conversation's turns read: the shared preferences, its own preferences
-/// (none for the global conversation, whose own are the shared ones) and its own learnings.
+/// (none for the global conversation, whose own are the shared ones), its own learnings, and its
+/// own standing brief and commitments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConversationMemory {
     pub shared: Vec<MemoryEntry>,
     pub local: Vec<MemoryEntry>,
     pub learnings: Vec<MemoryEntry>,
+    pub brief: Vec<MemoryEntry>,
+    pub commitments: Vec<MemoryEntry>,
 }
 
 fn invalid(detail: &str) -> StoreError {
@@ -200,6 +208,25 @@ async fn archive_entry(
     Ok(())
 }
 
+/// Moves one live entry to the archive as `removed`, then deletes it from its document.
+async fn remove_entry(
+    connection: &mut SqliteConnection,
+    kind: MemoryKind,
+    scope: &str,
+    entry: &MemoryEntry,
+    by: MemoryWriter,
+    now_ms: u64,
+) -> Result<(), StoreError> {
+    archive_entry(connection, kind, scope, entry, "removed", by, now_ms).await?;
+    sqlx::query("DELETE FROM memory_entries WHERE kind = ? AND scope = ? AND key = ?")
+        .bind(kind.as_str())
+        .bind(scope)
+        .bind(&entry.key)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
 impl SqliteStore {
     /// One document's entries, most recently confirmed first.
     pub fn memory_entries(
@@ -230,6 +257,8 @@ impl SqliteStore {
         if let Err(refusal) = check_entry(key, text) {
             return Err(invalid(refusal.code()));
         }
+        // A `done` on a commitment closes it; it is never written as text.
+        let closing = closes_commitment(kind, text);
         let limit = budget(kind, scope);
         let scope = scope.as_string();
         let (key, text) = (key.to_owned(), text.to_owned());
@@ -238,6 +267,13 @@ impl SqliteStore {
             let document = read_document(&mut transaction, kind, &scope).await?;
             let current: usize = document.iter().map(MemoryEntry::bytes).sum();
             let old = document.iter().find(|entry| entry.key == key);
+            if closing {
+                if let Some(old) = old {
+                    remove_entry(&mut transaction, kind, &scope, old, by, now_ms).await?;
+                }
+                transaction.commit().await?;
+                return Ok(MemoryWriteOutcome::Closed);
+            }
             if let Err(over) = check_budget(
                 current,
                 old.map_or(0, MemoryEntry::bytes),
@@ -318,13 +354,7 @@ impl SqliteStore {
             let Some(entry) = document.iter().find(|entry| entry.key == key) else {
                 return Ok(false);
             };
-            archive_entry(&mut transaction, kind, &scope, entry, "removed", by, now_ms).await?;
-            sqlx::query("DELETE FROM memory_entries WHERE kind = ? AND scope = ? AND key = ?")
-                .bind(kind.as_str())
-                .bind(&scope)
-                .bind(&key)
-                .execute(&mut *transaction)
-                .await?;
+            remove_entry(&mut transaction, kind, &scope, entry, by, now_ms).await?;
             transaction.commit().await?;
             Ok(true)
         })
@@ -454,10 +484,16 @@ impl SqliteStore {
             };
             let learnings =
                 read_document(&mut connection, MemoryKind::Learning, &own.as_string()).await?;
+            let brief =
+                read_document(&mut connection, MemoryKind::StandingBrief, &own.as_string()).await?;
+            let commitments =
+                read_document(&mut connection, MemoryKind::Commitment, &own.as_string()).await?;
             Ok(ConversationMemory {
                 shared,
                 local,
                 learnings,
+                brief,
+                commitments,
             })
         })
     }

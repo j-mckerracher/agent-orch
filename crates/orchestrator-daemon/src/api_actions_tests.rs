@@ -586,6 +586,7 @@ fn every_level_gets_the_block_format_only_when_the_session_negotiated_it() {
                 charter: None,
                 rules: None,
                 working_dir: None,
+                wake_routed: false,
             };
             let prompt = build_prompt(&request);
             assert_eq!(
@@ -595,4 +596,40 @@ fn every_level_gets_the_block_format_only_when_the_session_negotiated_it() {
             );
         }
     }
+}
+
+#[test]
+fn every_approval_and_rejection_writes_a_decision_naming_who_made_it() {
+    let (_directory, api) = new_api();
+    let set = |key: &str| {
+        json!({
+            "kind": "memory.set",
+            "document": "shared",
+            "key": key,
+            "text": "Small pull requests."
+        })
+        .to_string()
+    };
+    let ids = propose(
+        &api,
+        "t1",
+        &format!("{}, {}", set("pr-size"), set("pr-tone")),
+    );
+    resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    resolve(&api, &ids[1], "reject", "k-2").unwrap();
+    let decisions = api.store.recent_decisions("global", None, 10).unwrap();
+    let made: Vec<(&str, &str)> = decisions
+        .iter()
+        .map(|decision| (decision.decision.as_str(), decision.actor.as_str()))
+        .collect();
+    assert_eq!(made, [("rejected", "user"), ("approved", "user")]);
+    assert_eq!(
+        decisions[0].reason.as_deref(),
+        Some("memory.set: shared pr-tone")
+    );
+    assert_eq!(
+        decisions[1].reason.as_deref(),
+        Some("memory.set: shared pr-size")
+    );
+    assert!(decisions.iter().all(|decision| decision.scope_id.is_none()));
 }

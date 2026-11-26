@@ -1740,8 +1740,17 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             in_place: false,
             git_dirs: &git,
         };
-        agent_command(&config, agent, "do it", None, permission, None, channel, &[])
-            .map(|(_, args)| args)
+        agent_command(
+            &config,
+            agent,
+            "do it",
+            None,
+            permission,
+            None,
+            channel,
+            &[],
+        )
+        .map(|(_, args)| args)
     };
     let new = TaskSession::New("u-1");
     let resume = TaskSession::Resume("u-1");
@@ -3077,8 +3086,14 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
     let gate = StopGate::default();
     *gate.write().unwrap() = true;
     let config = fixture.config(&data, &succeeding_agent(&fixture));
-    let executor =
-        Executor::start_gated(store.clone(), config, gate.clone(), Arc::default()).unwrap();
+    let executor = Executor::start_gated(
+        store.clone(),
+        config,
+        gate.clone(),
+        Arc::default(),
+        SlotGate::default(),
+    )
+    .unwrap();
 
     executor.wake();
     thread::sleep(Duration::from_millis(300));
@@ -4611,11 +4626,7 @@ fn tasks_interrupt_moves_running_task_to_waiting_preserving_session() {
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     wait_state(&api, &task_id, "Running");
     wait_until("agent session id recorded", || {
-        store
-            .continuable_session(&task_id)
-            .ok()
-            .flatten()
-            .is_some()
+        store.continuable_session(&task_id).ok().flatten().is_some()
     });
 
     let interrupted = api
@@ -4655,11 +4666,7 @@ fn tasks_steer_queues_message_and_interrupts_running_task_to_resume() {
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     wait_until("first run started", || marker.exists());
     wait_until("agent session id recorded", || {
-        store
-            .continuable_session(&task_id)
-            .ok()
-            .flatten()
-            .is_some()
+        store.continuable_session(&task_id).ok().flatten().is_some()
     });
 
     let steered = api

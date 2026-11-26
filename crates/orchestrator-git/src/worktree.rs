@@ -12,8 +12,9 @@ use crate::treehouse::{Released, Treehouse, MAX_TREES};
 /// Invariants: the branch is named for this task and never reused across
 /// tasks. The directory is a treehouse slot, which a later task can lease once
 /// this one is released. Creation never modifies the primary checkout. On
-/// failure the slot is returned to the pool when treehouse allows it; nothing
-/// in this crate deletes worktrees, branches, or files.
+/// failure the slot is returned to the pool when treehouse allows it. Creation and release never
+/// delete a worktree, branch, or file; only the explicit removals in [`crate::maintenance`] and
+/// [`Treehouse::destroy`] do, for idle slots and git-ignored dependency folders.
 #[derive(Debug)]
 pub struct TaskWorktree {
     path: PathBuf,

@@ -1257,7 +1257,15 @@ impl ClaudeCodeAdapter {
         effort: Option<&str>,
         denied_clis: &[String],
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, denied_clis)
+        Self::args_for_conversation_mcp(
+            mode,
+            prompt,
+            instructions,
+            model,
+            effort,
+            None,
+            denied_clis,
+        )
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -1273,15 +1281,71 @@ impl ClaudeCodeAdapter {
         mcp: Option<&McpWiring>,
         denied_clis: &[String],
     ) -> Option<Vec<String>> {
+        let mut args: Vec<String> = [
+            "-p",
+            prompt,
+            "--verbose",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        args.extend(Self::conversation_level_flags(mode, denied_clis)?);
+        if let Some(mcp) = mcp {
+            args.push("--mcp-config".into());
+            args.push(mcp.claude_config_json());
+            args.push("--allowedTools".into());
+            args.extend(McpWiring::claude_allowed_tools());
+        }
+        Self::push_instructions_and_selection(&mut args, instructions, model, effort);
+        Some(args)
+    }
+
+    /// Arguments for one long-lived stream-json session at `mode`'s level, or `None` for Full and
+    /// Extended, which have no session profile. Prompts arrive on stdin, so there is no `-p`.
+    /// The level flags are the ones `args_for_conversation_mcp` sends, so a level means the same
+    /// in both.
+    pub fn args_for_session(
+        mode: &ResolvedMode,
+        instructions: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        denied_clis: &[String],
+    ) -> Option<Vec<String>> {
+        if matches!(mode.tier, PermissionLevel::Full | PermissionLevel::Extended) {
+            return None;
+        }
+        let mut args: Vec<String> = [
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+            "--setting-sources=",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        args.extend(Self::conversation_level_flags(mode, denied_clis)?);
+        Self::push_instructions_and_selection(&mut args, instructions, model, effort);
+        Some(args)
+    }
+
+    /// The flags a Claude turn or session shares for its level: permission mode, prompt policy,
+    /// tool set and session persistence, plus the Auto allow and deny rules. `None` for Extended,
+    /// which has no mapping.
+    fn conversation_level_flags(
+        mode: &ResolvedMode,
+        denied_clis: &[String],
+    ) -> Option<Vec<String>> {
         let permission = mode.permission;
-        let mut args: Vec<String> = match mode.tier {
-            PermissionLevel::Restricted => [
-                "-p",
-                prompt,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
+        let level_flags = match mode.tier {
+            PermissionLevel::Restricted => vec![
                 "--permission-mode",
                 permission,
                 "--permission-prompts",
@@ -1291,17 +1355,8 @@ impl ClaudeCodeAdapter {
                 "--no-session-persistence",
                 "--tools",
                 "",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            PermissionLevel::Auto => [
-                "-p",
-                prompt,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
+            ],
+            PermissionLevel::Auto => vec![
                 "--permission-mode",
                 permission,
                 "--permission-prompts",
@@ -1311,44 +1366,38 @@ impl ClaudeCodeAdapter {
                 "--no-session-persistence",
                 "--tools",
                 "Read,Edit,Write,Bash,WebFetch,WebSearch",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            PermissionLevel::Full => [
-                "-p",
-                prompt,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
+            ],
+            PermissionLevel::Full => vec![
                 "--permission-mode",
                 permission,
                 "--permission-prompts",
                 "none",
                 "--allow-dangerously-skip-permissions",
                 "--no-session-persistence",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            ],
             PermissionLevel::Extended => return None,
         };
-        args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
+        let mut flags: Vec<String> = level_flags.into_iter().map(str::to_owned).collect();
+        flags.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
         if mode.tier == PermissionLevel::Auto {
-            args.push("--disallowedTools".into());
-            args.push("Bash(git push *)".into());
-            args.push("Bash(git * push *)".into());
+            flags.push("--disallowedTools".into());
+            flags.push("Bash(git push *)".into());
+            flags.push("Bash(git * push *)".into());
             for cli in denied_clis {
-                args.push(format!("Bash({cli} *)"));
+                flags.push(format!("Bash({cli} *)"));
             }
         }
-        if let Some(mcp) = mcp {
-            args.push("--mcp-config".into());
-            args.push(mcp.claude_config_json());
-            args.push("--allowedTools".into());
-            args.extend(McpWiring::claude_allowed_tools());
-        }
+        Some(flags)
+    }
+
+    /// The trailing flags a Claude turn or session shares: the caller's system prompt, then the
+    /// selected model and effort.
+    fn push_instructions_and_selection(
+        args: &mut Vec<String>,
+        instructions: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) {
         if let Some(instructions) = instructions {
             args.push("--append-system-prompt".into());
             args.push(instructions.into());
@@ -1361,7 +1410,6 @@ impl ClaudeCodeAdapter {
             args.push("--effort".into());
             args.push(effort.into());
         }
-        Some(args)
     }
 }
 
@@ -2224,14 +2272,8 @@ mod tests {
     /// Auto's deny list names every path by which a worker could publish or re-point git, while allowing `gh`.
     #[test]
     fn claude_task_auto_denies_push_remote_credential_config_and_gh() {
-        let argv = ClaudeCodeAdapter::args_for_task(
-            PermissionLevel::Auto,
-            "do it",
-            None,
-            None,
-            None,
-            &[],
-        );
+        let argv =
+            ClaudeCodeAdapter::args_for_task(PermissionLevel::Auto, "do it", None, None, None, &[]);
         let at = argv
             .iter()
             .position(|arg| arg == "--disallowedTools")
@@ -2246,6 +2288,136 @@ mod tests {
                 "Bash(git config *)",
             ]
         );
+    }
+
+    /// The session argv for each level, exactly. Full and Extended have none, and no level has `-p`.
+    #[test]
+    fn claude_session_argv_per_level_is_exact() {
+        let session = |level| {
+            ClaudeCodeAdapter::args_for_session(
+                &chat("claude-code", level),
+                None,
+                None,
+                None,
+                &["gh".to_owned()],
+            )
+        };
+        let head = [
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+            "--setting-sources=",
+        ];
+        assert_eq!(
+            session(PermissionLevel::Restricted).unwrap(),
+            [
+                &head[..],
+                &[
+                    "--permission-mode",
+                    "dontAsk",
+                    "--permission-prompts",
+                    "none",
+                    "--restricted",
+                    "--strict-mcp-config",
+                    "--no-session-persistence",
+                    "--tools",
+                    "",
+                ],
+            ]
+            .concat()
+        );
+        assert_eq!(
+            session(PermissionLevel::Auto).unwrap(),
+            [
+                &head[..],
+                &[
+                    "--permission-mode",
+                    "auto",
+                    "--permission-prompts",
+                    "none",
+                    "--restricted",
+                    "--strict-mcp-config",
+                    "--no-session-persistence",
+                    "--tools",
+                    "Read,Edit,Write,Bash,WebFetch,WebSearch",
+                    "--allowedTools",
+                    "Read,Edit,Write,WebFetch,WebSearch",
+                    "--disallowedTools",
+                    "Bash(git push *)",
+                    "Bash(git * push *)",
+                    "Bash(gh *)",
+                ],
+            ]
+            .concat()
+        );
+        assert_eq!(session(PermissionLevel::Full), None);
+        // Extended has no mode to resolve, so its `None` is checked on a hand-built mode.
+        let extended = ResolvedMode {
+            tier: PermissionLevel::Extended,
+            profile: String::new(),
+            permission: "dontAsk",
+            flags: Vec::new(),
+        };
+        assert_eq!(
+            ClaudeCodeAdapter::args_for_session(&extended, None, None, None, &[]),
+            None
+        );
+    }
+
+    /// One-shot and session argv carry the same per-level flags, so a level cannot drift between them.
+    #[test]
+    fn claude_session_and_one_shot_share_the_level_flags() {
+        let denied = ["gh".to_owned()];
+        for level in [PermissionLevel::Restricted, PermissionLevel::Auto] {
+            let mode = chat("claude-code", level);
+            let one_shot =
+                ClaudeCodeAdapter::args_for_conversation(&mode, "hi", None, None, None, &denied)
+                    .unwrap();
+            let session =
+                ClaudeCodeAdapter::args_for_session(&mode, None, None, None, &denied).unwrap();
+            let one_shot_at = one_shot
+                .iter()
+                .position(|arg| arg == "--permission-mode")
+                .unwrap();
+            let session_at = session
+                .iter()
+                .position(|arg| arg == "--permission-mode")
+                .unwrap();
+            assert_eq!(
+                &one_shot[one_shot_at..],
+                &session[session_at..],
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_session_argv_appends_instructions_model_and_effort_last() {
+        let argv = ClaudeCodeAdapter::args_for_session(
+            &chat("claude-code", PermissionLevel::Restricted),
+            Some("rules"),
+            Some("m"),
+            Some("max"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            &argv[argv.len() - 6..],
+            [
+                "--append-system-prompt",
+                "rules",
+                "--model",
+                "m",
+                "--effort",
+                "max"
+            ]
+        );
+        assert!(!argv.iter().any(|arg| arg == "-p"));
     }
 
     #[test]
@@ -2263,14 +2435,8 @@ mod tests {
         assert!(task_auto.iter().any(|a| a == "Bash(gh *)"));
         assert!(task_auto.iter().any(|a| a == "Bash(kubectl *)"));
 
-        let task_empty = ClaudeCodeAdapter::args_for_task(
-            PermissionLevel::Auto,
-            "do it",
-            None,
-            None,
-            None,
-            &[],
-        );
+        let task_empty =
+            ClaudeCodeAdapter::args_for_task(PermissionLevel::Auto, "do it", None, None, None, &[]);
         assert!(task_empty.iter().any(|a| a == "Bash(git push *)"));
         assert!(!task_empty.iter().any(|a| a == "Bash(gh *)"));
 
@@ -2370,14 +2536,8 @@ mod tests {
             PermissionLevel::Auto,
             PermissionLevel::Full,
         ] {
-            let plain = ClaudeCodeAdapter::args_for_task(
-                level,
-                "do it",
-                Some("m"),
-                Some("max"),
-                None,
-                &[],
-            );
+            let plain =
+                ClaudeCodeAdapter::args_for_task(level, "do it", Some("m"), Some("max"), None, &[]);
             let with = ClaudeCodeAdapter::args_for_task(
                 level,
                 "do it",

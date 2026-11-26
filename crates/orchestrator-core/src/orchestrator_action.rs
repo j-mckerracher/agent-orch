@@ -160,7 +160,9 @@ impl ProposeTask {
         if self.permission.is_some_and(permission_above_auto) {
             return Some(AutonomyRefusal::ElevatedPermission);
         }
-        self.work_item.is_some().then_some(AutonomyRefusal::WorkItem)
+        self.work_item
+            .is_some()
+            .then_some(AutonomyRefusal::WorkItem)
     }
 }
 
@@ -705,9 +707,10 @@ pub struct MessageTask {
     pub text: String,
 }
 
-/// `memory.set` (DPES-1108 phase 6). Writes one entry of a preference or learning document,
-/// keyed, so the same key updates the entry in place. `document` is relative to the
-/// conversation: the shared preferences, its own preferences, or its own learnings. The daemon
+/// `memory.set` (DPES-1108 phase 6). Writes one entry of a preference, learning, brief or
+/// commitment document, keyed, so the same key updates the entry in place. `document` is relative
+/// to the conversation: the shared preferences, its own preferences, its own learnings, its own
+/// standing brief or its own commitments. A commitment whose text is `done` closes it. The daemon
 /// refuses a write to the shared preferences from any conversation but the global one
 /// ([`crate::memory::resolve`]).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -1594,7 +1597,8 @@ impl Action {
     ///   be undone;
     /// - a `memory.set` of a preference (shared or local). Preferences are the user's standing
     ///   instructions, which later prompts follow, so the orchestrator may only propose them. A
-    ///   learning is the orchestrator's own note, framed as data, so it runs on its own.
+    ///   learning, a standing brief or a commitment is the orchestrator's own record, framed as
+    ///   data, so it runs on its own from a user turn.
     pub fn authority(&self) -> ActionAuthority {
         match self {
             Self::WorkstreamUpdate(UpdateWorkstream {
@@ -1895,9 +1899,7 @@ impl ReplyFilter {
         }
         match self.held {
             Some(held) => match split_closed(&held) {
-                Some((block_text, after))
-                    if !after.lines().any(|line| is_fence_line(line)) =>
-                {
+                Some((block_text, after)) if !after.lines().any(|line| is_fence_line(line)) => {
                     let tail = if after.trim().is_empty() {
                         String::new()
                     } else {
@@ -2210,6 +2212,24 @@ mod tests {
                     "{document}"
                 );
             }
+        }
+    }
+
+    /// A brief and a commitment are the orchestrator's own records: from a user turn they run on
+    /// their own, and a write from a turn with no user words is a card, as a learning's is.
+    #[test]
+    fn a_brief_and_a_commitment_run_on_their_own_only_from_a_user_turn() {
+        for document in ["brief", "commitment"] {
+            let write = action(&format!(
+                r#"{{"kind":"memory.set","document":"{document}","key":"goal","text":"Ship the plan."}}"#
+            ));
+            assert_eq!(write.authority(), ActionAuthority::Autonomous, "{document}");
+            assert_eq!(autonomy_check(&write, true, 0), Ok(()), "{document}");
+            assert_eq!(
+                autonomy_check(&write, false, 0),
+                Err(AutonomyRefusal::NoUserOrigin),
+                "{document}"
+            );
         }
     }
 
@@ -2879,7 +2899,10 @@ mod tests {
 
     #[test]
     fn a_block_with_one_capitalized_permission_word_is_refused_whole() {
-        let text = block(&format!("{CREATE},{}", propose(&[("permission", json!("Auto"))])));
+        let text = block(&format!(
+            "{CREATE},{}",
+            propose(&[("permission", json!("Auto"))])
+        ));
         assert_eq!(
             parse_block(&text, BlockScope::Global).map(|_| ()),
             Err(BlockError::Malformed)
