@@ -1,12 +1,12 @@
 //! `cli_permissions.list`, `cli_permissions.grant`, and `cli_permissions.revoke`, driven in
 //! process.
 
-use orchestrator_core::cli_permission::{CliDuration, GUARDED_CLIS};
-use orchestrator_ipc::{Capability, USER_ONLY_METHODS};
 use super::actions::project_code;
 use super::actions_task_tests::{register_project, ALPHA};
 use super::actions_tests::{call, new_api};
 use super::*;
+use orchestrator_core::cli_permission::{CliDuration, GUARDED_CLIS};
+use orchestrator_ipc::{Capability, USER_ONLY_METHODS};
 
 #[test]
 fn cli_permissions_list_returns_default_policy() {

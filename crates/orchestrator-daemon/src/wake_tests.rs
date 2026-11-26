@@ -2881,3 +2881,70 @@ fn an_idle_coordinator_gets_no_work_check_and_a_busy_one_gets_its_own() {
     assert_eq!(checks.len(), 1, "{:?}", coordinator_records(&f));
     assert!(records_of(&f, WakeKind::WorkCheck).is_empty());
 }
+
+#[test]
+fn every_wake_kind_has_a_route() {
+    use WakeRoute::{OneShot, Session};
+    let routes = [
+        (WakeKind::TaskFailed, Session),
+        (WakeKind::TaskStalled, Session),
+        (WakeKind::DeliveryWaiting, OneShot),
+        (WakeKind::ProposalWaiting, Session),
+        (WakeKind::SignInNeeded, Session),
+        (WakeKind::DaemonStart, OneShot),
+        (WakeKind::WorkCheck, OneShot),
+        (WakeKind::ScoutReportReady, OneShot),
+        (WakeKind::AgentFailing, Session),
+        (WakeKind::CandidateReady, OneShot),
+        (WakeKind::WorkerNeedsDecision, Session),
+        (WakeKind::WorkerBlocked, Session),
+        (WakeKind::RoutedRequest, Session),
+        (WakeKind::CoordinatorReport, Session),
+    ];
+    assert_eq!(routes.len(), 14, "one row per WakeKind");
+    for (kind, route) in routes {
+        assert_eq!(wake_route(kind), route, "{kind:?}");
+    }
+}
+
+/// A window holding both routes runs its first record's route. The other route's record stays
+/// pending for a window of its own, so no turn carries a one-shot candidate and a session failure.
+#[test]
+fn a_mixed_window_runs_its_first_route_and_defers_the_other() {
+    let f = fixture();
+    f.probe.replying(None);
+    run_task(&f, "t-1", "Fix the login bug");
+    f.api
+        .store
+        .update_attempt_state("t-1", "t-1-a1", AttemptState::CandidateReady)
+        .unwrap();
+    f.api
+        .store
+        .transition("t-1", TaskEvent::CandidateReady)
+        .unwrap();
+    fail_task(&f, "t-2", "Fix the signup bug");
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::CandidateReady).len(), 1);
+    assert_eq!(records_of(&f, WakeKind::TaskFailed).len(), 1);
+
+    assert_eq!(start_batch(&f).started, 1);
+    assert_eq!(
+        f.probe.started(),
+        1,
+        "one turn for the window's first route"
+    );
+    let candidate = &records_of(&f, WakeKind::CandidateReady)[0];
+    assert_eq!(candidate.state, WakeState::Running);
+    let failure = &records_of(&f, WakeKind::TaskFailed)[0];
+    assert_eq!(failure.state, WakeState::Pending, "the other route waits");
+    assert_eq!(failure.batch_id, None);
+
+    // Once the first turn ends, the deferred record is due in its own window.
+    f.probe.finish(0, "reviewed");
+    assert_eq!(start_batch(&f).started, 1);
+    assert_eq!(f.probe.started(), 2);
+    assert_eq!(
+        records_of(&f, WakeKind::TaskFailed)[0].state,
+        WakeState::Running
+    );
+}

@@ -5,6 +5,19 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.57](https://github.com/mc-innersource/motif-mcao/compare/v0.1.56...v0.1.57) (2026-11-26)
+
+
+### Features
+
+* **orchestrator:** DPES-1220 - Add orchestrator session continuity and record lifecycle ([84ff199](https://github.com/mc-innersource/motif-mcao/commit/84ff1994d1eff679aaa18c48eaebcecaaf0c800c))
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1220 - Validate full retention params, link task.propose decisions, and record action summaries ([e0ca021](https://github.com/mc-innersource/motif-mcao/commit/e0ca021998fc16218aa6629e5c86baa807b84ca4))
+* **desktop:** DPES-1105 - Block chat messages over the 8 KiB daemon limit ([afdd22f](https://github.com/mc-innersource/motif-mcao/commit/afdd22f40d1c0bf5bdc47b8ddd43d4948869b088))
+
 ## [0.1.56](https://github.com/mc-innersource/motif-mcao/compare/v0.1.55...v0.1.56) (2026-11-25)
 
 

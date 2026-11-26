@@ -142,6 +142,7 @@ impl DaemonApi {
             else {
                 continue;
             };
+            self.record_decision(&approved, "approved", AUTONOMOUS_ACTOR, Some("run at once"));
             ran += 1;
             // A failure leaves the proposal approved; the next start finishes it.
             if self.execute_locked_at(&held, &approved, now_ms).is_err() {

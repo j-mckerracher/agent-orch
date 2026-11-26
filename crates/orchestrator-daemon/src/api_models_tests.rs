@@ -1184,7 +1184,10 @@ fn stale_catalog_is_returned_immediately_while_background_refresh_runs() {
         first = api.dispatch("agents.catalog", Value::Null).unwrap();
         entry(&first, "codex")["models"]["state"] == "available"
     });
-    assert_eq!(entry(&first, "codex")["models"]["items"][0]["id"], "gpt-6-luna");
+    assert_eq!(
+        entry(&first, "codex")["models"]["items"][0]["id"],
+        "gpt-6-luna"
+    );
 
     // Wait past TTL so the cached entry is stale.
     std::thread::sleep(Duration::from_millis(80));
@@ -1193,9 +1196,16 @@ fn stale_catalog_is_returned_immediately_while_background_refresh_runs() {
     // even though the background refresh takes 2s (> catalog_wait 300ms).
     let began = Instant::now();
     let stale = api.dispatch("agents.catalog", Value::Null).unwrap();
-    assert!(began.elapsed() < Duration::from_millis(250), "{:?}", began.elapsed());
+    assert!(
+        began.elapsed() < Duration::from_millis(250),
+        "{:?}",
+        began.elapsed()
+    );
     assert_eq!(entry(&stale, "codex")["models"]["state"], "available");
-    assert_eq!(entry(&stale, "codex")["models"]["items"][0]["id"], "gpt-6-luna");
+    assert_eq!(
+        entry(&stale, "codex")["models"]["items"][0]["id"],
+        "gpt-6-luna"
+    );
 
     // Once the background refresh finishes, subsequent reads see the updated catalog.
     wait_until("background refresh to update cached catalog", || {
@@ -1277,8 +1287,7 @@ fn persisted_catalog_cache_is_served_immediately_after_restart_and_refreshes_in_
         });
         api.shutdown();
         assert!(
-            orchestrator_private_fs::is_owner_only(&data.join("agent-catalog-cache.json"))
-                .unwrap()
+            orchestrator_private_fs::is_owner_only(&data.join("agent-catalog-cache.json")).unwrap()
         );
     }
 
@@ -1288,14 +1297,24 @@ fn persisted_catalog_cache_is_served_immediately_after_restart_and_refreshes_in_
     let api2 = DaemonApi::with_executor(&data, make_config()).unwrap();
     let began = Instant::now();
     let restarted = api2.dispatch("agents.catalog", Value::Null).unwrap();
-    assert!(began.elapsed() < Duration::from_millis(250), "{:?}", began.elapsed());
+    assert!(
+        began.elapsed() < Duration::from_millis(250),
+        "{:?}",
+        began.elapsed()
+    );
     assert_eq!(entry(&restarted, "codex")["models"]["state"], "available");
-    assert_eq!(entry(&restarted, "codex")["models"]["items"][0]["id"], "gpt-6-luna");
+    assert_eq!(
+        entry(&restarted, "codex")["models"]["items"][0]["id"],
+        "gpt-6-luna"
+    );
 
-    wait_until("background refresh after restart to update cached catalog", || {
-        let next = api2.dispatch("agents.catalog", Value::Null).unwrap();
-        entry(&next, "codex")["models"]["items"][0]["id"] == "gpt-6-post-restart"
-    });
+    wait_until(
+        "background refresh after restart to update cached catalog",
+        || {
+            let next = api2.dispatch("agents.catalog", Value::Null).unwrap();
+            entry(&next, "codex")["models"]["items"][0]["id"] == "gpt-6-post-restart"
+        },
+    );
     api2.shutdown();
 }
 

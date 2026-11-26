@@ -203,6 +203,11 @@ pub trait AgentHandle: Send {
     fn take_usage(&mut self) -> Vec<crate::usage::UsageReport> {
         Vec::new()
     }
+    /// The context window, in tokens, of the model the provider last reported. Adapters whose
+    /// provider reports none keep this default; `None` means unknown.
+    fn context_window(&self) -> Option<u64> {
+        None
+    }
     /// Kill the child and its descendants. Idempotent.
     async fn cancel(&mut self) -> Result<()>;
     /// Consume the stream until the process has exited and return the

@@ -12,7 +12,7 @@ const fixture = () => createServices({ surfaces: createFixtureSurfaces() });
 const menu = () => within(screen.getByRole("navigation", { name: "Settings pages" }));
 
 describe("Settings pages", () => {
-  it("settings_has_seven_pages_in_a_left_menu", () => {
+  it("settings_lists_every_page_in_a_left_menu", () => {
     renderSettingsPage(fixture());
     expect(menu().getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Agents",
@@ -21,10 +21,11 @@ describe("Settings pages", () => {
       "Rules",
       "Repositories",
       "Memory",
+      "Storage",
       "Notifications",
       "Appearance",
     ]);
-    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "autonomy", "rules", "repositories", "memory", "notifications", "appearance"]);
+    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "autonomy", "rules", "repositories", "memory", "storage", "notifications", "appearance"]);
   });
 
   it("settings_opens_the_first_page_for_a_bare_or_unknown_route", () => {
@@ -53,6 +54,7 @@ describe("Settings pages", () => {
   it("settings_each_page_holds_what_the_wireframe_lists", async () => {
     const holds: Record<string, string[]> = {
       agents: ["Default provider"],
+      storage: ["Conversation messages kept", "Database size limit"],
       limits: ["CPU limit (percent)", "Check interval with one task running (minutes)", "Replies per hour, per conversation"],
       autonomy: ["Let the orchestrator act on its own"],
       repositories: ["Home directory"],
@@ -135,7 +137,7 @@ describe("Find a setting", () => {
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
     expect(screen.getByRole("searchbox", { name: "Find a setting" })).toHaveValue("");
     expect(await screen.findByLabelText("CPU limit (percent)")).toBeInTheDocument();
-    expect(menu().getAllByRole("button")).toHaveLength(8);
+    expect(menu().getAllByRole("button")).toHaveLength(9);
   });
 
   it("search_matches_page_names_and_opens_the_first_result_on_enter", async () => {
@@ -160,6 +162,11 @@ describe("Find a setting", () => {
     expect(searchSettings("home directory").map((entry) => entry.page)).toEqual(["repositories"]);
     expect(searchSettings("DARK").map((entry) => entry.label)).toEqual(["Theme"]);
     expect(searchSettings("limits").map((entry) => entry.label)).toContain("Limits");
+  });
+
+  it("search_finds_the_storage_and_memory_entries_by_their_words", () => {
+    expect(searchSettings("retention").map((entry) => entry.page)).toEqual(["storage"]);
+    expect(searchSettings("commitments").map((entry) => entry.page)).toEqual(["memory"]);
   });
 
   it("search_escape_clears_the_box", async () => {

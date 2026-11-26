@@ -508,3 +508,80 @@ fn a_memory_set_from_the_global_conversation_has_no_local_document() {
         Some("no_local_preferences_here")
     );
 }
+
+#[test]
+fn a_brief_and_a_commitment_are_documents_the_user_can_list_and_done_closes_a_commitment() {
+    let (_directory, api) = new_api();
+    call(
+        &api,
+        "memory.set",
+        set("brief", "global", "goal", "Ship the plan.", "k-1"),
+    )
+    .unwrap();
+    call(
+        &api,
+        "memory.set",
+        set("commitment", "global", "reply", "Reply to Ana.", "k-2"),
+    )
+    .unwrap();
+    let brief = list(&api, "brief", "global");
+    assert_eq!(texts(&brief), ["goal=Ship the plan."]);
+    assert_eq!(brief["budget"], 2048);
+    assert!(brief["limits"]["stale_after_days"].is_null(), "{brief}");
+    let commitments = list(&api, "commitment", "global");
+    assert_eq!(texts(&commitments), ["reply=Reply to Ana."]);
+    assert_eq!(commitments["budget"], 1024);
+    // `done` in any case closes the commitment: it leaves the document, and the archive keeps it.
+    let closed = call(
+        &api,
+        "memory.set",
+        set("commitment", "global", "reply", " DONE ", "k-3"),
+    )
+    .unwrap();
+    assert_eq!(closed["outcome"], "closed", "{closed}");
+    let commitments = list(&api, "commitment", "global");
+    assert!(texts(&commitments).is_empty(), "{commitments}");
+    assert_eq!(
+        commitments["archived"][0]["reason"], "removed",
+        "{commitments}"
+    );
+}
+
+#[test]
+fn an_approved_brief_and_commitment_from_a_user_turn_write_the_conversations_documents() {
+    let (_directory, api) = new_api();
+    let ids = propose(
+        &api,
+        "t1",
+        &format!(
+            "{}, {}",
+            memory_action("brief", "goal", "Ship the plan."),
+            memory_action("commitment", "reply", "Reply to Ana.")
+        ),
+    );
+    for (index, id) in ids.iter().enumerate() {
+        let resolved = resolve(&api, id, "approve", &format!("k-{index}")).unwrap();
+        assert_eq!(resolved["proposal"]["state"], "executed", "{resolved}");
+    }
+    assert_eq!(
+        api.store
+            .action_proposal(&ids[0])
+            .unwrap()
+            .unwrap()
+            .result_ref
+            .as_deref(),
+        Some("brief:goal")
+    );
+    assert_eq!(
+        texts(&list(&api, "brief", "global")),
+        ["goal=Ship the plan."]
+    );
+    assert_eq!(
+        texts(&list(&api, "commitment", "global")),
+        ["reply=Reply to Ana."]
+    );
+    let closing = propose(&api, "t2", &memory_action("commitment", "reply", "done"));
+    let resolved = resolve(&api, &closing[0], "approve", "k-close").unwrap();
+    assert_eq!(resolved["proposal"]["state"], "executed", "{resolved}");
+    assert!(texts(&list(&api, "commitment", "global")).is_empty());
+}

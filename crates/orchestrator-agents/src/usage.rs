@@ -196,6 +196,36 @@ pub fn pi_message_end_usage(record: &Map<String, Value>) -> Option<UsageReport> 
     .keep()
 }
 
+/// Context window, in tokens, that a Claude Code `result` names in `modelUsage`. Like
+/// `claude_result_usage`, it reads only a single-model record.
+pub fn claude_context_window(record: &Value) -> Option<u64> {
+    record
+        .get("modelUsage")
+        .and_then(Value::as_object)
+        .filter(|models| models.len() == 1)
+        .and_then(|models| models.values().next())
+        .and_then(|model| model.get("contextWindow"))
+        .and_then(Value::as_u64)
+}
+
+/// A Copilot ACP `session/prompt` response, read whole. Its `usage` counts map the way the CLI's
+/// own usage file maps them (`copilot_usage`). A response without `usage` reports nothing.
+pub fn copilot_prompt_usage(message: &Value, receipt_key: &str) -> Option<UsageReport> {
+    let usage = message.pointer("/result/usage")?.as_object()?;
+    UsageReport {
+        receipt_key: receipt_key.to_owned(),
+        model: None,
+        input_tokens: count(usage, "inputTokens"),
+        cache_read_tokens: count(usage, "cachedReadTokens"),
+        cache_write_tokens: count(usage, "cachedWriteTokens"),
+        output_tokens: count(usage, "outputTokens"),
+        reasoning_tokens: None,
+        cost: None,
+        occurred_at_ms: None,
+    }
+    .keep()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +360,43 @@ mod tests {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 2e9, 1e-12] {
             assert_eq!(ReportedCost::from_usd(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn claude_context_window_comes_from_the_only_model() {
+        let one = json!({"modelUsage": {"claude-sonnet-4-6": {"contextWindow": 200000}}});
+        assert_eq!(claude_context_window(&one), Some(200_000));
+        let two = json!({"modelUsage": {"a": {"contextWindow": 1}, "b": {"contextWindow": 2}}});
+        assert_eq!(claude_context_window(&two), None);
+        assert_eq!(claude_context_window(&json!({"result": "ok"})), None);
+    }
+
+    #[test]
+    fn copilot_prompt_usage_maps_the_acp_counts_per_prompt() {
+        let answered = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "result": {
+                "stopReason": "end_turn",
+                "usage": {
+                    "inputTokens": 120,
+                    "outputTokens": 9,
+                    "totalTokens": 129,
+                    "cachedReadTokens": 80,
+                    "cachedWriteTokens": 5,
+                },
+            },
+        });
+        let report = copilot_prompt_usage(&answered, "prompt:4").unwrap();
+        assert_eq!(report.receipt_key, "prompt:4");
+        assert_eq!(report.input_tokens, Some(120));
+        assert_eq!(report.output_tokens, Some(9));
+        assert_eq!(report.cache_read_tokens, Some(80));
+        assert_eq!(report.cache_write_tokens, Some(5));
+        assert_eq!(report.cost, None);
+        let failed = json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32603, "message": "x"}});
+        assert_eq!(copilot_prompt_usage(&failed, "prompt:4"), None);
+        let no_usage = json!({"id": 4, "result": {"stopReason": "end_turn"}});
+        assert_eq!(copilot_prompt_usage(&no_usage, "prompt:4"), None);
     }
 }

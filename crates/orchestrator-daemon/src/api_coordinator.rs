@@ -15,7 +15,9 @@
 //! coordinator owns unfinished tasks or an unanswered routed request.
 
 use orchestrator_core::decomposition::{self, DecompositionError};
-use orchestrator_store::{CoordinatorChange, CoordinatorEntry, CoordinatorError};
+use orchestrator_store::{
+    ConversationTarget, CoordinatorChange, CoordinatorEntry, CoordinatorError,
+};
 
 use super::conversations::{reference_instant, reference_str};
 use super::*;
@@ -185,6 +187,8 @@ impl DaemonApi {
                     .store
                     .remove_coordinator(&request.project_id)
                     .map_err(super::conversations::map_clear_error)?;
+                self.conversations
+                    .drop_session(&ConversationTarget::Project(request.project_id.clone()));
                 Ok(coordinator_change_json(&request.project_id, &change))
             },
         )

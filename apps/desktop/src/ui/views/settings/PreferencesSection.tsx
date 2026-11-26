@@ -1,7 +1,7 @@
 /**
- * DPES-1108 phase 6: the "Preferences and learnings" section of the Settings page. Three lists of keyed one-line
- * entries: shared preferences, one project's or workstream's preferences, and learnings. Hidden quietly for a daemon
- * without the capability or the methods.
+ * DPES-1108 phase 6 and DPES-1220: the "Preferences and learnings" section of the Settings page. Keyed one-line entries in
+ * five lists: shared preferences, one project's or workstream's preferences, learnings, the standing brief and open
+ * commitments. Hidden quietly for a daemon without the capability or the methods.
  */
 import { useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
@@ -16,6 +16,8 @@ import {
   FIXTURE_TEXT,
   GLOBAL_SCOPE,
   LEARNINGS_LIST,
+  BRIEF_LIST,
+  COMMITMENT_LIST,
   LOCAL_LIST,
   NOT_CONNECTED_REASON,
   SECTION_TITLE,
@@ -483,6 +485,8 @@ export function PreferencesSection() {
   const supported = !live || gate.connection.capabilities.includes("standing_approvals");
   const [localScope, setLocalScope] = useState("");
   const [learningScope, setLearningScope] = useState(GLOBAL_SCOPE);
+  const [briefScope, setBriefScope] = useState(GLOBAL_SCOPE);
+  const [commitmentScope, setCommitmentScope] = useState(GLOBAL_SCOPE);
 
   const loadedWorkstreams = useSurface(
     () =>
@@ -503,6 +507,8 @@ export function PreferencesSection() {
   const shared = useMemoryDocument("preference", GLOBAL_SCOPE, supported);
   const local = useMemoryDocument("preference", localScope === "" ? null : localScope, supported);
   const learnings = useMemoryDocument("learning", learningScope, supported);
+  const brief = useMemoryDocument("brief", briefScope, supported);
+  const commitments = useMemoryDocument("commitment", commitmentScope, supported);
 
   if (!supported || (gate.settling && shared.result.status !== "ok")) return null;
   // A daemon that has the capability but not these methods.
@@ -535,6 +541,30 @@ export function PreferencesSection() {
           value: learningScope,
           options: { first: { value: GLOBAL_SCOPE, label: "Global" }, projects: projectOptions, workstreams: workstreamOptions },
           onChange: setLearningScope,
+        }}
+      />
+      <MemoryList
+        copy={BRIEF_LIST}
+        doc={brief}
+        fixture={fixture}
+        scope={briefScope}
+        picker={{
+          label: "Standing brief for",
+          value: briefScope,
+          options: { first: { value: GLOBAL_SCOPE, label: "Global" }, projects: projectOptions, workstreams: workstreamOptions },
+          onChange: setBriefScope,
+        }}
+      />
+      <MemoryList
+        copy={COMMITMENT_LIST}
+        doc={commitments}
+        fixture={fixture}
+        scope={commitmentScope}
+        picker={{
+          label: "Open commitments for",
+          value: commitmentScope,
+          options: { first: { value: GLOBAL_SCOPE, label: "Global" }, projects: projectOptions, workstreams: workstreamOptions },
+          onChange: setCommitmentScope,
         }}
       />
     </section>

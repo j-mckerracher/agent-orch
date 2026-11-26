@@ -70,6 +70,9 @@ pub struct TaskOrigin {
     /// The proposal that made the task.
     pub proposal_id: String,
     pub created_at: String,
+    /// The user's message for [`OriginKind::UserTurn`], copied when the origin is written so it
+    /// outlives the transcript (DPES-1220). `None` for a routed request and for an older origin.
+    pub request_text: Option<String>,
 }
 
 /// One explicit departure from a project default, for one task.
@@ -163,12 +166,20 @@ impl SqliteStore {
             if !matches!(&turn, Some((trigger, 0)) if trigger == "user") {
                 return Err(AuthorityError::NotUserTurn.into());
             }
+            // The words the user sent are copied now, so the origin outlives the transcript.
+            let request: Option<String> = sqlx::query_scalar(
+                "SELECT body FROM conversation_entries WHERE turn_id = ? AND kind = 'user_message'",
+            )
+            .bind(&turn_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
             let saved = write_origin(
                 &mut transaction,
                 &task_id,
                 OriginKind::UserTurn,
                 &turn_id,
                 &proposal_id,
+                request.as_deref(),
             )
             .await?;
             transaction.commit().await?;
@@ -218,6 +229,7 @@ impl SqliteStore {
                 OriginKind::RoutedRequest,
                 &request_id,
                 &proposal_id,
+                None,
             )
             .await?;
             transaction.commit().await?;
@@ -429,6 +441,7 @@ async fn write_origin(
     kind: OriginKind,
     origin_ref: &str,
     proposal_id: &str,
+    request_text: Option<&str>,
 ) -> Result<TaskOrigin, StoreError> {
     if let Some(existing) = read_origin(connection, task_id).await? {
         return if existing.kind == kind
@@ -441,13 +454,14 @@ async fn write_origin(
         };
     }
     sqlx::query(
-        "INSERT INTO task_origins (task_id, origin_kind, origin_ref, proposal_id) \
-         VALUES (?, ?, ?, ?)",
+        "INSERT INTO task_origins (task_id, origin_kind, origin_ref, proposal_id, request_text) \
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(task_id)
     .bind(kind.as_str())
     .bind(origin_ref)
     .bind(proposal_id)
+    .bind(request_text)
     .execute(&mut *connection)
     .await?;
     read_origin(connection, task_id)
@@ -460,7 +474,7 @@ async fn read_origin(
     task_id: &str,
 ) -> Result<Option<TaskOrigin>, StoreError> {
     sqlx::query(
-        "SELECT task_id, origin_kind, origin_ref, proposal_id, created_at \
+        "SELECT task_id, origin_kind, origin_ref, proposal_id, created_at, request_text \
          FROM task_origins WHERE task_id = ?",
     )
     .bind(task_id)
@@ -483,6 +497,7 @@ fn origin_from_row(row: &SqliteRow) -> Result<TaskOrigin, StoreError> {
         origin_ref: row.try_get("origin_ref")?,
         proposal_id: row.try_get("proposal_id")?,
         created_at: crate::instant::instant(&row, "created_at")?,
+        request_text: row.try_get("request_text")?,
     })
 }
 

@@ -15,6 +15,7 @@ use crate::contract::{
     TurnOutcome,
 };
 use async_trait::async_trait;
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_runtime::{
     ChildSupervisor, LaunchRequest, StdinWriter, SupervisionEvent, SupervisorError,
 };
@@ -31,6 +32,67 @@ const PROVIDER_ENV: &[&str] = &[
     "OPENAI_PROJECT",
     "CODEX_HOME",
 ];
+
+/// The sandbox and approval policy one session runs under. The thread takes the approval policy,
+/// reviewer and sandbox at start. Each turn sends `sandbox_policy`, which Codex applies to that
+/// turn and the ones after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodexSessionProfile {
+    approval_policy: &'static str,
+    /// Where approval requests are reviewed. `None` keeps them with the user.
+    approvals_reviewer: Option<&'static str>,
+    sandbox: &'static str,
+    sandbox_type: &'static str,
+    network_access: bool,
+}
+
+impl CodexSessionProfile {
+    /// Read-only, with approvals kept with the user. Every session ran under this before profiles.
+    pub const RESTRICTED: Self = Self {
+        approval_policy: "on-request",
+        approvals_reviewer: None,
+        sandbox: "read-only",
+        sandbox_type: "readOnly",
+        network_access: false,
+    };
+    /// Writes in the workspace with network access, and sends approval requests to automatic
+    /// review, as `codex exec --approve-for-me` does.
+    pub const AUTO: Self = Self {
+        approval_policy: "on-request",
+        approvals_reviewer: Some("auto_review"),
+        sandbox: "workspace-write",
+        sandbox_type: "workspaceWrite",
+        network_access: true,
+    };
+
+    /// The profile for a permission level. Full and Extended have no session profile.
+    pub fn for_level(level: PermissionLevel) -> Option<Self> {
+        match level {
+            PermissionLevel::Restricted => Some(Self::RESTRICTED),
+            PermissionLevel::Auto => Some(Self::AUTO),
+            PermissionLevel::Full | PermissionLevel::Extended => None,
+        }
+    }
+
+    /// The turn's `sandboxPolicy`. `writableRoots` is left at its default.
+    fn sandbox_policy(&self) -> Value {
+        json!({"networkAccess": self.network_access, "type": self.sandbox_type})
+    }
+}
+
+/// The `thread/start` params for one profile. `approvalsReviewer` is sent only when set.
+fn thread_start_params(profile: CodexSessionProfile, cwd: &str, model: &str) -> Value {
+    let mut params = json!({
+        "approvalPolicy": profile.approval_policy,
+        "cwd": cwd,
+        "model": model,
+        "sandbox": profile.sandbox,
+    });
+    if let Some(reviewer) = profile.approvals_reviewer {
+        params["approvalsReviewer"] = json!(reviewer);
+    }
+    params
+}
 
 /// Launches `codex app-server` for interactive, plan-capable sessions.
 #[derive(Debug, Clone, Copy, Default)]
@@ -65,6 +127,18 @@ impl CodexAppServerAdapter {
         model: &str,
         resume: Option<String>,
     ) -> Result<CodexAppServerHandle> {
+        self.spawn_interactive_with_profile(request, model, resume, CodexSessionProfile::RESTRICTED)
+            .await
+    }
+
+    /// [`Self::spawn_interactive`] under `profile`'s sandbox and approval policy.
+    pub async fn spawn_interactive_with_profile(
+        &self,
+        request: AgentLaunchRequest,
+        model: &str,
+        resume: Option<String>,
+        profile: CodexSessionProfile,
+    ) -> Result<CodexAppServerHandle> {
         let cwd = request.working_dir.to_string_lossy().into_owned();
         let (supervisor, stdin) = ChildSupervisor::launch_with_stdin(&LaunchRequest {
             git_guard: request.git_guard,
@@ -77,7 +151,7 @@ impl CodexAppServerAdapter {
             working_dir: request.working_dir,
             env_names: PROVIDER_ENV.iter().map(|name| (*name).to_owned()).collect(),
         })?;
-        let mut handle = CodexAppServerHandle::new(supervisor, stdin, model.to_owned());
+        let mut handle = CodexAppServerHandle::new(supervisor, stdin, model.to_owned(), profile);
 
         handle
             .rpc(
@@ -96,18 +170,10 @@ impl CodexAppServerAdapter {
                     .rpc("thread/resume", json!({"cwd": cwd, "threadId": thread_id}))
                     .await?
             }
-            // Q11 default: the plan phase runs read-only, with on-request approvals.
+            // The thread takes the profile's sandbox and approval policy at start.
             None => {
                 handle
-                    .rpc(
-                        "thread/start",
-                        json!({
-                            "approvalPolicy": "on-request",
-                            "cwd": cwd,
-                            "model": model,
-                            "sandbox": "read-only",
-                        }),
-                    )
+                    .rpc("thread/start", thread_start_params(profile, &cwd, model))
                     .await?
             }
         };
@@ -130,6 +196,8 @@ pub struct CodexAppServerHandle {
     stdin: StdinWriter,
     next_id: u64,
     model: String,
+    /// The sandbox and approval policy this thread and its turns run under.
+    profile: CodexSessionProfile,
     thread_id: String,
     current_turn_id: Option<String>,
     plan_mode: bool,
@@ -161,15 +229,21 @@ enum PendingAnswer {
 }
 
 impl CodexAppServerHandle {
-    fn new(supervisor: ChildSupervisor, stdin: StdinWriter, model: String) -> Self {
+    fn new(
+        supervisor: ChildSupervisor,
+        stdin: StdinWriter,
+        model: String,
+        profile: CodexSessionProfile,
+    ) -> Self {
         Self {
             supervisor,
             stdin,
             next_id: 1,
             model,
+            profile,
             thread_id: String::new(),
             current_turn_id: None,
-            // The handle starts in the plan phase, matching the read-only thread/start.
+            // The handle starts in the plan phase.
             plan_mode: true,
             pending: HashMap::new(),
             inbox: VecDeque::new(),
@@ -478,8 +552,8 @@ impl InteractiveAgentHandle for CodexAppServerHandle {
                     "collaborationMode": {"mode": mode, "settings": {"model": model}},
                     "input": [{"text": prompt, "text_elements": [], "type": "text"}],
                     "model": model,
-                    // Q11 default: every turn is read-only. No write policy is sent until the owner decides.
-                    "sandboxPolicy": {"networkAccess": false, "type": "readOnly"},
+                    // The profile's sandbox applies to every turn, and the thread keeps it after.
+                    "sandboxPolicy": self.profile.sandbox_policy(),
                     "threadId": self.thread_id,
                 }),
             )
@@ -549,5 +623,63 @@ impl InteractiveAgentHandle for CodexAppServerHandle {
         )
         .await?;
         Ok(SteerOutcome::Native)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn restricted_profile_is_the_read_only_session_the_adapter_always_used() {
+        assert_eq!(
+            thread_start_params(CodexSessionProfile::RESTRICTED, "/work", "m"),
+            json!({
+                "approvalPolicy": "on-request",
+                "cwd": "/work",
+                "model": "m",
+                "sandbox": "read-only",
+            })
+        );
+        assert_eq!(
+            CodexSessionProfile::RESTRICTED.sandbox_policy(),
+            json!({"networkAccess": false, "type": "readOnly"})
+        );
+    }
+
+    #[test]
+    fn auto_profile_writes_in_the_workspace_and_routes_approvals_to_review() {
+        assert_eq!(
+            thread_start_params(CodexSessionProfile::AUTO, "/work", "m"),
+            json!({
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "auto_review",
+                "cwd": "/work",
+                "model": "m",
+                "sandbox": "workspace-write",
+            })
+        );
+        assert_eq!(
+            CodexSessionProfile::AUTO.sandbox_policy(),
+            json!({"networkAccess": true, "type": "workspaceWrite"})
+        );
+    }
+
+    #[test]
+    fn only_restricted_and_auto_have_a_session_profile() {
+        assert_eq!(
+            CodexSessionProfile::for_level(PermissionLevel::Restricted),
+            Some(CodexSessionProfile::RESTRICTED)
+        );
+        assert_eq!(
+            CodexSessionProfile::for_level(PermissionLevel::Auto),
+            Some(CodexSessionProfile::AUTO)
+        );
+        assert_eq!(CodexSessionProfile::for_level(PermissionLevel::Full), None);
+        assert_eq!(
+            CodexSessionProfile::for_level(PermissionLevel::Extended),
+            None
+        );
     }
 }

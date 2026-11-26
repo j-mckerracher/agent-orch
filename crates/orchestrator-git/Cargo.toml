@@ -1,6 +1,6 @@
 [package]
 name = "orchestrator-git"
-description = "System-git-based repository validation and task worktree creation. Keeps the primary checkout read-only; never deletes anything."
+description = "System-git-based repository validation and task worktree creation. Keeps the primary checkout read-only; deletes only idle pool slots and git-ignored dependency folders."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

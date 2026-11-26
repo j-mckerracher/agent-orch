@@ -194,15 +194,29 @@ impl CopilotAdapter {
         credit_cap: bool,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        let flags = match mode.tier {
-            PermissionLevel::Restricted => restricted_flags(),
-            PermissionLevel::Auto => conversation_auto_flags(scratch, cli_guard),
-            PermissionLevel::Full => vec!["--allow-all".to_owned()],
-            PermissionLevel::Extended => return None,
-        };
         let mut args = base_args(prompt, usage_file, scratch, mode.tier, credit_cap);
-        args.extend(flags);
-        args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
+        args.extend(chat_level_flags(mode, scratch, cli_guard)?);
+        Some(args)
+    }
+
+    /// Arguments for one long-lived `copilot --acp` session at `mode`'s level, or `None` for Full
+    /// and Extended, which have no session profile. Prompts travel over ACP, so there is no prompt
+    /// argument. `scratch` is the folder Auto writes in, so it must be the directory the session
+    /// launches in.
+    pub fn args_for_session(
+        mode: &ResolvedMode,
+        scratch: &Path,
+        cli_guard: &CliGuardProjection,
+    ) -> Option<Vec<String>> {
+        if !matches!(
+            mode.tier,
+            PermissionLevel::Restricted | PermissionLevel::Auto
+        ) {
+            return None;
+        }
+        let mut args = vec!["--acp".to_owned()];
+        args.extend(common_run_flags(mode.tier));
+        args.extend(chat_level_flags(mode, scratch, cli_guard)?);
         Some(args)
     }
 
@@ -423,6 +437,40 @@ fn pairs(items: &[(&str, &str)]) -> Vec<String> {
         .collect()
 }
 
+/// Flags every run carries below Full: the CLI reads no user instructions, starts no built-in MCP
+/// server and gets no temp directory. Full keeps the user's own settings, as chosen per turn.
+fn common_run_flags(level: PermissionLevel) -> Vec<String> {
+    let keeps_restrictions = level != PermissionLevel::Full;
+    let mut args: Vec<String> = ["--log-level", "none", "--no-auto-update", "--no-ask-user"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if keeps_restrictions {
+        args.push("--no-custom-instructions".to_owned());
+    }
+    args.push("--disable-builtin-mcps".to_owned());
+    if keeps_restrictions {
+        args.push("--disallow-temp-dir".to_owned());
+    }
+    args
+}
+
+/// The tier and work-mode flags of a chat run. One-shot turns and sessions share them.
+fn chat_level_flags(
+    mode: &ResolvedMode,
+    scratch: &Path,
+    cli_guard: &CliGuardProjection,
+) -> Option<Vec<String>> {
+    let mut flags = match mode.tier {
+        PermissionLevel::Restricted => restricted_flags(),
+        PermissionLevel::Auto => conversation_auto_flags(scratch, cli_guard),
+        PermissionLevel::Full => vec!["--allow-all".to_owned()],
+        PermissionLevel::Extended => return None,
+    };
+    flags.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
+    Some(flags)
+}
+
 /// The Restricted flags for a conversation turn: read only, no write, shell,
 /// URL or memory tool.
 fn restricted_flags() -> Vec<String> {
@@ -502,17 +550,9 @@ fn base_args(
     level: PermissionLevel,
     credit_cap: bool,
 ) -> Vec<String> {
-    let keeps_restrictions = level != PermissionLevel::Full;
     let mut args = vec![format!("--prompt={prompt}")];
-    args.extend(["--output-format", "json", "--log-level", "none"].map(str::to_owned));
-    args.extend(["--no-auto-update", "--no-ask-user"].map(str::to_owned));
-    if keeps_restrictions {
-        args.push("--no-custom-instructions".to_owned());
-    }
-    args.push("--disable-builtin-mcps".to_owned());
-    if keeps_restrictions {
-        args.push("--disallow-temp-dir".to_owned());
-    }
+    args.extend(["--output-format", "json"].map(str::to_owned));
+    args.extend(common_run_flags(level));
     args.push("--usage-output-file".to_owned());
     args.push(path_text(usage_file));
     args.extend(["-C".to_owned(), path_text(cwd)]);
@@ -718,5 +758,78 @@ mod tests {
         );
         assert_eq!(parse_copilot_version("no digits here"), None);
         assert_eq!(parse_copilot_version("GitHub Copilot CLI 1.0.1x9."), None);
+    }
+
+    #[test]
+    fn copilot_session_argv_per_level_is_exact() {
+        use crate::modes::{resolve, ModeRequest};
+        let scratch = Path::new("/scratch");
+        let mode = |level| resolve(COPILOT_AGENT, &ModeRequest::Legacy(level)).unwrap();
+        let guard = CliGuardProjection {
+            denied_clis: vec!["gh".to_owned()],
+            ..Default::default()
+        };
+        let session = |level| CopilotAdapter::args_for_session(&mode(level), scratch, &guard);
+        let base = [
+            "--acp",
+            "--log-level",
+            "none",
+            "--no-auto-update",
+            "--no-ask-user",
+            "--no-custom-instructions",
+            "--disable-builtin-mcps",
+            "--disallow-temp-dir",
+        ];
+        assert_eq!(
+            session(PermissionLevel::Restricted).unwrap(),
+            [
+                &base[..],
+                &[
+                    "--allow-tool",
+                    "read",
+                    "--deny-tool",
+                    "write",
+                    "--deny-tool",
+                    "shell",
+                    "--deny-tool",
+                    "url",
+                    "--deny-tool",
+                    "memory",
+                ],
+            ]
+            .concat()
+        );
+        assert_eq!(
+            session(PermissionLevel::Auto).unwrap(),
+            [
+                &base[..],
+                &[
+                    "--assisted-approval",
+                    "--allow-tool",
+                    "read",
+                    "--allow-tool",
+                    "write(/scratch/**)",
+                    "--deny-tool",
+                    "memory",
+                    "--deny-tool",
+                    "shell(git push)",
+                    "--deny-tool",
+                    "shell(gh:*)",
+                ],
+            ]
+            .concat()
+        );
+        assert_eq!(session(PermissionLevel::Full), None);
+        // Extended has no mode to resolve, so its `None` is checked on a hand-built mode.
+        let extended = ResolvedMode {
+            tier: PermissionLevel::Extended,
+            profile: String::new(),
+            permission: "default",
+            flags: Vec::new(),
+        };
+        assert_eq!(
+            CopilotAdapter::args_for_session(&extended, scratch, &CliGuardProjection::default()),
+            None
+        );
     }
 }

@@ -17,3 +17,20 @@ pub(crate) fn bundled_treehouse(data_dir: &Path) -> Treehouse {
     });
     Treehouse::new(program, data_dir).expect("treehouse private home")
 }
+
+/// Runs git in `dir` with global and system config pinned to missing files, so the machine's own
+/// ignore rules and identity cannot change what a test sees.
+pub(crate) fn run_git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/nonexistent-git-global")
+        .env("GIT_CONFIG_SYSTEM", "/nonexistent-git-system")
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

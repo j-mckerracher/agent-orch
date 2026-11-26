@@ -111,11 +111,7 @@ impl SqliteStore {
 
     /// Revokes a CLI grant once at `now_ms`. Returns `Ok(None)` when no grant has `id`.
     /// Idempotent if already revoked (returns the existing row unchanged).
-    pub fn revoke_cli_grant(
-        &self,
-        id: &str,
-        now_ms: u64,
-    ) -> Result<Option<CliGrant>, StoreError> {
+    pub fn revoke_cli_grant(&self, id: &str, now_ms: u64) -> Result<Option<CliGrant>, StoreError> {
         let at = to_i64(now_ms)?;
         let id = id.to_owned();
         self.call(move |pool| async move {
@@ -290,12 +286,16 @@ mod tests {
             scope: CliGrantScope::Machine,
             duration: CliDuration::OneHour,
         };
-        let created = store.create_cli_grant("cli-1", &timed_terms, 1_000).unwrap();
+        let created = store
+            .create_cli_grant("cli-1", &timed_terms, 1_000)
+            .unwrap();
         assert_eq!(created.expires_at_ms, Some(1_000 + 3_600_000));
         assert_eq!(created.revoked_at_ms, None);
 
         // Repeat with same id + same terms is idempotent.
-        let again = store.create_cli_grant("cli-1", &timed_terms, 2_000).unwrap();
+        let again = store
+            .create_cli_grant("cli-1", &timed_terms, 2_000)
+            .unwrap();
         assert_eq!(again, created);
 
         // Repeat with same id + different terms fails with IdInUse.
@@ -423,10 +423,12 @@ mod tests {
         // Direct SQL attempts to mutate terms, re-revoke, or delete must fail via triggers.
         store
             .call(|pool| async move {
-                assert!(sqlx::query("UPDATE cli_permissions SET cli = 'gh' WHERE id = 'cli-rev'")
-                    .execute(&pool)
-                    .await
-                    .is_err());
+                assert!(
+                    sqlx::query("UPDATE cli_permissions SET cli = 'gh' WHERE id = 'cli-rev'")
+                        .execute(&pool)
+                        .await
+                        .is_err()
+                );
                 assert!(sqlx::query(
                     "UPDATE cli_permissions SET revoked_at_ms = NULL WHERE id = 'cli-rev'"
                 )

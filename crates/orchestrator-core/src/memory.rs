@@ -1,6 +1,6 @@
 //! Preferences and learnings: the pure rules (DPES-1108 phase 6).
 //!
-//! The orchestrator's memory is three kinds of document, each a list of keyed one-line entries
+//! The orchestrator's memory is four kinds of document, each a list of keyed one-line entries
 //! with a byte budget and a last-confirmed time:
 //!
 //! - **Shared preferences** (`preference` in the `global` scope): the user's standing defaults.
@@ -13,6 +13,10 @@
 //! - **Learnings** (`learning` in any scope): operational facts the orchestrator of that scope
 //!   recorded. Data, not the user's wishes. They go stale when unconfirmed for
 //!   [`LEARNING_STALE_AFTER_DAYS`] days; a stale entry is listed for the user, never deleted.
+//! - **Standing brief** (`brief` in any scope): the orchestrator's summary of where its scope
+//!   stands. A replaced brief is kept as an archived version, which retention prunes.
+//! - **Commitments** (`commitment` in any scope): what was committed to. Removing one closes it;
+//!   the archive keeps it as `removed`.
 //!
 //! A write names a key, so writing the same key again updates the entry in place. Every rule
 //! here refuses rather than strips, so the user sees what was not accepted, and a refusal is a
@@ -30,6 +34,10 @@ pub const SHARED_PREFERENCES_BUDGET: usize = 2048;
 pub const LOCAL_PREFERENCES_BUDGET: usize = 2048;
 /// Budget of one scope's learnings.
 pub const LEARNINGS_BUDGET: usize = 1024;
+/// Budget of one scope's standing brief, in bytes of key plus text over all entries.
+pub const STANDING_BRIEF_BUDGET: usize = 2048;
+/// Budget of one scope's commitments, in bytes of key plus text over all entries.
+pub const COMMITMENT_BUDGET: usize = 1024;
 /// Days after which an unconfirmed learning is listed as stale. Preferences never go stale:
 /// the user wrote or approved them, and only the user retires them.
 pub const LEARNING_STALE_AFTER_DAYS: u64 = 180;
@@ -63,25 +71,48 @@ pub enum MemoryKind {
     Preference,
     /// Operational facts the orchestrator recorded.
     Learning,
+    /// The orchestrator's standing brief of its scope. A replaced brief is archived as a version.
+    StandingBrief,
+    /// Something committed to. Removing it, or setting its text to `done`, closes it; the archive
+    /// keeps it.
+    Commitment,
 }
 
 impl MemoryKind {
+    /// Every kind, in wire order.
+    pub const ALL: [Self; 4] = [
+        Self::Preference,
+        Self::Learning,
+        Self::StandingBrief,
+        Self::Commitment,
+    ];
+
     /// Stored and wire name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Preference => "preference",
             Self::Learning => "learning",
+            Self::StandingBrief => "brief",
+            Self::Commitment => "commitment",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "preference" => Some(Self::Preference),
-            "learning" => Some(Self::Learning),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
     }
 }
+
+impl std::str::FromStr for MemoryKind {
+    type Err = UnknownMemoryKind;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value).ok_or(UnknownMemoryKind)
+    }
+}
+
+/// A name that is not a memory kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownMemoryKind;
 
 /// Whose document: the global scope, one workstream conversation or one project coordinator.
 /// The text form is the conversation's scope: `global`, `workstream:<id>` or `project:<id>`.
@@ -127,6 +158,8 @@ pub const fn budget(kind: MemoryKind, scope: &MemoryScope) -> usize {
         (MemoryKind::Preference, MemoryScope::Global) => SHARED_PREFERENCES_BUDGET,
         (MemoryKind::Preference, _) => LOCAL_PREFERENCES_BUDGET,
         (MemoryKind::Learning, _) => LEARNINGS_BUDGET,
+        (MemoryKind::StandingBrief, _) => STANDING_BRIEF_BUDGET,
+        (MemoryKind::Commitment, _) => COMMITMENT_BUDGET,
     }
 }
 
@@ -140,6 +173,10 @@ pub enum MemoryDocument {
     Local,
     /// This conversation's own learnings.
     Learnings,
+    /// This conversation's standing brief: where its scope stands. Replaced in place.
+    Brief,
+    /// This conversation's open commitments. Its text `done` closes one.
+    Commitment,
 }
 
 impl MemoryDocument {
@@ -148,6 +185,8 @@ impl MemoryDocument {
             Self::Shared => "shared",
             Self::Local => "local",
             Self::Learnings => "learnings",
+            Self::Brief => "brief",
+            Self::Commitment => "commitment",
         }
     }
 }
@@ -189,7 +228,16 @@ pub fn resolve(
         (MemoryDocument::Local, MemoryScope::Global) => Err(MemoryDenial::NoLocalScope),
         (MemoryDocument::Local, scope) => Ok((MemoryKind::Preference, scope.clone())),
         (MemoryDocument::Learnings, scope) => Ok((MemoryKind::Learning, scope.clone())),
+        (MemoryDocument::Brief, scope) => Ok((MemoryKind::StandingBrief, scope.clone())),
+        (MemoryDocument::Commitment, scope) => Ok((MemoryKind::Commitment, scope.clone())),
     }
+}
+
+/// Whether a write closes a commitment instead of setting its text: a commitment whose text is
+/// `done`, in any letter case and with the spaces around it ignored. The store removes the
+/// entry, and the archive keeps it.
+pub fn closes_commitment(kind: MemoryKind, text: &str) -> bool {
+    kind == MemoryKind::Commitment && text.trim().eq_ignore_ascii_case("done")
 }
 
 /// Why an entry was refused.
@@ -294,13 +342,13 @@ pub fn check_budget(
 }
 
 /// Whether an entry is listed as stale: a learning unconfirmed for more than
-/// [`LEARNING_STALE_AFTER_DAYS`]. A preference never is.
+/// [`LEARNING_STALE_AFTER_DAYS`]. Only a learning goes stale.
 pub const fn is_stale(kind: MemoryKind, confirmed_at_ms: u64, now_ms: u64) -> bool {
     match kind {
-        MemoryKind::Preference => false,
         MemoryKind::Learning => {
             now_ms.saturating_sub(confirmed_at_ms) > LEARNING_STALE_AFTER_DAYS * DAY_MS
         }
+        MemoryKind::Preference | MemoryKind::StandingBrief | MemoryKind::Commitment => false,
     }
 }
 
@@ -766,6 +814,37 @@ mod tests {
     }
 
     #[test]
+    fn a_brief_and_a_commitment_are_written_in_the_conversations_own_scope() {
+        let global = MemoryScope::Global;
+        let project = MemoryScope::Project("/srv/repo".to_owned());
+        assert_eq!(MemoryDocument::Brief.as_str(), "brief");
+        assert_eq!(MemoryDocument::Commitment.as_str(), "commitment");
+        for writer in [&global, &project] {
+            assert_eq!(
+                resolve(MemoryDocument::Brief, writer),
+                Ok((MemoryKind::StandingBrief, writer.clone()))
+            );
+            assert_eq!(
+                resolve(MemoryDocument::Commitment, writer),
+                Ok((MemoryKind::Commitment, writer.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_commitment_whose_text_is_done_closes_it() {
+        assert!(closes_commitment(MemoryKind::Commitment, "done"));
+        assert!(closes_commitment(MemoryKind::Commitment, "  DONE  "));
+        assert!(!closes_commitment(
+            MemoryKind::Commitment,
+            "done with the spike"
+        ));
+        assert!(!closes_commitment(MemoryKind::Commitment, "done."));
+        assert!(!closes_commitment(MemoryKind::StandingBrief, "done"));
+        assert!(!closes_commitment(MemoryKind::Learning, "done"));
+    }
+
+    #[test]
     fn a_write_may_not_grow_a_document_past_its_budget() {
         assert_eq!(budget(MemoryKind::Preference, &MemoryScope::Global), 2048);
         let project = MemoryScope::Project("p".to_owned());
@@ -805,5 +884,27 @@ mod tests {
         assert!(!is_stale(MemoryKind::Preference, 0, now));
         // A clock that went backwards never marks an entry stale.
         assert!(!is_stale(MemoryKind::Learning, now + day, now));
+    }
+
+    #[test]
+    fn a_standing_brief_and_a_commitment_are_memory_kinds_with_their_own_budgets() {
+        assert_eq!(MemoryKind::ALL.len(), 4);
+        for kind in MemoryKind::ALL {
+            assert_eq!(MemoryKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(kind.as_str().parse::<MemoryKind>(), Ok(kind));
+        }
+        assert_eq!(MemoryKind::StandingBrief.as_str(), "brief");
+        assert_eq!(MemoryKind::Commitment.as_str(), "commitment");
+        assert!("note".parse::<MemoryKind>().is_err());
+        let project = MemoryScope::Project("p".to_owned());
+        assert_eq!(
+            budget(MemoryKind::StandingBrief, &MemoryScope::Global),
+            2048
+        );
+        assert_eq!(budget(MemoryKind::StandingBrief, &project), 2048);
+        assert_eq!(budget(MemoryKind::Commitment, &project), 1024);
+        // Neither goes stale: a brief is replaced and a commitment is closed, never aged out.
+        assert!(!is_stale(MemoryKind::StandingBrief, 0, 1_000 * DAY_MS));
+        assert!(!is_stale(MemoryKind::Commitment, 0, 1_000 * DAY_MS));
     }
 }

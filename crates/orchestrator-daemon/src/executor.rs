@@ -357,6 +357,10 @@ pub(crate) fn serving(gate: &RwLock<bool>) -> Option<RwLockReadGuard<'_, bool>> 
     (!*guard).then_some(guard)
 }
 
+/// Held while a task leases or reopens a slot, and while the retention pass checks and removes one,
+/// so a slot is never leased in the middle of its removal.
+pub(crate) type SlotGate = Arc<Mutex<()>>;
+
 pub(crate) struct Executor {
     inner: Arc<Inner>,
     scheduler: Mutex<Option<JoinHandle<()>>>,
@@ -391,6 +395,8 @@ struct Inner {
     /// Supervisor and resumed-verification threads that have started and not ended.
     workers: AtomicUsize,
     stop_gate: StopGate,
+    /// Held while a slot is leased, and while the retention pass removes one (see `SlotGate`).
+    slot_gate: SlotGate,
 }
 
 /// Counts one supervisor or verification thread in `Inner::workers` from before it is spawned
@@ -414,7 +420,13 @@ impl Executor {
     /// [`Self::start_gated`] with a gate nothing closes.
     #[cfg(test)]
     pub(crate) fn start(store: Arc<SqliteStore>, config: ExecutorConfig) -> Result<Self, String> {
-        Self::start_gated(store, config, StopGate::default(), Arc::default())
+        Self::start_gated(
+            store,
+            config,
+            StopGate::default(),
+            Arc::default(),
+            SlotGate::default(),
+        )
     }
 
     pub(crate) fn start_gated(
@@ -422,6 +434,7 @@ impl Executor {
         config: ExecutorConfig,
         stop_gate: StopGate,
         board: Arc<ActivityBoard>,
+        slot_gate: SlotGate,
     ) -> Result<Self, String> {
         let admission = AdmissionGate::new(config.admission.clone(), config.data_dir.clone());
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)
@@ -443,6 +456,7 @@ impl Executor {
             turn_commands: Mutex::default(),
             workers: AtomicUsize::new(0),
             stop_gate,
+            slot_gate,
         });
         // A weak reference: the gate outlives the executor and must not keep it alive.
         let weak = Arc::downgrade(&inner);
@@ -497,7 +511,7 @@ impl Executor {
                 &workspace.id,
             );
             match released {
-                Ok(Released::Returned) => {}
+                Ok(Released::Returned) => inner.note_slot_return(workspace),
                 Ok(Released::Dirty) => diagnostics.warn(
                     LOG,
                     "worktree_kept_leased",
@@ -1095,6 +1109,8 @@ impl Inner {
                     }
                     None => "HEAD".to_owned(),
                 };
+                // The slot gate keeps a cleanup from removing the slot between lease and record.
+                let _slot = lock(&self.slot_gate);
                 let worktree = create_task_worktree(
                     &repository,
                     &task_id,
@@ -1104,6 +1120,7 @@ impl Inner {
                     &self.treehouse,
                     &workspace_id,
                 )?;
+                self.note_slot_use(worktree.path(), &task.contract.project_id);
                 Ok(Checkout {
                     path: worktree.path().to_path_buf(),
                     branch: worktree.branch().to_string(),
@@ -1292,6 +1309,8 @@ impl Inner {
             .map_err(|error| format!("the worktree folder cannot be made: {error}"))?;
         let root = std::fs::canonicalize(&self.config.worktrees_root)
             .map_err(|error| format!("the worktree folder cannot be read: {error}"))?;
+        // The slot gate keeps a cleanup from removing the slot between lease and record.
+        let _slot = lock(&self.slot_gate);
         let worktree = reopen_task_worktree(
             &repository,
             &previous.branch,
@@ -1301,6 +1320,7 @@ impl Inner {
             workspace_id,
         )
         .map_err(|error| format!("a new worktree cannot be leased: {error}"))?;
+        self.note_slot_use(worktree.path(), &contract.project_id);
         let workspace = Workspace {
             id: workspace_id.to_owned(),
             task_id: previous.task_id.clone(),
@@ -1312,6 +1332,35 @@ impl Inner {
             .add_workspace(&workspace)
             .map_err(|error| format!("the new worktree cannot be recorded: {error}"))?;
         Ok(workspace)
+    }
+
+    /// Records that a task leased the slot at `path` for `project_id`, so the store counts it in use.
+    fn note_slot_use(&self, path: &Path, project_id: &str) {
+        let recorded =
+            self.store
+                .record_worktree_use(&path.display().to_string(), project_id, unix_now_ms());
+        if recorded.is_err() {
+            self.config
+                .diagnostics
+                .warn(LOG, "slot_use_not_recorded", &[]);
+        }
+    }
+
+    /// Records that the slot of `workspace` went back to the pool. Its last use is the return, not
+    /// the lease: idle time counts from the last use, so a task that ran for days would otherwise
+    /// leave its slot idle the moment it returned.
+    fn note_slot_return(&self, workspace: &Workspace) {
+        let now = unix_now_ms();
+        let recorded = self.store.get(&workspace.task_id).and_then(|task| {
+            self.store
+                .record_worktree_use(&workspace.path, &task.contract.project_id, now)?;
+            self.store.mark_worktree_released(&workspace.path, now)
+        });
+        if recorded.is_err() {
+            self.config
+                .diagnostics
+                .warn(LOG, "slot_return_not_recorded", &[]);
+        }
     }
 
     fn prepare_resume(self: &Arc<Self>, task: &TaskRecord) -> Result<(), String> {

@@ -1204,10 +1204,7 @@ mod tests {
             Err(ContractError::InvalidTitle)
         );
         assert_eq!(validate_task_title(""), Err(ContractError::InvalidTitle));
-        assert_eq!(
-            validate_task_title("   "),
-            Err(ContractError::InvalidTitle)
-        );
+        assert_eq!(validate_task_title("   "), Err(ContractError::InvalidTitle));
         assert_eq!(
             validate_task_title("line one\nline two"),
             Err(ContractError::DisallowedCharacter("title"))

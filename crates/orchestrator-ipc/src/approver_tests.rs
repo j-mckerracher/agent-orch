@@ -408,6 +408,24 @@ fn mcp_setting_is_refused_to_a_token_only_session() {
     stop(dir.path(), daemon);
 }
 
+/// `storage.cleanup` (DPES-1220) removes stored history and worktree folders, so a token-only
+/// session is refused it before the handler runs.
+#[test]
+fn storage_cleanup_is_refused_to_a_token_only_session() {
+    let dir = TempDir::new().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let approver = new_secret();
+    let daemon = serve(dir.path(), &recorder, Some(&approver));
+    let mut client = connect_for(dir.path(), "storage.cleanup", None);
+    assert!(!client.is_approver());
+    assert!(matches!(
+        client.call("storage.cleanup", json!({})),
+        Err(IpcError::Forbidden)
+    ));
+    assert!(recorder.calls().is_empty());
+    stop(dir.path(), daemon);
+}
+
 #[test]
 fn every_user_only_method_reaches_the_handler_for_an_approver_session() {
     let dir = TempDir::new().unwrap();
@@ -603,6 +621,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "coordinator.set_scope",
             "cli_permissions.grant",
             "cli_permissions.revoke",
+            "storage.cleanup",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
@@ -611,7 +630,11 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
         method_capability("tasks.force_start"),
         Some(Capability::Tasks)
     );
-    for method in ["cli_permissions.list", "cli_permissions.grant", "cli_permissions.revoke"] {
+    for method in [
+        "cli_permissions.list",
+        "cli_permissions.grant",
+        "cli_permissions.revoke",
+    ] {
         assert_eq!(
             method_capability(method),
             Some(Capability::CliPermissions),
@@ -654,6 +677,15 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
     );
     // `settings.get` only reads, so it stays open to a token-only session.
     assert!(!USER_ONLY_METHODS.contains(&"settings.get"));
+    // The storage methods share the settings capability. Only the cleanup is user-only.
+    assert_eq!(
+        method_capability("storage.cleanup"),
+        Some(Capability::Settings)
+    );
+    for method in ["storage.usage", "storage.usage.refresh", "storage.preview"] {
+        assert!(!USER_ONLY_METHODS.contains(&method), "{method}");
+        assert_eq!(method_capability(method), Some(Capability::Settings));
+    }
     for &method in USER_ONLY_METHODS {
         assert!(
             method_capability(method).is_some(),
