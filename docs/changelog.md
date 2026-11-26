@@ -5,6 +5,26 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.58](https://github.com/mc-innersource/motif-mcao/compare/v0.1.57...v0.1.58) (2026-11-26)
+
+
+### Features
+
+* **desktop:** DPES-1126 - Let the Allow CLI dialog take any CLI name ([ed4afa3](https://github.com/mc-innersource/motif-mcao/commit/ed4afa387163d1248ca8d2eeeff65bb590f513ec))
+* **permissions:** DPES-1126 - Accept any CLI name in time-bound CLI grants ([6049fd8](https://github.com/mc-innersource/motif-mcao/commit/6049fd814ee4ea1ae746aa65b7182ecab3d94f9a))
+* **permissions:** DPES-1126 - Allow any CLI by name in CLI permissions ([0c03e32](https://github.com/mc-innersource/motif-mcao/commit/0c03e32fa6d58bac24dcf6af525994432a5851fe))
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1126 - Give agents the standard install folders on PATH ([9e5e8ba](https://github.com/mc-innersource/motif-mcao/commit/9e5e8ba102958ea20d2567ba937696b43d3b14d5))
+
+
+### Tests
+
+* **daemon:** DPES-1126 - Send full retention settings in the dependency-folder test ([a81425f](https://github.com/mc-innersource/motif-mcao/commit/a81425ff8e616cfda9ddaf4989b7aeaf2bf64119))
+* **git:** DPES-1126 - Probe the console window from the test binary, not PowerShell ([bc13266](https://github.com/mc-innersource/motif-mcao/commit/bc132667a4101b5cc83d3fc5a9baa985fcf4004c))
+
 ## [0.1.57](https://github.com/mc-innersource/motif-mcao/compare/v0.1.56...v0.1.57) (2026-11-26)
 
 
