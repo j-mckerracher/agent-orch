@@ -115,6 +115,31 @@ fn unavailable_receiver_keeps_the_records_and_resends_the_same_events_in_order()
 }
 
 #[test]
+fn exporter_resends_the_stored_bytes_after_the_source_changes() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        exporter.run_once().expect("first send is refused"),
+        RETRY_AFTER
+    );
+    set_stored_agent(&site.dir.path().join("store.sqlite"), TASK, "other-harness");
+    let step = exporter.run_once().expect("resend the stored batch");
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 2);
+    let resent = events(&batches[1]);
+    assert!(!resent.is_empty());
+    assert_eq!(resent, events(&batches[0]));
+    assert_eq!(step, Step::Acked(resent.len()));
+    assert!(resent
+        .iter()
+        .all(|event| event["data"]["agent"]["harness"] == "codex"));
+}
+
+#[test]
 fn receipt_that_does_not_accept_every_record_is_refused_and_the_records_are_resent() {
     let site = Site::new();
     let store = site.open_store();
@@ -426,10 +451,10 @@ fn seed_task_with_empty_agent(store: &SqliteStore, database: &Path) {
     store
         .transition(POISON_TASK, TaskEvent::ExecutionStarted)
         .expect("start execution");
-    blank_agent_in_stored_contract(database);
+    set_stored_agent(database, POISON_TASK, "");
 }
 
-fn blank_agent_in_stored_contract(database: &Path) {
+fn set_stored_agent(database: &Path, task_id: &str, agent: &str) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -440,12 +465,13 @@ fn blank_agent_in_stored_contract(database: &Path) {
             .await
             .expect("second connection");
         sqlx::query(
-            "UPDATE tasks SET contract_json = json_set(contract_json, '$.agent', '') WHERE id = ?",
+            "UPDATE tasks SET contract_json = json_set(contract_json, '$.agent', ?) WHERE id = ?",
         )
-        .bind(POISON_TASK)
+        .bind(agent)
+        .bind(task_id)
         .execute(&mut connection)
         .await
-        .expect("blank the stored agent");
+        .expect("set the stored agent");
     });
 }
 

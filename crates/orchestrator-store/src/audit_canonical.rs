@@ -445,4 +445,14 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn short_escapes_for_backspace_and_form_feed_round_trip() {
+        let canonical = br#"{"text":"\b\f"}"#;
+        let members = decode_object(canonical).expect("short escapes decode");
+        assert_eq!(canonical_members(&members), canonical.to_vec());
+        let spelled = br#"{"text":"\u0008\u000c"}"#;
+        let members = decode_object(spelled).expect("unicode escapes decode");
+        assert_eq!(canonical_members(&members), canonical.to_vec());
+    }
 }

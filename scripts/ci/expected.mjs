@@ -122,7 +122,8 @@ export const WINDOWS = {
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 418.
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 428 becomes 430, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 419 becomes 422.
-  store: { passed: 560, ignored: 0, sequence: [152, 6, 7, 34, 9, 5, 9, 4, 7, 21, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 15, 3, 7, 14, 3, 4, 8, 18, 3, 11, 6, 20, 3, 11, 2, 11, 4, 17, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
+    // DPES-740 writer tests add four store lib tests (3 siem_spool, 1 audit_canonical) and one siem_export test: 560 becomes 565.
+  store: { passed: 565, ignored: 0, sequence: [156, 6, 7, 34, 9, 5, 9, 4, 7, 21, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 15, 3, 7, 14, 3, 4, 8, 18, 3, 11, 6, 20, 3, 11, 2, 12, 4, 17, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
   // Windows lib: 68 tests compile (the 2 cfg(unix) tests are excluded), so 68 - 1 = 67 are filtered out.
   // PR #108 (CI run 43974417288): the Windows store lib has 69 tests, so 68 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 19 },
@@ -232,7 +233,8 @@ export const MACOS = {
   // DPES-1108 phase 8 adds one store lib test and the turn_links binary (4 tests): 422.
   // DPES-1106 adds two worker_status tests (the author split and migration 0073): 432 becomes 434, worker_status 11 becomes 13.
     // Chat times leave the store as RFC 3339 UTC (DPES-1044) adds two store lib tests and one conversations test: 421 becomes 424.
-  store: { passed: 563, ignored: 0, sequence: [153, 6, 7, 34, 9, 5, 9, 4, 7, 21, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 15, 3, 7, 14, 3, 4, 8, 18, 3, 11, 6, 20, 3, 11, 2, 12, 5, 17, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
+    // DPES-740 writer tests add four store lib tests (3 siem_spool, 1 audit_canonical) and one siem_export test: 563 becomes 568.
+  store: { passed: 568, ignored: 0, sequence: [157, 6, 7, 34, 9, 5, 9, 4, 7, 21, 2, 11, 9, 13, 3, 1, 15, 12, 9, 8, 15, 3, 7, 14, 3, 4, 8, 18, 3, 11, 6, 20, 3, 11, 2, 13, 5, 17, 3, 1, 4, 7, 5, 2, 3, 5, 1, 17, 15, 0] },
   // Measured on the same run: the store lib has 70 tests, so 69 are filtered out.
   // PR #108 (CI run 43974417288): the macOS store lib has 71 tests, so 70 are filtered out.
   lockTakeover: { passed: 1, sequence: [1], filteredOut: 17 },

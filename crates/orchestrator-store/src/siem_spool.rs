@@ -285,3 +285,328 @@ fn decode_spooled(row: SqliteRow) -> Result<SpooledEvent, StoreError> {
         event_json: row.try_get("event_json")?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+    use orchestrator_core::contract::{
+        AutonomyPolicy, DeliveryPolicy, TaskKind, VerificationPolicy,
+    };
+    use orchestrator_core::records::Project;
+    use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
+    use serde_json::{json, Value};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::audit_canonical::{canonical_members, decode_object};
+    use crate::audit_envelope::{AgentRole, IdentitySource, ResolvedIdentity};
+    use crate::sqlite_ops::CancellationOwner;
+    use crate::Store;
+
+    const HOME_ID: &str = "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6";
+    const USER_ID: &str =
+        "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const POISON_TASK: &str = "task-poison";
+    const ACTIVITY_KINDS: [&str; 6] = [
+        "session.created",
+        "session.state_changed",
+        "session.relaunch_requested",
+        "cancellation.owner_manually_released",
+        "tool.call_started",
+        "tool.call_finished",
+    ];
+
+    fn context() -> TrustedContext {
+        TrustedContext {
+            home_id: HOME_ID.into(),
+            identity: Some(ResolvedIdentity {
+                user_id: USER_ID.into(),
+                source: IdentitySource::GithubLogin,
+            }),
+            timezone: "UTC".into(),
+            role: AgentRole::Firstmate,
+        }
+    }
+
+    fn open(path: &Path) -> SqliteStore {
+        SqliteStore::new(path).expect("open spool store")
+    }
+
+    fn task_contract(id: &str) -> TaskContract {
+        TaskContract {
+            id: id.into(),
+            project_id: "project-1".into(),
+            parent_id: None,
+            objective: "record audit lineage".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+        }
+    }
+
+    fn seed_project(store: &SqliteStore) {
+        store
+            .register_project(&Project {
+                id: "project-1".into(),
+                root_path: "/repo".into(),
+                settings: json!({}),
+            })
+            .expect("register project");
+    }
+
+    /// Creates `task` with one running session on attempt `{task}-attempt-1`.
+    fn seed_running_session(store: &SqliteStore, task: &str, session: &str) {
+        let contract = task_contract(task);
+        let assignment = TaskAssignment::provisional(
+            AssignmentProfile::Standard,
+            &contract,
+            "1111111111111111111111111111111111111111",
+        )
+        .expect("provisional standard assignment");
+        let attempt = format!("{task}-attempt-1");
+        store.create(&contract, &assignment).expect("create task");
+        store
+            .transition(task, TaskEvent::Admit)
+            .expect("admit task");
+        store
+            .add_attempt(
+                task,
+                &Attempt {
+                    id: attempt.clone(),
+                    task_id: task.into(),
+                    attempt_number: 1,
+                    state: AttemptState::Pending,
+                    failure_reason: None,
+                    summary: None,
+                    changed_files: None,
+                },
+            )
+            .expect("add attempt");
+        store
+            .transition(task, TaskEvent::ExecutionStarted)
+            .expect("start execution");
+        store
+            .update_attempt_state(task, &attempt, AttemptState::Running)
+            .expect("run attempt");
+        store
+            .add_session(
+                task,
+                &Session {
+                    id: session.into(),
+                    attempt_id: attempt,
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .expect("add session");
+        store
+            .update_session_state(task, session, SessionState::Running)
+            .expect("run session");
+    }
+
+    fn set_stored_agent(store: &SqliteStore, task: &str, agent: &str) {
+        let (task, agent) = (task.to_owned(), agent.to_owned());
+        store
+            .call(move |pool| async move {
+                sqlx::query(
+                    "UPDATE tasks SET contract_json = json_set(contract_json, '$.agent', ?) WHERE id = ?",
+                )
+                .bind(agent)
+                .bind(task)
+                .execute(&pool)
+                .await?;
+                Ok(())
+            })
+            .expect("set the stored agent");
+    }
+
+    fn stored_json(record: &SpooledEvent) -> Value {
+        serde_json::from_slice(&record.event_json).expect("stored record is JSON")
+    }
+
+    fn session_of(record: &SpooledEvent) -> String {
+        stored_json(record)["data"]["session_id"]
+            .as_str()
+            .expect("session id")
+            .to_owned()
+    }
+
+    /// Each record carries its contiguous seq and the sha256 of the stored bytes before it.
+    fn assert_chain(records: &[SpooledEvent]) {
+        for (index, record) in records.iter().enumerate() {
+            let event = stored_json(record);
+            assert_eq!(record.seq, i64::try_from(index).expect("index fits in i64"));
+            assert_eq!(event["lineage"]["seq"], json!(index));
+            let expected = match index.checked_sub(1) {
+                None => Value::Null,
+                Some(previous) => json!(format!(
+                    "sha256:{:x}",
+                    Sha256::digest(&records[previous].event_json)
+                )),
+            };
+            assert_eq!(
+                event["lineage"]["prev_hash"], expected,
+                "record {index} links to the stored bytes before it"
+            );
+        }
+    }
+
+    #[test]
+    fn every_stored_kind_round_trips_through_the_canonical_form() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        store
+            .record_tool_call_started("task-a", "session-a", "tool-1", "shell", "ls")
+            .expect("start tool call");
+        store
+            .record_tool_call_finished("task-a", "session-a", "tool-1", true, Some(5))
+            .expect("finish tool call");
+        store
+            .transition("task-a", TaskEvent::ExecutionFailed)
+            .expect("fail execution");
+        store
+            .transition("task-a", TaskEvent::RetryRequested)
+            .expect("retry task");
+        seed_running_session(&store, "task-b", "session-b");
+        let owner = CancellationOwner::new(
+            "task-b".into(),
+            "task-b-attempt-1".into(),
+            "session-b".into(),
+            "0123456789abcdef0123456789abcdef".into(),
+        )
+        .expect("valid cancellation owner");
+        store
+            .register_cancellation_owner(&owner)
+            .expect("register cancellation owner");
+        store
+            .update_session_state("task-b", "session-b", SessionState::Aborted)
+            .expect("abort session");
+        store
+            .update_attempt_state("task-b", "task-b-attempt-1", AttemptState::Cancelled)
+            .expect("cancel attempt");
+        store
+            .manually_resolve_cancellation_owner(&owner, true, None, "operator release")
+            .expect("manually release cancellation owner");
+
+        store
+            .siem_project_pending(&context())
+            .expect("project every activity row");
+        let records = store.siem_unacked(1000).expect("read the spool");
+        for record in &records {
+            let members = decode_object(&record.event_json).expect("stored record decodes");
+            assert_eq!(
+                canonical_members(&members),
+                record.event_json,
+                "record {} is not in canonical form",
+                record.seq
+            );
+        }
+        let mut kinds: Vec<String> = records
+            .iter()
+            .map(|record| {
+                stored_json(record)["data"]["event"]
+                    .as_str()
+                    .expect("event kind")
+                    .to_owned()
+            })
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        let mut expected: Vec<String> =
+            ACTIVITY_KINDS.iter().map(|kind| kind.to_string()).collect();
+        expected.sort();
+        assert_eq!(kinds, expected);
+    }
+
+    #[test]
+    fn chain_links_each_record_to_the_bytes_before_it_across_a_restart() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let database = dir.path().join("store.sqlite");
+        let store = open(&database);
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        store
+            .siem_project_pending(&context())
+            .expect("project before the restart");
+        let before = store.siem_unacked(1000).expect("read the spool");
+        drop(store);
+
+        let reopened = open(&database);
+        reopened
+            .add_session(
+                "task-a",
+                &Session {
+                    id: "session-b".into(),
+                    attempt_id: "task-a-attempt-1".into(),
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .expect("add second session");
+        reopened
+            .siem_project_pending(&context())
+            .expect("project after the restart");
+        let records = reopened.siem_unacked(1000).expect("read the spool");
+        assert!(records.len() > before.len());
+        assert!(records
+            .iter()
+            .any(|record| session_of(record) == "session-b"));
+        assert_chain(&records);
+    }
+
+    #[test]
+    fn refused_row_is_not_spooled_and_projection_resumes_on_the_chain_head() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        seed_running_session(&store, POISON_TASK, "session-poison");
+        set_stored_agent(&store, POISON_TASK, "");
+        store
+            .add_session(
+                "task-a",
+                &Session {
+                    id: "session-c".into(),
+                    attempt_id: "task-a-attempt-1".into(),
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .expect("add third session");
+        assert!(matches!(
+            store.siem_project_pending(&context()),
+            Err(StoreError::SiemSpool(_))
+        ));
+        let before_refusal = store.siem_unacked(1000).expect("read the spool");
+        assert!(!before_refusal.is_empty());
+        assert!(before_refusal
+            .iter()
+            .all(|record| session_of(record) == "session-a"));
+
+        set_stored_agent(&store, POISON_TASK, "codex");
+        store
+            .siem_project_pending(&context())
+            .expect("projection resumes at the refused row");
+        let records = store.siem_unacked(1000).expect("read the spool");
+        assert!(records.len() > before_refusal.len());
+        assert!(records
+            .iter()
+            .any(|record| session_of(record) == "session-poison"));
+        assert!(records
+            .iter()
+            .any(|record| session_of(record) == "session-c"));
+        assert_chain(&records);
+    }
+}
