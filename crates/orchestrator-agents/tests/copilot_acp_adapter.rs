@@ -8,6 +8,7 @@ use orchestrator_agents::{
     CopilotAcpAdapter, CopilotAcpHandle, CopilotAdapter, InteractiveAgentHandle, SteerOutcome,
     TurnControlSupport, TurnOutcome,
 };
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -492,7 +493,8 @@ async fn spawn_with_args(
 /// The argv a Copilot session launches with at `level`, with `scratch` as its write folder.
 fn session_argv(level: PermissionLevel, scratch: &std::path::Path) -> Vec<String> {
     let mode = modes::resolve("github-copilot", &ModeRequest::Legacy(level)).expect("copilot mode");
-    CopilotAdapter::args_for_session(&mode, scratch, &[]).expect("session argv")
+    CopilotAdapter::args_for_session(&mode, scratch, &CliGuardProjection::default())
+        .expect("session argv")
 }
 
 fn recorded_argv(dir: &tempfile::TempDir) -> Vec<String> {

@@ -291,7 +291,11 @@ fn retention_pass_removes_idle_dependency_folders_and_leaves_dirty_and_leased_sl
     let now = unix_now_ms();
     let long_ago = now - 60 * DAY_MS;
     // Only dependency folders are cleaned: the slots themselves are kept.
-    set_retention(&api, "retention-deps", json!({"idle_worktree_days": null}));
+    let deps_only = RetentionSettings {
+        idle_worktree_days: None,
+        ..RetentionSettings::default()
+    };
+    set_retention(&api, "retention-deps", json!(deps_only));
 
     // Three slots held at once, so each case has its own folder. A returned slot is handed to the
     // next lease, so none is returned before all three are leased.

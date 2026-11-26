@@ -1748,7 +1748,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             permission,
             None,
             channel,
-            &[],
+            &CliGuardProjection::default(),
         )
         .map(|(_, args)| args)
     };

@@ -15,6 +15,7 @@ use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
 };
 use orchestrator_core::authorization::ActionKind;
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::contract::{
     self, AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind,
     VerificationPolicy,
@@ -913,7 +914,7 @@ impl DaemonApi {
             permission,
             None,
             submit_channel(&status_dir, ChannelSupport::ALL),
-            &[],
+            &CliGuardProjection::default(),
         )
         .is_none()
         {
@@ -955,7 +956,7 @@ impl DaemonApi {
                         permission,
                         workflow_agent.as_ref(),
                         submit_channel(&status_dir, support),
-                        &[],
+                        &CliGuardProjection::default(),
                     ) else {
                         return Ok(());
                     };
@@ -1370,7 +1371,7 @@ impl DaemonApi {
             contract.permission,
             workflow_agent.as_ref(),
             submit_channel(&status_dir, ChannelSupport::ALL),
-            &[],
+            &CliGuardProjection::default(),
         ) else {
             return Ok(());
         };

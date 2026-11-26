@@ -78,7 +78,7 @@ impl DaemonApi {
         }))
     }
 
-    /// `cli_permissions.grant`: grants one guarded CLI on the machine or one project. User-only.
+    /// `cli_permissions.grant`: grants one CLI on the machine or one project. User-only.
     pub(super) fn cli_permissions_grant(&self, params: Value) -> Result<Value, RpcError> {
         let request: GrantParams = parse_params(params)?;
         let terms = self.cli_grant_terms(&request)?;

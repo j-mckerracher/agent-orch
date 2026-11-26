@@ -421,6 +421,7 @@ fn codex_groups() -> Vec<ModeGroup> {
 mod tests {
     use super::*;
     use crate::copilot_adapter::CopilotAdapter;
+    use orchestrator_core::cli_permission::CliGuardProjection;
     use std::path::Path;
 
     /// The `--permission-mode` choices of `claude` 2.1.311, from `claude --help`.
@@ -632,7 +633,7 @@ mod tests {
                 Path::new("usage.json"),
                 Path::new("."),
                 false,
-                &[],
+                &CliGuardProjection::default(),
             )
             .unwrap();
             let has = |flag: &str| args.iter().any(|arg| arg == flag);

@@ -33,6 +33,7 @@ use orchestrator_agents::{
     CodexSessionProfile, CopilotAcpAdapter, CopilotAcpHandle, CopilotSignIn,
     InteractiveAgentHandle, TurnOutcome,
 };
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_store::{ConversationTarget, SessionHandoff, SqliteStore};
 use tokio::sync::mpsc::error::SendError;
@@ -84,7 +85,7 @@ pub(super) struct SessionKey {
     pub(super) effort: Option<String>,
     pub(super) tier: PermissionLevel,
     pub(super) actions: bool,
-    pub(super) denied: Vec<String>,
+    pub(super) cli_guard: CliGuardProjection,
 }
 
 /// What a session's process is launched with. It is fixed for the session's life.
@@ -96,7 +97,7 @@ pub(super) struct SessionSpec {
     pub(super) effort: Option<String>,
     pub(super) mode: ResolvedMode,
     pub(super) instructions: &'static str,
-    pub(super) denied: Vec<String>,
+    pub(super) cli_guard: CliGuardProjection,
     pub(super) sign_in: Arc<CopilotSignIn>,
     pub(super) agents: PathBuf,
     pub(super) scratch: PathBuf,
@@ -889,7 +890,7 @@ impl Session {
             &self.spec.mode,
             dir.path(),
             self.spec.instructions,
-            &self.spec.denied,
+            &self.spec.cli_guard,
         )?;
         Some((dir, argv))
     }

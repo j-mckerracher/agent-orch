@@ -8,6 +8,7 @@ use orchestrator_agents::{
     ClaudeCodeAdapter, ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, InteractiveAgentHandle,
     ReportedCost, SteerOutcome, TurnControlSupport, TurnOutcome,
 };
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -477,7 +478,8 @@ async fn session_with_args(
 /// The argv the daemon launches a Claude session with at `level`.
 fn session_argv(level: PermissionLevel) -> Vec<String> {
     let mode = modes::resolve("claude-code", &ModeRequest::Legacy(level)).expect("claude mode");
-    ClaudeCodeAdapter::args_for_session(&mode, None, None, None, &[]).expect("session argv")
+    ClaudeCodeAdapter::args_for_session(&mode, None, None, None, &CliGuardProjection::default())
+        .expect("session argv")
 }
 
 fn recorded_argv(dir: &Path) -> Vec<String> {

@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_runtime::{ChildSupervisor, LaunchRequest, SupervisionEvent, SupervisorError};
 use uuid::Uuid;
@@ -191,10 +192,10 @@ impl CopilotAdapter {
         usage_file: &Path,
         scratch: &Path,
         credit_cap: bool,
-        denied_clis: &[String],
+        cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
         let mut args = base_args(prompt, usage_file, scratch, mode.tier, credit_cap);
-        args.extend(chat_level_flags(mode, scratch, denied_clis)?);
+        args.extend(chat_level_flags(mode, scratch, cli_guard)?);
         Some(args)
     }
 
@@ -205,7 +206,7 @@ impl CopilotAdapter {
     pub fn args_for_session(
         mode: &ResolvedMode,
         scratch: &Path,
-        denied_clis: &[String],
+        cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
         if !matches!(
             mode.tier,
@@ -215,7 +216,7 @@ impl CopilotAdapter {
         }
         let mut args = vec!["--acp".to_owned()];
         args.extend(common_run_flags(mode.tier));
-        args.extend(chat_level_flags(mode, scratch, denied_clis)?);
+        args.extend(chat_level_flags(mode, scratch, cli_guard)?);
         Some(args)
     }
 
@@ -236,7 +237,7 @@ impl CopilotAdapter {
         level: PermissionLevel,
         credit_cap: bool,
         agent: Option<&WorkflowAgent>,
-        denied_clis: &[String],
+        cli_guard: &CliGuardProjection,
     ) -> Vec<String> {
         let write_rule = format!("write({}/**)", path_text(worktree));
         let flags = match level {
@@ -263,7 +264,7 @@ impl CopilotAdapter {
                 ("--deny-tool", "memory"),
             ]),
             PermissionLevel::Auto => {
-                let mut flags = auto_flags(worktree, denied_clis);
+                let mut flags = auto_flags(worktree, cli_guard);
                 flags.extend(pairs(&[
                     ("--deny-tool", "shell(git remote)"),
                     ("--deny-tool", "shell(git credential)"),
@@ -458,11 +459,11 @@ fn common_run_flags(level: PermissionLevel) -> Vec<String> {
 fn chat_level_flags(
     mode: &ResolvedMode,
     scratch: &Path,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Option<Vec<String>> {
     let mut flags = match mode.tier {
         PermissionLevel::Restricted => restricted_flags(),
-        PermissionLevel::Auto => conversation_auto_flags(scratch, denied_clis),
+        PermissionLevel::Auto => conversation_auto_flags(scratch, cli_guard),
         PermissionLevel::Full => vec!["--allow-all".to_owned()],
         PermissionLevel::Extended => return None,
     };
@@ -485,7 +486,7 @@ fn restricted_flags() -> Vec<String> {
 /// The Auto flags for a conversation turn. Reads, fetches a URL, and writes only under `scratch`.
 /// A shell request with no allow rule goes to the judge. A `git push` shell command is denied by
 /// rule. A task at Auto keeps the URL deny (see [`auto_flags`]).
-fn conversation_auto_flags(scratch: &Path, denied_clis: &[String]) -> Vec<String> {
+fn conversation_auto_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Vec<String> {
     let write_rule = format!("write({}/**)", path_text(scratch));
     let mut args = vec!["--assisted-approval".to_owned()];
     args.extend(pairs(&[
@@ -494,8 +495,12 @@ fn conversation_auto_flags(scratch: &Path, denied_clis: &[String]) -> Vec<String
         ("--deny-tool", "memory"),
         ("--deny-tool", "shell(git push)"),
     ]));
-    for cli in denied_clis {
+    for cli in &cli_guard.denied_clis {
         args.push("--deny-tool".to_owned());
+        args.push(format!("shell({cli}:*)"));
+    }
+    for cli in &cli_guard.allowed_clis {
+        args.push("--allow-tool".to_owned());
         args.push(format!("shell({cli}:*)"));
     }
     args
@@ -503,7 +508,7 @@ fn conversation_auto_flags(scratch: &Path, denied_clis: &[String]) -> Vec<String
 
 /// The Auto flags for a task run. A task writes its result, so it gets no web access even at
 /// Auto: the URL deny is kept here, and the chat set ([`conversation_auto_flags`]) drops it.
-fn auto_flags(scratch: &Path, denied_clis: &[String]) -> Vec<String> {
+fn auto_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Vec<String> {
     let write_rule = format!("write({}/**)", path_text(scratch));
     let mut args = vec!["--assisted-approval".to_owned()];
     args.extend(pairs(&[
@@ -513,8 +518,12 @@ fn auto_flags(scratch: &Path, denied_clis: &[String]) -> Vec<String> {
         ("--deny-tool", "memory"),
         ("--deny-tool", "shell(git push)"),
     ]));
-    for cli in denied_clis {
+    for cli in &cli_guard.denied_clis {
         args.push("--deny-tool".to_owned());
+        args.push(format!("shell({cli}:*)"));
+    }
+    for cli in &cli_guard.allowed_clis {
+        args.push("--allow-tool".to_owned());
         args.push(format!("shell({cli}:*)"));
     }
     args
@@ -756,8 +765,11 @@ mod tests {
         use crate::modes::{resolve, ModeRequest};
         let scratch = Path::new("/scratch");
         let mode = |level| resolve(COPILOT_AGENT, &ModeRequest::Legacy(level)).unwrap();
-        let session =
-            |level| CopilotAdapter::args_for_session(&mode(level), scratch, &["gh".to_owned()]);
+        let guard = CliGuardProjection {
+            denied_clis: vec!["gh".to_owned()],
+            ..Default::default()
+        };
+        let session = |level| CopilotAdapter::args_for_session(&mode(level), scratch, &guard);
         let base = [
             "--acp",
             "--log-level",
@@ -816,7 +828,7 @@ mod tests {
             flags: Vec::new(),
         };
         assert_eq!(
-            CopilotAdapter::args_for_session(&extended, scratch, &[]),
+            CopilotAdapter::args_for_session(&extended, scratch, &CliGuardProjection::default()),
             None
         );
     }
