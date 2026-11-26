@@ -57,6 +57,8 @@ use crate::turn_command::TurnCommand;
 const SESSION_DIR_PREFIX: &str = "session-";
 /// Holds a process's CLI session id, so the sweep can clear that state after a daemon kill.
 const CLI_SESSION_FILE: &str = "cli-session-id";
+/// Holds the live session child's PID inside its session directory, removed when the session stops.
+const SESSION_PID_FILE: &str = "session-pid";
 /// Prompt tokens a session may use before a planned stop, when the agent names no window.
 const DEFAULT_CONTEXT_TOKENS: u64 = 150_000;
 /// Bytes exchanged before a planned stop, for an agent that reports no usage.
@@ -864,6 +866,7 @@ impl Session {
             }
         };
         self.record = AgentRecord::register(&self.spec.agents, child.pid());
+        let _ = std::fs::write(dir.path().join(SESSION_PID_FILE), child.pid().to_string());
         if let Some(session) = child.copilot_session() {
             let _ = std::fs::write(dir.path().join(CLI_SESSION_FILE), &session);
             self.cli_session = Some(session);

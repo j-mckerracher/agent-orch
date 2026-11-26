@@ -262,25 +262,44 @@ fn reply_of(api: &DaemonApi, target: &Value, turn_id: &str) -> String {
         .collect()
 }
 
-/// The process ids of the agents the daemon has registered as running. A session keeps its
-/// record for its whole life, so this is the set of live processes the daemon knows about.
+/// The process ids of the live session agents the daemon has started. On Unix this reads the
+/// orphan registry (`conversation-agents/`); on Windows, where `AgentRecord::register` is a no-op,
+/// it reads the `session-pid` file written inside each live `conversation-scratch/session-*` folder.
 fn registered_pids(dir: &Path) -> Vec<u32> {
-    let mut pids: Vec<u32> = std::fs::read_dir(dir.join("conversation-agents"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            entry
-                .path()
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| stem.parse().ok())
-        })
-        .collect();
+    let mut pids: Vec<u32> = if cfg!(unix) {
+        std::fs::read_dir(dir.join("conversation-agents"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                entry
+                    .path()
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .and_then(|stem| stem.parse().ok())
+            })
+            .collect()
+    } else {
+        std::fs::read_dir(dir.join("conversation-scratch"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("session-"))
+            })
+            .filter_map(|entry| {
+                std::fs::read_to_string(entry.path().join("session-pid"))
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+            })
+            .collect()
+    };
     pids.sort_unstable();
     pids
 }
-
 /// Waits until the daemon knows `count` live session processes, and returns them.
 fn wait_for_sessions(dir: &Path, count: usize) -> Vec<u32> {
     let deadline = Instant::now() + WAIT;
