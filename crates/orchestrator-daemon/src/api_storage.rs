@@ -14,7 +14,7 @@
 
 use std::sync::{MutexGuard, PoisonError};
 
-use orchestrator_core::retention::{RetentionSettings, StoragePreviewItem, StorageUsageReport};
+use orchestrator_core::retention::{StoragePreviewItem, StorageUsageReport};
 use orchestrator_store::WorktreeBytes;
 
 use super::*;
@@ -26,7 +26,7 @@ const MIB: u64 = 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreviewParams {
-    retention: RetentionSettings,
+    retention: super::settings::RetentionParams,
 }
 
 impl DaemonApi {
@@ -55,8 +55,9 @@ impl DaemonApi {
     }
 
     pub(super) fn storage_preview(&self, params: Value) -> Result<Value, RpcError> {
-        let retention = parse_params::<PreviewParams>(params)?.retention;
-        retention.validate().map_err(|_| RpcError::InvalidParams)?;
+        let retention = parse_params::<PreviewParams>(params)?
+            .retention
+            .into_validated()?;
         let now = self.retention.now_ms();
         let active = self
             .retention

@@ -102,15 +102,16 @@ CREATE TABLE decision_log (
 CREATE INDEX decision_log_by_scope ON decision_log(scope_kind, scope_id, created_at_ms);
 CREATE INDEX decision_log_by_task ON decision_log(task_id) WHERE task_id IS NOT NULL;
 
--- A decision is written once. Only its task link may change, and only to be dropped.
+-- A decision is written once. Its task link may be set once after a `task.propose` creates the
+-- task (NULL -> task id), or dropped when retention prunes the task (task id -> NULL).
 CREATE TRIGGER decision_log_fixed BEFORE UPDATE ON decision_log
 WHEN NEW.id IS NOT OLD.id OR NEW.scope_kind IS NOT OLD.scope_kind
   OR NEW.scope_id IS NOT OLD.scope_id OR NEW.workstream_id IS NOT OLD.workstream_id
   OR NEW.actor IS NOT OLD.actor OR NEW.decision IS NOT OLD.decision
   OR NEW.reason IS NOT OLD.reason OR NEW.created_at_ms IS NOT OLD.created_at_ms
-  OR (NEW.task_id IS NOT NULL AND NEW.task_id IS NOT OLD.task_id)
+  OR (OLD.task_id IS NOT NULL AND NEW.task_id IS NOT NULL AND NEW.task_id IS NOT OLD.task_id)
 BEGIN
-    SELECT RAISE(ABORT, 'a decision never changes, except to drop its task link');
+    SELECT RAISE(ABORT, 'a decision never changes, except to set or drop its task link');
 END;
 
 CREATE TABLE session_handoffs (

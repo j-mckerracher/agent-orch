@@ -206,11 +206,17 @@ fn storage_preview_lists_the_store_kinds_and_the_worktree_and_status_estimates()
         .map(|item| item["estimated_bytes"].as_u64().unwrap())
         .sum();
     assert_eq!(preview["total_estimated_bytes"], total);
+    let mut bad = serde_json::to_value(RetentionSettings::default()).unwrap();
+    bad["transcript_days"] = json!(5);
+    assert_eq!(
+        call(&api, "storage.preview", json!({"retention": bad})),
+        Err(RpcError::InvalidParams)
+    );
     assert_eq!(
         call(
             &api,
             "storage.preview",
-            json!({"retention": {"transcript_days": 5}})
+            json!({"retention": {"max_live_sessions": 8}})
         ),
         Err(RpcError::InvalidParams)
     );
@@ -222,7 +228,7 @@ fn storage_preview_lists_the_store_kinds_and_the_worktree_and_status_estimates()
         call(
             &api,
             "storage.preview",
-            json!({"retention": {}, "extra": 1})
+            json!({"retention": RetentionSettings::default(), "extra": 1})
         ),
         Err(RpcError::InvalidParams)
     );

@@ -749,7 +749,10 @@ fn an_autonomous_approval_writes_a_decision_as_the_agent() {
     assert_eq!(decisions.len(), 1, "{decisions:?}");
     assert_eq!(decisions[0].actor, "agent");
     assert_eq!(decisions[0].decision, "approved");
-    assert_eq!(decisions[0].reason.as_deref(), Some("run at once"));
+    assert_eq!(
+        decisions[0].reason.as_deref(),
+        Some("workstream.create: Docs (run at once)")
+    );
 }
 
 /// A task the orchestrator starts on its own keeps the words the user asked with, and the record of
@@ -770,4 +773,15 @@ fn a_task_the_orchestrator_starts_shows_the_words_the_user_asked_with() {
     let task_id = proposed_task_id(&ids[2]);
     let task = call(&api, "tasks.get", json!({"task_id": task_id})).unwrap();
     assert_eq!(task["request_text"], WORDS, "{task}");
+    // The approved `task.propose` decision links to the created task once execution finishes.
+    let decisions = api.store.recent_decisions("global", None, 10).unwrap();
+    let propose_decision = decisions
+        .iter()
+        .find(|d| {
+            d.reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("task.propose:"))
+        })
+        .expect("task.propose decision recorded");
+    assert_eq!(propose_decision.task_id.as_deref(), Some(task_id.as_str()));
 }

@@ -140,6 +140,21 @@ impl SqliteStore {
         })
     }
 
+    /// Links an existing decision row whose `task_id` is `NULL` to the task created when its
+    /// `task.propose` executed. No-op when the row does not exist or already has a task link.
+    pub fn attach_decision_task(&self, decision_id: &str, task_id: &str) -> Result<(), StoreError> {
+        let decision_id = decision_id.to_owned();
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query("UPDATE decision_log SET task_id = ? WHERE id = ? AND task_id IS NULL")
+                .bind(&task_id)
+                .bind(&decision_id)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+    }
+
     /// The newest `limit` decisions of one scope, newest first.
     pub fn recent_decisions(
         &self,

@@ -623,5 +623,13 @@ fn every_approval_and_rejection_writes_a_decision_naming_who_made_it() {
         .map(|decision| (decision.decision.as_str(), decision.actor.as_str()))
         .collect();
     assert_eq!(made, [("rejected", "user"), ("approved", "user")]);
+    assert_eq!(
+        decisions[0].reason.as_deref(),
+        Some("memory.set: shared pr-tone")
+    );
+    assert_eq!(
+        decisions[1].reason.as_deref(),
+        Some("memory.set: shared pr-size")
+    );
     assert!(decisions.iter().all(|decision| decision.scope_id.is_none()));
 }

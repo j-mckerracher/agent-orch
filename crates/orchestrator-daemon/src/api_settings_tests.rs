@@ -508,10 +508,33 @@ fn settings_set_stores_the_retention_group_and_settings_get_returns_it() {
     assert_eq!(saved["retention"], retention);
     assert_eq!(get(&api)["retention"], retention);
     // A value outside its choices is refused, and the saved group does not change.
+    let mut bad = retention.clone();
+    bad["transcript_days"] = json!(5);
     assert_eq!(
         api.dispatch(
             "settings.set",
-            json!({"idempotency_key": "retention-2", "retention": {"transcript_days": 5}}),
+            json!({"idempotency_key": "retention-2", "retention": bad}),
+        ),
+        Err(RpcError::InvalidParams)
+    );
+    // A partial object (even with a valid field or missing nullable key) is refused so defaults
+    // cannot silently overwrite unlimited/disabled values.
+    assert_eq!(
+        api.dispatch(
+            "settings.set",
+            json!({"idempotency_key": "retention-3", "retention": {"max_live_sessions": 8}}),
+        ),
+        Err(RpcError::InvalidParams)
+    );
+    let mut missing_nullable = retention.clone();
+    missing_nullable
+        .as_object_mut()
+        .unwrap()
+        .remove("database_cap_mb");
+    assert_eq!(
+        api.dispatch(
+            "settings.set",
+            json!({"idempotency_key": "retention-4", "retention": missing_nullable}),
         ),
         Err(RpcError::InvalidParams)
     );

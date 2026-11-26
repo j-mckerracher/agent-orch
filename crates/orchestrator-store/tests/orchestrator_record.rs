@@ -312,7 +312,8 @@ fn a_decision_is_listed_newest_first_and_only_its_task_link_may_change() {
         1
     );
 
-    // A decision never changes. Its task link can only be cleared, when the task is pruned.
+    // A decision never changes. Its task link may be cleared when pruned, or set once from NULL
+    // (when an approved `task.propose` finishes creating the task), never overwritten in place.
     assert!(try_sql(
         &path,
         "UPDATE decision_log SET reason = 'changed' WHERE id = 'd1'"
@@ -320,21 +321,30 @@ fn a_decision_is_listed_newest_first_and_only_its_task_link_may_change() {
     .is_err());
     assert!(try_sql(
         &path,
+        "UPDATE decision_log SET task_id = 't2' WHERE id = 'd1'"
+    )
+    .is_err());
+    assert!(try_sql(
+        &path,
         "UPDATE decision_log SET task_id = NULL WHERE id = 'd1'"
     )
     .is_ok());
-    assert!(try_sql(
-        &path,
-        "UPDATE decision_log SET task_id = 't1' WHERE id = 'd1'"
-    )
-    .is_err());
+    assert!(store.attach_decision_task("d2", "t1").is_ok());
+    assert_eq!(
+        store
+            .recent_decisions("workstream", Some("ws-1"), 1)
+            .unwrap()[0]
+            .task_id
+            .as_deref(),
+        Some("t1")
+    );
     assert!(try_sql(&path, "DELETE FROM decision_log").is_err());
     assert_eq!(
         strings(
             &path,
             "SELECT id FROM decision_log WHERE task_id IS NULL ORDER BY id"
         ),
-        ["d1", "d2", "d3"]
+        ["d1", "d3"]
     );
 }
 

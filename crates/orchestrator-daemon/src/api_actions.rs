@@ -1130,22 +1130,31 @@ impl DaemonApi {
             return;
         };
         let (scope_kind, scope_id) = decision_scope(&scope);
-        let task_id = serde_json::from_str::<Action>(&proposal.params_json)
-            .ok()
+        let parsed = serde_json::from_str::<Action>(&proposal.params_json).ok();
+        let task_id = parsed
+            .as_ref()
             .and_then(|action| action.target_task().map(str::to_owned));
         let workstream_id = match &scope {
             MemoryScope::Workstream(id) => Some(id.clone()),
             _ => None,
         };
+        let summary = parsed
+            .as_ref()
+            .map(action_decision_summary)
+            .unwrap_or_else(|| proposal.kind.as_str().to_owned());
+        let reason = Some(match reason {
+            Some(extra) if !extra.is_empty() => format!("{summary} ({extra})"),
+            _ => summary,
+        });
         let record = DecisionRecord {
-            id: idempotency::stable_id("decision", &format!("{}:{decision}", proposal.id)),
+            id: decision_id(&proposal.id, decision),
             scope_kind: scope_kind.to_owned(),
             scope_id: scope_id.map(str::to_owned),
             task_id,
             workstream_id,
             actor: actor.to_owned(),
             decision: decision.to_owned(),
-            reason: reason.map(str::to_owned),
+            reason,
             created_at_ms: crate::executor::unix_now_ms(),
         };
         if self.store.record_decision(&record).is_err() {
@@ -1444,6 +1453,16 @@ impl DaemonApi {
         self.store
             .record_action_outcome(&proposal.id, outcome, &approver)
             .map_err(map_resolve_error)?;
+        if let ActionOutcome::Executed { result_ref } = outcome {
+            if proposal.kind == orchestrator_core::orchestrator_action::ActionKind::TaskPropose {
+                let id = decision_id(&proposal.id, "approved");
+                if self.store.attach_decision_task(&id, result_ref).is_err() {
+                    self.config
+                        .diagnostics
+                        .warn("api", "decision_task_not_linked", &[]);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2393,4 +2412,57 @@ pub(super) fn map_resolve_error(error: ResolveError) -> RpcError {
         ResolveError::ParentNotExecuted => RpcError::ProposalInvalid,
         ResolveError::Store(error) => internal("actions", &error),
     }
+}
+
+fn decision_id(proposal_id: &str, decision: &str) -> String {
+    idempotency::stable_id("decision", &format!("{proposal_id}:{decision}"))
+}
+
+const DECISION_SUMMARY_BYTES: usize = 120;
+
+/// Bounded, redacted `kind: subject` summary stored on `decision_log.reason` so rebuilt sessions
+/// know what was approved, rejected, or denied after transcript pruning.
+fn action_decision_summary(action: &Action) -> String {
+    let kind = action.kind().as_str();
+    let subject = match action {
+        Action::WorkstreamCreate(a) => a.title.clone(),
+        Action::WorkstreamUpdate(a) => a.workstream_id.clone(),
+        Action::ObjectiveAdd(a) => a.title.clone(),
+        Action::ObjectiveRevise(a) => a.objective_id.clone(),
+        Action::TaskPropose(a) => format!(
+            "{} {}",
+            a.project,
+            a.title.as_deref().unwrap_or(a.objective.as_str())
+        ),
+        Action::TaskCancel(a) => a.task_id.clone(),
+        Action::TaskRetry(a) => a.task_id.clone(),
+        Action::WorkstreamLinkTask(a) => format!("{} -> {}", a.task_id, a.workstream_id),
+        Action::TaskRevise(a) => a.task_id.clone(),
+        Action::DeliveryMerge(a) => format!("{} #{}", a.task_id, a.pr_number),
+        Action::ProjectRemove(a) => a.project.clone(),
+        Action::ProjectRegister(a) => a.path.clone(),
+        Action::TaskArchive(a) => a.task_id.clone(),
+        Action::TaskDiscard(a) => a.task_id.clone(),
+        Action::MemoryRemove(a) => format!("{} {}", a.document.as_str(), a.key),
+        Action::WorkstreamUnlinkTask(a) => format!("{} <- {}", a.task_id, a.workstream_id),
+        Action::WorkstreamPrioritize(a) => a.workstream_id.clone(),
+        Action::DecisionHold(a) => format!("{} until {}", a.task_id, a.until),
+        Action::DecisionAsk(a) => format!("{} {}", a.task_id, a.question),
+        Action::TaskMessage(a) => a.task_id.clone(),
+        Action::MemorySet(a) => format!("{} {}", a.document.as_str(), a.key),
+        Action::CoordinatorRoute(a) => format!("{} {}", a.project, a.work),
+        Action::CoordinatorReport(a) => format!("{} {}", a.verb.as_str(), a.note),
+    };
+    let clean = super::wake_events::redact(&subject);
+    let flat: String = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut full = format!("{kind}: {flat}");
+    if full.len() > DECISION_SUMMARY_BYTES {
+        let mut end = DECISION_SUMMARY_BYTES;
+        while !full.is_char_boundary(end) {
+            end -= 1;
+        }
+        full.truncate(end);
+        full.push('…');
+    }
+    full
 }
