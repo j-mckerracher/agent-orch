@@ -5,6 +5,19 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.59](https://github.com/mc-innersource/motif-mcao/compare/v0.1.58...v0.1.59) (2026-11-26)
+
+
+### Features
+
+* **daemon:** Register treehouse slots as projects by default ([ba09379](https://github.com/mc-innersource/motif-mcao/commit/ba093794c6b2bacbd6c59a53efeb164a45a29cab))
+* **daemon:** Register treehouse slots as projects by default ([6659025](https://github.com/mc-innersource/motif-mcao/commit/6659025f6edc9f9247c74c619566c6793d0ec7c1))
+
+
+### Tests
+
+* **daemon:** Expect git's work-tree root and skip treehouse slots in the e2e project list ([dd33a7b](https://github.com/mc-innersource/motif-mcao/commit/dd33a7b9827bf1756e9e1e725e00e518a425db67))
+
 ## [0.1.58](https://github.com/mc-innersource/motif-mcao/compare/v0.1.57...v0.1.58) (2026-11-26)
 
 
