@@ -327,9 +327,11 @@ impl DaemonApi {
             store.clone(),
         );
         let pinned = !runtime.pins().is_empty();
+        let runtime = Arc::new(runtime);
+        let live_sessions = runtime.clone();
         let conversations = conversation_runtime::ConversationService::new(
             store.clone(),
-            Arc::new(runtime),
+            runtime,
             Arc::new(conversation_agent::StoreWorkstreams(store.clone())),
             pinned,
             config.load.clone(),
@@ -345,6 +347,7 @@ impl DaemonApi {
             slot_gate.clone(),
             stop_gate.clone(),
             Arc::new(wake::SystemClock),
+            Arc::new(move || live_sessions.active_sessions()),
         )
         .map(Arc::new)?;
         let api = Self {
@@ -2528,6 +2531,8 @@ pub(crate) mod conversation_agent;
 mod conversation_orphans;
 #[path = "api_conversation_runtime.rs"]
 mod conversation_runtime;
+#[path = "api_conversation_session.rs"]
+mod conversation_session;
 #[path = "api_conversation_snapshot.rs"]
 mod conversation_snapshot;
 #[path = "api_conversations.rs"]

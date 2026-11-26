@@ -19,6 +19,8 @@
 //! - `[fake:limit]` ends a Codex turn the way an exhausted spend cap does: an error
 //!   event, then `turn.failed`, then exit code 1.
 //! - `[fake:echo]` replies with the prompt's context and history lines.
+//! - `[fake:approval]` and `[fake:context:N]` are session-only (see `session`): the first asks a
+//!   turn for a tool approval, the second makes the turn report N prompt tokens.
 //! - `[fake:web]` starts and finishes one web fetch before the rest of the turn (combine it with `[fake:script]`).
 //! - `[fake:script]` replies with the file named by `FAKE_AGENT_REPLY`, cut
 //!   into pieces at each `---split---`, then completes.
@@ -36,7 +38,8 @@
 //! `AGENT_ORCH_ENV_PASSTHROUGH`; a name with the `AGENT_ORCH_` prefix is
 //! never forwarded.
 
-use std::io::Write;
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
 use std::time::Duration;
 
 const SESSION_ID: &str = "01a1b721-1f91-7393-ae1d-6aace8e4646a";
@@ -100,6 +103,237 @@ fn print_help(flags: &[&str]) {
 }
 const MARKER: &str = "Current message:\n";
 
+/// A long-lived stream-json session (DPES-1220). It writes its init line, then answers each user
+/// frame on stdin with one reply and a terminal `result`, and keeps going until stdin closes. The
+/// reply is the message after the last `Current message:` line, or the whole prompt when the
+/// message carries `[fake:echo]`, so a test can see what the session was given.
+///
+/// A message carrying `[fake:approval]` asks for a tool approval first, and the turn ends with the
+/// behavior the caller answered with. `FAKE_AGENT_PID_FILE` takes this process's id, so a test can
+/// prove the process is the same across turns.
+fn session(args: &[String]) {
+    if let Some(path) = std::env::var_os("FAKE_AGENT_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "session args={args:?}");
+        }
+    }
+    if let Some(path) = std::env::var_os("FAKE_AGENT_PID_FILE") {
+        let _ = std::fs::write(path, std::process::id().to_string());
+    }
+    emit(&format!(
+        r#"{{"type":"system","subtype":"init","session_id":"{SESSION_ID}"}}"#
+    ));
+    // The prompt of a turn that waits for the caller's approval answer.
+    let mut awaiting: Option<String> = None;
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match frame["type"].as_str() {
+            Some("user") => {
+                let prompt = frame["message"]["content"].as_str().unwrap_or_default();
+                if turn_message(prompt).contains("[fake:approval]") {
+                    emit(
+                        &json!({
+                            "type": "control_request",
+                            "request_id": "approval-1",
+                            "request": {
+                                "subtype": "can_use_tool",
+                                "tool_name": "Bash",
+                                "input": {"command": "echo hi"},
+                            },
+                        })
+                        .to_string(),
+                    );
+                    awaiting = Some(prompt.to_owned());
+                } else {
+                    let message = turn_message(prompt);
+                    let reply = if message.contains("[fake:echo]") {
+                        prompt.to_owned()
+                    } else {
+                        format!("session reply to: {}", message.trim())
+                    };
+                    session_turn_end(prompt, &reply);
+                }
+            }
+            // The caller's answer to the approval: the waiting turn ends with that behavior.
+            Some("control_response") => {
+                if let Some(prompt) = awaiting.take() {
+                    let behavior = frame["response"]["response"]["behavior"]
+                        .as_str()
+                        .unwrap_or("none");
+                    session_turn_end(&prompt, &format!("approval answered: {behavior}"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The message a prompt ends with: the text after the last `Current message:` line.
+fn turn_message(prompt: &str) -> &str {
+    prompt.rsplit_once(MARKER).map_or(prompt, |(_, tail)| tail)
+}
+
+/// Ends one session turn with `text`: one delta, then the terminal `result`. The result reports the
+/// prompt tokens a `[fake:context:N]` marker in the message names (1 when none), and a 200000-token
+/// window.
+fn session_turn_end(prompt: &str, text: &str) {
+    let context = turn_message(prompt)
+        .split("[fake:context:")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(1);
+    emit(
+        &json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text},
+            },
+        })
+        .to_string(),
+    );
+    emit(
+        &json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": text,
+            "usage": {"input_tokens": context, "output_tokens": 1},
+            "modelUsage": {"fake-model": {"contextWindow": 200_000}},
+        })
+        .to_string(),
+    );
+}
+
+/// A Copilot ACP server, `copilot --acp` (DPES-1220): JSON-RPC over stdio, answering the
+/// handshake, the model list, the reasoning levels and `session/close`. Each `session/prompt` is
+/// one turn: a message update, then the `end_turn` answer. A message carrying `[fake:approval]`
+/// first asks for a permission, and the turn ends with the option the caller chose. The server
+/// keeps going until stdin closes, so a test can see that one process served every turn.
+fn acp() {
+    if let Some(path) = std::env::var_os("FAKE_AGENT_PID_FILE") {
+        let _ = std::fs::write(path, std::process::id().to_string());
+    }
+    // The id of the prompt request that waits for the permission answer.
+    let mut awaiting: Option<Option<Value>> = None;
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let id = frame.get("id").cloned();
+        match frame["method"].as_str() {
+            Some("initialize") => acp_reply(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": false}}),
+            ),
+            Some("session/new") => acp_reply(
+                id,
+                json!({
+                    "sessionId": SESSION_ID,
+                    "modes": {"availableModes": []},
+                    "models": {
+                        "availableModels": [{"modelId": "fake-model", "name": "Fake model"}],
+                    },
+                }),
+            ),
+            Some("session/set_config_option") => acp_reply(
+                id,
+                json!({"configOptions": [{
+                    "id": "reasoning_effort",
+                    "currentValue": "low",
+                    "options": [{"value": "low"}, {"value": "high"}],
+                }]}),
+            ),
+            Some("session/close") => acp_reply(id, json!({})),
+            Some("session/prompt") => {
+                let prompt = frame["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                if turn_message(prompt).contains("[fake:approval]") {
+                    emit(
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": 900,
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": SESSION_ID,
+                                "toolCall": {
+                                    "toolCallId": "tool-1",
+                                    "kind": "execute",
+                                    "title": "echo hi",
+                                },
+                                "options": [
+                                    {
+                                        "optionId": "allow_once",
+                                        "kind": "allow_once",
+                                        "name": "Allow",
+                                    },
+                                    {
+                                        "optionId": "reject_once",
+                                        "kind": "reject_once",
+                                        "name": "Reject",
+                                    },
+                                ],
+                            },
+                        })
+                        .to_string(),
+                    );
+                    awaiting = Some(id);
+                } else {
+                    let reply = format!("acp reply to: {}", turn_message(prompt).trim());
+                    acp_turn_end(id, &reply);
+                }
+            }
+            // A response is the caller's answer to the permission request.
+            None => {
+                if let Some(prompt_id) = awaiting.take() {
+                    let option = frame["result"]["outcome"]["optionId"]
+                        .as_str()
+                        .unwrap_or("none");
+                    acp_turn_end(prompt_id, &format!("permission answered: {option}"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Answers one JSON-RPC request. A notification has no id, so it gets no answer.
+fn acp_reply(id: Option<Value>, result: Value) {
+    if let Some(id) = id {
+        emit(&json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string());
+    }
+}
+
+/// Ends one Copilot prompt: a message update, then the answer that ends the turn.
+fn acp_turn_end(id: Option<Value>, text: &str) {
+    emit(
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": SESSION_ID,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text},
+                },
+            },
+        })
+        .to_string(),
+    );
+    acp_reply(id, json!({"stopReason": "end_turn"}));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let version = std::env::var("AGENT_ORCH_FAKE_VERSION").unwrap_or_else(|_| "0.0.0-fake".into());
@@ -121,11 +355,13 @@ fn main() {
             let prompt = args.last().cloned().unwrap_or_default();
             turn(&args, &prompt, Dialect::Codex);
         }
+        _ if args.iter().any(|arg| arg == "--acp") => acp(),
         _ if args.iter().any(|arg| arg == "-p") => {
             let at = args.iter().position(|arg| arg == "-p").unwrap_or(0);
             let prompt = args.get(at + 1).cloned().unwrap_or_default();
             turn(&args, &prompt, Dialect::Claude);
         }
+        _ if args.iter().any(|arg| arg == "--input-format") => session(&args),
         _ => {
             eprintln!("fake_agent: unsupported arguments");
             std::process::exit(2);

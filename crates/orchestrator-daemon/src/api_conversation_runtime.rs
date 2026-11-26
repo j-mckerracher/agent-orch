@@ -327,6 +327,10 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// the background, so none outlives the daemon.
     fn shutdown(&self) {}
 
+    /// A conversation's agent session ends with no handoff when its history is cleared or its
+    /// coordinator is removed: the store no longer holds the exchanges a handoff would summarize.
+    fn drop_session(&self, _target: &ConversationTarget) {}
+
     /// True while a started turn has not finished.
     fn has_active_turns(&self) -> bool {
         false
@@ -1089,6 +1093,11 @@ impl ConversationService {
     /// See [`ConversationRuntime::shutdown`].
     pub(crate) fn shutdown(&self) {
         self.runtime.shutdown();
+    }
+
+    /// See [`ConversationRuntime::drop_session`].
+    pub(crate) fn drop_session(&self, target: &ConversationTarget) {
+        self.runtime.drop_session(target);
     }
 
     /// See [`ConversationRuntime::has_active_turns`].

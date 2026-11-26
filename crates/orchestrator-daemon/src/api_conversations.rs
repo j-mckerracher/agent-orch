@@ -351,6 +351,7 @@ impl DaemonApi {
                     .store
                     .clear_conversation_history(&target)
                     .map_err(map_clear_error)?;
+                self.conversations.drop_session(&target);
                 Ok(json!({
                     "authority": "none",
                     "target": request.target,
@@ -779,3 +780,7 @@ fn turn_json(turn: &ConversationTurn) -> Value {
 #[cfg(test)]
 #[path = "api_conversations_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "api_conversation_session_tests.rs"]
+mod session_tests;

@@ -44,6 +44,8 @@ pub(crate) struct RetentionService {
     slot_gate: SlotGate,
     stop_gate: StopGate,
     clock: Arc<dyn Clock>,
+    /// The ids of the live agent sessions, whose activity a cleanup keeps.
+    live_sessions: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     diagnostics: Diagnostics,
     /// One pass at a time: the thread's and a request's.
     pass: Mutex<()>,
@@ -64,6 +66,7 @@ impl RetentionService {
         slot_gate: SlotGate,
         stop_gate: StopGate,
         clock: Arc<dyn Clock>,
+        live_sessions: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     ) -> Result<Self, String> {
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)
             .map_err(|error| format!("cannot prepare treehouse: {error}"))?;
@@ -75,6 +78,7 @@ impl RetentionService {
             slot_gate,
             stop_gate,
             clock,
+            live_sessions,
             diagnostics: config.diagnostics.clone(),
             pass: Mutex::new(()),
             stop: Arc::new((Mutex::new(false), Condvar::new())),
@@ -139,17 +143,21 @@ impl RetentionService {
         }
     }
 
-    /// The sessions of attempts that are running now. A cleanup keeps their agent activity.
+    /// The sessions of attempts that are running now, and the live conversation sessions. A cleanup
+    /// keeps their agent activity.
     pub(crate) fn active_sessions(&self) -> Result<Vec<String>, String> {
-        self.store
+        let mut active = self
+            .store
             .running_attempts()
             .map(|attempts| {
                 attempts
                     .into_iter()
                     .map(|attempt| attempt.session_id)
-                    .collect()
+                    .collect::<Vec<String>>()
             })
-            .map_err(|error| format!("cannot list running sessions: {error}"))
+            .map_err(|error| format!("cannot list running sessions: {error}"))?;
+        active.extend((self.live_sessions)());
+        Ok(active)
     }
 
     /// One pass at `now_ms`: the store's prune, the status folders of pruned tasks, and the idle
