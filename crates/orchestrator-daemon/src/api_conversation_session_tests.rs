@@ -1105,3 +1105,29 @@ fn each_orchestrator_keeps_its_own_constraint_through_wakes_rotation_and_a_crash
         }
     }
 }
+
+/// An Auto session turn never tells the model that read-only MCP tools are available, even when
+/// the read-only tools setting is on, because no per-turn MCP server is wired to a session.
+#[cfg(unix)]
+#[test]
+fn an_auto_session_turn_omits_the_read_only_tools_line_even_with_mcp_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = session_api(dir.path(), Duration::from_secs(60));
+    set_read_only_tools(&api, true);
+    let target = global();
+    let sent = send_to(&api, &target, "[fake:echo]", "auto-no-mcp", "auto").unwrap();
+    settled(&api, &target);
+    let reply = reply_of(&api, &target, id_of(&sent));
+    assert!(
+        !registered_pids(dir.path()).is_empty(),
+        "auto turn should run in a session"
+    );
+    assert!(
+        reply.contains("APP STATE"),
+        "fake:echo should echo the full prompt: {reply}"
+    );
+    assert!(
+        !reply.contains("Read-only tools may be available:"),
+        "auto session prompt should not advertise unwired MCP tools: {reply}"
+    );
+}

@@ -601,7 +601,7 @@ impl Session {
     /// cancel or timeout never leaves a process behind.
     async fn turn(&mut self, turn: SessionTurn) -> bool {
         let SessionTurn {
-            request,
+            mut request,
             sink,
             cancelled,
             mut commands,
@@ -609,6 +609,8 @@ impl Session {
             unverified,
             slot,
         } = turn;
+        // Sessions do not wire a per-turn MCP server, so omit the read-only tools prompt line.
+        request.mcp = None;
         // Held until the turn ends, which frees the place it took.
         let _slot = slot;
         sink.activity_begin();
