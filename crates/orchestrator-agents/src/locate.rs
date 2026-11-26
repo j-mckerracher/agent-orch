@@ -1,5 +1,6 @@
 //! Resolving an agent executable to the one path every probe and launch uses.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// Where `program` could be inside `dir`, in preference order.
@@ -78,9 +79,48 @@ pub fn locate_program(program: &Path) -> Option<PathBuf> {
     )
 }
 
+/// `path` plus each standard install folder it lacks, so the agents a desktop-launched
+/// daemon starts find the CLIs (`gh`, `az`, ...) that [`locate_program`] finds.
+/// `None` when no `PATH` value can hold the result.
+pub fn path_with_install_dirs(path: Option<&OsStr>) -> Option<OsString> {
+    join_missing(path, &fallback_dirs())
+}
+
+fn join_missing(path: Option<&OsStr>, extra: &[PathBuf]) -> Option<OsString> {
+    // An empty entry means the current directory; never hand that to an agent's shell.
+    let mut dirs: Vec<PathBuf> = path
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect();
+    for dir in extra {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_folders_are_appended_once_after_the_inherited_path() {
+        let homebrew = PathBuf::from("/opt/homebrew/bin");
+        let usr_bin = PathBuf::from("/usr/bin");
+        let minimal = std::env::join_paths([&usr_bin, &PathBuf::from("/bin")]).unwrap();
+        let joined = join_missing(Some(&minimal), &[homebrew.clone(), usr_bin.clone()]).unwrap();
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            [usr_bin, PathBuf::from("/bin"), homebrew.clone()]
+        );
+
+        let from_empty =
+            join_missing(Some(OsStr::new("")), std::slice::from_ref(&homebrew)).unwrap();
+        assert_eq!(from_empty, homebrew.into_os_string());
+    }
 
     #[test]
     fn windows_prefers_exe_then_cmd_and_never_the_extensionless_script() {
