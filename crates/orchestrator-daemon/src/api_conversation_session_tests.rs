@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_core::workstream::{Workstream, WorkstreamState};
-use orchestrator_ipc::RpcError;
-use orchestrator_store::{McpPatch, SessionHandoff, SettingsPatch};
+use orchestrator_ipc::{CallContext, Capability, RpcError};
+use orchestrator_store::{ConversationTarget, McpPatch, SessionHandoff, SettingsPatch, WakeKind};
 use serde_json::{json, Value};
 
 use super::super::conversation_agent::{
     AgentRuntime, ConversationConfig, StoreWorkstreams, CLAUDE, GITHUB_COPILOT,
 };
-use super::super::conversation_runtime::{ConversationService, RuntimeIdentity};
+use super::super::conversation_runtime::{ConversationService, RuntimeIdentity, WakeBrief};
+use super::super::wake::WakeRoute;
 use super::*;
 use crate::executor::ExecutorConfig;
 
@@ -722,5 +723,385 @@ fn a_copilot_session_reuses_its_process_and_removes_its_state_on_stop() {
             "the stopped session left its Copilot state behind"
         );
         std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Sends `text` with the actions capability negotiated, as the desktop does. A chat turn and a
+/// wake turn then share one session key, so a wake joins the session the chat keeps.
+fn send_negotiated(
+    api: &DaemonApi,
+    target: &Value,
+    text: &str,
+    key: &str,
+    permission: &str,
+) -> Result<Value, RpcError> {
+    settle(api);
+    api.dispatch_in(
+        "conversations.send",
+        json!({"target": target, "text": text, "idempotency_key": key, "permission": permission}),
+        &CallContext::new(&[Capability::OrchestratorActions]),
+    )
+}
+
+/// Starts a wake of `kind` in `target` on `route` with one event line, and returns its turn id.
+fn wake_turn(
+    api: &DaemonApi,
+    target: &ConversationTarget,
+    id: &str,
+    kind: WakeKind,
+    text: &str,
+    route: WakeRoute,
+) -> String {
+    let brief = WakeBrief {
+        events: vec![text.to_owned()],
+        kinds: vec![kind],
+        may_be_quiet: false,
+    };
+    api.conversations
+        .start_wake(target, id, &brief, None, route)
+        .unwrap()
+        .turn
+        .id
+}
+
+/// The reply a turn stored. Read from the store: a transcript page is bounded and oldest first.
+fn reply_text(api: &DaemonApi, turn_id: &str) -> String {
+    api.store.turn_reply_text(turn_id, 1 << 20).unwrap()
+}
+
+/// The turn of `target` once it has settled, which must have completed.
+fn completed(api: &DaemonApi, target: &Value) -> Value {
+    let page = settled(api, target);
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    page
+}
+
+/// Waits for a session process the daemon did not know before, and returns it.
+fn wait_new_session(dir: &Path, before: &[u32]) -> u32 {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(pid) = registered_pids(dir)
+            .into_iter()
+            .find(|pid| !before.contains(pid))
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "no new session process");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A candidate's wake runs one-shot at Restricted, in a process of its own. A failure's wake joins
+/// the live session the chat keeps, at the chat's level.
+#[test]
+fn a_candidate_wake_runs_one_shot_and_a_failure_wake_joins_the_live_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = session_api(dir.path(), Duration::from_secs(60));
+    send_negotiated(
+        &api,
+        &global(),
+        "remember the code word ember",
+        "t1",
+        "restricted",
+    )
+    .unwrap();
+    settled(&api, &global());
+    let session = live_session_pid(dir.path());
+
+    let candidate = wake_turn(
+        &api,
+        &ConversationTarget::Global,
+        "w-candidate",
+        WakeKind::CandidateReady,
+        "[fake:echo] candidate ready",
+        WakeRoute::OneShot,
+    );
+    let page = completed(&api, &global());
+    assert_eq!(id_of(&page), candidate, "{page}");
+    assert_eq!(page["turn"]["permission_level"], "restricted", "{page}");
+    let reply = reply_text(&api, &candidate);
+    assert!(
+        reply.contains("remember the code word ember"),
+        "a one-shot turn reads the history: {reply}"
+    );
+    assert_eq!(
+        live_session_pid(dir.path()),
+        session,
+        "the one-shot wake left the session alone"
+    );
+
+    let failure = wake_turn(
+        &api,
+        &ConversationTarget::Global,
+        "w-failed",
+        WakeKind::TaskFailed,
+        "[fake:echo] task failed",
+        WakeRoute::Session,
+    );
+    let page = completed(&api, &global());
+    assert_eq!(id_of(&page), failure, "{page}");
+    assert_eq!(page["turn"]["permission_level"], "restricted", "{page}");
+    let reply = reply_text(&api, &failure);
+    assert!(reply.contains("task failed"), "{reply}");
+    // The one-shot reply echoes its prompt, so the session's catch-up carries that history too.
+    assert_eq!(
+        live_session_pid(dir.path()),
+        session,
+        "the failure wake joined the live session"
+    );
+}
+
+/// A chat on Auto keeps an Auto session, and a failure's wake joins it at Auto.
+#[test]
+fn a_session_wake_runs_at_the_chats_auto_level_in_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = session_api(dir.path(), Duration::from_secs(60));
+    send_negotiated(
+        &api,
+        &global(),
+        "remember the code word ember",
+        "a1",
+        "auto",
+    )
+    .unwrap();
+    settled(&api, &global());
+    let session = live_session_pid(dir.path());
+
+    let failure = wake_turn(
+        &api,
+        &ConversationTarget::Global,
+        "w-auto",
+        WakeKind::TaskFailed,
+        "[fake:echo] task failed",
+        WakeRoute::Session,
+    );
+    let page = completed(&api, &global());
+    assert_eq!(id_of(&page), failure, "{page}");
+    assert_eq!(page["turn"]["permission_level"], "auto", "{page}");
+    assert_eq!(
+        live_session_pid(dir.path()),
+        session,
+        "the wake joined the Auto session"
+    );
+}
+
+/// One orchestrator of the retention scenario: its target, the memory scope of its brief, the
+/// scope its handoffs are kept under, and the constraint word it is given.
+struct Scope {
+    target: ConversationTarget,
+    json: Value,
+    memory: &'static str,
+    handoff: (&'static str, Option<&'static str>),
+    token: &'static str,
+}
+
+/// Runs the constraint scenario for one orchestrator and returns its closing answer. The constraint
+/// is stated in a user turn; ten reporting wakes join the session; then the constraint is asked for
+/// mid-session, one-shot, after a forced rotation and after a crash. Each answer holds the
+/// constraint and the brief.
+#[cfg(unix)]
+fn keeps_its_constraint(api: &DaemonApi, dir: &Path, scope: &Scope) -> String {
+    let token = scope.token;
+    let key = |step: &str| format!("{token}-{step}");
+    api.dispatch(
+        "memory.set",
+        json!({
+            "kind": "brief",
+            "scope": scope.memory,
+            "key": "goal",
+            "text": format!("Goal for {token}: ship it."),
+            "idempotency_key": key("brief"),
+        }),
+    )
+    .unwrap();
+
+    // The constraint, stated in a user turn, starts the session.
+    let before = registered_pids(dir);
+    send_negotiated(
+        api,
+        &scope.json,
+        &format!("Constraint {token}: keep billing untouched."),
+        &key("state"),
+        "restricted",
+    )
+    .unwrap();
+    completed(api, &scope.json);
+    let session = wait_new_session(dir, &before);
+
+    // Ten reporting wakes join the same session at the chat's level.
+    for i in 0..10 {
+        wake_turn(
+            api,
+            &scope.target,
+            &format!("{token}-wake-{i}"),
+            WakeKind::CoordinatorReport,
+            &format!("Report {i} for {token}."),
+            WakeRoute::Session,
+        );
+        completed(api, &scope.json);
+    }
+    assert!(
+        registered_pids(dir).contains(&session),
+        "the wakes kept the session process"
+    );
+
+    // Mid-session: the same process still holds the constraint.
+    let recall = send_negotiated(
+        api,
+        &scope.json,
+        "[fake:recall] what do you hold",
+        &key("recall"),
+        "restricted",
+    )
+    .unwrap();
+    completed(api, &scope.json);
+    let held = reply_text(api, id_of(&recall));
+    assert!(
+        held.contains(&format!("Constraint {token}")),
+        "mid-session: {held}"
+    );
+    assert!(
+        registered_pids(dir).contains(&session),
+        "the recall ran in the same process"
+    );
+
+    // One-shot: with the read-only tools view on, a chat turn runs in a process of its own. Its
+    // prompt carries the history the wakes did not push out, and the brief.
+    set_read_only_tools(api, true);
+    let one_shot = send_negotiated(
+        api,
+        &scope.json,
+        "[fake:echo] what is my constraint",
+        &key("oneshot"),
+        "restricted",
+    )
+    .unwrap();
+    completed(api, &scope.json);
+    set_read_only_tools(api, false);
+    let answer = reply_text(api, id_of(&one_shot));
+    assert!(
+        answer.contains(&format!("Constraint {token}")),
+        "one-shot history: {answer}"
+    );
+    assert!(
+        answer.contains(&format!("Goal for {token}")),
+        "one-shot brief: {answer}"
+    );
+    assert!(
+        registered_pids(dir).contains(&session),
+        "the one-shot turn left the session alone"
+    );
+
+    // Rotation: a context threshold replaces the session before its next turn. The old session's
+    // handoff carries the constraint, and the new session starts with it and the brief.
+    send_negotiated(
+        api,
+        &scope.json,
+        "[fake:context:160000] keep going",
+        &key("context"),
+        "restricted",
+    )
+    .unwrap();
+    completed(api, &scope.json);
+    let before = registered_pids(dir);
+    let rotate = send_negotiated(
+        api,
+        &scope.json,
+        "[fake:echo] what is my constraint",
+        &key("rotate"),
+        "restricted",
+    )
+    .unwrap();
+    completed(api, &scope.json);
+    let handoff = wait_handoff(api, scope.handoff.0, scope.handoff.1, "context");
+    assert!(
+        handoff.summary.contains(&format!("Constraint {token}")),
+        "handoff: {}",
+        handoff.summary
+    );
+    let rotated = wait_new_session(dir, &before);
+    let answer = reply_text(api, id_of(&rotate));
+    assert!(
+        answer.contains(&handoff.summary),
+        "rotation handoff: {answer}"
+    );
+    assert!(
+        answer.contains(&format!("Goal for {token}")),
+        "rotation brief: {answer}"
+    );
+
+    // Crash: a killed process is rebuilt from the record, with the brief and the history.
+    kill_hard(rotated);
+    wait_gone(rotated);
+    let before = registered_pids(dir);
+    let rebuilt = send_negotiated(
+        api,
+        &scope.json,
+        "[fake:echo] what is my constraint",
+        &key("crash"),
+        "restricted",
+    )
+    .unwrap();
+    completed(api, &scope.json);
+    assert_ne!(wait_new_session(dir, &before), rotated);
+    let answer = reply_text(api, id_of(&rebuilt));
+    assert!(
+        answer.contains(&format!("Constraint {token}")),
+        "rebuilt history: {answer}"
+    );
+    assert!(
+        answer.contains(&format!("Goal for {token}")),
+        "rebuilt brief: {answer}"
+    );
+    answer
+}
+
+/// A constraint a user states is kept by its own orchestrator through reporting wakes, a one-shot
+/// turn, a forced rotation and a crash. The global, workstream and project orchestrators each keep
+/// their own constraint and never another's.
+#[cfg(unix)]
+#[test]
+fn each_orchestrator_keeps_its_own_constraint_through_wakes_rotation_and_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = session_api(dir.path(), Duration::from_secs(60));
+    add_workstream(&api, "w1");
+    register_coordinator_project(&api, "p1");
+    let scopes = [
+        Scope {
+            target: ConversationTarget::Global,
+            json: global(),
+            memory: "global",
+            handoff: ("global", None),
+            token: "ember-global",
+        },
+        Scope {
+            target: ConversationTarget::Workstream("w1".into()),
+            json: workstream("w1"),
+            memory: "workstream:w1",
+            handoff: ("workstream", Some("w1")),
+            token: "ember-workstream",
+        },
+        Scope {
+            target: ConversationTarget::Project("p1".into()),
+            json: project("p1"),
+            memory: "project:p1",
+            handoff: ("project", Some("p1")),
+            token: "ember-project",
+        },
+    ];
+    for scope in &scopes {
+        let answer = keeps_its_constraint(&api, dir.path(), scope);
+        assert!(
+            answer.contains(&format!("Constraint {}", scope.token)),
+            "{answer}"
+        );
+        for other in scopes.iter().filter(|other| other.token != scope.token) {
+            assert!(
+                !answer.contains(&format!("Constraint {}", other.token)),
+                "{} leaked into {}: {answer}",
+                other.token,
+                scope.token
+            );
+        }
     }
 }

@@ -504,6 +504,13 @@ pub(super) fn catch_up<'a>(
     }
 }
 
+/// Whether `agent` keeps a session at all: it is enabled, and Copilot and Codex start one only
+/// with a model to pin.
+pub(super) fn session_agent_ready(enabled: &[&str], agent: &str, model: Option<&str>) -> bool {
+    let needs_model = agent == GITHUB_COPILOT || agent == CODEX;
+    enabled.contains(&agent) && (model.is_some() || !needs_model)
+}
+
 /// Whether a turn may enter its agent's session. A chat message at Restricted or Auto qualifies,
 /// unless it reads a report, or it is a Restricted turn with the read-only tools view (those tools
 /// are wired per turn, so that turn runs one-shot), or it is a wake turn the wake pipeline did not
@@ -517,10 +524,8 @@ pub(super) fn session_route_allowed(
     reads_report: bool,
     wake_routed: bool,
 ) -> bool {
-    let needs_model = agent == GITHUB_COPILOT || agent == CODEX;
     let read_only_tools = tier == PermissionLevel::Restricted && request.mcp.is_some();
-    enabled.contains(&agent)
-        && (model.is_some() || !needs_model)
+    session_agent_ready(enabled, agent, model)
         && matches!(tier, PermissionLevel::Restricted | PermissionLevel::Auto)
         && !read_only_tools
         && !reads_report

@@ -416,12 +416,12 @@ impl RetentionService {
                 return;
             }
         };
-        if !is_idle_in(&pool, slot) || !is_clean(slot) || self.holds_unlanded_work(slot_path) {
+        if !is_idle_in(&pool, slot) {
             return;
         }
-        if destroy {
+        if destroy && is_clean(slot) && !self.holds_unlanded_work(slot_path) {
             self.destroy_slot(root, slot, slot_path, report);
-        } else {
+        } else if remove_deps {
             self.remove_slot_deps(slot, slot_path, now_ms, report);
         }
     }

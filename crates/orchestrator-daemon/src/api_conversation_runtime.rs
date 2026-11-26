@@ -45,6 +45,7 @@ use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
 use super::projects_defaults::{denial_of, revise_denial};
+use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
 use crate::executor::unix_now_ms;
@@ -156,6 +157,9 @@ pub(crate) struct TurnRequest {
     /// single-project workstream chat, or the configured `home_directory` for a global chat.
     /// `None` (and any non-Full tier) runs in the per-turn scratch directory.
     pub working_dir: Option<PathBuf>,
+    /// Set only for a wake turn the pipeline routed into its conversation's session (DPES-1220).
+    /// The runtime may run it in that session; any other wake turn runs one-shot.
+    pub wake_routed: bool,
 }
 
 /// Why a turn could not be answered. Maps to a stable code; runtime-supplied
@@ -333,6 +337,12 @@ pub(crate) trait ConversationRuntime: Send + Sync {
 
     /// True while a started turn has not finished.
     fn has_active_turns(&self) -> bool {
+        false
+    }
+
+    /// Whether a turn for `choice` may run in its conversation's agent session. A runtime without
+    /// sessions answers no, so its wake turns run one-shot at Restricted.
+    fn session_available(&self, _choice: Option<&Choice>) -> bool {
         false
     }
 
@@ -1165,33 +1175,82 @@ impl ConversationService {
         mode: ModeRequest,
         negotiated: bool,
     ) -> Result<BegunTurn, ConversationError> {
-        self.start_as(target, turn_id, text, choice, mode, negotiated, None, None)
+        self.start_as(
+            target, turn_id, text, choice, mode, negotiated, None, None, false,
+        )
     }
 
-    /// Starts a wake turn: Restricted always, the daemon's default model choice, actions
-    /// allowed. A block becomes pending proposals; the autonomy pass runs on its own only those
-    /// that act on existing work (retry, message, ask), because a wake turn has no user words to
-    /// cite, and the rest wait for the user (DPES-1108 phase 5). `turn_id` is stable per batch, so a second call returns the stored turn
-    /// (`created == false`). A turn already running in the conversation is an error, never
-    /// cancelled: a wake never takes a turn from the user.
+    /// Starts a wake turn: the daemon's default model choice, and actions allowed. A session
+    /// route runs it at the chat's level in the conversation's live session, when this runtime
+    /// keeps a session for the selected agent. Any other wake runs one-shot at Restricted. A block
+    /// becomes pending proposals; the autonomy pass runs on its own only those that act on existing
+    /// work (retry, message, ask), because a wake turn has no user words to cite, and the rest wait
+    /// for the user (DPES-1108 phase 5). `turn_id` is stable per batch, so a second call returns
+    /// the stored turn (`created == false`). A turn already running in the conversation is an
+    /// error, never cancelled: a wake never takes a turn from the user.
     pub(crate) fn start_wake(
         &self,
         target: &ConversationTarget,
         turn_id: &str,
         brief: &WakeBrief,
         evidence: Option<&Evidence>,
+        route: WakeRoute,
     ) -> Result<BegunTurn, ConversationError> {
         let text = brief.opening_text();
+        let (level, routed) = match route {
+            WakeRoute::OneShot => (PermissionLevel::Restricted, false),
+            WakeRoute::Session => self.wake_session_level(target),
+        };
         self.start_as(
             target,
             turn_id,
             &text,
             None,
-            ModeRequest::Legacy(PermissionLevel::Restricted),
+            ModeRequest::Legacy(level),
             true,
             Some(brief),
             evidence,
+            routed,
         )
+    }
+
+    /// The level a session wake runs at, and whether it joins the session. The chat's session runs
+    /// at the chat's level, so a wake joins it at Auto when the chat is on Auto. Any other chat
+    /// level, or an Auto this agent cannot resolve, gives Restricted. Without a session for the
+    /// selected agent the wake is not routed: it runs one-shot at Restricted.
+    fn wake_session_level(&self, target: &ConversationTarget) -> (PermissionLevel, bool) {
+        if !self.runtime.session_available(None) {
+            return (PermissionLevel::Restricted, false);
+        }
+        let auto = self.chat_level(target) == Some(PermissionLevel::Auto)
+            && matches!(
+                self.runtime
+                    .permission(None, &ModeRequest::Legacy(PermissionLevel::Auto)),
+                Ok(Some(_))
+            );
+        let level = if auto {
+            PermissionLevel::Auto
+        } else {
+            PermissionLevel::Restricted
+        };
+        (level, true)
+    }
+
+    /// The level of the chat's newest user message, or `None` when that turn recorded none.
+    /// Shortcut: a scout-report relay is a user turn too, so after a relay an Auto chat reads as
+    /// Restricted until the next message. Skip the report-reading turns here if that matters.
+    fn chat_level(&self, target: &ConversationTarget) -> Option<PermissionLevel> {
+        let store = &self.shared.store;
+        let entries = store
+            .conversation_history_by_trigger(target, TurnTrigger::User, 1)
+            .ok()?;
+        let turn_id = entries
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == "user_message")?
+            .turn_id
+            .clone();
+        store.conversation_turn(&turn_id).ok()??.permission_level
     }
 
     /// Starts the turn of a user's relay of a scout report (DPES-1105 phase 4a): Restricted
@@ -1222,13 +1281,14 @@ impl ConversationService {
             negotiated,
             None,
             Some(&evidence),
+            false,
         )
     }
 
-    /// The one start path. A `wake` brief makes the turn a wake turn and forces the level
-    /// to Restricted whatever the caller passed, so no other level is reachable. Evidence (a
-    /// delimited block of agent text) does the same and drops the caller's model choice, so a
-    /// turn that read agent text always runs at the least authority.
+    /// The one start path. A `wake` brief makes the turn a wake turn and forces the level to
+    /// Restricted, unless `routed` puts it in a session at the level the caller passed. Evidence
+    /// (a delimited block of agent text) forces Restricted and drops the caller's model choice, so
+    /// a turn that read agent text always runs at the least authority.
     #[allow(clippy::too_many_arguments)]
     fn start_as(
         &self,
@@ -1240,8 +1300,12 @@ impl ConversationService {
         negotiated: bool,
         wake: Option<&WakeBrief>,
         evidence: Option<&Evidence>,
+        routed: bool,
     ) -> Result<BegunTurn, ConversationError> {
-        let mode = if wake.is_some() || evidence.is_some() {
+        // Agent text is read at Restricted only. A wake runs at Restricted unless the pipeline
+        // routed it into a session, which keeps the level the caller passed.
+        let routed = routed && evidence.is_none();
+        let mode = if evidence.is_some() || (wake.is_some() && !routed) {
             ModeRequest::Legacy(PermissionLevel::Restricted)
         } else {
             mode
@@ -1301,6 +1365,7 @@ impl ConversationService {
             Ok(launched) => {
                 self.launch(
                     &identity, choice, launched, target, turn_id, text, actions, wake, block,
+                    routed,
                 )
                 .or_else(|| record.and_then(|permission| self.record_launched(turn_id, permission)))
             }
@@ -1352,6 +1417,7 @@ impl ConversationService {
         actions: bool,
         wake: Option<&WakeBrief>,
         relay: Option<&str>,
+        routed: bool,
     ) -> Option<RuntimeFailure> {
         if let Some(failure) = self.pin_failure(choice) {
             return Some(failure);
@@ -1403,6 +1469,7 @@ impl ConversationService {
             working_dir: (tier == PermissionLevel::Full)
                 .then(|| full_turn_working_dir(&self.shared.store, target))
                 .flatten(),
+            wake_routed: routed,
         };
         let sink = ReplySink {
             shared: self.shared.clone(),

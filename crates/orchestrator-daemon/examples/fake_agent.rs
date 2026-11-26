@@ -19,6 +19,7 @@
 //! - `[fake:limit]` ends a Codex turn the way an exhausted spend cap does: an error
 //!   event, then `turn.failed`, then exit code 1.
 //! - `[fake:echo]` replies with the prompt's context and history lines.
+//! - `[fake:recall]` replies, in a session, with every message the session was sent.
 //! - `[fake:approval]` and `[fake:context:N]` are session-only (see `session`): the first asks a
 //!   turn for a tool approval, the second makes the turn report N prompt tokens.
 //! - `[fake:web]` starts and finishes one web fetch before the rest of the turn (combine it with `[fake:script]`).
@@ -129,6 +130,8 @@ fn session(args: &[String]) {
     ));
     // The prompt of a turn that waits for the caller's approval answer.
     let mut awaiting: Option<String> = None;
+    // Every message this session was sent, in order: `[fake:recall]` and a handoff repeat them.
+    let mut seen: Vec<String> = Vec::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(frame) = serde_json::from_str::<Value>(&line) else {
@@ -137,6 +140,7 @@ fn session(args: &[String]) {
         match frame["type"].as_str() {
             Some("user") => {
                 let prompt = frame["message"]["content"].as_str().unwrap_or_default();
+                seen.push(turn_message(prompt).trim().replace('\n', " "));
                 if turn_message(prompt).contains("[fake:approval]") {
                     emit(
                         &json!({
@@ -155,6 +159,10 @@ fn session(args: &[String]) {
                     let message = turn_message(prompt);
                     let reply = if message.contains("[fake:echo]") {
                         prompt.to_owned()
+                    } else if message.contains("[fake:recall]")
+                        || message.contains("This session is about to stop")
+                    {
+                        seen.join(" | ")
                     } else {
                         format!("session reply to: {}", message.trim())
                     };

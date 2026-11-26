@@ -812,6 +812,18 @@ impl ConversationRuntime for AgentRuntime {
         matches!(self.current(choice), Some(Selection::Ready(_)))
     }
 
+    /// Whether the selected agent keeps sessions, so a wake turn may join one.
+    fn session_available(&self, choice: Option<&Choice>) -> bool {
+        match self.current(choice) {
+            Some(Selection::Ready(selected)) => super::conversation_session::session_agent_ready(
+                &self.session_agents(),
+                selected.agent,
+                selected.model.as_deref(),
+            ),
+            _ => false,
+        }
+    }
+
     /// The mode the selected agent runs `mode` with. A mode with no mapping for that
     /// agent is refused before anything launches.
     fn permission(
@@ -1044,8 +1056,7 @@ impl AgentRuntime {
         slot: Slot,
     ) -> Result<super::conversation_session::SessionControl, (Slot, TurnRequest)> {
         let reads_report = self.store.turn_read_report(sink.turn_id()).unwrap_or(true);
-        // A wake turn reaches a session only when the wake pipeline routes it there (E5).
-        let wake_routed = false;
+        let wake_routed = request.wake_routed;
         if !super::conversation_session::session_route_allowed(
             &self.session_agents(),
             selected.agent,
@@ -2508,6 +2519,7 @@ mod tests {
             charter: None,
             rules: None,
             working_dir: None,
+            wake_routed: false,
         }
     }
 
