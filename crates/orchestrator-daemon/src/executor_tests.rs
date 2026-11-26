@@ -3086,8 +3086,14 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
     let gate = StopGate::default();
     *gate.write().unwrap() = true;
     let config = fixture.config(&data, &succeeding_agent(&fixture));
-    let executor =
-        Executor::start_gated(store.clone(), config, gate.clone(), Arc::default()).unwrap();
+    let executor = Executor::start_gated(
+        store.clone(),
+        config,
+        gate.clone(),
+        Arc::default(),
+        SlotGate::default(),
+    )
+    .unwrap();
 
     executor.wake();
     thread::sleep(Duration::from_millis(300));

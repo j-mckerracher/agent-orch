@@ -17,6 +17,7 @@ mod idempotency;
 mod mcp_relay;
 #[allow(dead_code)]
 mod mcp_server;
+mod retention;
 mod task_view;
 mod turn_command;
 

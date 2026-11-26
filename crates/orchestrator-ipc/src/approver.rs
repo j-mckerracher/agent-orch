@@ -106,6 +106,10 @@ impl ApproverSecret {
 /// `coordinator.set_scope` (DPES-1108 phase 7) writes the sentence a coordinator's charter is
 /// rendered from and the global orchestrator routes by: persistent text every later prompt
 /// carries, like a note.
+///
+/// `storage.cleanup` (DPES-1220) removes history and worktree folders the user chose to clear
+/// under the retention settings, so only the user's app may start it. The other storage methods
+/// only read or preview, and stay open to a token-only session.
 #[rustfmt::skip]
 pub const USER_ONLY_METHODS: &[&str] = &[
     "actions.resolve",
@@ -136,6 +140,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "coordinator.set_scope",
     "cli_permissions.grant",
     "cli_permissions.revoke",
+    "storage.cleanup",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

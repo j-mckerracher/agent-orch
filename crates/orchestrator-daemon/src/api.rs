@@ -21,6 +21,7 @@ use orchestrator_core::contract::{
 };
 use orchestrator_core::identity::ProcessClassification;
 use orchestrator_core::records::{Project, Workspace};
+use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
 use orchestrator_git::delivery::{
@@ -43,9 +44,10 @@ use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 
 use crate::executor::{
     agent_command, placeholder_status_dir, serving, submit_channel, ChannelSupport, Executor,
-    ExecutorConfig, StopGate, COPILOT_RUNS_DIR,
+    ExecutorConfig, SlotGate, StopGate, COPILOT_RUNS_DIR,
 };
 use crate::idempotency;
+use crate::retention::RetentionService;
 use orchestrator_diagnostics::Level;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
@@ -93,6 +95,13 @@ pub(crate) struct DaemonApi {
     /// Closed by an accepted idle shutdown. Requests, the scheduler and the background passes hold
     /// a read guard while they work, so none can start after it closes.
     stop_gate: StopGate,
+    /// The retention passes: the thread that runs them, and the cleanup a `storage.cleanup`
+    /// request runs (see `retention`).
+    retention: Arc<RetentionService>,
+    /// Held while a slot is leased or removed, shared with the executor (see `retention`).
+    slot_gate: SlotGate,
+    /// The last measured storage report, served until it is stale (see `storage_rpc`).
+    usage_cache: Mutex<Option<StorageUsageReport>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -328,6 +337,16 @@ impl DaemonApi {
         conversations.recover()?;
         let feed = config.load_feed.then(|| config.load.clone());
         let host = host::HostService::new(data_dir, feed);
+        let stop_gate = StopGate::default();
+        let slot_gate = SlotGate::default();
+        let retention = RetentionService::new(
+            store.clone(),
+            &config,
+            slot_gate.clone(),
+            stop_gate.clone(),
+            Arc::new(wake::SystemClock),
+        )
+        .map(Arc::new)?;
         let api = Self {
             store,
             config,
@@ -344,7 +363,10 @@ impl DaemonApi {
             grant_try_state: Mutex::new(grant_matcher::TryState::default()),
             github,
             landing: landing::LandingState::default(),
-            stop_gate: StopGate::default(),
+            stop_gate,
+            slot_gate,
+            retention,
+            usage_cache: Mutex::new(None),
         };
         api.reconcile_actions();
         Ok(api)
@@ -365,6 +387,7 @@ impl DaemonApi {
             config,
             api.stop_gate.clone(),
             api.conversations.board(),
+            api.slot_gate.clone(),
         )?;
         // Recovery settles the batches a crash left running before the loop starts, so a
         // restart never makes a second turn for one record.
@@ -382,6 +405,7 @@ impl DaemonApi {
         // A transient store error is logged inside and does not stop startup.
         let _ = wake.recover();
         wake.start();
+        api.retention.start();
         api.executor = Some(executor);
         api.wake = Some(wake);
         api.host.start();
@@ -396,6 +420,7 @@ impl DaemonApi {
         if let Some(wake) = &self.wake {
             wake.stop();
         }
+        self.retention.stop();
         if let Some(executor) = &self.executor {
             executor.shutdown();
         }
@@ -524,6 +549,10 @@ impl RpcHandler for DaemonApi {
             "host.metrics" => self.host_metrics(params),
             "settings.get" => self.settings_get(params),
             "settings.set" => self.settings_set(params),
+            "storage.usage" => self.storage_usage(params),
+            "storage.usage.refresh" => self.storage_usage_refresh(params),
+            "storage.preview" => self.storage_preview(params),
+            "storage.cleanup" => self.storage_cleanup(params),
             "monitoring.get" => self.monitoring_get(params),
             "monitoring.set" => self.monitoring_set(params),
             "monitoring.ack" => self.monitoring_ack(params),
@@ -2548,6 +2577,8 @@ mod thinking;
 use review::map_review_error;
 #[path = "api_settings.rs"]
 mod settings;
+#[path = "api_storage.rs"]
+mod storage_rpc;
 #[path = "api_usage.rs"]
 mod usage;
 #[path = "api_usage_local.rs"]
@@ -2568,6 +2599,10 @@ mod queue_tests;
 #[cfg(test)]
 #[path = "api_settings_tests.rs"]
 mod settings_tests;
+
+#[cfg(test)]
+#[path = "api_storage_tests.rs"]
+mod storage_tests;
 #[path = "api_work_classes.rs"]
 mod work_classes;
 #[path = "api_workstream_plan.rs"]

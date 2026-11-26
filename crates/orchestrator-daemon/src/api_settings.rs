@@ -36,12 +36,16 @@
 //!   JSON `null` clears it and an absent field leaves it. Setting it registers the directory as
 //!   an in-place project unless it is already a project (see `api_home_directory.rs`). The log
 //!   line says the setting was set or cleared, never where.
+//! - DPES-1220 adds `retention`, the stored cleanup settings (`RetentionSettings`). It is always
+//!   present in both answers, and an optional group of `settings.set` that replaces every field. A
+//!   value out of range is `InvalidParams`, and nothing is written.
 
 use std::time::Instant;
 
 use orchestrator_core::load_gate::{
     LoadLimits, LoadMeter, LoadStatus, Reading, Unknown, MIN_LIMIT, OFF,
 };
+use orchestrator_core::retention::RetentionSettings;
 use orchestrator_store::{
     DispatchDefaults, LoadPatch, McpPatch, OrchestratorSettings, SettingsPatch, SupervisionPatch,
     WakeLimitsPatch,
@@ -102,6 +106,9 @@ struct SetParams {
         skip_serializing_if = "Option::is_none"
     )]
     orchestrator_rules: Option<Option<String>>,
+    /// The retention settings (DPES-1220). The group replaces every field, so it names them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retention: Option<RetentionSettings>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -298,6 +305,7 @@ impl DaemonApi {
             && request.dispatch_defaults.is_none()
             && request.autonomous_actions.is_none()
             && request.orchestrator_rules.is_none()
+            && request.retention.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -312,6 +320,9 @@ impl DaemonApi {
         }
         if let Some(mcp) = &request.mcp {
             mcp.validate()?;
+        }
+        if let Some(retention) = &request.retention {
+            retention.validate().map_err(|_| RpcError::InvalidParams)?;
         }
         if let Some(defaults) = &request.dispatch_defaults {
             defaults.validate().map_err(settings_store_error)?;
@@ -401,7 +412,7 @@ impl DaemonApi {
                     dispatch_defaults: request.dispatch_defaults.clone(),
                     autonomous_actions: request.autonomous_actions,
                     orchestrator_rules: orchestrator_rules.clone(),
-                    retention: None,
+                    retention: request.retention,
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));
@@ -440,6 +451,9 @@ impl DaemonApi {
                 }
                 if request.dispatch_defaults.is_some() {
                     fields.push(("dispatch_defaults", "updated".to_owned()));
+                }
+                if request.retention.is_some() {
+                    fields.push(("retention", "updated".to_owned()));
                 }
                 // The log names the change or byte length, never the raw user text.
                 if let Some(rules) = &orchestrator_rules {
@@ -528,6 +542,7 @@ impl DaemonApi {
             "dispatch_defaults": settings.dispatch_defaults,
             "autonomous_actions": settings.autonomous_actions,
             "orchestrator_rules": settings.orchestrator_rules,
+            "retention": settings.retention,
         }))
     }
 }

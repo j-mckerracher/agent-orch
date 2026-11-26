@@ -508,6 +508,11 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         }
         "host.metrics" => Some(Capability::Host),
         "settings.get" | "settings.set" => Some(Capability::Settings),
+        // DPES-1220: the storage report, its preview and the cleanup share the settings
+        // capability. Only `storage.cleanup` is user-only (approver.rs).
+        "storage.usage" | "storage.usage.refresh" | "storage.preview" | "storage.cleanup" => {
+            Some(Capability::Settings)
+        }
         "monitoring.get" | "monitoring.set" | "monitoring.ack" => Some(Capability::Monitoring),
         "holds.set" | "holds.release" | "holds.list" => Some(Capability::Holds),
         // DPES-1108 phase 3: questions held for the user share the holds capability. All four
