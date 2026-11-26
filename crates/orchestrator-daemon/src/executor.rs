@@ -96,6 +96,9 @@ pub(crate) struct ExecutorConfig {
     pub(crate) copilot_program: Option<PathBuf>,
     /// The bundled treehouse program that leases each task's worktree.
     pub(crate) treehouse_program: PathBuf,
+    /// Pool directories (`<pool>/<repo>-<hex>/<slot>/<repo>`) whose work trees are registered as
+    /// projects: the app's own pool and the user's `~/.treehouse`.
+    pub(crate) treehouse_pools: Vec<PathBuf>,
     /// Whether Copilot runs pass `--max-ai-credits`, a soft cap. Off unless the
     /// daemon starts with `AGENT_ORCH_COPILOT_CREDIT_CAP=1` (DPES-1105 O2).
     pub(crate) copilot_credit_cap: bool,
@@ -287,6 +290,7 @@ impl ExecutorConfig {
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
             copilot_program: std::env::var_os("AGENT_ORCH_COPILOT_PROGRAM").map(PathBuf::from),
             treehouse_program: treehouse_program(),
+            treehouse_pools: treehouse_pools(data_dir),
             copilot_credit_cap: std::env::var("AGENT_ORCH_COPILOT_CREDIT_CAP").as_deref()
                 == Ok("1"),
             copilot_sign_in: Arc::default(),
@@ -330,6 +334,21 @@ fn treehouse_program() -> PathBuf {
     }
     // An empty path never spawns, so a missing sidecar fails the lease, never falls back to PATH.
     std::env::current_exe().map_or_else(|_| PathBuf::new(), |exe| exe.with_file_name(name))
+}
+
+/// The pools registered as projects. Unit tests have none, so a developer's own `~/.treehouse`
+/// never leaks into a project list a test reads.
+fn treehouse_pools(data_dir: &Path) -> Vec<PathBuf> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let user = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".treehouse"));
+    std::iter::once(data_dir.join("worktrees").join(".treehouse"))
+        .chain(user)
+        .collect()
 }
 
 /// The treehouse binary the tests lease worktrees with, from `AGENT_ORCH_TREEHOUSE_PROGRAM`.
