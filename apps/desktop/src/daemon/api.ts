@@ -942,7 +942,7 @@ export class DaemonApi {
     return this.session.request("cli_permissions.list", { include_ended: includeEnded, limit });
   }
 
-  /** Grants one guarded CLI for a duration and scope. User-only. */
+  /** Grants one CLI for a duration and scope. User-only. */
   async cliPermissionsGrant(params: CliGrantsGrantParams): Promise<CliGrantsGrantResultWire> {
     if (params.scope.kind === "project") realId(params.scope.id);
     return this.session.request("cli_permissions.grant", params);

@@ -1740,8 +1740,17 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             in_place: false,
             git_dirs: &git,
         };
-        agent_command(&config, agent, "do it", None, permission, None, channel, &[])
-            .map(|(_, args)| args)
+        agent_command(
+            &config,
+            agent,
+            "do it",
+            None,
+            permission,
+            None,
+            channel,
+            &CliGuardProjection::default(),
+        )
+        .map(|(_, args)| args)
     };
     let new = TaskSession::New("u-1");
     let resume = TaskSession::Resume("u-1");

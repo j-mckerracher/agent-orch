@@ -1342,7 +1342,7 @@ fn agent_commands_carry_the_whole_objective_and_windows_refuses_a_65000_characte
             Default::default(),
             None,
             crate::executor::submit_channel(&status_dir, crate::executor::ChannelSupport::ALL),
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         assert!(
@@ -1362,7 +1362,7 @@ fn agent_commands_carry_the_whole_objective_and_windows_refuses_a_65000_characte
         Default::default(),
         None,
         crate::executor::submit_channel(&status_dir, crate::executor::ChannelSupport::ALL),
-        &[],
+        &CliGuardProjection::default(),
     )
     .is_none());
 }
