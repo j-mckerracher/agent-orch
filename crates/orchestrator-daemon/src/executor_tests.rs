@@ -103,6 +103,7 @@ impl Fixture {
             copilot_sign_in: Default::default(),
             compatibility: Default::default(),
             limits: SchedulerLimits::default(),
+            treehouse_pools: Vec::new(),
             admission: Default::default(),
             poll: Duration::from_millis(25),
             wait_for_exit_before_identity: false,

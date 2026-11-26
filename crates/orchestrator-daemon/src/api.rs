@@ -308,6 +308,8 @@ impl DaemonApi {
         );
         home_directory::clear_stale_in_place_flags(&store)
             .map_err(|_| "cannot clear stale in-place flags".to_owned())?;
+        treehouse_projects::register_treehouse_projects(&store, &config.treehouse_pools)
+            .map_err(|_| "cannot register treehouse projects".to_owned())?;
         // The saved limits apply before anything can start a task.
         let settings = store
             .orchestrator_settings()
@@ -704,6 +706,17 @@ impl DaemonApi {
         } else {
             parse_params(params)?
         };
+        {
+            let _guard = self
+                .idempotency_gate
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            treehouse_projects::register_treehouse_projects(
+                &self.store,
+                &self.config.treehouse_pools,
+            )
+            .map_err(map_store_error)?;
+        }
         let archived = if request.include_archived {
             Vec::new()
         } else {
@@ -2589,6 +2602,8 @@ mod storage_rpc;
 mod usage;
 #[path = "api_usage_local.rs"]
 mod usage_local;
+#[path = "api_treehouse_projects.rs"]
+mod treehouse_projects;
 #[path = "wake.rs"]
 pub(crate) mod wake;
 #[path = "wake_events.rs"]
@@ -2597,6 +2612,9 @@ pub(crate) mod wake_events;
 #[cfg(test)]
 #[path = "api_usage_tests.rs"]
 mod usage_tests;
+#[cfg(test)]
+#[path = "api_treehouse_projects_tests.rs"]
+mod treehouse_projects_tests;
 
 #[cfg(test)]
 #[path = "api_queue_tests.rs"]

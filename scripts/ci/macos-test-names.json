@@ -847,6 +847,8 @@
    "api::review_tests::evidence_shows_two_attempts_with_requested_and_reported_models",
    "api::review_tests::evidence_without_sessions_has_an_empty_attempt_list",
    "api::usage_tests::non_file_token_warning_configuration_is_disclosed_and_usage_still_records",
+   "api::treehouse_projects_tests::every_slot_of_a_pool_is_listed_as_a_project_and_a_later_slot_appears_without_a_restart",
+   "api::treehouse_projects_tests::a_slot_whose_project_was_removed_stays_removed",
    "api::work_classes::tests::a_broken_settings_file_refuses_a_named_class_but_not_a_plain_submission",
    "api::work_classes::tests::a_missing_file_is_off_and_a_bad_file_is_disclosed_not_fatal",
    "api::work_classes::tests::names_are_lowercase_slugs_of_at_most_32_characters",
