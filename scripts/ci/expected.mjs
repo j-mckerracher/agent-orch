@@ -259,8 +259,8 @@ export const MACOS = {
 // Measured by `node --test "scripts/**/*.test.mjs"` on main and by the macOS node-self-tests gate in CI run 43968335824.
 // 146 = 137 + the 9 tests of sync-expected.test.mjs, counted by `node --test "scripts/**/*.test.mjs"`.
 // 149 = 147 + the macOS job coverage and selection tests in windows-jobs.test.mjs.
-// 185 = 173 + the 12 tests of local-instance.test.mjs (scripts/smoke, the smoke instance launcher).
-export const NODE_SELF_TESTS = { passed: 185 };
+// 191 = 173 + the 18 tests of local-instance.test.mjs (scripts/smoke, the smoke instance launcher).
+export const NODE_SELF_TESTS = { passed: 191 };
 
 // The harness-free lifecycle test prints `STEP 1` .. `STEP n`, then `lifecycle: PASS`.
 export const LIFECYCLE_STEPS = 8;
