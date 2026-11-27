@@ -207,6 +207,7 @@ describe("Review queue against a daemon", () => {
     await connected((f) => {
       questions(f);
       f.failNext("decisions.answer", { code: -32011, message: "closed" });
+      f.delayNext("decisions.answer", 200);
     });
     const row = (await screen.findByText("Which database?")).closest("li")!;
     await userEvent.type(within(row).getByRole("textbox"), "Postgres");

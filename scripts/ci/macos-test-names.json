@@ -126,7 +126,7 @@
    "session::tests::shutdown_if_idle_is_refused_when_the_handler_vetoes_and_the_server_keeps_serving",
    "session::tests::shutdown_if_idle_is_busy_while_a_handler_is_in_flight_then_stops_when_idle",
    "session::tests::shutdown_if_idle_needs_the_health_capability_and_an_authenticated_session",
-   "integration_tests::a_named_invalid_params_refusal_keeps_its_code_and_carries_its_message",
+   "integration_tests::a_named_refusal_keeps_its_code_and_message_and_flags_a_new_request_id",
    "cloud_tests::no_daemon_token_is_refused_before_connecting",
    "cloud_tests::a_daemon_with_no_cloud_origin_refuses_every_method_as_invalid_params",
    "cloud_tests::a_session_without_the_approver_secret_is_refused_before_the_handler",
