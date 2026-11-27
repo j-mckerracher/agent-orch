@@ -20,7 +20,8 @@ export const WINDOWS = {
   // DPES-1105 action proposals (PR #113, CI run 43981399384, measured on Windows): 3 call-context tests, so 59 becomes 62.
   // DPES-1105 action resolve (PR #116, CI run 43998558420, measured on Windows): the ipc lib has 64 tests.
   // DPES-1105 approver credential and task actions (CI run 44023050296, measured on Windows): the ipc lib has 83 tests.
-  ipc: { passed: 126, sequence: [126, 0] },
+  // DPES-881 adds the 5 portable cloud_tests (typed cloud client methods, CI run 45975758960): 126 becomes 131.
+  ipc: { passed: 131, sequence: [131, 0] },
   // Derived from cfg gates: the library loses executor::tests,
   // conversation_orphans, conversation_agent::launch and 4 other unix-only tests and gains one
   // cfg(windows) test; conversation_runtime loses 2 unix tests (11 passed + 1 #[ignore]);
@@ -69,13 +70,15 @@ export const WINDOWS = {
   // With main merged (DPES-1106): one real-daemon test and the agent_thinking store binary (5) plus one store lib test; re-synced from CI.
   // DPES-1106 adds one portable daemon test (tasks.message, api_authority_tests): 738 becomes 739, unit binary 633 becomes 634.
   // The wake brief keeps a worker's note (line cap 512) and adds one portable daemon test: 739 becomes 740, unit binary 634 becomes 635.
-  daemon: { passed: 983, ignored: 1, sequence: [868, 98, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
+  // DPES-881 adds 4 portable api::cloud tests (refusal codes, start_not_accepted cause, bucket pre-check, CI run 45975758960).
+  daemon: { passed: 987, ignored: 1, sequence: [872, 98, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The ipc lib is 59 on Windows (58 plus the selection capability test), so 59 - 14 = 45 are filtered out (CI run 43734333632).
   // PR #113, CI run 43981399384: the Windows ipc lib has 62 tests, so 48 are filtered out.
   // CI run 43998558420: the Windows ipc lib has 64 tests, so 50 are filtered out.
   // CI run 44023050296: the Windows ipc lib has 83 tests, so 69 are filtered out.
-  windowsTransport: { passed: 14, sequence: [14], filteredOut: 112 },
+  // CI run 45975758960 (DPES-881): the Windows ipc lib has 131 tests, so 117 are filtered out.
+  windowsTransport: { passed: 14, sequence: [14], filteredOut: 117 },
   // DPES-1105 approver credential (CI run 44023050296, measured on Windows): four host tests (launch and the real-daemon bridge), 18 passed.
   tauri: { passed: 76, sequence: [76, 0, 0] },
   // Derived from the sources' cfg gates and checked against the Priority 12r2 Windows run, which
@@ -140,7 +143,8 @@ export const MACOS = {
   // DPES-1105 action proposals (PR #113, CI run 43981399384, measured on macOS): 3 call-context tests, so 58 becomes 61.
   // DPES-1105 action resolve (PR #116, CI run 43994386560, measured on macOS): the ipc lib has 63 tests.
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): the ipc lib has 82 tests.
-  ipc: { passed: 126, sequence: [126, 0] },
+  // DPES-881 adds the 5 portable cloud_tests (typed cloud client methods, CI run 45975758960): 126 becomes 131.
+  ipc: { passed: 131, sequence: [131, 0] },
   // The new fast-exit executor test is Unix-only; Windows counts remain unchanged.
   // Measured on the DPES-1105 branch: the unit binary gains the 8 history tests (176 becomes 184), then the
   // Claude Code model alias argv test (184 becomes 185). The AI usage module (api::usage_local, three tests) landed on
@@ -184,7 +188,8 @@ export const MACOS = {
   // DPES-1106 adds one portable daemon test and one unix-only executor test: 882 becomes 884, unit binary 750 becomes 752.
   // The wake brief adds one portable daemon test: 884 becomes 885, unit binary 752 becomes 753.
   // Background catalog warming, stale-while-revalidate, and disk persistence add 3 Unix-only model_selection tests: 963 becomes 966, unit binary 824 becomes 827.
-  daemon: { passed: 1192, ignored: 1, sequence: [1043, 104, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
+  // DPES-881 adds 4 portable api::cloud tests (refusal codes, start_not_accepted cause, bucket pre-check, CI run 45975758960).
+  daemon: { passed: 1196, ignored: 1, sequence: [1047, 104, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured
