@@ -1093,4 +1093,22 @@ describe("AppData cloud run actions (DPES-881)", () => {
 
     expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
   });
+
+  it("reads status and log and cancels each on a connection of its own", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("cloud.status", { run_id: RUN, state: "running", failure: null });
+    fake.stub("cloud.logs", { attempt: 1, entries: [], gaps: [], next_cursor: null, caught_up: true, watermark: 0 });
+    fake.stub("cloud.cancel", { run_id: RUN, state: "cancel_requested", failure: null });
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    const opened = fake.openRequests.length;
+
+    await data.cloudRunStatus(RUN);
+    await data.cloudRunLogs(RUN);
+    await data.cancelCloudRun(RUN);
+
+    expect(fake.openRequests.length - opened).toBe(3);
+    expect(fake.live).toHaveLength(1);
+  });
 });
