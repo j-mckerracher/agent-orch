@@ -24,8 +24,9 @@ const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 const MIN_RUNTIME_SECONDS: u64 = 60;
 const MAX_RUNTIME_SECONDS: u64 = 2 * 60 * 60;
 const MAX_LOG_LIMIT: u32 = 500;
-/// States that follow an accepted start. A run in any other state did not start.
-const STARTED_STATES: [&str; 7] = [
+/// Run states a submit replay answers with the run's receipt: those after an accepted start, and the terminal
+/// ones, whose receipt is the run's original result. Any other state did not start.
+const STARTED_STATES: [&str; 10] = [
     "queued",
     "dispatching",
     "starting",
@@ -33,6 +34,9 @@ const STARTED_STATES: [&str; 7] = [
     "collecting",
     "reconciling",
     "succeeded",
+    "failed",
+    "timed_out",
+    "cancelled",
 ];
 /// Attempts at the start. A lost or transient answer is retried with the identical body, which the
 /// service answers from the recorded receipt while the source generation is still held.
@@ -940,6 +944,70 @@ mod tests {
             uploads, 1,
             "the source is uploaded once; a replay past upload uploads nothing"
         );
+        assert_eq!(starts, 1, "the run is started once");
+    }
+
+    #[test]
+    fn a_replay_of_a_run_that_started_and_then_failed_returns_its_receipt() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let source = export(&dir);
+        let start_target = format!("/v1/runs/{RUN_ID}:start");
+        let served_start = start_target.clone();
+        let runs_created = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs_created);
+        let mut started = false;
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") if !started => {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Response::json(
+                        200,
+                        json!({
+                            "run": run_view("awaiting_upload"),
+                            "upload": upload_capability(&base),
+                        }),
+                    )
+                }
+                // Once started, the run has failed on the service, and a replay sees the failure.
+                ("POST", "/v1/runs") => Response::json(
+                    200,
+                    json!({
+                        "run": {
+                            "run_id": RUN_ID,
+                            "state": "failed",
+                            "failure": {"code": "agent_failed", "message": "the agent exited"},
+                        },
+                        "upload": null,
+                    }),
+                ),
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("POST", target) if target == served_start => {
+                    started = true;
+                    Response::json(200, json!({"run_id": RUN_ID, "state": "queued"}))
+                }
+                _ => not_found(),
+            }
+        });
+
+        let client = test_client(&server.base);
+        // The first submit starts the run; the service then fails it before the caller retries.
+        submit(&client, &submit_request(source.clone(), Some(REQUEST_ID)))
+            .expect("the first submit starts the run");
+
+        let receipt = submit(&client, &submit_request(source, Some(REQUEST_ID)))
+            .expect("a replay of a started run returns its receipt, not a refusal");
+        assert_eq!(receipt["run_id"], RUN_ID);
+        assert_eq!(receipt["request_uuid"], REQUEST_ID);
+        assert_eq!(receipt["status"], "failed");
+        assert_eq!(runs_created.load(Ordering::SeqCst), 1, "only the first create made a run");
+        let seen = server.requests.lock().expect("recorded requests");
+        let uploads = seen.iter().filter(|r| r.method == "PUT").count();
+        let starts = seen.iter().filter(|r| r.target == start_target).count();
+        assert_eq!(uploads, 1, "the source is uploaded once");
         assert_eq!(starts, 1, "the run is started once");
     }
 
