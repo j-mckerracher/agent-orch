@@ -182,6 +182,21 @@ pub struct TaskContract {
     /// omitted from the contract JSON so existing digests are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_item: Option<WorkItem>,
+    /// Optional short summary title (1 to 5 words) for lists and headers.
+    /// Absent on legacy contracts, and omitted from JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl TaskContract {
+    /// Short title when present and non-blank, otherwise the full objective.
+    pub fn display_title(&self) -> &str {
+        self.title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.objective)
+    }
 }
 
 /// Errors from [`validate`]. Each variant names the invariant that failed.
@@ -219,6 +234,8 @@ pub enum ContractError {
     UnconfirmedCriterion,
     /// A work item title, ask or criterion is blank; the payload names it.
     EmptyWorkItemField(&'static str),
+    /// Task title is blank or exceeds [`limits::MAX_TASK_TITLE_WORDS`] words.
+    InvalidTitle,
 }
 
 /// Size bounds for untrusted contract fields. The 1 MiB IPC frame is the
@@ -233,6 +250,10 @@ pub enum ContractError {
 pub mod limits {
     /// Objective text, in bytes.
     pub const MAX_OBJECTIVE_BYTES: usize = 64 * 1024;
+    /// Task title, in whitespace-separated words.
+    pub const MAX_TASK_TITLE_WORDS: usize = 5;
+    /// Task title, in bytes.
+    pub const MAX_TASK_TITLE_BYTES: usize = 120;
     /// Agent name, in bytes.
     pub const MAX_AGENT_BYTES: usize = 64;
     /// Project and parent identifiers, in bytes. Project ids are repository
@@ -289,6 +310,9 @@ impl std::fmt::Display for ContractError {
                 write!(f, "every acceptance criterion must be confirmed")
             }
             ContractError::EmptyWorkItemField(field) => write!(f, "{field} must be non-empty"),
+            ContractError::InvalidTitle => {
+                write!(f, "task title must be 1 to 5 words")
+            }
         }
     }
 }
@@ -301,6 +325,9 @@ impl std::error::Error for ContractError {}
 pub fn validate(contract: &TaskContract) -> Result<(), ContractError> {
     if contract.objective.trim().is_empty() {
         return Err(ContractError::EmptyObjective);
+    }
+    if let Some(title) = &contract.title {
+        validate_task_title(title)?;
     }
     if contract.agent.trim().is_empty() {
         return Err(ContractError::EmptyAgent);
@@ -363,6 +390,23 @@ fn check_free_text(field: &'static str, value: &str) -> Result<(), ContractError
         |c: char| (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || is_bidi_control(c);
     if value.chars().any(disallowed) {
         return Err(ContractError::DisallowedCharacter(field));
+    }
+    Ok(())
+}
+
+/// Validate an optional task title: 1 to [`limits::MAX_TASK_TITLE_WORDS`] words,
+/// single-line, at most [`limits::MAX_TASK_TITLE_BYTES`] bytes, no control or bidi chars.
+pub fn validate_task_title(title: &str) -> Result<(), ContractError> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(ContractError::InvalidTitle);
+    }
+    check_text("title", title, limits::MAX_TASK_TITLE_BYTES)?;
+    if title.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+        return Err(ContractError::DisallowedCharacter("title"));
+    }
+    if trimmed.split_whitespace().count() > limits::MAX_TASK_TITLE_WORDS {
+        return Err(ContractError::InvalidTitle);
     }
     Ok(())
 }
@@ -559,6 +603,7 @@ pub fn validate_proposal(proposal: &TaskProposal, envelope: &Authorization) -> V
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     match validate(&probe) {
         Ok(()) => Validation::Accept,
@@ -591,6 +636,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         }
     }
 
@@ -1146,5 +1192,44 @@ mod tests {
             "Line one\r\n\tindented line two, caf\u{e9} \u{1f600} \u{5e9}\u{5dc}\u{5d5}\u{5dd}"
                 .into();
         assert_eq!(validate(&c), Ok(()));
+    }
+
+    #[test]
+    fn validate_task_title_enforces_word_byte_and_character_limits() {
+        assert_eq!(validate_task_title("Refactor"), Ok(()));
+        assert_eq!(validate_task_title("Create Phase 3 board.json"), Ok(()));
+        assert_eq!(validate_task_title("one two three four five"), Ok(()));
+        assert_eq!(
+            validate_task_title("one two three four five six"),
+            Err(ContractError::InvalidTitle)
+        );
+        assert_eq!(validate_task_title(""), Err(ContractError::InvalidTitle));
+        assert_eq!(validate_task_title("   "), Err(ContractError::InvalidTitle));
+        assert_eq!(
+            validate_task_title("line one\nline two"),
+            Err(ContractError::DisallowedCharacter("title"))
+        );
+        assert_eq!(
+            validate_task_title("line\ttwo"),
+            Err(ContractError::DisallowedCharacter("title"))
+        );
+        assert_eq!(
+            validate_task_title("a\u{202e}b"),
+            Err(ContractError::DisallowedCharacter("title"))
+        );
+        assert_eq!(
+            validate_task_title(&"a".repeat(limits::MAX_TASK_TITLE_BYTES + 1)),
+            Err(ContractError::FieldTooLarge("title"))
+        );
+    }
+
+    #[test]
+    fn task_contract_display_title_prefers_title_and_falls_back_to_objective() {
+        let mut c = contract();
+        assert_eq!(c.display_title(), "Add unit tests");
+        c.title = Some("Short task title".into());
+        assert_eq!(c.display_title(), "Short task title");
+        c.title = Some("   ".into());
+        assert_eq!(c.display_title(), "Add unit tests");
     }
 }

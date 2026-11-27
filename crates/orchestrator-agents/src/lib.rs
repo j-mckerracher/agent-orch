@@ -39,7 +39,9 @@ pub use catalog::{
 pub use claude_code_adapter::ClaudeCodeAdapter;
 pub use claude_code_stream_adapter::{ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle};
 pub use codex_adapter::CodexAdapter;
-pub use codex_app_server_adapter::{CodexAppServerAdapter, CodexAppServerHandle};
+pub use codex_app_server_adapter::{
+    CodexAppServerAdapter, CodexAppServerHandle, CodexSessionProfile,
+};
 pub use codex_parser::{Parser, ProtocolViolation};
 pub use contract::{
     is_web_tool, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle,
@@ -51,7 +53,7 @@ pub use copilot_adapter::{
     CopilotAdapter, CopilotRun, COPILOT_AGENT, PINNED_VERSION as COPILOT_PINNED_VERSION,
 };
 pub use copilot_sign_in::{CopilotSignIn, SignInRecord, SignInState};
-pub use locate::locate_program;
+pub use locate::{locate_program, path_with_install_dirs};
 pub use mcp_wiring::{McpWiring, MCP_SERVER_NAME, MCP_TOOLS};
 pub use pi_rpc_adapter::PiRpcAdapter;
 pub use routing::{

@@ -4,7 +4,7 @@
  * for Global, project and workstream turns. D11 prefers queue.snapshot with tasks.list and
  * approvals.list. D12 uses usage.summary and the usage.localTools methods; D13 uses host.metrics; D14 uses
  * agents.capabilities/catalog/validate_selection; D16 joins approvals.list and tasks.list and adds actions.pending;
- * D17 uses settings.get and settings.set. D15 indexes D9 and D16 locally. No daemon method is added here.
+ * D17 uses settings.get, settings.set and the storage.* methods. D15 indexes D9 and D16 locally. No daemon method is added here.
  *
  * Failed reads retain daemon provenance and never fall back to fixtures. Missing
  * methods are unsupported; other failures are unavailable. Unobserved metadata
@@ -37,6 +37,7 @@ import { createLiveHolds, HOLDS_METHODS } from "./holds";
 import { createLiveQuestions, QUESTIONS_METHODS } from "./questions";
 import { createLiveProjectDefaults, PROJECT_DEFAULTS_METHODS } from "./projectDefaults";
 import { createLiveSettings, SETTINGS_METHODS } from "./settingsLive";
+import { createLiveStorage, STORAGE_METHODS } from "./storage";
 import { createLiveLocalToolsSource } from "./localToolsLive";
 import { createLiveUsageSource } from "./usageLive";
 import { createLiveWorkstreams } from "./workstreamsLive";
@@ -327,6 +328,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
   const grants = createLiveGrants(connection, prov("D17", GRANTS_METHODS), keys, now);
   const cliPermissions = createLiveCliPermissions(connection, prov("D17", CLI_PERMISSIONS_METHODS), keys, now);
   const memory = createLiveMemory(connection, prov("D17", MEMORY_METHODS), keys, now);
+  const storage = createLiveStorage(connection, prov("D17", STORAGE_METHODS), now);
 
   return {
     workstreams,
@@ -347,5 +349,6 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     grants,
     cliPermissions,
     memory,
+    storage,
   };
 }

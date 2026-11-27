@@ -52,6 +52,65 @@ The orchestrator can propose a new preference. You see the key and the text on t
 
 Do not put passwords or tokens in an entry. The daemon refuses entries that look like these. A file path is allowed.
 
+### Standing brief
+
+The standing brief holds the goals, direction, constraints and current plan of one conversation: the Global orchestrator, a workstream, or a project. The orchestrator keeps it current, and you can add, edit or remove an entry under **Standing brief for** on the Orchestrator page. Each entry has a short key and one line of text of up to 280 bytes, and the whole brief is limited to 2,048 bytes for each conversation. A replaced or removed entry moves to **Removed entries**, and you can restore it from there.
+
+### Open commitments
+
+Open commitments are things the orchestrator promised and has not done yet. Each one stays under **Open commitments for** until it is done or removed, and removing one closes it. Each conversation's commitments are limited to 1,024 bytes. A commitment that names a finished task keeps that task from being removed by retention.
+
+## Storage
+
+Storage shows what MCAO keeps on this machine and how long it keeps each kind of record. Saving removes nothing by itself. A cleanup pass applies the saved settings when the daemon starts, and once a day after that.
+
+### Current use
+
+Storage shows the database against its size limit, the task status files, and the worktrees. Below them it breaks the database down by record kind and by orchestrator, and it lists each project's worktrees with their dependency folders. Select **Refresh figures** to measure again.
+
+### Record retention
+
+**Save storage settings** saves all eleven settings together. Each setting offers the choices below. The choice that means no limit is named Forever, Never or Off, depending on the setting. The defaults are the ones shown.
+
+| Setting | Choices | Default |
+| --- | --- | --- |
+| Conversation messages kept | 7, 14, 30, 90, 180, 365 days, Forever | 90 days |
+| Agent activity kept | 7, 14, 30, 90 days | 14 days |
+| Decision log kept | 30, 90, 180, 365 days, Forever | 180 days |
+| Session handoffs kept per conversation | Newest 1, 5 or 20 | Newest 5 |
+| Brief versions kept per conversation | Newest 1, 10 or 50 | Newest 10 |
+| Finished tasks kept | 30, 90, 180, 365 days, Forever | 90 days |
+| Dependency folders removed after idle | 1 day, 7 days, 30 days, Never | 7 days |
+| Idle worktrees removed after | 7, 30, 90 days, Never | 30 days |
+| Database size limit | 100 MB, 250 MB, 500 MB, 1 GB, Off | 250 MB |
+| Live orchestrator sessions at most | 1 to 16 | 4 |
+| Stop an idle session after (minutes) | 5 to 1440 | 30 |
+
+### What is always kept
+
+These records stay whatever the settings say.
+
+- The newest 20 of your messages and the newest 20 automatic updates in each conversation.
+- Agent activity of a session that is running.
+- A decision about an open task or workstream.
+- A finished task with unlanded work, or one that an open commitment names.
+
+### Size limit
+
+The database size limit removes the oldest messages and activity first, whatever their age. Decisions and handoffs are never removed for the size limit. When the database is still over the limit after that, Storage says that only protected records are left.
+
+### Preview before a shorter setting
+
+A save that makes something shorter first lists what it would remove, with **Confirm and save** and **Cancel**. Nothing is removed by the preview or by Cancel. A save that shortens nothing goes through at once. If the preview cannot be read, nothing is saved.
+
+### Clean up now
+
+**Clean up now** runs one cleanup pass with the saved settings and reports what it freed. It removes nothing beyond what those settings allow.
+
+### Locked storage settings
+
+Saving and **Clean up now** need the app to be the approver, as described in "When settings are locked". Storage use can be read without it.
+
 ## Notifications
 
 **Settings** > **Notifications** controls the desktop reminders for decisions that wait for you. These controls apply when you click them. The page has no **Save changes** bar. Each button shows what happened next to it:

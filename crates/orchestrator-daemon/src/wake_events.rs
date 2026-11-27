@@ -113,13 +113,24 @@ fn redact_word(word: &str, tokens: bool, paths: bool) -> String {
     }
 }
 
-/// "t-12 (Fix the login bug)", or just the id when the task has no objective.
+/// "t-12 (Fix the login bug)", with the request the user made when they started the task, or just
+/// the id when the task has neither.
 fn describe(task_id: &str, facts: Option<&TaskWakeFacts>) -> String {
     let id = safe_id(task_id);
-    match facts.map(|facts| redact(&facts.objective)) {
-        Some(objective) if !objective.trim().is_empty() => format!("Task {id} ({objective})"),
-        _ => format!("Task {id}"),
-    }
+    let objective = facts
+        .map(|facts| redact(&facts.objective))
+        .filter(|objective| !objective.trim().is_empty());
+    let asked = facts
+        .and_then(|facts| facts.request_text.as_deref())
+        .map(redact)
+        .filter(|asked| !asked.trim().is_empty());
+    let detail = match (objective, asked) {
+        (Some(objective), Some(asked)) => format!("{objective}; the user asked: {asked}"),
+        (Some(objective), None) => objective,
+        (None, Some(asked)) => format!("the user asked: {asked}"),
+        (None, None) => return format!("Task {id}"),
+    };
+    format!("Task {id} ({detail})")
 }
 
 /// One durable event gives zero or one candidate. `facts` are the task's, when it still exists.
@@ -470,6 +481,7 @@ mod tests {
             summary: None,
             report_only: false,
             wait_note: None,
+            request_text: None,
         }
     }
 
@@ -694,6 +706,33 @@ mod tests {
         assert_eq!(
             redact_snapshot(&format!("- Ship {token} [id {id}] state open")),
             format!("- Ship [redacted] [id {id}] state open")
+        );
+    }
+
+    #[test]
+    fn a_notice_names_the_request_the_user_made_for_the_task() {
+        let asked = TaskWakeFacts {
+            request_text: Some("Add retry to the uploader".into()),
+            ..facts("Fix the login bug")
+        };
+        let failed = classify(
+            &event("task.transition", json!({"state": "Failed"})),
+            Some(&asked),
+        )
+        .unwrap();
+        assert_eq!(
+            failed.notice,
+            "Task t-12ab (Fix the login bug; the user asked: Add retry to the uploader) failed."
+        );
+        // A task with no objective still names what the user asked for it.
+        let bare = TaskWakeFacts {
+            objective: String::new(),
+            request_text: Some("Add retry".into()),
+            ..facts("")
+        };
+        assert_eq!(
+            describe("t-12ab", Some(&bare)),
+            "Task t-12ab (the user asked: Add retry)"
         );
     }
 

@@ -20,6 +20,7 @@ import { MachineLoadSection } from "./MachineLoadSection";
 import { PreferencesSection } from "./PreferencesSection";
 import { RepositoriesSection } from "./RepositoriesSection";
 import { RulesSection } from "./RulesSection";
+import { StorageSection } from "./StorageSection";
 import { SupervisionSections } from "./SupervisionSection";
 import { WorkClassesSection } from "./WorkClassesSection";
 import type { SettingsModel } from "./useSettings";
@@ -37,10 +38,10 @@ const Notifications = () => <NotificationsSection client={useServices().notifica
 export const PAGES: readonly SettingsPageDef[] = [
   { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },
   { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, SupervisionSections] },
-  { id: "autonomy", label: "Autonomy", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, GrantsSection] },
-  { id: "rules", label: "Rules", intro: "Standing instructions every orchestrator follows.", sections: [RulesSection] },
+  { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, GrantsSection] },
+  { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
-  { id: "memory", label: "Memory", intro: "What the orchestrator remembers.", sections: [PreferencesSection] },
+  { id: "storage", label: "Storage", intro: "What MCAO keeps on this machine, and for how long.", sections: [StorageSection] },
   { id: "notifications", label: "Notifications", intro: "How you hear about decisions.", sections: [Notifications] },
   { id: "appearance", label: "Appearance", intro: "Theme and background.", sections: [AppearanceSection] },
 ];
@@ -63,16 +64,23 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "limits", label: "Machine load limits", keywords: "cpu memory disk busy percent" },
   { page: "limits", label: "Checks on running work", keywords: "supervision interval wake stuck" },
   { page: "limits", label: "Automatic replies", keywords: "wake replies per hour per day token budget" },
-  { page: "autonomy", label: "Let the orchestrator act on its own", keywords: "autonomous actions" },
-  { page: "autonomy", label: "Propose tasks that end in a pull request", keywords: "chat delivery" },
-  { page: "autonomy", label: "Read-only task tools in chat", keywords: "mcp" },
-  { page: "autonomy", label: "CLI permissions", keywords: "cli gh aws gcloud az kubectl terraform grant approve duration" },
-  { page: "autonomy", label: "Standing approvals", keywords: "grants revoke add merge" },
-  { page: "rules", label: "Orchestrator rules", keywords: "rules instructions prompt system behavior" },
+  { page: "permissions", label: "Let the orchestrator act on its own", keywords: "autonomy autonomous actions" },
+  { page: "permissions", label: "Propose tasks that end in a pull request", keywords: "chat delivery" },
+  { page: "permissions", label: "Read-only task tools in chat", keywords: "mcp" },
+  { page: "permissions", label: "CLI permissions", keywords: "cli gh aws gcloud az kubectl terraform grant approve duration" },
+  { page: "permissions", label: "Standing approvals", keywords: "grants revoke add merge" },
+  { page: "orchestrator", label: "Orchestrator rules", keywords: "rules instructions prompt system behavior" },
   { page: "repositories", label: "Add repository", keywords: "register projects path git" },
   { page: "repositories", label: "Home directory", keywords: "folder where tasks run" },
-  { page: "memory", label: "Preferences", keywords: "shared project workstream" },
-  { page: "memory", label: "Learnings", keywords: "removed entries restore" },
+  { page: "orchestrator", label: "Preferences", keywords: "memory shared project workstream" },
+  { page: "orchestrator", label: "Learnings", keywords: "memory removed entries restore" },
+  { page: "orchestrator", label: "Standing brief", keywords: "goals direction constraints plan" },
+  { page: "orchestrator", label: "Open commitments", keywords: "promised done close" },
+  { page: "storage", label: "Storage use", keywords: "disk space database worktrees size" },
+  { page: "storage", label: "Record retention", keywords: "keep days transcript decision log handoffs brief versions finished tasks" },
+  { page: "storage", label: "Database size limit", keywords: "cap megabytes mb" },
+  { page: "storage", label: "Live orchestrator sessions", keywords: "sessions at most idle stop minutes" },
+  { page: "storage", label: "Clean up now", keywords: "remove prune free space cleanup" },
   { page: "agents", label: "Agent detection", keywords: "detected agents launch available" },
   { page: "notifications", label: "Decision notifications", keywords: "reminder interval permission enable desktop" },
   { page: "appearance", label: "Theme", keywords: "dark light" },

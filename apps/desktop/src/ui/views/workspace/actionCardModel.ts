@@ -312,7 +312,7 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
     return names.get(id) ?? id;
   }
   if (p.kind === "objective.revise") return text(p.params.objective_id);
-  if (p.kind === "task.propose") return shorten(text(p.params.objective));
+  if (p.kind === "task.propose") return shorten(text(p.params.title) || text(p.params.objective));
   if (
     p.kind === "task.cancel" ||
     p.kind === "task.retry" ||
@@ -420,6 +420,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       const objective = text(x.objective_id);
       return [
         field("Project", name ? `${name} (${project})` : project),
+        ...(text(x.title) !== "" ? [field("Title", text(x.title))] : []),
         field("Task", linesOf(text(x.objective))),
         field("Agent", text(x.agent)),
         ...(text(x.model) !== "" ? [field("Model", text(x.model))] : []),

@@ -367,6 +367,21 @@ describe("task card copy", () => {
     expect(actionPhrase(exact, NAMES)).toBe(`create task ${"y".repeat(60)}`);
   });
 
+  it("uses task.propose title as subject and shows a Title field before Task", () => {
+    const titled = proposal({
+      kind: "task.propose",
+      params: { ...TASK_PARAMS, title: "Add retry unit tests" },
+      target: { projectName: "alpha" },
+    });
+    expect(actionPhrase(titled, NAMES)).toBe("create task Add retry unit tests");
+    const fields = fieldsOf(titled, NAMES, null);
+    const titleIdx = fields.findIndex((f) => f.label === "Title");
+    const taskIdx = fields.findIndex((f) => f.label === "Task");
+    expect(titleIdx).toBeGreaterThan(-1);
+    expect(fields[titleIdx]).toEqual({ label: "Title", value: "Add retry unit tests" });
+    expect(titleIdx).toBe(taskIdx - 1);
+  });
+
   it("shows the permission level a proposed task runs at, Auto when it names none", () => {
     const elevated = proposal({
       id: "proposal-10",

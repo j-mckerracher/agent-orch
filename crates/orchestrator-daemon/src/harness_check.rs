@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orchestrator_agents::permission::TASK_AGENTS;
 use orchestrator_agents::AgentExit;
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
 use orchestrator_git::SlotDirs;
 use orchestrator_ipc::RpcError;
@@ -22,7 +23,7 @@ use serde_json::Value;
 
 use super::DaemonApi;
 use crate::executor::{
-    denied_clis_for_launch, launch_harness_check, lock, serving, ExecutorConfig, StopGate,
+    cli_guard_for_launch, launch_harness_check, lock, serving, ExecutorConfig, StopGate,
 };
 
 const CHECK_BRANCH: &str = "harness-check";
@@ -120,7 +121,7 @@ impl HarnessChecks {
         agent: &'static str,
         config: ExecutorConfig,
         stop_gate: StopGate,
-        denied_clis: Vec<String>,
+        cli_guard: CliGuardProjection,
     ) -> Result<Record, RpcError> {
         {
             let mut records = lock(&self.records);
@@ -141,7 +142,7 @@ impl HarnessChecks {
                 return;
             };
             let _ = admitted_tx.send(true);
-            let verdict = catch_unwind(AssertUnwindSafe(|| run(&config, agent, &denied_clis)))
+            let verdict = catch_unwind(AssertUnwindSafe(|| run(&config, agent, &cli_guard)))
                 .unwrap_or_else(|_| Err("the check stopped unexpectedly".to_owned()));
             lock(&checks.records).insert(agent, Record::finished(agent, verdict));
         });
@@ -231,7 +232,11 @@ fn commits_since(scratch: &Scratch) -> Result<u64, String> {
 
 /// One check from start to verdict. The scratch directory is removed when this returns, so the
 /// verdict is recorded only once nothing is left behind.
-fn run(config: &ExecutorConfig, agent: &'static str, denied_clis: &[String]) -> Result<(), String> {
+fn run(
+    config: &ExecutorConfig,
+    agent: &'static str,
+    cli_guard: &CliGuardProjection,
+) -> Result<(), String> {
     let root = tempfile::Builder::new()
         .prefix("agent-orch-harness-check-")
         .tempdir_in(&config.harness_check_scratch_root)
@@ -242,7 +247,7 @@ fn run(config: &ExecutorConfig, agent: &'static str, denied_clis: &[String]) -> 
         .build()
         .map_err(|error| format!("could not start a runtime for the check: {error}"))?;
     let scratch = Scratch::create(root.path())?;
-    runtime.block_on(drive(config, agent, &scratch, denied_clis))?;
+    runtime.block_on(drive(config, agent, &scratch, cli_guard))?;
     verify_commit(&scratch)
 }
 
@@ -269,12 +274,12 @@ async fn drive(
     config: &ExecutorConfig,
     agent: &str,
     scratch: &Scratch,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + config.harness_check_timeout;
     let launch = tokio::time::timeout_at(
         deadline,
-        launch_harness_check(config, agent, OBJECTIVE, scratch, denied_clis),
+        launch_harness_check(config, agent, OBJECTIVE, scratch, cli_guard),
     )
     .await
     .map_err(|_elapsed| TIME_LIMIT_REASON.to_owned())?;
@@ -321,12 +326,12 @@ impl DaemonApi {
     /// Starts the check for one harness, or returns the run already in flight.
     pub(crate) fn harness_check(&self, params: Value) -> Result<Value, RpcError> {
         let agent = task_agent(params)?;
-        let denied_clis = denied_clis_for_launch(&self.store, TASK_DEFAULT_PERMISSION, None);
+        let cli_guard = cli_guard_for_launch(&self.store, TASK_DEFAULT_PERMISSION, None);
         let record = self.harness_checks.start(
             agent,
             self.config.clone(),
             self.stop_gate.clone(),
-            denied_clis,
+            cli_guard,
         )?;
         serde_json::to_value(record).map_err(|_| RpcError::Internal)
     }

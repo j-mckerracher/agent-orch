@@ -81,6 +81,10 @@ import type {
   LoadLimitsWire,
   SettingsWire,
   SettingsPatchWire,
+  RetentionSettings,
+  StorageCleanupReport,
+  StoragePreviewReport,
+  StorageUsageReport,
   MonitoringWire,
   MonitoringAckWire,
   BriefAckWire,
@@ -913,10 +917,30 @@ export class DaemonApi {
    * must name at least one field. User-only, like `settingsSet`.
    */
   settingsSetGroups(
-    patch: Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules">,
+    patch: Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention">,
     idempotencyKey: string,
   ): Promise<SettingsWire> {
     return this.session.request("settings.set", { idempotency_key: idempotencyKey, ...patch });
+  }
+
+  /** DPES-1220. What Motif keeps on this machine: the database, each record kind, each orchestrator and the worktrees. A read. */
+  storageUsage(): Promise<StorageUsageReport> {
+    return this.session.request("storage.usage", {});
+  }
+
+  /** DPES-1220. Measures again, then answers the fresh report. A read. */
+  storageUsageRefresh(): Promise<StorageUsageReport> {
+    return this.session.request("storage.usage.refresh", {});
+  }
+
+  /** DPES-1220. What the proposed retention would remove now. Removes nothing. */
+  storagePreview(retention: RetentionSettings): Promise<StoragePreviewReport> {
+    return this.session.request("storage.preview", { retention });
+  }
+
+  /** DPES-1220. One pruning pass with the saved retention, now. */
+  storageCleanup(): Promise<StorageCleanupReport> {
+    return this.session.request("storage.cleanup", {});
   }
 
   /** DPES-1105 Phase 3. Monitoring mode, paused scopes and unseen counts. A read; needs the `monitoring` capability. */
@@ -1025,7 +1049,7 @@ export class DaemonApi {
     return this.session.request("cli_permissions.list", { include_ended: includeEnded, limit });
   }
 
-  /** Grants one guarded CLI for a duration and scope. User-only. */
+  /** Grants one CLI for a duration and scope. User-only. */
   async cliPermissionsGrant(params: CliGrantsGrantParams): Promise<CliGrantsGrantResultWire> {
     if (params.scope.kind === "project") realId(params.scope.id);
     return this.session.request("cli_permissions.grant", params);

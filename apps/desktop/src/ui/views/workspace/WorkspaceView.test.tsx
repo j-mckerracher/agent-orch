@@ -349,6 +349,25 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitFor(() => expect(box).toHaveValue(""));
   });
 
+  it("blocks a message over the daemon's 8 KiB limit, counted in bytes, and never sends it", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    const button = screen.getByRole("button", { name: "Send message to alpha coordinator" });
+    // 4,097 characters, 8,194 bytes: a character count would let it through.
+    fireEvent.change(box, { target: { value: "é".repeat(4097) } });
+    expect(await screen.findByText(/This message is 8,194 bytes; the orchestrator accepts at most 8,192\. Shorten it\./)).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    await user.click(button);
+    expect(fake.callsTo("conversations.send")).toHaveLength(0);
+    fireEvent.change(box, { target: { value: "x".repeat(8192) } });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(screen.queryByText(/Sending is disabled/)).toBeNull();
+  });
+
   it("says the agent is still starting when every send attempt conflicts, not that the record conflicts (DPES-1106)", async () => {
     const fake = liveDaemon();
     fake.failNext("conversations.send", { code: -32011, message: "operation conflicts with current state" }, 6);

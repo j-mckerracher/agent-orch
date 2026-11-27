@@ -92,7 +92,7 @@ const DAY_MS = 86_400_000;
 
 /** The core's budgets and limits; the daemon-less fixture source mirrors them. */
 const FIXTURE_LIMITS = { maxKeyBytes: 40, maxTextBytes: 280 };
-const fixtureBudget = (kind: MemoryKind) => (kind === "learning" ? 1024 : 2048);
+const fixtureBudget = (kind: MemoryKind) => (kind === "learning" || kind === "commitment" ? 1024 : 2048);
 
 function fixtureEntries(kind: MemoryKind, scope: string, now: number): MemoryEntry[] {
   const entry = (key: string, text: string, writtenBy: MemoryEntry["writtenBy"], ageDays: number, stale = false): MemoryEntry => ({
@@ -103,6 +103,8 @@ function fixtureEntries(kind: MemoryKind, scope: string, now: number): MemoryEnt
     confirmedAtMs: now - ageDays * DAY_MS,
     stale,
   });
+  if (kind === "brief") return [entry("goals", "Ship the storage section this week.", "user", 2), entry("constraints", "Keep each change small and reviewable.", "user", 4)];
+  if (kind === "commitment") return [entry("reply-review", "Answer the review on the retention PR.", "orchestrator", 1)];
   if (kind === "learning") {
     return [
       entry("ci-runner", "The CI runner needs the VPN for the internal package feed.", "orchestrator", 3),

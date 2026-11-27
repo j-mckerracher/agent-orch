@@ -22,6 +22,7 @@ use crate::contract::{
     ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
     TurnOutcome,
 };
+use crate::usage::{copilot_prompt_usage, UsageReport};
 
 /// Starts Copilot in ACP mode. Stateless; each spawn owns its own child.
 #[derive(Debug, Default, Clone, Copy)]
@@ -148,6 +149,8 @@ pub struct CopilotAcpHandle {
     /// Issued approval id to the JSON-RPC id of the server's permission request.
     pending_permissions: HashMap<Uuid, i64>,
     events: VecDeque<AgentEvent>,
+    /// Usage of each `session/prompt` answered since the last drain.
+    usage: Vec<UsageReport>,
     /// First protocol violation. A violated session fails at exit, even after a completed turn.
     violation: Option<String>,
     turn_outcome: Option<TurnOutcome>,
@@ -167,12 +170,18 @@ impl CopilotAcpHandle {
             prompt_id: None,
             pending_permissions: HashMap::new(),
             events: VecDeque::new(),
+            usage: Vec::new(),
             violation: None,
             turn_outcome: None,
             cancelled: false,
             exited: false,
             code: None,
         }
+    }
+
+    /// The ACP session id, which names the session's state under `~/.copilot/session-state`.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
     }
 
     /// Switch to the plan session mode. The runtime enforces plan mode.
@@ -295,6 +304,10 @@ impl CopilotAcpHandle {
             return None;
         }
         self.prompt_id = None;
+        let receipt_key = format!("prompt:{prompt_id}");
+        if let Some(report) = copilot_prompt_usage(message, &receipt_key) {
+            self.usage.push(report);
+        }
         // A JSON-RPC error has no result, so it fails the turn instead of hanging the caller.
         let outcome = match message
             .pointer("/result/stopReason")
@@ -356,6 +369,10 @@ impl AgentHandle for CopilotAcpHandle {
 
     fn try_exited(&self) -> std::io::Result<bool> {
         self.supervisor.try_exited()
+    }
+
+    fn take_usage(&mut self) -> Vec<UsageReport> {
+        std::mem::take(&mut self.usage)
     }
 
     async fn next_event(&mut self) -> Result<Option<AgentEvent>> {

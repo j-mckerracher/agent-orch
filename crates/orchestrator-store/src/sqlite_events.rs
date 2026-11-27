@@ -396,7 +396,7 @@ fn decode_task_event(row: sqlx::sqlite::SqliteRow) -> Result<TaskDurableEvent, S
 }
 
 /// A journal row with the writer-owned fields the SIEM spool projects. Rows journaled before
-/// migration 0089 have neither `event_id` nor `observed_at`.
+/// migration 0091 have neither `event_id` nor `observed_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct JournalRow {
     pub(crate) event: TaskDurableEvent,

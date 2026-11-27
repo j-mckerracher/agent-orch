@@ -8,8 +8,11 @@ MCAO keeps its state in one folder. The default is `~/.local/share/agent-orch` o
 
 | Path | Contents |
 | --- | --- |
-| `store.sqlite` | Tasks and conversations |
+| `store.sqlite` | Tasks, conversations, the orchestrator record and settings. Record retention trims it. |
 | `worktrees/<repo>-<hash>/<slot>` | Git worktrees for tasks, pooled by the bundled treehouse tool. A slot is reused by a later task once its task is landed or archived. |
+| `task-status/` | Status files for each task. Record retention removes the folders of pruned finished tasks. |
+| `conversation-scratch/` | Working folders for orchestrator turns and sessions. A turn's folder is removed when the turn ends. A session's folder is removed when the session stops, and leftovers are swept at daemon start. |
+| `copilot-runs/` | Working folders for one-shot GitHub Copilot runs, removed when each run ends. |
 | `treehouse-home/` | Private home for the treehouse tool, with its `config.toml`. Treehouse never reads your own treehouse config or hooks. |
 | `daemon.log` | Daemon output, rotated to `daemon.log.1` at 4 MiB |
 | `daemon.token` | Local authentication token. Never share it. |
@@ -19,6 +22,40 @@ MCAO keeps its state in one folder. The default is `~/.local/share/agent-orch` o
 ### Change the data directory
 
 Set `AGENT_ORCH_DATA_DIR` for the desktop app. Pass `--data-dir` to the [command-line client](cli.md) and to `orchestrator-daemon`.
+
+## Record retention
+
+Record retention sets how long conversations, agent activity, decisions and finished tasks are kept, and how large the database may grow. The settings are stored in the database with the other settings, not in environment variables, and you change them on the Storage page of [Settings](settings.md). The `retention` group replaces every field, so a client must send all eleven. A `null` means Forever, Never or Off, depending on the field.
+
+```json
+{
+  "transcript_days": 90,
+  "activity_days": 14,
+  "decision_log_days": 180,
+  "session_handoffs_keep": 5,
+  "brief_versions_keep": 10,
+  "finished_task_days": 90,
+  "idle_deps_days": 7,
+  "idle_worktree_days": 30,
+  "database_cap_mb": 250,
+  "max_live_sessions": 4,
+  "session_idle_minutes": 30
+}
+```
+
+| Key | Allowed values |
+| --- | --- |
+| `transcript_days` | `7`, `14`, `30`, `90`, `180`, `365`, or `null` |
+| `activity_days` | `7`, `14`, `30`, `90` |
+| `decision_log_days` | `30`, `90`, `180`, `365`, or `null` |
+| `session_handoffs_keep` | `1`, `5`, `20` |
+| `brief_versions_keep` | `1`, `10`, `50` |
+| `finished_task_days` | `30`, `90`, `180`, `365`, or `null` |
+| `idle_deps_days` | `1`, `7`, `30`, or `null` |
+| `idle_worktree_days` | `7`, `30`, `90`, or `null` |
+| `database_cap_mb` | `1` to `1000000`, or `null` |
+| `max_live_sessions` | `1` to `16` |
+| `session_idle_minutes` | `5` to `1440` |
 
 ## How variables reach the daemon
 

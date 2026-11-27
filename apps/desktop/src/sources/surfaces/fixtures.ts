@@ -25,6 +25,7 @@ import { createSearchSource } from "./search";
 import { createFixtureGrants } from "./grants";
 import { createFixtureCliPermissions } from "./cliPermissions";
 import { createFixtureMemory } from "./memory";
+import { createFixtureStorage, DEFAULT_RETENTION } from "./storage";
 import { createFixturePulls } from "./pulls";
 import { createFixtureHolds } from "./holds";
 import { createFixtureQuestions } from "./questions";
@@ -626,6 +627,7 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     homeDirectory: null,
     dispatchDefaults: { defaultAgent: null, providers: {} },
     orchestratorRules: null,
+    retention: DEFAULT_RETENTION,
   });
   // DPES-677. Fixture mode has no saved work classes; the page says nothing was saved.
   const workClasses: WorkClassesSnapshot = { state: "off", classes: [], maxClasses: 16 };
@@ -769,5 +771,6 @@ export function createFixtureSurfaces(options: SurfaceFixtureOptions = {}): Surf
     grants: createFixtureGrants(ctx.scenario, ctx.now),
     cliPermissions: createFixtureCliPermissions(ctx.scenario, ctx.now),
     memory: createFixtureMemory(ctx.scenario, ctx.now),
+    storage: createFixtureStorage(ctx.scenario, ctx.now),
   };
 }

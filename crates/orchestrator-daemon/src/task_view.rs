@@ -75,6 +75,7 @@ mod tests {
                 model_selection: None,
                 permission,
                 work_item: None,
+                title: None,
             },
             assignment: None,
             state: TaskState::Created,

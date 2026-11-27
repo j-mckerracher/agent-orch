@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
-    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
-    COPILOT_AGENT,
+    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord, COPILOT_AGENT,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
 };
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::contract::{
     self, AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind,
     VerificationPolicy,
@@ -24,6 +24,7 @@ use orchestrator_core::contract::{
 use orchestrator_core::identity::ProcessClassification;
 use orchestrator_core::policy_layers::TaskChoice;
 use orchestrator_core::records::{Project, Workspace};
+use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
 use orchestrator_core::verification_selection::select_verification_commands;
@@ -48,9 +49,10 @@ use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
 use crate::executor::{
     agent_command, log_safe, placeholder_status_dir, serving, submit_channel, ChannelSupport,
-    Executor, ExecutorConfig, StopGate, COPILOT_RUNS_DIR,
+    Executor, ExecutorConfig, SlotGate, StopGate, COPILOT_RUNS_DIR,
 };
 use crate::idempotency;
+use crate::retention::RetentionService;
 use crate::verification_readiness::{self, Readiness};
 use orchestrator_diagnostics::Level;
 
@@ -117,6 +119,13 @@ pub(crate) struct DaemonApi {
     stop_gate: StopGate,
     /// Harness checks (DPES-696): one record per harness, and the run in flight for each.
     harness_checks: Arc<harness_check::HarnessChecks>,
+    /// The retention passes: the thread that runs them, and the cleanup a `storage.cleanup`
+    /// request runs (see `retention`).
+    retention: Arc<RetentionService>,
+    /// Held while a slot is leased or removed, shared with the executor (see `retention`).
+    slot_gate: SlotGate,
+    /// The last measured storage report, served until it is stale (see `storage_rpc`).
+    usage_cache: Mutex<Option<StorageUsageReport>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -133,6 +142,8 @@ struct TaskSubmission {
     #[serde(default)]
     parent_id: Option<String>,
     objective: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     kind: TaskKind,
     /// Optional when a work class or the saved dispatch defaults set the agent.
     #[serde(default)]
@@ -342,6 +353,8 @@ impl DaemonApi {
         );
         home_directory::clear_stale_in_place_flags(&store)
             .map_err(|_| "cannot clear stale in-place flags".to_owned())?;
+        treehouse_projects::register_treehouse_projects(&store, &config.treehouse_pools)
+            .map_err(|_| "cannot register treehouse projects".to_owned())?;
         // The saved limits apply before anything can start a task.
         let settings = store
             .orchestrator_settings()
@@ -362,9 +375,11 @@ impl DaemonApi {
             store.clone(),
         );
         let pinned = !runtime.pins().is_empty();
+        let runtime = Arc::new(runtime);
+        let live_sessions = runtime.clone();
         let conversations = conversation_runtime::ConversationService::new(
             store.clone(),
-            Arc::new(runtime),
+            runtime,
             Arc::new(conversation_agent::StoreWorkstreams(store.clone())),
             pinned,
             config.load.clone(),
@@ -372,6 +387,17 @@ impl DaemonApi {
         conversations.recover()?;
         let feed = config.load_feed.then(|| config.load.clone());
         let host = host::HostService::new(data_dir, feed);
+        let stop_gate = StopGate::default();
+        let slot_gate = SlotGate::default();
+        let retention = RetentionService::new(
+            store.clone(),
+            &config,
+            slot_gate.clone(),
+            stop_gate.clone(),
+            Arc::new(wake::SystemClock),
+            Arc::new(move || live_sessions.active_sessions()),
+        )
+        .map(Arc::new)?;
         let api = Self {
             store,
             config,
@@ -390,9 +416,12 @@ impl DaemonApi {
             grant_try_state: Mutex::new(grant_matcher::TryState::default()),
             github,
             landing: landing::LandingState::default(),
-            stop_gate: StopGate::default(),
+            stop_gate,
             harness_checks: Arc::default(),
             base_resolver,
+            slot_gate,
+            retention,
+            usage_cache: Mutex::new(None),
         };
         api.reconcile_actions();
         Ok(api)
@@ -414,6 +443,7 @@ impl DaemonApi {
             config,
             api.stop_gate.clone(),
             api.conversations.board(),
+            api.slot_gate.clone(),
         )?;
         // Recovery settles the batches a crash left running before the loop starts, so a
         // restart never makes a second turn for one record.
@@ -432,6 +462,7 @@ impl DaemonApi {
         // A transient store error is logged inside and does not stop startup.
         let _ = wake.recover();
         wake.start();
+        api.retention.start();
         api.executor = Some(executor);
         api.wake = Some(wake);
         api.host.start();
@@ -446,6 +477,7 @@ impl DaemonApi {
         if let Some(wake) = &self.wake {
             wake.stop();
         }
+        self.retention.stop();
         if let Some(executor) = &self.executor {
             executor.shutdown();
         }
@@ -583,10 +615,8 @@ impl RpcHandler for DaemonApi {
             }
             "conversations.cancel" => self.conversations_cancel(params),
             "conversations.interrupt" => self.conversations_interrupt(params),
-            "conversations.steer" => self.conversations_steer(
-                params,
-                context.negotiated(Capability::OrchestratorActions),
-            ),
+            "conversations.steer" => self
+                .conversations_steer(params, context.negotiated(Capability::OrchestratorActions)),
             "conversations.clear" => self.conversations_clear(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
@@ -594,6 +624,10 @@ impl RpcHandler for DaemonApi {
             "host.metrics" => self.host_metrics(params),
             "settings.get" => self.settings_get(params),
             "settings.set" => self.settings_set(params),
+            "storage.usage" => self.storage_usage(params),
+            "storage.usage.refresh" => self.storage_usage_refresh(params),
+            "storage.preview" => self.storage_preview(params),
+            "storage.cleanup" => self.storage_cleanup(params),
             "monitoring.get" => self.monitoring_get(params),
             "monitoring.set" => self.monitoring_set(params),
             "monitoring.ack" => self.monitoring_ack(params),
@@ -746,6 +780,17 @@ impl DaemonApi {
         } else {
             parse_params(params)?
         };
+        {
+            let _guard = self
+                .idempotency_gate
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            treehouse_projects::register_treehouse_projects(
+                &self.store,
+                &self.config.treehouse_pools,
+            )
+            .map_err(map_store_error)?;
+        }
         let archived = if request.include_archived {
             Vec::new()
         } else {
@@ -956,7 +1001,7 @@ impl DaemonApi {
             permission,
             None,
             submit_channel(&status_dir, ChannelSupport::ALL),
-            &[],
+            &CliGuardProjection::default(),
         )
         .is_none()
         {
@@ -998,7 +1043,7 @@ impl DaemonApi {
                         permission,
                         workflow_agent.as_ref(),
                         submit_channel(&status_dir, support),
-                        &[],
+                        &CliGuardProjection::default(),
                     ) else {
                         return Ok(());
                     };
@@ -1174,6 +1219,7 @@ impl DaemonApi {
             model_selection: request.contract.model_selection.clone(),
             permission,
             work_item: request.contract.work_item.clone(),
+            title: request.contract.title.clone(),
         };
         // A task in the home directory leaves nothing to review or land.
         if project.is_in_place() && contract.delivery != DeliveryPolicy::ReportOnly {
@@ -1329,7 +1375,7 @@ impl DaemonApi {
             .map_err(map_store_error)?;
         self.wake_executor();
         let record = self.store.get(id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 
     /// Queues a new attempt for a `Failed` or `VerificationFailed` task. The
@@ -1380,7 +1426,7 @@ impl DaemonApi {
             .map_err(map_store_error)?;
         self.wake_executor();
         let record = self.store.get(task_id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 
     /// `tasks.force_start` (user-only): the user's word that a queued task starts now, past the
@@ -1528,7 +1574,7 @@ impl DaemonApi {
             contract.permission,
             workflow_agent.as_ref(),
             submit_channel(&status_dir, ChannelSupport::ALL),
-            &[],
+            &CliGuardProjection::default(),
         ) else {
             return Ok(());
         };
@@ -1585,7 +1631,7 @@ impl DaemonApi {
         let rows = tasks
             .iter()
             .map(|task| {
-                let mut row = crate::task_view::task_view(task).map_err(|_| RpcError::Internal)?;
+                let mut row = self.task_json(task)?;
                 if let Some(stall) = self.stalls.get(&task.contract.id) {
                     row["stalled"] = serde_json::to_value(stall).map_err(|_| RpcError::Internal)?;
                 }
@@ -1595,10 +1641,23 @@ impl DaemonApi {
         Ok(Value::Array(rows))
     }
 
+    /// A task as the desktop reads it: the stored record with its permission and notices, and the
+    /// words the user asked with when the user started it (DPES-1220).
+    fn task_json(&self, record: &orchestrator_store::TaskRecord) -> Result<Value, RpcError> {
+        let mut value = crate::task_view::task_view(record).map_err(|_| RpcError::Internal)?;
+        let request = self
+            .store
+            .task_origin(&record.contract.id)
+            .map_err(map_store_error)?
+            .and_then(|origin| origin.request_text);
+        value["request_text"] = json!(request);
+        Ok(value)
+    }
+
     fn get_task(&self, params: Value) -> Result<Value, RpcError> {
         let params: TaskIdParams = parse_params(params)?;
         let record = self.store.get(&params.task_id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 }
 
@@ -1692,11 +1751,7 @@ impl DaemonApi {
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
                 if delivery == TaskMessageDelivery::Steer {
-                    return self.steer_running_task(
-                        &task,
-                        &request.idempotency_key,
-                        &request.text,
-                    );
+                    return self.steer_running_task(&task, &request.idempotency_key, &request.text);
                 }
                 let finished = matches!(
                     task.state,
@@ -1895,7 +1950,7 @@ impl DaemonApi {
     pub(super) fn cancel_task_inner(&self, task_id: &str) -> Result<Value, RpcError> {
         self.cancel_task_record(task_id)?;
         let record = self.store.get(task_id).map_err(map_store_error)?;
-        crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
+        self.task_json(&record)
     }
 
     fn cancel_task_record(&self, task_id: &str) -> Result<(), RpcError> {
@@ -2437,7 +2492,8 @@ fn map_wait_error(error: StoreError) -> RpcError {
             WaitError::NotWaiting
             | WaitError::QueueFull
             | WaitError::QuestionOpen
-            | WaitError::NoSession,
+            | WaitError::NoSession
+            | WaitError::TaskPruned,
         ) => RpcError::Conflict,
         Some(WaitError::BadLine) => RpcError::InvalidParams,
         _ => map_store_error(error),
@@ -2697,6 +2753,8 @@ pub(crate) mod conversation_agent;
 mod conversation_orphans;
 #[path = "api_conversation_runtime.rs"]
 mod conversation_runtime;
+#[path = "api_conversation_session.rs"]
+mod conversation_session;
 #[path = "api_conversation_snapshot.rs"]
 mod conversation_snapshot;
 #[path = "api_conversations.rs"]
@@ -2750,6 +2808,10 @@ mod thinking;
 use review::map_review_error;
 #[path = "api_settings.rs"]
 mod settings;
+#[path = "api_storage.rs"]
+mod storage_rpc;
+#[path = "api_treehouse_projects.rs"]
+mod treehouse_projects;
 #[path = "api_usage.rs"]
 mod usage;
 #[path = "api_usage_local.rs"]
@@ -2763,6 +2825,9 @@ pub(crate) mod wake_events;
 pub(crate) mod harness_check;
 
 #[cfg(test)]
+#[path = "api_treehouse_projects_tests.rs"]
+mod treehouse_projects_tests;
+#[cfg(test)]
 #[path = "api_usage_tests.rs"]
 mod usage_tests;
 
@@ -2773,6 +2838,10 @@ mod queue_tests;
 #[cfg(test)]
 #[path = "api_settings_tests.rs"]
 mod settings_tests;
+
+#[cfg(test)]
+#[path = "api_storage_tests.rs"]
+mod storage_tests;
 #[path = "api_work_classes.rs"]
 mod work_classes;
 #[path = "api_workstream_plan.rs"]
@@ -2797,6 +2866,9 @@ mod actions_tests;
 #[path = "api_authority_tests.rs"]
 mod authority_tests;
 #[cfg(test)]
+#[path = "api_cli_grants_tests.rs"]
+mod cli_grants_tests;
+#[cfg(test)]
 #[path = "api_coordinator_tests.rs"]
 mod coordinator_tests;
 #[cfg(test)]
@@ -2808,9 +2880,6 @@ mod grant_matcher_tests;
 #[cfg(test)]
 #[path = "api_grants_tests.rs"]
 mod grants_tests;
-#[cfg(test)]
-#[path = "api_cli_grants_tests.rs"]
-mod cli_grants_tests;
 #[cfg(test)]
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;

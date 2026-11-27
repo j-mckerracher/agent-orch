@@ -42,9 +42,11 @@ use orchestrator_agents::copilot_adapter::parse_copilot_version;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::{
     is_web_tool, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentHandle,
-    AgentLaunchRequest, CatalogState, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, CopilotRun,
-    CopilotSignIn, McpWiring, SelectionReason, SignInState, COPILOT_PINNED_VERSION, MCP_TOOLS,
+    AgentLaunchRequest, CatalogState, ClaudeCodeAdapter, CodexAdapter, CodexSessionProfile,
+    CopilotAdapter, CopilotRun, CopilotSignIn, McpWiring, SelectionReason, SignInState,
+    TurnOutcome, UsageReport, COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::orchestrator_action::TASK_AGENTS;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_ipc::RpcError;
@@ -55,7 +57,7 @@ use uuid::Uuid;
 use super::conversation_orphans as orphans;
 use super::conversation_runtime::{
     Choice, ConversationRuntime, HistoryTurn, ReplySink, RuntimeFailure, RuntimeIdentity,
-    TurnControl, TurnRequest, WorkstreamDirectory, UNAVAILABLE_RUNTIME_NAME,
+    SinkClosed, TurnControl, TurnRequest, WorkstreamDirectory, UNAVAILABLE_RUNTIME_NAME,
 };
 use super::models::{CatalogCache, SharedReads, Source};
 use crate::activity::{Coalescer, Phase, ToolEnd, ToolStart};
@@ -108,6 +110,8 @@ const VERSION_READ_LIMIT: Duration = Duration::from_secs(10);
 const VERSION_OUTPUT_GRACE: Duration = Duration::from_millis(100);
 /// How long a daemon shutdown waits for the `--version` reads to end their children.
 const VERSION_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// How long a daemon shutdown waits for each live session's handoff turn.
+const SESSION_SHUTDOWN_HANDOFF: Duration = Duration::from_secs(20);
 const MAX_VERSION_LEN: usize = 64;
 /// More than any real `--version` line; longer output is not a version probe.
 const MAX_VERSION_OUTPUT: usize = 1024;
@@ -138,6 +142,15 @@ pub(crate) struct ConversationConfig {
     /// turn fails closed with `runtime_unavailable`, unless an expired selection
     /// that still matches its executable answers instead.
     pub retry_window: Duration,
+    /// Agents whose conversation turns may run in a long-lived session. Production enables
+    /// Claude Code and Copilot. Codex is enabled only by a test override.
+    pub session_agents: Vec<&'static str>,
+    /// Replaces the idle time of a session. Tests set it; production leaves it unset.
+    pub session_idle_override: Option<Duration>,
+    /// Claude's config folder, whose state a session's stop removes. Tests point it elsewhere.
+    pub claude_home: Option<PathBuf>,
+    /// Copilot's config folder, whose state a session's stop removes. Tests point it elsewhere.
+    pub copilot_home: Option<PathBuf>,
 }
 
 impl ConversationConfig {
@@ -161,8 +174,32 @@ impl ConversationConfig {
             scratch: data_dir.join("conversation-scratch"),
             agents: data_dir.join("conversation-agents"),
             retry_window: DEFAULT_RETRY_WINDOW,
+            session_agents: vec![CLAUDE, GITHUB_COPILOT],
+            session_idle_override: None,
+            claude_home: claude_home(),
+            copilot_home: copilot_home(),
         }
     }
+}
+
+/// Claude's config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`). Where its session state lives.
+fn claude_home() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|home| home.join(".claude")))
+}
+
+/// Copilot's config folder, `~/.copilot`. Copilot always runs with it: redirecting it breaks the
+/// stored login (see `copilot_adapter`), so the daemon never sets `COPILOT_HOME`.
+fn copilot_home() -> Option<PathBuf> {
+    home_dir().map(|home| home.join(".copilot"))
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 /// `name@version` entries, comma separated. Malformed entries are ignored.
@@ -249,6 +286,8 @@ pub(crate) struct AgentRuntime {
     /// definitive outcome. Bounds the `Conflict` retries.
     pending_since: Mutex<Option<Instant>>,
     running: Arc<AtomicUsize>,
+    /// Live long-lived sessions, one per conversation target (DPES-1220).
+    sessions: super::conversation_session::SessionManager,
 }
 
 impl AgentRuntime {
@@ -258,6 +297,13 @@ impl AgentRuntime {
         config: ConversationConfig,
         store: Arc<SqliteStore>,
     ) -> Self {
+        let sessions = super::conversation_session::SessionManager::new(
+            store.clone(),
+            &config.scratch,
+            config.claude_home.clone(),
+            config.copilot_home.clone(),
+            config.session_idle_override,
+        );
         Self {
             exec,
             cache,
@@ -268,6 +314,7 @@ impl AgentRuntime {
             closing: Arc::default(),
             pending_since: Mutex::new(None),
             running: Arc::new(AtomicUsize::new(0)),
+            sessions,
         }
     }
 
@@ -731,11 +778,16 @@ impl ConversationRuntime for AgentRuntime {
 
     fn shutdown(&self) {
         self.closing.store(true, Ordering::Release);
+        self.sessions.retire_all(SESSION_SHUTDOWN_HANDOFF);
         self.versions.wait_idle(VERSION_SHUTDOWN_GRACE);
     }
 
     fn has_active_turns(&self) -> bool {
         self.running.load(Ordering::Acquire) != 0
+    }
+
+    fn drop_session(&self, target: &ConversationTarget) {
+        self.sessions.drop_session(target);
     }
 
     fn identity(&self, choice: Option<&Choice>) -> RuntimeIdentity {
@@ -759,6 +811,18 @@ impl ConversationRuntime for AgentRuntime {
 
     fn requires_pin(&self, choice: Option<&Choice>) -> bool {
         matches!(self.current(choice), Some(Selection::Ready(_)))
+    }
+
+    /// Whether the selected agent keeps sessions, so a wake turn may join one.
+    fn session_available(&self, choice: Option<&Choice>) -> bool {
+        match self.current(choice) {
+            Some(Selection::Ready(selected)) => super::conversation_session::session_agent_ready(
+                &self.session_agents(),
+                selected.agent,
+                selected.model.as_deref(),
+            ),
+            _ => false,
+        }
     }
 
     /// The mode the selected agent runs `mode` with. A mode with no mapping for that
@@ -851,9 +915,15 @@ impl ConversationRuntime for AgentRuntime {
         }
         let mode = request.mode.clone().ok_or(RuntimeFailure::Unavailable)?;
         let slot = Slot::take(&self.running).ok_or(RuntimeFailure::Busy)?;
+        // A turn that may keep its agent alive runs in the conversation's session. Any other turn,
+        // or a session that cannot start, runs one-shot below.
+        // A declined turn keeps its place and its request, and runs one-shot below.
+        let (slot, mut request) = match self.session_turn(request, &sink, &selected, &mode, slot) {
+            Ok(control) => return Ok(Box::new(control)),
+            Err(declined) => declined,
+        };
         std::fs::create_dir_all(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
         // Before the prompt, so its data line names the tools only when a server runs.
-        let mut request = request;
         let mcp = self.start_mcp(&request, &selected);
         if mcp.is_none() {
             request.mcp = None;
@@ -868,11 +938,8 @@ impl ConversationRuntime for AgentRuntime {
             ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
             ConversationTarget::Global | ConversationTarget::Workstream(_) => None,
         };
-        let denied_clis = crate::executor::denied_clis_for_launch(
-            &self.store,
-            mode.tier,
-            project_code.as_deref(),
-        );
+        let cli_guard =
+            crate::executor::cli_guard_for_launch(&self.store, mode.tier, project_code.as_deref());
         let custom_dir = (mode.tier == PermissionLevel::Full)
             .then(|| request.working_dir.clone())
             .flatten()
@@ -892,7 +959,7 @@ impl ConversationRuntime for AgentRuntime {
                 &working_dir,
                 self.exec.copilot_credit_cap,
                 mcp.as_ref().map(|(_, wiring)| wiring),
-                &denied_clis,
+                &cli_guard,
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
@@ -918,7 +985,7 @@ impl ConversationRuntime for AgentRuntime {
                 &mode,
                 &prompt,
                 mcp.as_ref().map(|(_, wiring)| wiring),
-                &denied_clis,
+                &cli_guard,
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
@@ -971,6 +1038,112 @@ impl ConversationRuntime for AgentRuntime {
 }
 
 impl AgentRuntime {
+    /// The ids of the live agent sessions. Retention keeps the activity of these.
+    pub(crate) fn active_sessions(&self) -> Vec<String> {
+        self.sessions.active_ids()
+    }
+
+    /// Runs `request` in its conversation's session when the turn may, and returns `Ok` once the
+    /// turn is handed over. `Err` gives the place back: the turn runs one-shot.
+    fn session_turn(
+        &self,
+        request: TurnRequest,
+        sink: &ReplySink,
+        selected: &Selected,
+        mode: &ResolvedMode,
+        slot: Slot,
+    ) -> Result<super::conversation_session::SessionControl, (Slot, TurnRequest)> {
+        let reads_report = self.store.turn_read_report(sink.turn_id()).unwrap_or(true);
+        let wake_routed = request.wake_routed;
+        if !super::conversation_session::session_route_allowed(
+            &self.session_agents(),
+            selected.agent,
+            selected.model.as_deref(),
+            mode.tier,
+            &request,
+            reads_report,
+            wake_routed,
+        ) {
+            return Err((slot, request));
+        }
+        let instructions = if request.actions {
+            INSTRUCTIONS_WITH_ACTIONS
+        } else {
+            INSTRUCTIONS
+        };
+        let project_code = match &request.target {
+            ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
+            ConversationTarget::Global | ConversationTarget::Workstream(_) => None,
+        };
+        let cli_guard =
+            crate::executor::cli_guard_for_launch(&self.store, mode.tier, project_code.as_deref());
+        let Ok(dir) = super::conversation_session::SessionDir::create(&self.config.scratch) else {
+            return Err((slot, request));
+        };
+        let Some(argv) = session_argv(
+            selected.agent,
+            selected.model.as_deref(),
+            selected.effort.as_deref(),
+            mode,
+            dir.path(),
+            instructions,
+            &cli_guard,
+        ) else {
+            return Err((slot, request));
+        };
+        let key = super::conversation_session::SessionKey {
+            identity: selected.identity.clone(),
+            model: selected.model.clone(),
+            effort: selected.effort.clone(),
+            tier: mode.tier,
+            actions: request.actions,
+            cli_guard: cli_guard.clone(),
+        };
+        let spec = super::conversation_session::SessionSpec {
+            target: request.target.clone(),
+            agent: selected.agent,
+            program: selected.program.clone(),
+            model: selected.model.clone(),
+            effort: selected.effort.clone(),
+            mode: mode.clone(),
+            instructions,
+            cli_guard,
+            sign_in: self.exec.copilot_sign_in.clone(),
+            agents: self.config.agents.clone(),
+            scratch: self.config.scratch.clone(),
+            claude_home: self.sessions.homes().0,
+            copilot_home: self.sessions.homes().1,
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(4);
+        let turn = super::conversation_session::SessionTurn {
+            unverified: !self.verified(&request.identity),
+            request,
+            sink: sink.clone(),
+            cancelled: cancelled.clone(),
+            commands: cmd_rx,
+            timeout: self.config.turn_timeout,
+            slot,
+        };
+        let launch = super::conversation_session::SessionLaunch {
+            key,
+            spec,
+            dir,
+            argv,
+        };
+        match self.sessions.dispatch(launch, turn) {
+            Ok(()) => Ok(super::conversation_session::SessionControl::new(
+                cancelled, cmd_tx,
+            )),
+            Err(turn) => Err((turn.slot, turn.request)),
+        }
+    }
+
+    /// The agents a turn may run in a session. Settings-driven choices never widen this.
+    fn session_agents(&self) -> Vec<&'static str> {
+        self.config.session_agents.clone()
+    }
+
     /// The per-turn read-only MCP server and how the agent reaches it. `None` means the turn
     /// runs without tools and is never refused: the request asked for none, the agent's help
     /// does not list the flags its wiring needs (or could not be read), the daemon's own path
@@ -1006,7 +1179,7 @@ impl AgentRuntime {
 }
 
 /// Holds one of the [`MAX_RUNNING_TURNS`] places until dropped.
-struct Slot(Arc<AtomicUsize>);
+pub(super) struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
     fn take(running: &Arc<AtomicUsize>) -> Option<Self> {
@@ -1056,7 +1229,7 @@ fn chat_agent(name: &str) -> Option<&'static str> {
 /// The failure of a Copilot run that did not complete. A run that showed the
 /// account signed out, or without a seat, fails with the code the next
 /// selection gives, so every later send reports the same reason.
-fn copilot_failure(sign_in: &CopilotSignIn) -> RuntimeFailure {
+pub(super) fn copilot_failure(sign_in: &CopilotSignIn) -> RuntimeFailure {
     match sign_in.snapshot().state {
         SignInState::NotSignedIn => RuntimeFailure::Refused(SelectionReason::AuthenticationFailed),
         SignInState::NoSeat => RuntimeFailure::Refused(SelectionReason::AgentUnavailable),
@@ -1075,10 +1248,10 @@ fn copilot_turn_args(
     cwd: &Path,
     credit_cap: bool,
     mcp: Option<&McpWiring>,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Option<Vec<String>> {
     let mut args =
-        CopilotAdapter::conversation_args(mode, prompt, usage_file, cwd, credit_cap, denied_clis)?;
+        CopilotAdapter::conversation_args(mode, prompt, usage_file, cwd, credit_cap, cli_guard)?;
     args.extend(CopilotAdapter::selection_args(
         selected.model.as_deref(),
         selected.effort.as_deref(),
@@ -1096,13 +1269,14 @@ fn conversation_args(
     mode: &ResolvedMode,
     prompt: &Prompt,
     mcp: Option<&McpWiring>,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Option<Vec<String>> {
     let (model, effort) = (selected.model.as_deref(), selected.effort.as_deref());
     if selected.agent == CODEX {
         let mut joined = prompt.joined();
-        if mode.tier == PermissionLevel::Auto && !denied_clis.is_empty() {
-            let list = denied_clis
+        if mode.tier == PermissionLevel::Auto && !cli_guard.denied_clis.is_empty() {
+            let list = cli_guard
+                .denied_clis
                 .iter()
                 .map(|cli| format!("`{cli}`"))
                 .collect::<Vec<_>>()
@@ -1125,7 +1299,7 @@ fn conversation_args(
             model,
             effort,
             mcp,
-            denied_clis,
+            cli_guard,
         )
     }
 }
@@ -1159,7 +1333,7 @@ pub(super) async fn check_chat_provider(
                     Some("instructions"),
                     None,
                     None,
-                    &[],
+                    &CliGuardProjection::default(),
                 ),
                 GITHUB_COPILOT => CopilotAdapter::conversation_args(
                     &mode,
@@ -1167,7 +1341,7 @@ pub(super) async fn check_chat_provider(
                     Path::new("usage.json"),
                     Path::new("."),
                     config.copilot_credit_cap,
-                    &[],
+                    &CliGuardProjection::default(),
                 ),
                 _ => None,
             };
@@ -1409,7 +1583,8 @@ Action block: end the reply with one fenced block. Kinds the app state lists und
 ]
 }
 ```
-Kinds: workstream.create (title, summary, ref); workstream.update (workstream_id, expected_revision, title, summary, state); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (task_id, question, options, key); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path, the absolute folder of a git repository; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (project, work; global only); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Projects list's p-xxxxxxxx code; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default) or PullRequest (only in a pull-request project with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
+memory.set also takes document brief (where this conversation stands: goals, constraints and the current plan; reuse its key to replace it) and document commitment (a promise not yet kept; set its text to done once it is kept).
+Kinds: workstream.create (title, summary, ref); workstream.update (workstream_id, expected_revision, title, summary, state); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, title, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (task_id, question, options, key); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path, the absolute folder of a git repository; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (project, work; global only); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Projects list's p-xxxxxxxx code; title: short summary of at most 5 words for the Agents list and header; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default) or PullRequest (only in a pull-request project with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
 );
 
 /// The preamble cap. DPES-1105 set 3 KiB; DPES-1108 phase 4 raised it to 4 KiB when
@@ -1666,7 +1841,7 @@ fn access_line(level: PermissionLevel) -> Option<&'static str> {
     }
 }
 
-fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> String {
+pub(super) fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> String {
     let mut content = String::new();
     match &request.context {
         Some(context) => {
@@ -1803,7 +1978,7 @@ const REASON_LOG_CHARS: usize = 200;
 /// Closes a failed turn. Logs one line that names the agent, the failure code and the agent's
 /// reason, cut to [`REASON_LOG_CHARS`]. The reason is the agent's text, so it is classified and
 /// logged here and never stored. A provider limit gets its own code so the desktop can say so.
-fn fail_turn(agent: &str, sink: &ReplySink, reason: Option<&str>) {
+pub(super) fn fail_turn(agent: &str, sink: &ReplySink, reason: Option<&str>) {
     let failure = match reason {
         Some(text) if provider_limit(text) => RuntimeFailure::ProviderLimit,
         _ => RuntimeFailure::Failed,
@@ -1853,25 +2028,328 @@ fn run_turn(turn: Turn, sink: &ReplySink) {
     runtime.block_on(drive(turn, sink));
 }
 
-/// Hands what the agent reported so far to the usage ledger. Cheap when nothing is waiting.
-fn drain(handle: &mut dyn AgentHandle, sink: &ReplySink) {
-    let reports = handle.take_usage();
-    if !reports.is_empty() {
-        sink.usage(reports);
-    }
-}
-
 async fn drive(turn: Turn, sink: &ReplySink) {
     sink.activity_begin();
     drive_turn(turn, sink).await;
     sink.activity_end();
 }
 
+/// Where a turn's events go. [`ReplySink`] is the one real implementation, so a one-shot turn and
+/// a session turn store and show the same things the same way. A test records the calls instead.
+pub(crate) trait TurnOutput {
+    fn delta(&self, text: &str) -> Result<(), SinkClosed>;
+    fn thinking(&self, text: &str) -> bool;
+    fn phase(&self, phase: Phase);
+    fn touch(&self);
+    fn tool_started(&self, tool: ToolStart);
+    fn tool_finished(&self, end: ToolEnd);
+    fn usage(&self, reports: Vec<UsageReport>);
+    fn mark_web_read(&self) -> Result<(), ()>;
+    fn fail(&self, failure: RuntimeFailure);
+    /// Closes a turn for a failure the agent reported, with a log line that names the agent.
+    fn fail_turn(&self, agent: &str, reason: Option<&str>);
+}
+
+impl TurnOutput for ReplySink {
+    fn delta(&self, text: &str) -> Result<(), SinkClosed> {
+        ReplySink::delta(self, text)
+    }
+    fn thinking(&self, text: &str) -> bool {
+        ReplySink::thinking(self, text)
+    }
+    fn phase(&self, phase: Phase) {
+        ReplySink::phase(self, phase);
+    }
+    fn touch(&self) {
+        ReplySink::touch(self);
+    }
+    fn tool_started(&self, tool: ToolStart) {
+        ReplySink::tool_started(self, tool);
+    }
+    fn tool_finished(&self, end: ToolEnd) {
+        ReplySink::tool_finished(self, end);
+    }
+    fn usage(&self, reports: Vec<UsageReport>) {
+        ReplySink::usage(self, reports);
+    }
+    fn mark_web_read(&self) -> Result<(), ()> {
+        ReplySink::mark_web_read(self)
+    }
+    fn fail(&self, failure: RuntimeFailure) {
+        ReplySink::fail(self, failure);
+    }
+    fn fail_turn(&self, agent: &str, reason: Option<&str>) {
+        fail_turn(agent, self, reason);
+    }
+}
+
+/// When a turn's event stream is over. A one-shot turn is over when its process exits. A session
+/// turn is over when the agent reports the turn finished, and its process goes on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ends {
+    AtExit,
+    AtTurnEnd,
+}
+
+/// One pass of the event loop: which agent, how long, and what can stop it.
+pub(crate) struct Run<'a> {
+    pub(crate) agent: &'static str,
+    pub(crate) ends: Ends,
+    /// The turn's idle bound. Any structured event resets it.
+    pub(crate) timeout: Duration,
+    pub(crate) cancelled: &'a AtomicBool,
+    pub(crate) commands: &'a mut tokio::sync::mpsc::Receiver<TurnCommand>,
+}
+
+/// State a turn keeps while its events are pumped: what the reply says, and what it cost. A
+/// session keeps one for each turn, so its approval can resume the same turn.
+#[derive(Default)]
+pub(crate) struct PumpState {
+    messages: usize,
+    thoughts: usize,
+    thinking_open: bool,
+    joined: Coalescer,
+    /// Whether any reply text reached the sink. A clean finish with none is a failure when the CLI
+    /// is unverified.
+    pub(crate) any_text: bool,
+    /// The reply text that reached the sink, for a session's record of the exchange.
+    pub(crate) reply: String,
+    /// Bytes of reply text, for the session's context estimate.
+    pub(crate) reply_bytes: usize,
+    /// The prompt tokens the latest turn reported, for the session's context window.
+    pub(crate) prompt_tokens: Option<u64>,
+    /// The context window the agent named, when it names one.
+    pub(crate) window: Option<u64>,
+}
+
+impl PumpState {
+    pub(crate) fn new() -> Self {
+        Self {
+            thinking_open: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// How a pump of events stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// The process exited. Its end is read from the exit by the caller.
+    Exited,
+    /// The agent reported the turn's end. The caller completes the turn by its outcome.
+    Turn(TurnOutcome),
+    /// The turn was cancelled, timed out, refused or ended the process itself. The caller has
+    /// already closed the turn.
+    Stopped,
+    /// The agent asked for an approval. The caller answers it and pumps again.
+    Approval(Uuid),
+}
+
+/// Pumps one agent's events into `out` until the turn ends, as `run` says. A turn that ends on
+/// its process reads until the stream ends. A turn that ends on its own reads until the agent
+/// reports the turn's end, and the process goes on. The event handling is the same either way.
+pub(crate) async fn pump(
+    handle: &mut dyn AgentHandle,
+    run: Run<'_>,
+    out: &dyn TurnOutput,
+    state: &mut PumpState,
+) -> Ended {
+    let Run {
+        agent,
+        ends,
+        timeout,
+        cancelled,
+        commands,
+    } = run;
+    let mut deadline = Instant::now() + timeout;
+    let mut cmd_open = true;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+            let _ = handle.cancel().await;
+            drain(handle, out, state);
+            return Ended::Stopped;
+        }
+        if Instant::now() >= deadline {
+            flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+            let _ = handle.cancel().await;
+            drain(handle, out, state);
+            out.fail(RuntimeFailure::Timeout);
+            return Ended::Stopped;
+        }
+        let event = tokio::select! {
+            cmd = commands.recv(), if cmd_open => match cmd {
+                Some(TurnCommand::Interrupt | TurnCommand::Steer(_)) => {
+                    flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                    let _ = handle.cancel().await;
+                    drain(handle, out, state);
+                    return Ended::Stopped;
+                }
+                None => {
+                    cmd_open = false;
+                    continue;
+                }
+            },
+            result = tokio::time::timeout(POLL, handle.next_event()) => match result {
+                Err(_) => {
+                    if state.joined.due() {
+                        flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                    }
+                    continue;
+                }
+                Ok(Ok(Some(event))) => event,
+                Ok(Ok(None)) => {
+                    flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                    return Ended::Exited;
+                }
+                Ok(Err(error)) => {
+                    flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                    let _ = handle.cancel().await;
+                    drain(handle, out, state);
+                    out.fail_turn(agent, Some(&error.to_string()));
+                    return Ended::Stopped;
+                }
+            },
+        };
+        // Diagnostic stderr neither changes the turn nor drains usage.
+        if matches!(event, AgentEvent::StderrLine { .. }) {
+            continue;
+        }
+        // Any structured agent event means the turn is making progress, so reset the idle window.
+        deadline = Instant::now() + timeout;
+        drain(handle, out, state);
+        if !matches!(event, AgentEvent::ThinkingDelta { .. }) {
+            flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+        }
+        match event {
+            AgentEvent::MessageDelta { text } => {
+                out.phase(Phase::Replying);
+                let mut piece = sanitize(&text);
+                // Codex and Copilot report whole messages; Claude Code reports fragments.
+                if matches!(agent, CODEX | GITHUB_COPILOT)
+                    && state.messages > 0
+                    && !piece.is_empty()
+                {
+                    piece.insert_str(0, "\n\n");
+                }
+                if !piece.is_empty() {
+                    state.messages += 1;
+                    state.any_text = true;
+                    state.reply_bytes += piece.len();
+                    state.reply.push_str(&piece);
+                    if out.delta(&piece).is_err() {
+                        let _ = handle.cancel().await;
+                        drain(handle, out, state);
+                        return Ended::Stopped;
+                    }
+                }
+            }
+            AgentEvent::ThinkingDelta { text } => {
+                out.phase(Phase::Thinking);
+                if !state.thinking_open {
+                    continue;
+                }
+                let mut piece = sanitize(&text);
+                // Codex and Copilot report whole items; Claude Code reports fragments.
+                if matches!(agent, CODEX | GITHUB_COPILOT)
+                    && state.thoughts > 0
+                    && !piece.is_empty()
+                {
+                    piece.insert_str(0, "\n\n");
+                }
+                if !piece.is_empty() {
+                    state.thoughts += 1;
+                    // The cap marker is stored; later thinking is dropped, the turn goes on.
+                    if let Some(text) = state.joined.push(&piece) {
+                        state.thinking_open = out.thinking(&text);
+                    }
+                }
+            }
+            AgentEvent::ToolStarted {
+                tool_id,
+                name,
+                summary,
+            } => {
+                // Marked before the tool row is stored, which the event cap can refuse.
+                if is_web_tool(&name) && out.mark_web_read().is_err() {
+                    out.fail(RuntimeFailure::Failed);
+                    let _ = handle.cancel().await;
+                    drain(handle, out, state);
+                    return Ended::Stopped;
+                }
+                match ToolStart::bounded(&tool_id, &name, &summary) {
+                    Some(tool) => out.tool_started(tool),
+                    None => out.touch(),
+                }
+            }
+            AgentEvent::ToolFinished {
+                tool_id,
+                success,
+                summary,
+            } => match ToolEnd::bounded(&tool_id, success, &summary) {
+                Some(end) => out.tool_finished(end),
+                None => out.touch(),
+            },
+            AgentEvent::ApprovalRequested { approval_id, .. }
+            | AgentEvent::PlanProposed { approval_id, .. } => {
+                return Ended::Approval(approval_id);
+            }
+            AgentEvent::TurnFinished { outcome } => {
+                // The turn's end is activity under either ending, so both report it the same way.
+                out.touch();
+                if ends == Ends::AtTurnEnd {
+                    flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                    return Ended::Turn(outcome);
+                }
+            }
+            AgentEvent::SessionExited { .. } => {
+                flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                return Ended::Exited;
+            }
+            AgentEvent::ProtocolError { message } => {
+                let _ = handle.cancel().await;
+                drain(handle, out, state);
+                out.fail_turn(agent, Some(&message));
+                return Ended::Stopped;
+            }
+            // A failed turn's text arrives with the exit, not with this event, so the loop
+            // reads on until the agent ends, still bounded by the deadline.
+            _ => out.touch(),
+        }
+    }
+}
+
+/// Hands what the agent reported so far to the usage ledger, and keeps the prompt size of the
+/// latest report for a session's context check. Cheap when nothing is waiting.
+fn drain(handle: &mut dyn AgentHandle, out: &dyn TurnOutput, state: &mut PumpState) {
+    let reports = handle.take_usage();
+    if let Some(tokens) = reports.iter().rev().find_map(prompt_tokens_of) {
+        state.prompt_tokens = Some(tokens);
+    }
+    if !reports.is_empty() {
+        out.usage(reports);
+    }
+}
+
+/// The prompt size a usage report names: its input plus the cached input it read or wrote. `None`
+/// when the report names no input.
+fn prompt_tokens_of(report: &UsageReport) -> Option<u64> {
+    let parts = [
+        report.input_tokens,
+        report.cache_read_tokens,
+        report.cache_write_tokens,
+    ];
+    parts
+        .iter()
+        .any(Option::is_some)
+        .then(|| parts.into_iter().flatten().sum::<u64>())
+}
+
 /// Writes the buffered thinking as one entry. A full cap closes thinking; the turn goes on.
-fn flush_thinking(co: &mut Coalescer, sink: &ReplySink, open: &mut bool) {
+fn flush_thinking(co: &mut Coalescer, out: &dyn TurnOutput, open: &mut bool) {
     if let Some(text) = co.take() {
         if *open {
-            *open = sink.thinking(&text);
+            *open = out.thinking(&text);
         }
     }
 }
@@ -1909,153 +2387,42 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         }
     };
     _record = orphans::AgentRecord::register(&turn.agents, handle.pid());
-    let mut deadline = Instant::now() + turn.timeout;
-    let mut messages = 0usize;
-    let mut thoughts = 0usize;
-    let mut thinking_open = true;
-    let mut joined = Coalescer::default();
-    let mut any_text = false;
-    let mut cmd_open = true;
-    loop {
-        if turn.cancelled.load(Ordering::Acquire) {
-            flush_thinking(&mut joined, sink, &mut thinking_open);
+    let mut state = PumpState::new();
+    let ended = pump(
+        &mut *handle,
+        Run {
+            agent: turn.agent,
+            ends: Ends::AtExit,
+            timeout: turn.timeout,
+            cancelled: &turn.cancelled,
+            commands: &mut turn.cmd_rx,
+        },
+        sink,
+        &mut state,
+    )
+    .await;
+    // The turn ended as the pump says. A one-shot turn ends when its process does, so an
+    // agent-reported end still waits for the exit before the turn is closed.
+    match ended {
+        Ended::Stopped => return,
+        // A one-shot turn never waits on an approval: the process is stopped instead.
+        Ended::Approval(_) => {
             let _ = handle.cancel().await;
-            drain(&mut *handle, sink);
+            drain(&mut *handle, sink, &mut state);
+            sink.fail(RuntimeFailure::Failed);
             return;
         }
-        if Instant::now() >= deadline {
-            flush_thinking(&mut joined, sink, &mut thinking_open);
-            let _ = handle.cancel().await;
-            drain(&mut *handle, sink);
-            sink.fail(RuntimeFailure::Timeout);
-            return;
-        }
-        let event = tokio::select! {
-            cmd = turn.cmd_rx.recv(), if cmd_open => match cmd {
-                Some(TurnCommand::Interrupt | TurnCommand::Steer(_)) => {
-                    flush_thinking(&mut joined, sink, &mut thinking_open);
-                    let _ = handle.cancel().await;
-                    drain(&mut *handle, sink);
-                    return;
-                }
-                None => {
-                    cmd_open = false;
-                    continue;
-                }
-            },
-            result = tokio::time::timeout(POLL, handle.next_event()) => match result {
-                Err(_) => {
-                    if joined.due() {
-                        flush_thinking(&mut joined, sink, &mut thinking_open);
-                    }
-                    continue;
-                }
-                Ok(Ok(Some(event))) => event,
-                Ok(Ok(None)) => break,
-                Ok(Err(error)) => {
-                    flush_thinking(&mut joined, sink, &mut thinking_open);
-                    let _ = handle.cancel().await;
-                    drain(&mut *handle, sink);
-                    fail_turn(turn.agent, sink, Some(&error.to_string()));
-                    return;
-                }
-            },
-        };
-        // Diagnostic stderr neither changes the turn nor drains usage.
-        if matches!(event, AgentEvent::StderrLine { .. }) {
-            continue;
-        }
-        // Any structured agent event means the turn is making progress, so reset the idle window.
-        deadline = Instant::now() + turn.timeout;
-        drain(&mut *handle, sink);
-        if !matches!(event, AgentEvent::ThinkingDelta { .. }) {
-            flush_thinking(&mut joined, sink, &mut thinking_open);
-        }
-        match event {
-            AgentEvent::MessageDelta { text } => {
-                sink.phase(Phase::Replying);
-                let mut piece = sanitize(&text);
-                // Codex and Copilot report whole messages; Claude Code reports fragments.
-                if matches!(turn.agent, CODEX | GITHUB_COPILOT) && messages > 0 && !piece.is_empty()
-                {
-                    piece.insert_str(0, "\n\n");
-                }
-                if !piece.is_empty() {
-                    messages += 1;
-                    any_text = true;
-                    if sink.delta(&piece).is_err() {
-                        let _ = handle.cancel().await;
-                        drain(&mut *handle, sink);
-                        return;
-                    }
-                }
-            }
-            AgentEvent::ThinkingDelta { text } => {
-                sink.phase(Phase::Thinking);
-                if !thinking_open {
-                    continue;
-                }
-                let mut piece = sanitize(&text);
-                // Codex and Copilot report whole items; Claude Code reports fragments.
-                if matches!(turn.agent, CODEX | GITHUB_COPILOT) && thoughts > 0 && !piece.is_empty()
-                {
-                    piece.insert_str(0, "\n\n");
-                }
-                if !piece.is_empty() {
-                    thoughts += 1;
-                    // The cap marker is stored; later thinking is dropped, the turn goes on.
-                    if let Some(text) = joined.push(&piece) {
-                        thinking_open = sink.thinking(&text);
-                    }
-                }
-            }
-            AgentEvent::ToolStarted {
-                tool_id,
-                name,
-                summary,
-            } => {
-                // Marked before the tool row is stored, which the event cap can refuse.
-                if is_web_tool(&name) && sink.mark_web_read().is_err() {
-                    sink.fail(RuntimeFailure::Failed);
-                    let _ = handle.cancel().await;
-                    drain(&mut *handle, sink);
-                    return;
-                }
-                match ToolStart::bounded(&tool_id, &name, &summary) {
-                    Some(tool) => sink.tool_started(tool),
-                    None => sink.touch(),
-                }
-            }
-            AgentEvent::ToolFinished {
-                tool_id,
-                success,
-                summary,
-            } => match ToolEnd::bounded(&tool_id, success, &summary) {
-                Some(end) => sink.tool_finished(end),
-                None => sink.touch(),
-            },
-            AgentEvent::SessionExited { .. } => break,
-            AgentEvent::ProtocolError { message } => {
-                let _ = handle.cancel().await;
-                drain(&mut *handle, sink);
-                fail_turn(turn.agent, sink, Some(&message));
-                return;
-            }
-            // A failed turn's text arrives with the exit, not with this event, so the loop
-            // reads on until the agent ends, still bounded by the deadline.
-            _ => sink.touch(),
-        }
+        Ended::Exited | Ended::Turn(_) => {}
     }
-    flush_thinking(&mut joined, sink, &mut thinking_open);
     let exit = handle.wait().await;
-    drain(&mut *handle, sink);
+    drain(&mut *handle, sink, &mut state);
     if turn.agent == GITHUB_COPILOT {
         if let Ok(exit) = &exit {
             turn.sign_in.record_run(exit);
         }
     }
     match exit {
-        Ok(AgentExit::Completed { .. }) if turn.unverified && !any_text => {
+        Ok(AgentExit::Completed { .. }) if turn.unverified && !state.any_text => {
             fail_turn(turn.agent, sink, None);
         }
         Ok(AgentExit::Completed { .. }) => sink.complete(),
@@ -2063,6 +2430,50 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         _ if turn.agent == GITHUB_COPILOT => sink.fail(copilot_failure(&turn.sign_in)),
         Ok(AgentExit::Failed { reason, .. }) => fail_turn(turn.agent, sink, reason.as_deref()),
         Err(error) => fail_turn(turn.agent, sink, Some(&error.to_string())),
+    }
+}
+
+/// A session process's argv: the agent's own session profile at the turn's level. The instructions
+/// go to Claude's system prompt flag, and the model and effort follow the profile's flags. `None`
+/// for a level with no session profile, which the caller runs one-shot instead.
+pub(super) fn session_argv(
+    agent: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    mode: &ResolvedMode,
+    working_dir: &Path,
+    instructions: &str,
+    cli_guard: &CliGuardProjection,
+) -> Option<Vec<String>> {
+    match agent {
+        CLAUDE => {
+            ClaudeCodeAdapter::args_for_session(mode, Some(instructions), model, effort, cli_guard)
+        }
+        GITHUB_COPILOT => {
+            CopilotAdapter::args_for_session(mode, working_dir, cli_guard).map(|mut args| {
+                args.extend(CopilotAdapter::selection_args(model, effort));
+                args
+            })
+        }
+        // The app-server's argv is fixed by its protocol, so its session takes no flags. The
+        // profile is the level's sandbox and approval policy, applied when the session starts.
+        CODEX => CodexSessionProfile::for_level(mode.tier).map(|_| Vec::new()),
+        _ => None,
+    }
+}
+
+/// Closes a session turn that the agent did not complete, with the code a one-shot turn gives:
+/// Copilot's own sign-in reason, or the agent's failure text.
+pub(super) fn fail_agent_turn(
+    agent: &str,
+    sink: &ReplySink,
+    sign_in: &CopilotSignIn,
+    reason: Option<&str>,
+) {
+    if agent == GITHUB_COPILOT {
+        sink.fail(copilot_failure(sign_in));
+    } else {
+        fail_turn(agent, sink, reason);
     }
 }
 
@@ -2104,6 +2515,7 @@ mod tests {
             charter: None,
             rules: None,
             working_dir: None,
+            wake_routed: false,
         }
     }
 
@@ -2408,7 +2820,7 @@ mod tests {
             Path::new("cwd"),
             false,
             Some(&wiring),
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         let mcp = CopilotAdapter::mcp_args(&wiring);
@@ -2424,7 +2836,7 @@ mod tests {
             Path::new("cwd"),
             false,
             None,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         assert!(
@@ -2456,21 +2868,47 @@ mod tests {
         let mode = |agent| {
             modes::resolve(agent, &ModeRequest::Legacy(PermissionLevel::Restricted)).unwrap()
         };
-        let plain = conversation_args(&selected, &mode(CLAUDE), &prompt, None, &[]).unwrap();
+        let plain = conversation_args(
+            &selected,
+            &mode(CLAUDE),
+            &prompt,
+            None,
+            &CliGuardProjection::default(),
+        )
+        .unwrap();
         assert!(!plain.iter().any(|arg| arg == "--mcp-config"));
         let wiring = McpWiring {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "x".into())],
         };
-        let with =
-            conversation_args(&selected, &mode(CLAUDE), &prompt, Some(&wiring), &[]).unwrap();
+        let with = conversation_args(
+            &selected,
+            &mode(CLAUDE),
+            &prompt,
+            Some(&wiring),
+            &CliGuardProjection::default(),
+        )
+        .unwrap();
         assert!(with.iter().any(|arg| arg == "--mcp-config"));
         // Codex takes the same server as three `mcp_servers.mcao` overrides, and only when given.
         let codex = claude_selected(dir.path(), CODEX, None);
-        let plain_codex = conversation_args(&codex, &mode(CODEX), &prompt, None, &[]).unwrap();
-        let with_codex =
-            conversation_args(&codex, &mode(CODEX), &prompt, Some(&wiring), &[]).unwrap();
+        let plain_codex = conversation_args(
+            &codex,
+            &mode(CODEX),
+            &prompt,
+            None,
+            &CliGuardProjection::default(),
+        )
+        .unwrap();
+        let with_codex = conversation_args(
+            &codex,
+            &mode(CODEX),
+            &prompt,
+            Some(&wiring),
+            &CliGuardProjection::default(),
+        )
+        .unwrap();
         assert!(!plain_codex
             .iter()
             .any(|arg| arg.starts_with("mcp_servers.")));
@@ -2551,6 +2989,220 @@ mod tests {
         // Emoji sequences and joining scripts still need the joiners.
         assert_eq!(sanitize("👩\u{200d}💻"), "👩\u{200d}💻");
         assert_eq!(sanitize("می\u{200c}خواهم"), "می\u{200c}خواهم");
+    }
+
+    /// A scripted agent: it yields `events` in order, and then ends as `exit` says. It answers
+    /// no approval and reads no prompt, so a test sees the pump's own behavior only.
+    struct Script {
+        events: std::collections::VecDeque<AgentEvent>,
+        exit: AgentExit,
+    }
+
+    impl AgentHandle for Script {
+        fn pid(&self) -> u32 {
+            0
+        }
+        fn try_exited(&self) -> std::io::Result<bool> {
+            Ok(self.events.is_empty())
+        }
+        fn next_event<'a, 'b>(
+            &'a mut self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = orchestrator_agents::Result<Option<AgentEvent>>>
+                    + Send
+                    + 'b,
+            >,
+        >
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            let next = Ok(self.events.pop_front());
+            Box::pin(std::future::ready(next))
+        }
+        fn cancel<'a, 'b>(
+            &'a mut self,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = orchestrator_agents::Result<()>> + Send + 'b>,
+        >
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn wait<'a, 'b>(
+            &'a mut self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = orchestrator_agents::Result<AgentExit>>
+                    + Send
+                    + 'b,
+            >,
+        >
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            let exit = self.exit.clone();
+            Box::pin(std::future::ready(Ok(exit)))
+        }
+    }
+
+    /// Everything the pump asked its output to do, in order.
+    #[derive(Default)]
+    struct Recorder {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Recorder {
+        fn log(&self, call: String) {
+            self.calls.lock().unwrap().push(call);
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl TurnOutput for Recorder {
+        fn delta(&self, text: &str) -> Result<(), SinkClosed> {
+            self.log(format!("delta {text}"));
+            Ok(())
+        }
+        fn thinking(&self, text: &str) -> bool {
+            self.log(format!("thinking {text}"));
+            true
+        }
+        fn phase(&self, phase: Phase) {
+            self.log(format!("phase {phase:?}"));
+        }
+        fn touch(&self) {
+            self.log("touch".to_owned());
+        }
+        fn tool_started(&self, tool: ToolStart) {
+            self.log(format!("tool_started {}", tool.name));
+        }
+        fn tool_finished(&self, end: ToolEnd) {
+            self.log(format!("tool_finished {}", end.id));
+        }
+        fn usage(&self, reports: Vec<UsageReport>) {
+            self.log(format!("usage {}", reports.len()));
+        }
+        fn mark_web_read(&self) -> Result<(), ()> {
+            self.log("mark_web_read".to_owned());
+            Ok(())
+        }
+        fn fail(&self, failure: RuntimeFailure) {
+            self.log(format!("fail {}", failure.code()));
+        }
+        fn fail_turn(&self, agent: &str, reason: Option<&str>) {
+            self.log(format!("fail_turn {agent} {}", reason.unwrap_or("")));
+        }
+    }
+
+    fn turn_text(id: &str) -> AgentEvent {
+        AgentEvent::MessageDelta {
+            text: id.to_owned(),
+        }
+    }
+
+    /// The same events drive a one-shot turn to its exit and a session turn to its end, and the
+    /// pump reports each the same way. Both runs use Claude, because the agent decides how reply
+    /// fragments join. The session ends on the turn, not the process: its exit comes later and is
+    /// not read.
+    #[test]
+    fn a_session_turn_and_a_one_shot_turn_report_the_same_events() {
+        let events = || {
+            std::collections::VecDeque::from([
+                turn_text("hel"),
+                AgentEvent::ThinkingDelta {
+                    text: "ponder".into(),
+                },
+                AgentEvent::ToolStarted {
+                    tool_id: "t1".into(),
+                    name: "Read".into(),
+                    summary: "a.md".into(),
+                },
+                AgentEvent::ToolFinished {
+                    tool_id: "t1".into(),
+                    success: true,
+                    summary: String::new(),
+                },
+                turn_text("lo"),
+                AgentEvent::TurnFinished {
+                    outcome: TurnOutcome::Success,
+                },
+            ])
+        };
+        let block_on = |future| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(future)
+        };
+        let cancelled = AtomicBool::new(false);
+
+        let one_shot = Recorder::default();
+        let mut agent = Script {
+            events: events(),
+            exit: AgentExit::Completed {
+                code: Some(0),
+                last_message: None,
+            },
+        };
+        let mut state = PumpState::new();
+        // Each run has its own command channel, so one run never consumes the other's commands.
+        let (_no_commands_one, mut commands) = tokio::sync::mpsc::channel(1);
+        let ended = block_on(pump(
+            &mut agent,
+            Run {
+                agent: CLAUDE,
+                ends: Ends::AtExit,
+                timeout: Duration::from_secs(5),
+                cancelled: &cancelled,
+                commands: &mut commands,
+            },
+            &one_shot,
+            &mut state,
+        ));
+        assert_eq!(ended, Ended::Exited);
+
+        let session = Recorder::default();
+        let mut state = PumpState::new();
+        let mut agent = Script {
+            events: events(),
+            exit: AgentExit::Completed {
+                code: None,
+                last_message: None,
+            },
+        };
+        let (_no_commands_two, mut commands) = tokio::sync::mpsc::channel(1);
+        let ended = block_on(pump(
+            &mut agent,
+            Run {
+                agent: CLAUDE,
+                ends: Ends::AtTurnEnd,
+                timeout: Duration::from_secs(5),
+                cancelled: &cancelled,
+                commands: &mut commands,
+            },
+            &session,
+            &mut state,
+        ));
+        assert_eq!(ended, Ended::Turn(TurnOutcome::Success));
+        assert!(state.any_text);
+        assert_eq!(
+            one_shot.calls(),
+            session.calls(),
+            "one-shot and session turns must report identically"
+        );
+        assert!(one_shot.calls().iter().any(|call| call == "delta hel"));
+        assert!(one_shot
+            .calls()
+            .iter()
+            .any(|call| call == "tool_started Read"));
     }
 
     #[cfg(unix)]

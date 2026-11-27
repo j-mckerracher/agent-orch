@@ -72,7 +72,7 @@ The engine already has most of the crew: contracts, worktrees, scheduling, verif
 
 ### Wake-up loop: the daemon is the watcher
 
-Firstmate keeps one persistent session and a bash watcher wakes it. MCAO starts the chat CLI per turn, so the daemon owns the watch. "Scripts own the mechanics, agents own the judgment" maps to: the daemon classifies events in code; a model turn runs only when interpretation is needed.
+Firstmate keeps one persistent session and a bash watcher wakes it. MCAO started the chat CLI per turn, so the daemon owned the watch. Claude Code and GitHub Copilot orchestrators now run long-lived sessions backed by the durable record (DPES-1220). One-shot turns remain the fallback for other agents and for turns a session does not take. "Scripts own the mechanics, agents own the judgment" still maps to: the daemon classifies events in code; a model turn runs only when interpretation is needed.
 
 Events the daemon records as wake candidates:
 
@@ -94,7 +94,7 @@ Rules:
 - **Debounce.** Events coalesce per target for 60 seconds. One wake turn per target runs at a time. A user turn takes precedence and the wake waits until it ends.
 - **Limits.** None by default (N9). The user may set hourly and daily wake-turn caps per target and a daily wake token budget, enforced from usage receipts that chat turns must start writing (phase 3 prerequisite). Debounce and one wake turn per target at a time still bound the rate. When a set cap is reached the loop falls back to deterministic notices and the header says "Monitoring paused: limit reached".
 - **Agent failures.** When the default agent fails three wake turns in a row, automatic updates pause. Pending records are skipped, and each scope with held work gets one notice that names the agent and the error code. The pause lifts 30 minutes after the newest failed turn started, or as soon as Settings change the default agent. A completed or cancelled wake turn ends the run.
-- **Level.** Wake turns run at Restricted, whatever the user's last choice. Nobody watches a wake turn, and it needs no tools.
+- **Level.** Wake turns run at Restricted, except a wake turn routed into a long-lived session (DPES-1220) while the chat is at Auto, which runs at Auto. Nobody watches a wake turn, and a one-shot wake turn needs no tools.
 - **Output.** A wake turn may reply, propose, or answer with the quiet token. Only heartbeat batches (work check, daemon start) may be answered quietly. A quiet answer stores one collapsed line, "Checked 3 updates. Nothing needs you." An outcome record that a quiet answer does not cover (task failed, candidate ready, scout report ready) stays visible as `unanswered`, with its notice and notify set, so the badge counts it. A failure carries the reason stored with it. An Implement run that exits 0 and changes no files fails with a reason. A scout report relay that gets a quiet or failed reply is retried once. If the retry also fails, the notice says the automatic relay failed, and the report stays unrelayed. An empty-looking transcript never hides a failure: failures are deterministic notices first.
 - **Records.** `wake_records` hold the event, the coalesced set, and the turn that handled it. A record closes when its turn completes, or when the user dismisses it.
 - **Modes.** `on`: wake replies notify. `quiet`: wake replies are stored and do not notify. `away` (phase 5): quiet plus standing approvals plus a return brief. `off`: deterministic notices only.
@@ -310,7 +310,7 @@ Every action has an `ActionAuthority`, from one exhaustive `match` over `ActionK
 
 | Class | Kinds | What happens |
 | --- | --- | --- |
-| Autonomous | `workstream.create`, `workstream.update` (not to `archived`), `objective.add`, `objective.revise`, `task.propose`, `task.retry`, `workstream.link_task`, `decision.ask`, `task.message`, `memory.set` with `document: learnings`, `coordinator.route` (global only, to an active coordinator), `coordinator.report` (a coordinator only) | The card is stored as before, then the daemon approves it as `agent` and runs it through the same execute path as a user approval. The card shows "Done on its own". |
+| Autonomous | `workstream.create`, `workstream.update` (not to `archived`), `objective.add`, `objective.revise`, `task.propose`, `task.retry`, `workstream.link_task`, `decision.ask`, `task.message`, `memory.set` with `document: learnings`, `brief` or `commitment` (from a turn with the user's words), `coordinator.route` (global only, to an active coordinator), `coordinator.report` (a coordinator only) | The card is stored as before, then the daemon approves it as `agent` and runs it through the same execute path as a user approval. The card shows "Done on its own". |
 | User word | `task.cancel`, `task.revise`, `delivery.merge`, `project.remove`, `decision.hold`, `workstream.update` to `archived`, `memory.set` with `document: shared` or `local` | A card the user approves. Only `delivery.merge` may be covered by a merge grant; the never-grantable list is unchanged. |
 
 Bounds, all checked by the daemon (`api_authority.rs`, `autonomy_check` in core):

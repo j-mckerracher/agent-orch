@@ -1,6 +1,6 @@
 # 09 Coordinators: one orchestrator per project
 
-Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator act on its own** (Settings > Autonomy) is on. A coordinator for `manual-test-project` exists: open the target picker, choose **Add coordinator…**, and click **Add** next to `manual-test-project`.
+Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator act on its own** (Settings > Agent Permissions) is on. A coordinator for `manual-test-project` exists: open the target picker, choose **Add coordinator…**, and click **Add** next to `manual-test-project`.
 
 When `manual-test-project` is the chosen target, a panel "Coordinator scope and work" sits above the message box. It shows "Scope:" and the sentence (or "No scope set"), the line "Open tasks: N. Open routed requests: N.", up to three "Open routed requests" as `r-…: <work>`, up to three "Latest reports", and the field "Scope sentence" with **Save scope**.
 

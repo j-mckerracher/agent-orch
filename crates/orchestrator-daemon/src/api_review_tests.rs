@@ -56,6 +56,7 @@ fn contract(id: &str, project_id: &str, delivery: DeliveryPolicy) -> TaskContrac
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     }
 }
 

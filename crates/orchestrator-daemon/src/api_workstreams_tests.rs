@@ -39,6 +39,7 @@ fn create_task(api: &DaemonApi, project: &str, id: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))

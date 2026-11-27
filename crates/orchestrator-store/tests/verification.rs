@@ -45,6 +45,7 @@ fn create_task(store: &SqliteStore) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
 }
