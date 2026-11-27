@@ -1078,4 +1078,19 @@ describe("AppData cloud run actions (DPES-881)", () => {
     const result = await data.cloudRunStatus(RUN);
     expect(!result.ok && result.error.kind).toBe("disconnected");
   });
+
+  it("discards a stored submit key on demand so the next submit mints a new id", async () => {
+    const fake = new FakeDaemon();
+    fake.failNext("cloud.submit", { code: -32603, message: "internal" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+
+    await data.submitCloudRun(cloudSubmission);
+    data.discardCloudSubmitKey(cloudSubmission);
+    await data.submitCloudRun(cloudSubmission);
+
+    expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
+  });
 });

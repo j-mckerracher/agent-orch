@@ -139,4 +139,19 @@ describe("cloud runs panel", () => {
     expect(await screen.findByText("Cancel sent. State: cancelled.")).toBeInTheDocument();
     expect(fake.callsTo("cloud.cancel")).toEqual([{ method: "cloud.cancel", params: { run_id: RUN } }]);
   });
+
+  it("starts a new submission under a new request id after an indeterminate failure", async () => {
+    const fake = statusFake();
+    fake.failNext("cloud.submit", { code: -32603, message: "internal" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000001", status: "created" });
+    const user = await openAgents(fake);
+    await fillSubmitForm(user);
+    await user.click(screen.getByRole("button", { name: "Submit run" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Start new submission" }));
+    expect(await screen.findByText(`Submitted ${RUN}.`)).toBeInTheDocument();
+    const [first, second] = fake.callsTo("cloud.submit").map((call) => (call.params as { request_uuid: string }).request_uuid);
+    expect(second).not.toBe(first);
+  });
 });

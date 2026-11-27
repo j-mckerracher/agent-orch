@@ -19,6 +19,11 @@
   min-width: 160px;
 }
 
+.cloud-form-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .cloud-runs {
   display: grid;
   gap: 4px;

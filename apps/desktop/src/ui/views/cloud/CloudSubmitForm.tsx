@@ -38,29 +38,35 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
   const { draft } = useStore(cloudRuns);
   const submit = useAction();
 
-  const submitRun = (event: FormEvent) => {
-    event.preventDefault();
+  const send = (fresh: boolean) => {
+    const request = {
+      repo: draft.repo.trim(),
+      commit: draft.commit.trim(),
+      task_file: draft.task_file.trim(),
+      origin_repository: draft.origin_repository.trim(),
+      task_id: draft.task_id.trim(),
+      workflow_correlation: draft.workflow_correlation.trim(),
+      target: draft.target.trim(),
+      harness: draft.harness.trim(),
+      model: draft.model.trim(),
+      thinking: draft.thinking.trim(),
+      toolchain_profile: draft.toolchain_profile.trim(),
+      max_runtime_seconds: Number(draft.max_runtime_seconds),
+      assignment_id: draft.assignment_id.trim() || null,
+    };
+    if (fresh) data.discardCloudSubmitKey(request);
     void submit.run("Submitting…", async (): Promise<Outcome> => {
-      const result = await data.submitCloudRun({
-        repo: draft.repo.trim(),
-        commit: draft.commit.trim(),
-        task_file: draft.task_file.trim(),
-        origin_repository: draft.origin_repository.trim(),
-        task_id: draft.task_id.trim(),
-        workflow_correlation: draft.workflow_correlation.trim(),
-        target: draft.target.trim(),
-        harness: draft.harness.trim(),
-        model: draft.model.trim(),
-        thinking: draft.thinking.trim(),
-        toolchain_profile: draft.toolchain_profile.trim(),
-        max_runtime_seconds: Number(draft.max_runtime_seconds),
-        assignment_id: draft.assignment_id.trim() || null,
-      });
+      const result = await data.submitCloudRun(request);
       if (!result.ok) return { kind: "failed", text: cloudFailureText("Submit cloud run", result.error) };
       cloudRuns.record(result.value.run_id, result.value.status);
       onSubmitted(result.value.run_id);
       return { kind: "saved", text: `Submitted ${result.value.run_id}.` };
     });
+  };
+
+  const submitRun = (event: FormEvent) => {
+    event.preventDefault();
+    send(false);
   };
 
   return (
@@ -81,6 +87,13 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
       <Button type="submit" variant="primary" pending={submit.pending}>
         Submit run
       </Button>
+      <Button type="button" disabled={submit.pending} onClick={() => send(true)}>
+        Start new submission
+      </Button>
+      <p className="cloud-form-note">
+        A retry resends the same request, so a run already created is not duplicated. Start new submission sends the form
+        under a new request id, which can create a second run: use it when the task file changed since the last attempt.
+      </p>
       <ActionStatus action={submit} />
     </form>
   );

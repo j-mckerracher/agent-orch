@@ -548,14 +548,22 @@ export class AppData extends Store<AppDataSnapshot> {
   async submitCloudRun(
     params: Omit<CloudSubmitParams, "request_uuid">,
   ): Promise<MutationResult<CloudSubmitReceiptWire>> {
-    const fingerprint = JSON.stringify(params);
-    const scope = `cloud.submit:${fingerprint}`;
-    const requestUuid = this.cloudSubmitKeys.keyFor(scope, fingerprint);
+    const scope = this.cloudSubmitScope(params);
+    const requestUuid = this.cloudSubmitKeys.keyFor(scope, JSON.stringify(params));
     const result = await this.runCloud(() =>
       this.connection.onSeparateConnection((api) => api.cloudSubmit({ ...params, request_uuid: requestUuid })),
     );
     if (result.ok || result.error.newRequestId) this.cloudSubmitKeys.settleKey(scope, requestUuid);
     return result;
+  }
+
+  /**
+   * Starts a new submission for these params: drops the request id stored for them, so the next submit mints one.
+   * Use it when the task file changed in place under the same params. The stored id is not reused, so a run the
+   * earlier id created is not resumed and a second run can result.
+   */
+  discardCloudSubmitKey(params: Omit<CloudSubmitParams, "request_uuid">): void {
+    this.cloudSubmitKeys.settle(this.cloudSubmitScope(params), null);
   }
 
   /** One cloud run's status. */
@@ -579,6 +587,11 @@ export class AppData extends Store<AppDataSnapshot> {
     } catch (error) {
       return { ok: false, error: asDaemonError(error) };
     }
+  }
+
+  /** The scope that stores a cloud submit's request id: one per set of params. */
+  private cloudSubmitScope(params: Omit<CloudSubmitParams, "request_uuid">): string {
+    return `cloud.submit:${JSON.stringify(params)}`;
   }
 
   /** Records that a finished task's undelivered work is not wanted (DPES-1108), so archive can take it. User-only. */
