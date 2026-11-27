@@ -658,6 +658,7 @@ impl RpcHandler for DaemonApi {
             let level = match error {
                 RpcError::InvalidParams
                 | RpcError::InvalidParamsDetail(_)
+                | RpcError::InvalidParamsNewRequestId(_)
                 | RpcError::NotFound
                 | RpcError::ParentNotFound => None,
                 RpcError::Internal => Some(Level::Error),

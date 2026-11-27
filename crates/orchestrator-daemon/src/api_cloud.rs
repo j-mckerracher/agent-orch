@@ -210,7 +210,7 @@ const NEW_REQUEST_ID_CODES: [&str; 3] =
 /// so they travel as the detail. Anything unexpected is `Internal`, and its cause goes to
 /// diagnostics. A submit whose answer was lost is `Internal` as well: retry it with the same
 /// `request_uuid`. A submit that the same `request_uuid` can never complete travels as one of
-/// [`NEW_REQUEST_ID_CODES`], whatever the service's status, so a client knows to mint a new one.
+/// [`NEW_REQUEST_ID_CODES`], whatever the service's status, flagged so a client mints a new one.
 fn cloud_error(error: CloudError) -> RpcError {
     match &error {
         CloudError::Refused(detail) => RpcError::InvalidParamsDetail(detail.clone()),
@@ -219,7 +219,7 @@ fn cloud_error(error: CloudError) -> RpcError {
             retryable: false,
             ..
         } if NEW_REQUEST_ID_CODES.contains(&code.as_str()) => {
-            RpcError::InvalidParamsDetail(code.clone())
+            RpcError::InvalidParamsNewRequestId(code.clone())
         }
         CloudError::Http {
             status: 200..=299,
@@ -227,7 +227,7 @@ fn cloud_error(error: CloudError) -> RpcError {
             ..
         } => {
             record_internal_cause("cloud", &error);
-            RpcError::InvalidParamsDetail(START_NOT_ACCEPTED.to_owned())
+            RpcError::InvalidParamsNewRequestId(START_NOT_ACCEPTED.to_owned())
         }
         CloudError::Http {
             status: 401 | 403, ..
@@ -487,17 +487,21 @@ mod tests {
         ] {
             assert_eq!(
                 cloud_error(http(status, code, false)),
-                RpcError::InvalidParamsDetail(code.to_owned()),
+                RpcError::InvalidParamsNewRequestId(code.to_owned()),
                 "{status} {code}"
             );
         }
         for (status, code) in [(200, "run_failed"), (201, "start_not_accepted")] {
             assert_eq!(
                 cloud_error(http(status, code, false)),
-                RpcError::InvalidParamsDetail("start_not_accepted".to_owned()),
+                RpcError::InvalidParamsNewRequestId("start_not_accepted".to_owned()),
                 "{status} {code}"
             );
         }
+        assert_eq!(
+            cloud_error(http(400, "invalid_argument", false)),
+            RpcError::InvalidParamsDetail("invalid_argument".to_owned())
+        );
     }
 
     #[test]
@@ -524,7 +528,7 @@ mod tests {
 
         assert_eq!(
             error,
-            RpcError::InvalidParamsDetail(START_NOT_ACCEPTED.to_owned())
+            RpcError::InvalidParamsNewRequestId(START_NOT_ACCEPTED.to_owned())
         );
         let lines = diagnostics.lines().join("\n");
         assert!(lines.contains("\"event\":\"internal_error\""), "{lines}");
