@@ -152,6 +152,7 @@ describe("live workstreams adapter", () => {
           dependencies: [],
           verification: "None",
           delivery: "LocalReview",
+          execution_target: "local",
           autonomy: "ApprovalRequired",
           max_retries: 1,
           max_repairs: 1,

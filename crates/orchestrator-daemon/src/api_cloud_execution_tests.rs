@@ -742,6 +742,22 @@ fn add_task_with_no_target_is_refused_before_any_task_is_written() {
 }
 
 #[test]
+fn a_local_add_task_with_an_explicit_target_is_accepted_without_a_cloud_grant() {
+    // A store-only API never probes host CLIs, so the result does not depend on which agents are installed.
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    project(&api, false);
+    let workstream = cloud_workstream(&api);
+    let body = json!({"workstream_id": workstream, "idempotency_key": "a-local", "contract": local_params()["contract"]});
+    api.dispatch("workstreams.add_task", body).unwrap();
+    let tasks = api.store.list().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].contract.execution_target, Some(ExecutionTarget::Local));
+    let events = api.store.task_events_after(&tasks[0].contract.id, 0, 100).unwrap();
+    assert!(events.iter().all(|event| event.payload.get("guard").is_none()));
+}
+
+#[test]
 fn an_ungranted_cloud_add_task_is_forbidden_and_writes_no_task_or_event() {
     let (_directory, api) = daemon();
     project(&api, false);

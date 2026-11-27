@@ -715,6 +715,8 @@ export interface TaskSubmission extends TaskPolicyChoice {
   autonomy: AutonomyPolicy;
   max_retries: number;
   max_repairs: number;
+  /** DPES-882. Optional because `tasksSubmit` always sends `local`; other callers must state one (the daemon refuses a missing target). */
+  execution_target?: "local" | "cloud";
   /** DPES-1126. Left out, the daemon picks Auto. Sent only when the daemon advertises `permission_levels`. */
   permission?: PermissionLevelWire;
   /** Optional; check it with `agents.validate_selection` first. At least one of model and effort. */
