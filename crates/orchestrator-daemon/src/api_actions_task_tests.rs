@@ -1690,7 +1690,7 @@ fn a_proposed_task_title_is_persisted_and_used_in_proposal_target() {
         &api,
         "titled-propose",
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","title":"Create Phase 3 board.json","objective":"{OBJECTIVE}","agent":"codex"}}"#
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","title":"Create Phase 3 board.json","objective":"{OBJECTIVE}","agent":"codex"}}"#
         ),
     );
     resolve(&api, &ids[0], "approve", "titled-propose-approve").unwrap();
