@@ -141,6 +141,13 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "sessions.attach",
     "sessions.detach",
     "sessions.steer",
+    "cloud.submit",
+    "cloud.status",
+    "cloud.logs",
+    "cloud.cancel",
+    "cloud.fetch",
+    "cloud.source_export",
+    "cloud.result_import",
     "cli_permissions.grant",
     "cli_permissions.revoke",
 ];

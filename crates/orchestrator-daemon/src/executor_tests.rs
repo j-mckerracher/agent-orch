@@ -133,6 +133,7 @@ impl Fixture {
             load_feed: false,
             locate_workflow_agent: fixture_workflow_agent,
             steer: Arc::default(),
+            cloud: Default::default(),
         }
     }
 

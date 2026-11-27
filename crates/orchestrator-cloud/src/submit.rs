@@ -1,0 +1,1018 @@
+//! The run lifecycle on the control API: submit, status, logs, and cancel. A request id names one
+//! request, so submit is retry-safe: a lost answer is retried with the same id, never a new one.
+
+use std::collections::BTreeMap;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::api::Client;
+use crate::error::{Error, Result};
+use crate::source::SourceExport;
+use crate::transport::{retryable_status, Reply};
+
+const MEDIA_TYPE: &str = "application/x-tar";
+/// The only resource class the protocol defines; every run requests it.
+const CAPACITY: &str = "standard";
+const HARNESSES: [&str; 1] = ["pi"];
+const MODELS: [&str; 1] = ["gemini-3.8-flash"];
+const THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
+const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
+const MIN_RUNTIME_SECONDS: u64 = 60;
+const MAX_RUNTIME_SECONDS: u64 = 2 * 60 * 60;
+const MAX_LOG_LIMIT: u32 = 500;
+/// States that follow an accepted start. A run in any other state did not start.
+const STARTED_STATES: [&str; 7] = [
+    "queued",
+    "dispatching",
+    "starting",
+    "running",
+    "collecting",
+    "reconciling",
+    "succeeded",
+];
+/// Attempts at the start. A lost or transient answer is retried with the identical body, which the
+/// service answers from the recorded receipt while the source generation is still held.
+const START_ATTEMPTS: u32 = 3;
+
+/// One exported source, submitted as one run. Keep `request_uuid` to retry a submit whose answer was
+/// lost. Without one, a fresh id is minted, so a lost answer cannot be retried safely.
+#[derive(Debug, Clone)]
+pub struct SubmitRequest {
+    pub source: SourceExport,
+    pub target: String,
+    pub harness: String,
+    pub model: String,
+    pub thinking: String,
+    pub toolchain_profile: String,
+    pub max_runtime_seconds: u64,
+    /// The task this run belongs to. The create requires it.
+    pub task_id: String,
+    pub workflow_correlation: String,
+    pub origin_repository: String,
+    /// Optional lookup id for `GET /v1/assignments/{id}`, bound to this request.
+    pub assignment_id: Option<String>,
+    pub request_uuid: Option<String>,
+}
+
+/// Creates the run, uploads its source, and starts it. Returns `{run_id, request_uuid, status}`.
+///
+/// Retry with the same `request_uuid` after `Error::NoAnswer`. The create replays the same run, so no
+/// second run is made, and a run past upload comes back with its current status. A request id past
+/// its seven-day window is refused as `idempotency_expired`: submit with a new one.
+/// shortcut: no submit record is persisted, so a crash between the upload and the start strands the
+/// run awaiting upload until it expires; upgrade: persist the submit record across restarts.
+pub fn submit(client: &Client, request: &SubmitRequest) -> Result<Value> {
+    let plan = plan(request)?;
+    // Checked before any network call, so a changed archive never reaches the service.
+    let archive = load_archive(&request.source)?;
+    let mut run = create(client, &plan)?;
+    let Some(upload) = run.upload.take() else {
+        return accepted(&plan.request_id, &run);
+    };
+    let mut reply = put_source(client, &upload, &archive)?;
+    if matches!(reply.status, 401 | 403) {
+        // An expired or refused signed URL: one create replay issues a fresh one, then one more PUT.
+        run = create(client, &plan)?;
+        let Some(fresh) = run.upload.take() else {
+            return accepted(&plan.request_id, &run);
+        };
+        reply = put_source(client, &fresh, &archive)?;
+        if matches!(reply.status, 401 | 403) {
+            return Err(Error::Http {
+                status: reply.status,
+                code: "upload_expired".to_owned(),
+                message: "the upload URL was refused twice; submit again with the same request id"
+                    .to_owned(),
+                retryable: true,
+            });
+        }
+    }
+    let object_generation = generation(&reply)?;
+    let state = start(
+        client,
+        &plan,
+        &run.run_id,
+        object_generation,
+        &request.source,
+    )?;
+    Ok(receipt_json(&run.run_id, &plan.request_id, &state))
+}
+
+/// The service's status snapshot for a run.
+pub fn status(client: &Client, run_id: &str) -> Result<Value> {
+    client.get_status(run_id)?.into_body()
+}
+
+/// Reads log pages from `cursor`, following each `next_cursor` until the reads reach the watermark or
+/// `max_pages` pages have been read. `caught_up` says which, and `next_cursor` resumes a later read.
+pub fn logs(
+    client: &Client,
+    run_id: &str,
+    cursor: Option<&str>,
+    limit: u32,
+    max_pages: u32,
+) -> Result<Value> {
+    rule(
+        (1..=MAX_LOG_LIMIT).contains(&limit),
+        "limit must be 1 to 500",
+    )?;
+    rule(max_pages >= 1, "max_pages must be at least 1")?;
+    let mut next = cursor.map(str::to_owned);
+    let mut entries = Vec::new();
+    let mut gaps = Vec::new();
+    // The highest seq read or reported as trimmed. The read has caught up once it reaches the watermark.
+    let mut reached = 0;
+    let (mut attempt, mut watermark, mut caught_up) = (0, 0, false);
+    for _ in 0..max_pages {
+        let page: LogPage = parse(
+            client
+                .get_logs(run_id, next.as_deref(), limit)?
+                .into_body()?,
+        )?;
+        if page.run_id != run_id {
+            return Err(Error::Local(
+                "the service returned a page for a different run".to_owned(),
+            ));
+        }
+        if let Some(gap) = page.gap.filter(|gap| gap.to_seq > reached) {
+            reached = gap.to_seq;
+            gaps.push(gap);
+        }
+        // An empty page means the cursor is past the durable watermark: the contract keeps such a
+        // cursor in place (docs_protocol-v1.md section 7), so another read would return the same page.
+        if page.entries.is_empty() {
+            reached = reached.max(page.watermark);
+        }
+        for entry in page.entries {
+            if entry.seq > reached {
+                reached = entry.seq;
+                entries.push(entry);
+            }
+        }
+        (attempt, watermark) = (page.attempt, page.watermark);
+        caught_up = reached >= watermark;
+        next = Some(page.next_cursor);
+        if caught_up {
+            break;
+        }
+    }
+    Ok(json!({
+        "attempt": attempt,
+        "entries": entries,
+        "gaps": gaps,
+        "next_cursor": next,
+        "caught_up": caught_up,
+        "watermark": watermark,
+    }))
+}
+
+/// Requests cancellation. Returns the run view the service answers with.
+pub fn cancel(client: &Client, run_id: &str) -> Result<Value> {
+    client.cancel_run(run_id)?.into_body()
+}
+
+/// The create body and the request id it names. Every protocol field is checked before a send.
+struct Plan {
+    request_id: String,
+    digest: String,
+    body: Value,
+}
+
+fn plan(request: &SubmitRequest) -> Result<Plan> {
+    check(request)?;
+    let source = &request.source;
+    let request_id = canonical_request_id(request.request_uuid.as_deref())?;
+    let config = json!({
+        "harness": request.harness,
+        "model": request.model,
+        "target": request.target,
+        "thinking": request.thinking,
+        "toolchain_profile": request.toolchain_profile,
+    });
+    let mut body = json!({
+        "protocol_version": "v1",
+        "request_uuid": request_id,
+        "origin_repository": request.origin_repository,
+        "harness": request.harness,
+        "model": request.model,
+        "thinking": request.thinking,
+        "toolchain_profile": request.toolchain_profile,
+        "target": {"id": request.target},
+        "source": {
+            "base_sha": source.base_sha,
+            "source_digest": source.source_digest,
+            "task_digest": source.task_digest,
+            "config_digest": canonical_digest(&config),
+        },
+        "source_upload": {
+            "size_bytes": source.archive_size,
+            "sha256": source.archive_sha256,
+            "media_type": MEDIA_TYPE,
+        },
+        "budget": {"max_runtime_seconds": request.max_runtime_seconds},
+        "capacity": CAPACITY,
+        "assignment": {
+            "task_id": request.task_id,
+            "workflow_correlation": request.workflow_correlation,
+        },
+    });
+    if let Some(assignment_id) = &request.assignment_id {
+        body["assignment_id"] = json!(assignment_id);
+    }
+    let digest = canonical_digest(&body);
+    body["canonical_digest"] = json!(digest);
+    Ok(Plan {
+        request_id,
+        digest,
+        body,
+    })
+}
+
+/// Every field the protocol's models would reject, refused before any byte is sent.
+fn check(request: &SubmitRequest) -> Result<()> {
+    let source = &request.source;
+    one_of("harness", &request.harness, &HARNESSES)?;
+    one_of("model", &request.model, &MODELS)?;
+    one_of("thinking", &request.thinking, &THINKING_LEVELS)?;
+    rule(
+        is_lower_id(&request.target, 3, 63),
+        "target must be 3 to 63 characters: a lower-case letter, then lower-case letters, digits, or hyphens",
+    )?;
+    rule(
+        is_lower_id(&request.toolchain_profile, 2, 63),
+        "toolchain_profile must be 2 to 63 characters: a lower-case letter, then lower-case letters, digits, or hyphens",
+    )?;
+    rule(
+        is_repository(&request.origin_repository),
+        "origin_repository must be owner/name on GitHub",
+    )?;
+    rule(
+        is_task_id(&request.task_id),
+        "task_id must be 1 to 128 characters: a letter, then letters, digits, or _.:-",
+    )?;
+    rule(
+        is_correlation(&request.workflow_correlation),
+        "workflow_correlation must be 1 to 128 letters, digits, or _.:/-",
+    )?;
+    rule(
+        request.assignment_id.as_deref().is_none_or(is_task_id),
+        "assignment_id must be 1 to 128 characters: a letter, then letters, digits, or _.:-",
+    )?;
+    rule(
+        (MIN_RUNTIME_SECONDS..=MAX_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
+        "max_runtime_seconds must be 60 to 7200",
+    )?;
+    rule(
+        is_hex(&source.base_sha, 40),
+        "base_sha must be a 40-character lower-case hex commit",
+    )?;
+    rule(
+        is_hex(&source.source_digest, 64),
+        "source_digest must be a 64-character lower-case hex SHA-256",
+    )?;
+    rule(
+        is_hex(&source.task_digest, 64),
+        "task_digest must be a 64-character lower-case hex SHA-256",
+    )?;
+    rule(
+        is_hex(&source.archive_sha256, 64),
+        "archive_sha256 must be a 64-character lower-case hex SHA-256",
+    )?;
+    rule(
+        (1..=MAX_SOURCE_BYTES).contains(&source.archive_size),
+        "the source archive must be 1 byte to 512 MiB",
+    )
+}
+
+/// Reads the archive the export wrote and checks it against the digest and size it recorded. A
+/// changed archive needs a new request id, so it is refused before any network call.
+fn load_archive(source: &SourceExport) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(&source.archive_path)
+        .map_err(|_| Error::Local("the source archive could not be read".to_owned()))?;
+    rule(
+        bytes.len() as u64 == source.archive_size && sha256_hex(&bytes) == source.archive_sha256,
+        "the source archive does not match its export digest and size; a changed source needs a new request id",
+    )?;
+    Ok(bytes)
+}
+
+/// The request id in the protocol's spelling: lower-case, hyphenated, RFC 4122 version 7.
+fn canonical_request_id(value: Option<&str>) -> Result<String> {
+    let Some(text) = value else {
+        return Ok(Uuid::now_v7().to_string());
+    };
+    Uuid::parse_str(text)
+        .ok()
+        .filter(|parsed| {
+            parsed.get_version_num() == 7 && parsed.get_variant() == uuid::Variant::RFC4122
+        })
+        .map(|parsed| parsed.to_string())
+        .ok_or_else(|| Error::Refused("request_uuid must be an RFC 4122 version 7 UUID".to_owned()))
+}
+
+/// A create (201) or its replay (200). A replay of a run still awaiting upload carries its capability.
+fn create(client: &Client, plan: &Plan) -> Result<Run> {
+    let reply = client.create_run(&plan.body)?;
+    let answer_status = reply.status;
+    let body = reply.into_body().map_err(|error| match error {
+        Error::Http { status, code, .. } if code == "idempotency_expired" => Error::Http {
+            status,
+            code,
+            message: "the request id is past its seven-day window; submit with a new request UUID"
+                .to_owned(),
+            retryable: false,
+        },
+        other => other,
+    })?;
+    let view: CreateView = parse(body)?;
+    Ok(Run {
+        status: answer_status,
+        run_id: view.run.run_id,
+        state: view.run.state,
+        failure: view.run.failure,
+        upload: view.upload,
+    })
+}
+
+fn put_source(client: &Client, upload: &Upload, archive: &[u8]) -> Result<Reply> {
+    let headers: Vec<(&str, &str)> = upload
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    client.put_signed(&upload.url, &headers, archive)
+}
+
+/// The object generation the storage reply names. A 412 means an earlier upload already landed.
+fn generation(reply: &Reply) -> Result<u64> {
+    let unknown = |message: &str| Error::Http {
+        status: reply.status,
+        code: "upload_unknown".to_owned(),
+        message: message.to_owned(),
+        retryable: false,
+    };
+    match reply.status {
+        200 => {}
+        412 => {
+            return Err(unknown(
+                "the source already exists under this request, so an earlier upload landed; submit again with a new request id",
+            ))
+        }
+        _ => return Err(reply.refusal()),
+    }
+    reply
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-goog-generation"))
+        .map(|(_, value)| value.as_str())
+        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|generation| *generation >= 1)
+        .ok_or_else(|| {
+            unknown(
+                "the storage reply named no object generation; submit again with a new request id",
+            )
+        })
+}
+
+fn start(
+    client: &Client,
+    plan: &Plan,
+    run_id: &str,
+    generation: u64,
+    source: &SourceExport,
+) -> Result<String> {
+    let body = json!({
+        "protocol_version": "v1",
+        "canonical_digest": plan.digest,
+        "source_upload": {
+            "object_generation": generation,
+            "sha256": source.archive_sha256,
+            "size_bytes": source.archive_size,
+        },
+    });
+    let mut answer = client.start_run(run_id, &body);
+    for _ in 1..START_ATTEMPTS {
+        let transient = match &answer {
+            Err(Error::NoAnswer) => true,
+            Ok(reply) => retryable_status(reply.status),
+            Err(_) => false,
+        };
+        if !transient {
+            break;
+        }
+        answer = client.start_run(run_id, &body);
+    }
+    let started: StartReceipt = parse(answer?.into_body()?)?;
+    Ok(started.state)
+}
+
+/// A run past upload is the submit's answer. Any other state means its start was not accepted.
+fn accepted(request_id: &str, run: &Run) -> Result<Value> {
+    if STARTED_STATES.contains(&run.state.as_str()) {
+        return Ok(receipt_json(&run.run_id, request_id, &run.state));
+    }
+    let detail = format!("the run is {}; its start was not accepted", run.state);
+    let (code, message) = match &run.failure {
+        Some(failure) => (
+            failure.code.clone(),
+            if failure.message.is_empty() {
+                detail
+            } else {
+                failure.message.clone()
+            },
+        ),
+        None => ("start_not_accepted".to_owned(), detail),
+    };
+    Err(Error::Http {
+        status: run.status,
+        code,
+        message,
+        retryable: false,
+    })
+}
+
+fn receipt_json(run_id: &str, request_id: &str, status: &str) -> Value {
+    json!({"run_id": run_id, "request_uuid": request_id, "status": status})
+}
+
+fn rule(holds: bool, message: &str) -> Result<()> {
+    if holds {
+        Ok(())
+    } else {
+        Err(Error::Refused(message.to_owned()))
+    }
+}
+
+fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<()> {
+    rule(
+        allowed.contains(&value),
+        &format!("{field} must be one of {}", allowed.join(", ")),
+    )
+}
+
+/// A lower-case id: a letter, then lower-case letters, digits, or hyphens, within `min` to `max` bytes.
+fn is_lower_id(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.len())
+        && value.starts_with(|c: char| c.is_ascii_lowercase())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A task or assignment id: a letter, then letters, digits, or `_.:-`, up to 128 bytes.
+fn is_task_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value.starts_with(|c: char| c.is_ascii_alphabetic())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
+}
+
+/// A workflow correlation: 1 to 128 letters, digits, or `_.:/-`.
+fn is_correlation(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.:/-".contains(c))
+}
+
+/// `owner/name`: an owner of up to 39 letters, digits, or hyphens, and a name of up to 100 characters.
+fn is_repository(value: &str) -> bool {
+    value.split_once('/').is_some_and(|(owner, name)| {
+        (1..=39).contains(&owner.len())
+            && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && (1..=100).contains(&name.len())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+    })
+}
+
+fn is_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// The protocol's canonical JSON digest: sorted keys, no whitespace, UTF-8, SHA-256 hex.
+fn canonical_digest(value: &Value) -> String {
+    sha256_hex(canonical_json(value).as_bytes())
+}
+
+/// Canonical JSON. Keys are sorted here rather than trusting serde_json's map order, which changes
+/// when any crate in the build enables its order-preserving feature.
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            let mut sorted: Vec<(&String, &Value)> = fields.iter().collect();
+            sorted.sort_by(|left, right| left.0.cmp(right.0));
+            let members: Vec<String> = sorted
+                .into_iter()
+                .map(|(key, member)| {
+                    format!("{}:{}", Value::from(key.as_str()), canonical_json(member))
+                })
+                .collect();
+            format!("{{{}}}", members.join(","))
+        }
+        Value::Array(items) => {
+            let elements: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", elements.join(","))
+        }
+        scalar => scalar.to_string(),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A reply that does not match the protocol. The reply itself is never echoed.
+fn mismatch() -> Error {
+    Error::Local("the service reply does not match the protocol".to_owned())
+}
+
+fn parse<T: DeserializeOwned>(body: Value) -> Result<T> {
+    serde_json::from_value(body).map_err(|_| mismatch())
+}
+
+/// What a create or its replay reported for the run. `upload` is set only while the run awaits its
+/// source, so a replay past upload carries none.
+struct Run {
+    status: u16,
+    run_id: String,
+    state: String,
+    failure: Option<Failure>,
+    upload: Option<Upload>,
+}
+
+#[derive(Deserialize)]
+struct CreateView {
+    run: RunView,
+    upload: Option<Upload>,
+}
+
+#[derive(Deserialize)]
+struct RunView {
+    run_id: String,
+    state: String,
+    failure: Option<Failure>,
+}
+
+#[derive(Deserialize)]
+struct Failure {
+    code: String,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct Upload {
+    url: String,
+    headers: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct StartReceipt {
+    state: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Entry {
+    seq: u64,
+    lines: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Gap {
+    from_seq: u64,
+    to_seq: u64,
+}
+
+#[derive(Deserialize)]
+struct LogPage {
+    run_id: String,
+    attempt: u64,
+    entries: Vec<Entry>,
+    next_cursor: String,
+    watermark: u64,
+    gap: Option<Gap>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::api::Endpoints;
+    use crate::auth::AuthorizedUser;
+    use crate::fake::{self, Recorded, Response};
+
+    const INVOKER: &str = "svc-test@proj-test.iam.gserviceaccount.com";
+    const RUN_ID: &str = "run_0123456789abcdef0123456789abcdef";
+    const REQUEST_ID: &str = "018f0000-0000-7000-8000-000000000001";
+    const BASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const ARCHIVE: &[u8] = b"source archive bytes";
+
+    fn test_client(base: &str) -> Client {
+        let endpoints = Endpoints {
+            token: format!("{base}/token"),
+            iam: base.to_owned(),
+            control: base.to_owned(),
+            storage: base.to_owned(),
+            bucket: Some("storage".to_owned()),
+        };
+        Client::with_endpoints(
+            endpoints,
+            INVOKER,
+            AuthorizedUser::new("id", "secret", "refresh"),
+        )
+        .expect("the test invoker is a service account")
+    }
+
+    /// An export whose archive file matches the digest and size it records, as a real export's does.
+    fn export(dir: &tempfile::TempDir) -> SourceExport {
+        let archive_path = dir.path().join("source.tar");
+        std::fs::write(&archive_path, ARCHIVE).expect("the test archive is written");
+        SourceExport {
+            base_sha: BASE_SHA.to_owned(),
+            source_digest: sha256_hex(b"source bundle"),
+            task_digest: sha256_hex(b"task text"),
+            archive_path,
+            archive_sha256: sha256_hex(ARCHIVE),
+            archive_size: ARCHIVE.len() as u64,
+        }
+    }
+
+    fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitRequest {
+        SubmitRequest {
+            source,
+            target: "target-one".to_owned(),
+            harness: "pi".to_owned(),
+            model: "gemini-3.8-flash".to_owned(),
+            thinking: "high".to_owned(),
+            toolchain_profile: "rust-stable".to_owned(),
+            max_runtime_seconds: 3600,
+            task_id: "DPES-881".to_owned(),
+            workflow_correlation: "wf.test:1".to_owned(),
+            origin_repository: "mc-innersource/motif-mcao".to_owned(),
+            assignment_id: None,
+            request_uuid: request_uuid.map(str::to_owned),
+        }
+    }
+
+    /// The token and ID-token exchanges every control call makes before its route.
+    fn auth(request: &Recorded) -> Option<Response> {
+        match request.target.as_str() {
+            "/token" => Some(Response::json(
+                200,
+                json!({"access_token": "opaque-access"}),
+            )),
+            target if target.contains(":generateIdToken") => {
+                Some(Response::json(200, json!({"token": "aaa.bbb.ccc"})))
+            }
+            _ => None,
+        }
+    }
+
+    /// The fake server's own address, so replies can name signed URLs on it.
+    fn base_of(request: &Recorded) -> String {
+        format!("http://{}", request.header("host").unwrap_or_default())
+    }
+
+    fn run_view(state: &str) -> Value {
+        json!({"run_id": RUN_ID, "state": state, "failure": null})
+    }
+
+    fn upload_capability(base: &str) -> Value {
+        json!({
+            "object_name": "source.tar",
+            "method": "PUT",
+            "url": format!("{base}/storage/source.tar"),
+            "headers": {
+                "x-goog-if-generation-match": "0",
+                "x-goog-meta-sha256": sha256_hex(ARCHIVE),
+            },
+            "expires_at": "2026-11-26T12:10:00Z",
+        })
+    }
+
+    /// Storage's answer to an accepted upload: the object generation it stored.
+    fn stored(generation: u64) -> Response {
+        let mut reply = Response::empty(200);
+        reply.headers = vec![("x-goog-generation".to_owned(), generation.to_string())];
+        reply
+    }
+
+    fn not_found() -> Response {
+        Response::json(
+            404,
+            json!({"error": {"code": "not_found", "message": "not found"}}),
+        )
+    }
+
+    /// A log page at watermark 3 holding one entry per seq.
+    fn log_page(seqs: &[u64], next_cursor: &str) -> Response {
+        let entries: Vec<Value> = seqs
+            .iter()
+            .map(|seq| json!({"protocol_version": "v1", "seq": seq, "lines": [format!("line {seq}")]}))
+            .collect();
+        Response::json(
+            200,
+            json!({
+                "run_id": RUN_ID,
+                "attempt": 1,
+                "entries": entries,
+                "next_cursor": next_cursor,
+                "watermark": 3,
+                "retained_from": 1,
+                "trimmed": false,
+                "gap": null,
+                "snapshot": {"state": "running", "version": 2, "attempt": 1, "server_time": "2026-11-26T11:00:00Z"},
+            }),
+        )
+    }
+
+    #[test]
+    fn submit_uploads_the_source_without_credentials_and_then_starts_the_run() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let start_target = format!("/v1/runs/{RUN_ID}:start");
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") => Response::json(
+                    201,
+                    json!({"run": run_view("awaiting_upload"), "upload": upload_capability(&base)}),
+                ),
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("POST", target) if target == start_target => {
+                    Response::json(200, json!({"run_id": RUN_ID, "state": "queued"}))
+                }
+                _ => not_found(),
+            }
+        });
+
+        let receipt = submit(
+            &test_client(&server.base),
+            &submit_request(export(&dir), None),
+        )
+        .expect("the run starts");
+        assert_eq!(receipt["run_id"], RUN_ID);
+        assert_eq!(receipt["status"], "queued");
+
+        let seen = server.requests.lock().expect("recorded requests");
+        let create = seen
+            .iter()
+            .position(|r| r.method == "POST" && r.target == "/v1/runs")
+            .expect("the run is created");
+        let upload = seen
+            .iter()
+            .position(|r| r.method == "PUT")
+            .expect("the source is uploaded");
+        let start = seen
+            .iter()
+            .position(|r| r.target.ends_with(":start"))
+            .expect("the run is started");
+        assert!(
+            create < upload && upload < start,
+            "create, then upload, then start"
+        );
+        assert_eq!(seen[upload].body, ARCHIVE);
+        assert!(
+            seen[upload].header("authorization").is_none(),
+            "the signed upload carries no credential"
+        );
+        assert_eq!(seen[upload].header("x-goog-if-generation-match"), Some("0"));
+
+        let create_body: Value =
+            serde_json::from_slice(&seen[create].body).expect("the create body is JSON");
+        let start_body: Value =
+            serde_json::from_slice(&seen[start].body).expect("the start body is JSON");
+        assert_eq!(start_body["source_upload"]["object_generation"], 7);
+        assert_eq!(
+            start_body["canonical_digest"],
+            create_body["canonical_digest"]
+        );
+    }
+
+    #[test]
+    fn a_typed_refusal_from_create_is_surfaced_and_not_retried() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let server = fake::serve(|request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            Response::json(
+                409,
+                json!({"error": {
+                    "code": "assignment_conflict",
+                    "message": "the assignment is bound to another request",
+                    "retryable": false,
+                }}),
+            )
+        });
+
+        match submit(
+            &test_client(&server.base),
+            &submit_request(export(&dir), None),
+        )
+        .expect_err("the create is refused")
+        {
+            Error::Http {
+                status,
+                code,
+                retryable,
+                ..
+            } => {
+                assert_eq!(status, 409);
+                assert_eq!(code, "assignment_conflict");
+                assert!(!retryable);
+            }
+            other => panic!("expected the service's typed refusal, got {other:?}"),
+        }
+        let creates = server
+            .requests
+            .lock()
+            .expect("recorded requests")
+            .iter()
+            .filter(|r| r.target == "/v1/runs")
+            .count();
+        assert_eq!(creates, 1, "a refused create is not sent again");
+    }
+
+    #[test]
+    fn a_lost_create_answer_is_retried_with_the_same_request_id_and_resumes_the_run() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let source = export(&dir);
+        let start_target = format!("/v1/runs/{RUN_ID}:start");
+        let served_start = start_target.clone();
+        let runs_created = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs_created);
+        let mut created = false;
+        let mut started = false;
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                // The first create made the run, but its answer was lost.
+                ("POST", "/v1/runs") if !created => {
+                    created = true;
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Response::hang_up()
+                }
+                // A replay of a run still awaiting upload carries its capability.
+                ("POST", "/v1/runs") if !started => Response::json(
+                    200,
+                    json!({"run": run_view("awaiting_upload"), "upload": upload_capability(&base)}),
+                ),
+                // Once started, a replay carries no capability.
+                ("POST", "/v1/runs") => {
+                    Response::json(200, json!({"run": run_view("queued"), "upload": null}))
+                }
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("POST", target) if target == served_start => {
+                    started = true;
+                    Response::json(200, json!({"run_id": RUN_ID, "state": "queued"}))
+                }
+                _ => not_found(),
+            }
+        });
+
+        let client = test_client(&server.base);
+        let lost = submit(&client, &submit_request(source.clone(), Some(REQUEST_ID)))
+            .expect_err("the create answer is lost");
+        assert!(
+            matches!(lost, Error::NoAnswer),
+            "a lost answer is NoAnswer, never a new id"
+        );
+
+        let receipt = submit(&client, &submit_request(source.clone(), Some(REQUEST_ID)))
+            .expect("the retry resumes the run");
+        assert_eq!(receipt["run_id"], RUN_ID);
+        assert_eq!(receipt["request_uuid"], REQUEST_ID);
+        assert_eq!(receipt["status"], "queued");
+
+        let again = submit(&client, &submit_request(source, Some(REQUEST_ID)))
+            .expect("a retry after the start returns the run as it is");
+        assert_eq!(again["status"], "queued");
+        assert_eq!(again["run_id"], RUN_ID);
+
+        assert_eq!(
+            runs_created.load(Ordering::SeqCst),
+            1,
+            "only the first create made a run"
+        );
+        let seen = server.requests.lock().expect("recorded requests");
+        let creates: Vec<usize> = seen
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.method == "POST" && r.target == "/v1/runs")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(creates.len(), 3, "the create, then two replays");
+        assert_eq!(
+            seen[creates[0]].body, seen[creates[1]].body,
+            "a replay sends the same manifest"
+        );
+        assert_eq!(
+            seen[creates[1]].body, seen[creates[2]].body,
+            "a replay sends the same manifest"
+        );
+        let uploads = seen.iter().filter(|r| r.method == "PUT").count();
+        let starts = seen.iter().filter(|r| r.target == start_target).count();
+        assert_eq!(
+            uploads, 1,
+            "the source is uploaded once; a replay past upload uploads nothing"
+        );
+        assert_eq!(starts, 1, "the run is started once");
+    }
+
+    #[test]
+    fn cancel_posts_the_v1_action_body_and_returns_the_service_view() {
+        let cancel_target = format!("/v1/runs/{RUN_ID}:cancel");
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", target) if target == cancel_target => {
+                    Response::json(200, run_view("cancel_requested"))
+                }
+                _ => not_found(),
+            }
+        });
+
+        let view = cancel(&test_client(&server.base), RUN_ID).expect("the cancel is answered");
+        assert_eq!(view["state"], "cancel_requested");
+
+        let seen = server.requests.lock().expect("recorded requests");
+        let sent = seen
+            .iter()
+            .find(|r| r.target.ends_with(":cancel"))
+            .expect("the cancel is sent");
+        assert_eq!(sent.method, "POST");
+        let body: Value = serde_json::from_slice(&sent.body).expect("the cancel body is JSON");
+        assert_eq!(body, json!({"protocol_version": "v1"}));
+    }
+
+    #[test]
+    fn logs_follow_cursors_across_pages_and_stop_at_the_watermark() {
+        let logs_path = format!("/v1/runs/{RUN_ID}/logs");
+        let served_path = logs_path.clone();
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            if request.method == "GET" && request.target.starts_with(served_path.as_str()) {
+                return if request.target.contains("cursor=cursor-2") {
+                    log_page(&[3], "cursor-3")
+                } else {
+                    log_page(&[1, 2], "cursor-2")
+                };
+            }
+            not_found()
+        });
+
+        let read = logs(&test_client(&server.base), RUN_ID, None, 2, 5).expect("the logs are read");
+        let seqs: Vec<u64> = read["entries"]
+            .as_array()
+            .expect("entries are a list")
+            .iter()
+            .map(|entry| entry["seq"].as_u64().expect("each entry has a seq"))
+            .collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(read["caught_up"], true);
+        assert_eq!(read["next_cursor"], "cursor-3");
+
+        let seen = server.requests.lock().expect("recorded requests");
+        let pages: Vec<&Recorded> = seen
+            .iter()
+            .filter(|r| r.target.starts_with(logs_path.as_str()))
+            .collect();
+        assert_eq!(
+            pages.len(),
+            2,
+            "two pages, then the read stops at the watermark"
+        );
+        assert!(
+            pages[1].target.contains("cursor=cursor-2"),
+            "the second page follows the first page's cursor"
+        );
+    }
+}

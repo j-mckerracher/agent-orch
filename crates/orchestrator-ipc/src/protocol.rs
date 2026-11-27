@@ -81,10 +81,13 @@ pub enum Capability {
     /// `cli_permissions.list` (open) and the user-only `cli_permissions.grant` and
     /// `cli_permissions.revoke`: time-bound grants for guarded external CLIs.
     CliPermissions,
+    /// `cloud.*` (DPES-881): submit, status, logs, cancel, fetch, source export, and result
+    /// import for motif-mcao-cloud runs. Not advertised by an older daemon.
+    Cloud,
 }
 
 impl Capability {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -111,6 +114,7 @@ impl Capability {
         Self::StandingApprovals,
         Self::Landing,
         Self::CliPermissions,
+        Self::Cloud,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -141,6 +145,7 @@ impl Capability {
             Self::StandingApprovals => "standing_approvals",
             Self::Landing => "landing",
             Self::CliPermissions => "cli_permissions",
+            Self::Cloud => "cloud",
         }
     }
 

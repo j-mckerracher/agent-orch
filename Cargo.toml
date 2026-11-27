@@ -29,6 +29,7 @@ members = [
     "crates/orchestrator-host-metrics",
     "crates/orchestrator-local-usage",
     "crates/orchestrator-cli",
+    "crates/orchestrator-cloud",
 ]
 
 [workspace.package]

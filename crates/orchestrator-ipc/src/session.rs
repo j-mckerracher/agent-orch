@@ -564,6 +564,15 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // DPES-1105: watched pull requests; DPES-852: their review feedback. All only read (a
         // refresh asks the daemon for one fresh view, which it rate limits), so none is user-only.
         "pulls.list" | "pulls.refresh" | "pulls.feedback" => Some(Capability::Landing),
+        // DPES-881: motif-mcao-cloud runs. All are user-only (approver.rs USER_ONLY_METHODS): a
+        // submit sends source off the machine, and the others read or change cloud runs and local refs.
+        "cloud.submit"
+        | "cloud.status"
+        | "cloud.logs"
+        | "cloud.cancel"
+        | "cloud.fetch"
+        | "cloud.source_export"
+        | "cloud.result_import" => Some(Capability::Cloud),
         "queue.snapshot" => Some(Capability::Queue),
         "workstreams.create"
         | "workstreams.list"

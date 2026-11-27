@@ -147,6 +147,29 @@ pub(crate) struct ExecutorConfig {
     /// Steer routes of the running sessions. The API takes their writer claims and sends steers;
     /// each session's monitor answers them (DPES-1095).
     pub(crate) steer: Arc<SteerRoutes>,
+    /// The one motif-mcao-cloud service the `cloud.*` methods may reach (DPES-881).
+    pub(crate) cloud: CloudConfig,
+}
+
+/// The cloud control origin, the invoker service account, and the storage bucket, each read once
+/// from the daemon's own environment, which an agent process cannot set. An unset origin or invoker
+/// refuses every `cloud.*` call. An unset bucket refuses every signed upload and download.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CloudConfig {
+    pub(crate) origin: Option<String>,
+    pub(crate) invoker: Option<String>,
+    pub(crate) bucket: Option<String>,
+}
+
+impl CloudConfig {
+    fn from_env() -> Self {
+        let read = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        Self {
+            origin: read("AGENT_ORCH_CLOUD_ORIGIN"),
+            invoker: read("AGENT_ORCH_CLOUD_INVOKER"),
+            bucket: read("AGENT_ORCH_CLOUD_BUCKET"),
+        }
+    }
 }
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
@@ -326,6 +349,7 @@ impl ExecutorConfig {
             load_feed,
             locate_workflow_agent: workflow_agent::locate,
             steer: Arc::default(),
+            cloud: CloudConfig::from_env(),
         }
     }
 }

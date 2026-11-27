@@ -502,6 +502,7 @@ impl RpcHandler for DaemonApi {
             Capability::StandingApprovals,
             Capability::Landing,
             Capability::CliPermissions,
+            Capability::Cloud,
         ]
     }
 
@@ -530,6 +531,13 @@ impl RpcHandler for DaemonApi {
             "projects.set_defaults" => self.projects_set_defaults(params),
             "projects.remove" => self.remove_project(params),
             "intake.normalize" => self.intake_normalize(params),
+            "cloud.source_export" => self.cloud_source_export(params),
+            "cloud.submit" => self.cloud_submit(params),
+            "cloud.status" => self.cloud_status(params),
+            "cloud.logs" => self.cloud_logs(params),
+            "cloud.cancel" => self.cloud_cancel(params),
+            "cloud.fetch" => self.cloud_fetch(params),
+            "cloud.result_import" => self.cloud_result_import(params),
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
             "tasks.get" => self.get_task(params),
@@ -2674,6 +2682,8 @@ mod authority;
 mod brief;
 #[path = "api_cli_grants.rs"]
 mod cli_grants;
+#[path = "api_cloud.rs"]
+mod cloud;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "api_conversation_orphans.rs"]

@@ -1296,6 +1296,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchestrator-cloud"
+version = "0.1.53"
+dependencies = [
+ "orchestrator-git",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "orchestrator-core"
 version = "0.1.53"
 dependencies = [
@@ -1310,6 +1325,7 @@ version = "0.1.53"
 dependencies = [
  "libc",
  "orchestrator-agents",
+ "orchestrator-cloud",
  "orchestrator-core",
  "orchestrator-diagnostics",
  "orchestrator-engine",
