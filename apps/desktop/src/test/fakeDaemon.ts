@@ -22,7 +22,7 @@ import { isAssignmentProfile } from "../daemon/types";
 import { assignmentFixture } from "../review/testing";
 import { DEFAULT_QUEUE_SETTINGS, fakeQueueSnapshot, type FakeQueueSettings } from "./queueSnapshot";
 
-export type Failure = { code: number; message: string } | "hang";
+export type Failure = { code: number; message: string; data?: unknown } | "hang";
 
 /** States the daemon accepts `tasks.cancel` from; mirrors the daemon, so the fake does not import UI code. */
 const CANCELLABLE_STATES: ReadonlySet<TaskState> = new Set(["Created", "Queued", "Running", "Verifying"]);

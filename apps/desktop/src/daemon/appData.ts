@@ -160,13 +160,6 @@ export interface AppDataOptions {
   tracker?: IdempotencyTracker;
 }
 
-/** The daemon's `cloud.submit` refusals that the same request id can never get past. */
-const NEW_REQUEST_ID_REFUSALS = new Set(["idempotency_expired", "upload_unknown", "start_not_accepted"]);
-
-function needsNewRequestId(error: DaemonError): boolean {
-  return error.kind === "invalid-params" && NEW_REQUEST_ID_REFUSALS.has(error.message);
-}
-
 export class AppData extends Store<AppDataSnapshot> {
   readonly tracker: IdempotencyTracker;
   private readonly coalesceMs: number;
@@ -549,8 +542,8 @@ export class AppData extends Store<AppDataSnapshot> {
   /**
    * Submits a cloud run on a connection of its own, since the daemon answers only after the upload. The request id
    * is kept per params after any failure, even across other submissions, so a retry with the same params resumes a run
-   * the daemon may already have created. A success, changed params, or a refusal the same id can never get past
-   * ({@link NEW_REQUEST_ID_REFUSALS}) mint a new id.
+   * the daemon may already have created. A success, or a refusal the daemon flags with `newRequestId` (one the same
+   * id can never get past), clears it, so the next submit mints a new id.
    */
   async submitCloudRun(
     params: Omit<CloudSubmitParams, "request_uuid">,
@@ -561,7 +554,7 @@ export class AppData extends Store<AppDataSnapshot> {
     const result = await this.runCloud(() =>
       this.connection.onSeparateConnection((api) => api.cloudSubmit({ ...params, request_uuid: requestUuid })),
     );
-    if (result.ok || needsNewRequestId(result.error)) this.cloudSubmitKeys.settle(scope, null);
+    if (result.ok || result.error.newRequestId) this.cloudSubmitKeys.settle(scope, null);
     return result;
   }
 
