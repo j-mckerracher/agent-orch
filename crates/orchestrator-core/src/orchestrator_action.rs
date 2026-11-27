@@ -1912,7 +1912,7 @@ impl ReplyFilter {
         }
         match self.held {
             Some(held) => match split_closed(&held) {
-                Some((block_text, after)) if !after.lines().any(|line| is_fence_line(line)) => {
+                Some((block_text, after)) if !after.lines().any(is_fence_line) => {
                     let tail = if after.trim().is_empty() {
                         String::new()
                     } else {
