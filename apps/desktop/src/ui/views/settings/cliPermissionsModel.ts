@@ -8,10 +8,11 @@ import type { Tone } from "../../theme";
 
 export const CLI_SECTION_TITLE = "CLI permissions";
 export const CLI_STANCE_TEXT =
-  "Normal dev tools run freely. Guarded CLIs (gh, az, gcloud, aws, kubectl, terraform) require one-time time-bound approval below Full.";
+  "Normal dev tools run freely. gh, az, gcloud, aws, kubectl and terraform need one-time time-bound approval below Full. Any other CLI can be allowed by name the same way.";
 export const CLI_CODEX_NOTE = "Note: Codex does not enforce per-CLI blocks at launch.";
 export const CLI_REVOKE_LOCKED_NOTE = "Only the app that started the service can grant or revoke CLI permissions.";
 export const CLI_NOT_CONNECTED_REASON = "Reconnect to the daemon to manage CLI permissions.";
+export const CLI_NAME_REASON = "Enter a CLI name using letters, digits, - or _.";
 export const CLI_FIXTURE_TEXT = "Fixture data: nothing was saved.";
 
 export const GUARDED_CLIS_DEFAULT: readonly string[] = ["gh", "az", "gcloud", "aws", "kubectl", "terraform"];
@@ -136,6 +137,11 @@ export function extractBlockedGuardedCli(
     return guarded.has(base) ? base : null;
   }
   return null;
+}
+
+/** Mirrors the daemon's cli_permissions.grant name rule; pass a trimmed name. */
+export function isValidCliName(name: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(name);
 }
 
 export function isCliGrantActive(grant: CliGrant, nowMs = Date.now()): boolean {

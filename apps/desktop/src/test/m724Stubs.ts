@@ -33,6 +33,8 @@ export interface ConversationStub {
   coordinator?: ConversationCoordinatorWire;
   /** Set by a test to send `clear_generation` on `conversations.get`; left out by default, like the older stubs. */
   clearGeneration?: number;
+  /** Set by a test to send the retention notice on `conversations.get` (DPES-1220); left out by default. */
+  retentionNotice?: { pruned_count: number; retention_days: number | null } | null;
   /** Set by a test to send `activity` on `conversations.get` while the turn runs; left out by default, like an older daemon. */
   activity?: LiveActivityWire;
   queued?: Array<{ id: string; text: string; created_at: string }>;
@@ -156,6 +158,7 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
       ...(state.proposals ? { proposals: state.proposals } : {}),
       ...(state.coordinator ? { coordinator: state.coordinator } : {}),
       ...(state.queued && state.queued.length > 0 ? { queued: state.queued } : {}),
+      ...(state.retentionNotice ? { retention_notice: state.retentionNotice } : {}),
     };
   });
   fake.stub("conversations.cancel",(params: Record<string, unknown>) => {

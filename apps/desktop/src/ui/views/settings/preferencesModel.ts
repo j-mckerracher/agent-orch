@@ -43,6 +43,20 @@ export const LEARNINGS_LIST: ListCopy = {
   noun: "learning",
 };
 
+export const BRIEF_LIST: ListCopy = {
+  kind: "brief",
+  title: "Standing brief",
+  caption: "Goals, direction, constraints and the current plan for one conversation. The orchestrator keeps it current.",
+  noun: "standing brief entry",
+};
+
+export const COMMITMENT_LIST: ListCopy = {
+  kind: "commitment",
+  title: "Open commitments",
+  caption: "Things promised and not yet done. Remove one when it is done.",
+  noun: "commitment",
+};
+
 export const staleCaption = (days: number): string =>
   `An entry nobody confirmed for ${days} days is marked stale. Keep it if it is still true, or remove it.`;
 

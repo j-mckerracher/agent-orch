@@ -634,6 +634,7 @@ fn resubmission(source: &TaskRecord) -> TaskSubmission {
         project_id: contract.project_id.clone(),
         parent_id: contract.parent_id.clone(),
         objective: contract.objective.clone(),
+        title: contract.title.clone(),
         kind: contract.kind,
         agent: contract.agent.clone(),
         dependencies: contract.dependencies.clone(),

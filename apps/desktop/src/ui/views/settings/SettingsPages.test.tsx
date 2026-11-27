@@ -12,19 +12,19 @@ const fixture = () => createServices({ surfaces: createFixtureSurfaces() });
 const menu = () => within(screen.getByRole("navigation", { name: "Settings pages" }));
 
 describe("Settings pages", () => {
-  it("settings_has_seven_pages_in_a_left_menu", () => {
+  it("settings_lists_every_page_in_a_left_menu", () => {
     renderSettingsPage(fixture());
     expect(menu().getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Agents",
       "Limits",
-      "Autonomy",
-      "Rules",
+      "Agent Permissions",
+      "Orchestrator",
       "Repositories",
-      "Memory",
+      "Storage",
       "Notifications",
       "Appearance",
     ]);
-    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "autonomy", "rules", "repositories", "memory", "notifications", "appearance"]);
+    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "permissions", "orchestrator", "repositories", "storage", "notifications", "appearance"]);
   });
 
   it("settings_opens_the_first_page_for_a_bare_or_unknown_route", () => {
@@ -53,13 +53,15 @@ describe("Settings pages", () => {
   it("settings_each_page_holds_what_the_wireframe_lists", async () => {
     const holds: Record<string, string[]> = {
       agents: ["Default provider"],
+      storage: ["Conversation messages kept", "Database size limit"],
       limits: ["CPU limit (percent)", "Check interval with one task running (minutes)", "Replies per hour, per conversation"],
-      autonomy: ["Let the orchestrator act on its own"],
+      permissions: ["Let the orchestrator act on its own"],
+      orchestrator: ["Global orchestrator rules", "Preferences for"],
       repositories: ["Home directory"],
     };
     for (const [page, labels] of Object.entries(holds)) {
       const view = renderSettingsPage(fixture(), page);
-      for (const label of labels) expect(await screen.findByLabelText(label, { selector: "input, select" })).toBeInTheDocument();
+      for (const label of labels) expect(await screen.findByLabelText(label, { selector: "input, select, textarea" })).toBeInTheDocument();
       view.unmount();
     }
     renderSettingsPage(fixture(), "appearance");
@@ -100,7 +102,7 @@ describe("Settings pages", () => {
     await screen.findByRole("button", { name: /^Save/ });
     expect(screen.getAllByRole("button", { name: /^Save/ })).toHaveLength(1);
     repos.unmount();
-    renderSettingsPage(fixture(), "autonomy");
+    renderSettingsPage(fixture(), "permissions");
     await screen.findByRole("switch", { name: "Let the orchestrator act on its own" });
     expect(screen.queryByRole("button", { name: /^Save/ })).not.toBeInTheDocument();
   });
@@ -115,7 +117,7 @@ describe("Settings pages", () => {
 
   it("settings_add_opens_the_standing_approval_form_in_a_dialog_on_the_autonomy_page", async () => {
     const user = userEvent.setup();
-    renderSettingsPage(fixture(), "autonomy");
+    renderSettingsPage(fixture(), "permissions");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Add" }));
     expect(screen.getByRole("dialog", { name: "Add a standing approval" })).toBeInTheDocument();
@@ -135,15 +137,15 @@ describe("Find a setting", () => {
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
     expect(screen.getByRole("searchbox", { name: "Find a setting" })).toHaveValue("");
     expect(await screen.findByLabelText("CPU limit (percent)")).toBeInTheDocument();
-    expect(menu().getAllByRole("button")).toHaveLength(8);
+    expect(menu().getAllByRole("button")).toHaveLength(PAGES.length);
   });
 
   it("search_matches_page_names_and_opens_the_first_result_on_enter", async () => {
     const user = userEvent.setup();
     const services = fixture();
     renderSettingsPage(services, "agents");
-    await user.type(screen.getByRole("searchbox", { name: "Find a setting" }), "memory{Enter}");
-    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "memory" });
+    await user.type(screen.getByRole("searchbox", { name: "Find a setting" }), "orchestrator{Enter}");
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "orchestrator" });
   });
 
   it("search_says_so_when_nothing_matches", async () => {
@@ -160,6 +162,11 @@ describe("Find a setting", () => {
     expect(searchSettings("home directory").map((entry) => entry.page)).toEqual(["repositories"]);
     expect(searchSettings("DARK").map((entry) => entry.label)).toEqual(["Theme"]);
     expect(searchSettings("limits").map((entry) => entry.label)).toContain("Limits");
+  });
+
+  it("search_finds_the_storage_and_memory_entries_by_their_words", () => {
+    expect(searchSettings("retention").map((entry) => entry.page)).toEqual(["storage"]);
+    expect(searchSettings("commitments").map((entry) => entry.page)).toEqual(["orchestrator"]);
   });
 
   it("search_escape_clears_the_box", async () => {

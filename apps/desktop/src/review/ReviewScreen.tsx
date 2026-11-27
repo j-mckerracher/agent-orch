@@ -2,6 +2,7 @@
 // workspaces.diff, approvals.resolve (approve/reject only), delivery.request. DUMMY behind injected interfaces:
 // ReviewEvidenceSource (D7), ChangeRequestSource (D8). It sits inside the app shell's `<main>`, so it adds no landmark.
 import { useState, type ReactNode } from "react";
+import { taskDisplayTitle } from "../daemon/types";
 import { DaemonError } from "../daemon/errors";
 import { ActionStatus, useAction } from "../ui/action";
 import { AssignmentFacts } from "../ui/AssignmentFacts";
@@ -191,7 +192,7 @@ export function ReviewScreen({
         <>
           <header className="rv-head">
             <div className="rv-title">
-              <h1>Review changes: {task?.contract.objective ?? `task ${approval.action.task_id}`}</h1>
+              <h1>Review changes: {task ? taskDisplayTitle(task.contract) : `task ${approval.action.task_id}`}</h1>
               <p className="rv-sub">{facts.join(" · ")}</p>
             </div>
             <div className="rv-actions">

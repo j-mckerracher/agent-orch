@@ -61,6 +61,7 @@ fn create_running_task(api: &DaemonApi, task_id: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -328,6 +329,7 @@ fn task_submission_accepts_an_existing_parent() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -380,6 +382,7 @@ fn session_events_replay_task_and_only_selected_session_events() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -858,6 +861,7 @@ fn approval_resolution_uses_allowlisted_actor_and_is_idempotent() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -1344,7 +1348,7 @@ fn agent_commands_carry_the_whole_objective_and_windows_refuses_a_65000_characte
             Default::default(),
             None,
             crate::executor::submit_channel(&status_dir, crate::executor::ChannelSupport::ALL),
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         assert!(
@@ -1364,7 +1368,7 @@ fn agent_commands_carry_the_whole_objective_and_windows_refuses_a_65000_characte
         Default::default(),
         None,
         crate::executor::submit_channel(&status_dir, crate::executor::ChannelSupport::ALL),
-        &[],
+        &CliGuardProjection::default(),
     )
     .is_none());
 }

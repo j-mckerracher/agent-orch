@@ -152,6 +152,7 @@ fn make_task(api: &DaemonApi, id: &str, kind: TaskKind, project: &str) -> String
         model_selection: None,
         permission: PermissionLevel::Restricted,
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))

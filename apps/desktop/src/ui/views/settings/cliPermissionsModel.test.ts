@@ -9,6 +9,7 @@ import {
   detectBlockedClisInEntries,
   extractBlockedGuardedCli,
   isCliCovered,
+  isValidCliName,
 } from "./cliPermissionsModel";
 
 const NOW = 1_700_000_000_000;
@@ -83,6 +84,23 @@ describe("isCliCovered", () => {
     expect(isCliCovered(grants, "gh", null, NOW)).toBe(false);
     expect(isCliCovered(grants, "aws", null, NOW)).toBe(false);
     expect(isCliCovered(grants, "kubectl", null, NOW)).toBe(true);
+  });
+});
+
+describe("isValidCliName", () => {
+  it("accepts letters, digits, dash, and underscore up to 64 characters", () => {
+    expect(isValidCliName("gh")).toBe(true);
+    expect(isValidCliName("docker-compose_2")).toBe(true);
+    expect(isValidCliName("a".repeat(64))).toBe(true);
+  });
+
+  it("rejects empty names, spaces, shell syntax, paths, and names over 64 characters", () => {
+    expect(isValidCliName("")).toBe(false);
+    expect(isValidCliName(" gh")).toBe(false);
+    expect(isValidCliName("gh pr")).toBe(false);
+    expect(isValidCliName("gh;rm")).toBe(false);
+    expect(isValidCliName("bin/gh")).toBe(false);
+    expect(isValidCliName("a".repeat(65))).toBe(false);
   });
 });
 

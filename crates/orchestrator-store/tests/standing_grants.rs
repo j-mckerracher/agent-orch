@@ -1156,8 +1156,14 @@ fn deleting_an_active_grant_revokes_it_stops_waiting_proposals_and_hides_it() {
     let (deleted, stopped) = store.delete_standing_grant("g-active", now() + 2).unwrap();
     assert!(deleted);
     assert_eq!(stopped, 1);
-    assert!(store.standing_grants(true, now() + 3, 10).unwrap().is_empty());
-    assert!(store.standing_grants(false, now() + 3, 10).unwrap().is_empty());
+    assert!(store
+        .standing_grants(true, now() + 3, 10)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .standing_grants(false, now() + 3, 10)
+        .unwrap()
+        .is_empty());
     let stored = store.standing_grant("g-active").unwrap().unwrap();
     assert_eq!(stored.revoked_at_ms, Some(now() + 2));
     let failed = store.action_proposal(&proposal.id).unwrap().unwrap();

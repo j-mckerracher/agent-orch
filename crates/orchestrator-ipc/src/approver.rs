@@ -110,6 +110,10 @@ impl ApproverSecret {
 /// `sessions.attach`, `sessions.detach` and `sessions.steer` (DPES-1095) take the operator's
 /// single steer claim on a running session and send the operator's words into it. An agent
 /// session must never steer another session.
+///
+/// `storage.cleanup` (DPES-1220) removes history and worktree folders the user chose to clear
+/// under the retention settings, so only the user's app may start it. The other storage methods
+/// only read or preview, and stay open to a token-only session.
 #[rustfmt::skip]
 pub const USER_ONLY_METHODS: &[&str] = &[
     "actions.resolve",
@@ -150,6 +154,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "cloud.result_import",
     "cli_permissions.grant",
     "cli_permissions.revoke",
+    "storage.cleanup",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

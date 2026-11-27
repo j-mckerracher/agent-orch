@@ -56,7 +56,8 @@ impl Server {
     async fn call(&mut self, method: &str, params: Value) -> Option<Value> {
         self.last_id += 1;
         let id = self.last_id;
-        let mut line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        let mut line =
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         line.push('\n');
         self.stdin.write_all(line.as_bytes()).await.ok()?;
         self.stdin.flush().await.ok()?;
@@ -64,7 +65,9 @@ impl Server {
             let Ok(message) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
-            if message.get("method").is_none() && message.get("id").and_then(Value::as_u64) == Some(id) {
+            if message.get("method").is_none()
+                && message.get("id").and_then(Value::as_u64) == Some(id)
+            {
                 return message.get("result").cloned();
             }
         }
@@ -97,7 +100,10 @@ async fn read(program: &Path, limit: Duration) -> Option<Vec<ModelOption>> {
     };
     let items = tokio::time::timeout(limit, async {
         server
-            .call("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}}))
+            .call(
+                "initialize",
+                json!({"protocolVersion": 1, "clientCapabilities": {}}),
+            )
             .await?;
         let created = server
             .call("session/new", json!({"cwd": scratch, "mcpServers": []}))
@@ -120,7 +126,9 @@ async fn read(program: &Path, limit: Duration) -> Option<Vec<ModelOption>> {
                 default_effort,
             });
         }
-        server.call("session/close", json!({"sessionId": session})).await;
+        server
+            .call("session/close", json!({"sessionId": session}))
+            .await;
         (!items.is_empty()).then_some(items)
     })
     .await
@@ -136,7 +144,9 @@ async fn read(program: &Path, limit: Duration) -> Option<Vec<ModelOption>> {
 /// enabled is left out, and so is an id that is not safe to put on a command line.
 fn parse_models(created: &Value) -> Vec<(String, String)> {
     let mut models: Vec<(String, String)> = Vec::new();
-    let listed = created.pointer("/models/availableModels").and_then(Value::as_array);
+    let listed = created
+        .pointer("/models/availableModels")
+        .and_then(Value::as_array);
     for item in listed.into_iter().flatten() {
         let Some(id) = item.get("modelId").and_then(Value::as_str) else {
             continue;
@@ -165,7 +175,12 @@ fn parse_efforts(config: Option<&Value>) -> (Vec<String>, Option<String>) {
         return (Vec::new(), None);
     };
     let mut levels: Vec<String> = Vec::new();
-    for entry in option.get("options").and_then(Value::as_array).into_iter().flatten() {
+    for entry in option
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(level) = entry.get("value").and_then(Value::as_str) {
             if safe_effort(level) && !levels.iter().any(|seen| seen == level) {
                 levels.push(level.to_owned());
@@ -203,7 +218,10 @@ mod tests {
             parse_models(&created()),
             [
                 ("auto".to_owned(), "Auto".to_owned()),
-                ("claude-sonnet-5.5".to_owned(), "Claude Sonnet 5.5".to_owned()),
+                (
+                    "claude-sonnet-5.5".to_owned(),
+                    "Claude Sonnet 5.5".to_owned()
+                ),
                 ("grok-4.7".to_owned(), "grok-4.7".to_owned()),
             ]
         );
@@ -219,7 +237,10 @@ mod tests {
         ]);
         assert_eq!(
             parse_efforts(Some(&config)),
-            (vec!["low".to_owned(), "high".to_owned()], Some("high".to_owned()))
+            (
+                vec!["low".to_owned(), "high".to_owned()],
+                Some("high".to_owned())
+            )
         );
         let without = json!([{"id": "mode", "options": [{"value": "agent"}]}]);
         assert_eq!(parse_efforts(Some(&without)), (Vec::new(), None));

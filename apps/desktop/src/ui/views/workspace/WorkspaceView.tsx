@@ -66,6 +66,10 @@ const globalOption = (live: boolean): TargetOption => ({
 export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdcaf4a3d3e40116e6cdab78c5ed1a0ff0a84d3e80";
 const POLL_MS = 1000;
 const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan…";
+// MAX_CONVERSATION_MESSAGE_BYTES in crates/orchestrator-store/src/sqlite_conversations.rs; the daemon refuses longer text
+// as invalid-params because the prompt must fit a Windows command line.
+const MAX_MESSAGE_BYTES = 8 * 1024;
+const utf8 = new TextEncoder();
 
 interface SimulatedEntry {
   id: string;
@@ -583,6 +587,7 @@ function Conversation({
         }
       : null;
 
+  const draftBytes = utf8.encode(draft).length;
   let blocked: string | null = null;
   if (live) {
     const id = targetId(target);
@@ -593,6 +598,8 @@ function Conversation({
       blocked =
         'This daemon cannot use a chosen model or effort. Open model settings and choose "Use the daemon default", or update the daemon.';
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
+    else if (draftBytes > MAX_MESSAGE_BYTES)
+      blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
   }
   const empty = draft.trim() === "";
   const canSend = blocked === null && !empty && !busy;
@@ -1076,7 +1083,7 @@ function TranscriptBody({
     );
   }
   if (transcript.status !== "ok") return <>{sim}</>;
-  const { truncated, repliesExpected, proposalsMore } = transcript.data;
+  const { truncated, repliesExpected, proposalsMore, retentionNotice } = transcript.data;
   // Only the latest turn carries its runtime, so only its entries can name the agent.
   const latestTurn = transcript.data.turn ?? null;
   const wake = transcript.data.wake ?? [];
@@ -1085,16 +1092,29 @@ function TranscriptBody({
   const entries = transcript.data.entries.filter((entry) => entry.turnId === undefined || !quiet.has(entry.turnId));
   const wakeTurns = new Set(entries.flatMap((entry) => (entry.origin === "wake" && entry.turnId ? [entry.turnId] : [])));
   const placement = placeWake(entries, wake);
+  // A removed message is still a notice: say how long the conversation keeps its messages (DPES-1220).
+  const retentionLine =
+    retentionNotice && retentionNotice.prunedCount > 0 ? (
+      <p className="ws-small">
+        {retentionNotice.retentionDays === null
+          ? "Older messages were removed."
+          : `Older messages were removed (kept for ${retentionNotice.retentionDays} days).`}
+      </p>
+    ) : null;
   if (entries.length === 0 && sim.length === 0 && !leading && wake.length === 0) {
     return (
-      <EmptyState
-        title="No messages yet"
-        description={`Nothing is recorded for ${label}.${repliesExpected ? "" : " The coordinator does not reply."}`}
-      />
+      <>
+        {retentionLine}
+        <EmptyState
+          title="No messages yet"
+          description={`Nothing is recorded for ${label}.${repliesExpected ? "" : " The coordinator does not reply."}`}
+        />
+      </>
     );
   }
   return (
     <>
+      {retentionLine}
       {truncated && <p className="ws-small">Older messages are not shown: the log was cut off.</p>}
       {proposalsMore && <p className="ws-small">Older proposals are not shown.</p>}
       {leading}

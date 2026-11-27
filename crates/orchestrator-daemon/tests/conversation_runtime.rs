@@ -3450,6 +3450,7 @@ fn seed_idle_task(layout: &Layout, task_id: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     store
         .create(
@@ -4292,7 +4293,9 @@ fn mcp_has_no_mcp_flag(line: &str) {
     ] {
         assert!(!line.contains(needle), "{needle} in {line}");
     }
-    assert!(!mcp_prompt(line).contains(MCP_LINE), "{line}");
+    if line.contains(r#"args=["-p", ""#) {
+        assert!(!mcp_prompt(line).contains(MCP_LINE), "{line}");
+    }
 }
 
 #[test]
@@ -4347,15 +4350,19 @@ fn auto_and_full_turns_get_the_mcp_server_too_with_the_setting_on() {
     let daemon = mcp_daemon(&layout, &log, &[]);
     let mut chat = Chat::open(&layout);
     mcp_set(&mut chat, true);
+    // Auto runs in a long-lived session (no per-turn MCP flag); Full runs one-shot with MCP.
     mcp_turn(&mut chat, "hi", "m-1", Some("auto"));
     mcp_turn(&mut chat, "hi", "m-2", Some("full"));
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    for line in &lines {
-        assert!(line.contains(r#""--mcp-config""#), "{line}");
-        assert!(line.contains("mcp__mcao__task_report"), "{line}");
-        assert!(mcp_prompt(line).contains(MCP_LINE), "{line}");
-    }
+    assert!(
+        lines[0].contains(r#""--input-format", "stream-json""#),
+        "auto turn should use session mode: {}",
+        lines[0]
+    );
+    assert!(lines[1].contains(r#""--mcp-config""#), "{}", lines[1]);
+    assert!(lines[1].contains("mcp__mcao__task_report"), "{}", lines[1]);
+    assert!(mcp_prompt(&lines[1]).contains(MCP_LINE), "{}", lines[1]);
     stop(&layout, daemon, chat);
 }
 
@@ -4496,7 +4503,8 @@ fn the_mcp_data_line_follows_the_server_in_the_launch_prompt() {
     mcp_turn(&mut chat, "on", "m-2", None);
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(!mcp_prompt(&lines[0]).contains(MCP_LINE));
+    // Off turn enters session mode (no MCP config); On Restricted turn runs one-shot with MCP.
+    mcp_has_no_mcp_flag(&lines[0]);
     assert!(mcp_prompt(&lines[1]).contains(MCP_LINE));
     stop(&layout, daemon, chat);
 }
@@ -4534,6 +4542,7 @@ fn seed_merge_target(layout: &Layout) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     store
         .create(

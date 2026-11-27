@@ -26,7 +26,7 @@ afterEach(() => {
   while (stops.length) stops.pop()!();
 });
 
-const page = (services: Services) => renderSettingsPage(services, "rules");
+const page = (services: Services) => renderSettingsPage(services, "orchestrator");
 
 async function connected(wire: SettingsWire, approver: boolean | null = true) {
   const fake = new FakeDaemon();

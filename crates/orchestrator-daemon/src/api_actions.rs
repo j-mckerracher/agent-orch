@@ -17,9 +17,9 @@ use orchestrator_core::task_envelope::{check_task, CHAT_TASK_MAX_REPAIRS, CHAT_T
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ArchiveError, AuthorityError, ConversationTarget,
-    CoordinatorError, GrantOutcome, HoldSubject, LineageError, LineageRelation, MemoryWriteOutcome,
-    MemoryWriter, MessageAuthor, ProposalState, ResolveError, TaskOverride, TaskRecord, WaitError,
-    WorkstreamStoreError,
+    CoordinatorError, DecisionRecord, GrantOutcome, HoldSubject, LineageError, LineageRelation,
+    MemoryWriteOutcome, MemoryWriter, MessageAuthor, ProposalState, ResolveError, TaskOverride,
+    TaskRecord, WaitError, WorkstreamStoreError,
 };
 
 use super::authority::AUTONOMOUS_ACTOR;
@@ -963,6 +963,16 @@ pub(super) fn proposal_memory_scope(
         .ok_or(INVALID)
 }
 
+/// The decision log's scope of a conversation scope: its kind and, for a workstream or a project,
+/// its id.
+pub(super) fn decision_scope(scope: &MemoryScope) -> (&'static str, Option<&str>) {
+    match scope {
+        MemoryScope::Global => ("global", None),
+        MemoryScope::Workstream(id) => ("workstream", Some(id.as_str())),
+        MemoryScope::Project(id) => ("project", Some(id.as_str())),
+    }
+}
+
 fn hold_id(key: &str) -> String {
     idempotency::stable_id("hold", key)
 }
@@ -1102,6 +1112,58 @@ impl DaemonApi {
         )
     }
 
+    /// Writes the decision-log row of one resolution of a proposal: what was decided, by whom and
+    /// why, in the proposal's conversation scope, with the task it is about and the workstream when
+    /// the scope is one. The choice already stands when this runs, so a row that cannot be written
+    /// is reported, not returned as a failure of the choice.
+    pub(super) fn record_decision(
+        &self,
+        proposal: &ActionProposal,
+        decision: &str,
+        actor: &str,
+        reason: Option<&str>,
+    ) {
+        let Ok(scope) = proposal_memory_scope(proposal) else {
+            self.config
+                .diagnostics
+                .warn("api", "decision_not_recorded", &[("reason", "scope")]);
+            return;
+        };
+        let (scope_kind, scope_id) = decision_scope(&scope);
+        let parsed = serde_json::from_str::<Action>(&proposal.params_json).ok();
+        let task_id = parsed
+            .as_ref()
+            .and_then(|action| action.target_task().map(str::to_owned));
+        let workstream_id = match &scope {
+            MemoryScope::Workstream(id) => Some(id.clone()),
+            _ => None,
+        };
+        let summary = parsed
+            .as_ref()
+            .map(action_decision_summary)
+            .unwrap_or_else(|| proposal.kind.as_str().to_owned());
+        let reason = Some(match reason {
+            Some(extra) if !extra.is_empty() => format!("{summary} ({extra})"),
+            _ => summary,
+        });
+        let record = DecisionRecord {
+            id: decision_id(&proposal.id, decision),
+            scope_kind: scope_kind.to_owned(),
+            scope_id: scope_id.map(str::to_owned),
+            task_id,
+            workstream_id,
+            actor: actor.to_owned(),
+            decision: decision.to_owned(),
+            reason,
+            created_at_ms: crate::executor::unix_now_ms(),
+        };
+        if self.store.record_decision(&record).is_err() {
+            self.config
+                .diagnostics
+                .warn("api", "decision_not_recorded", &[]);
+        }
+    }
+
     /// `actions.resolve`. Any session that negotiated `orchestrator_actions` may
     /// call it; `resolve_as` decides whether the caller may approve.
     pub(super) fn actions_resolve(&self, params: Value) -> Result<Value, RpcError> {
@@ -1163,6 +1225,7 @@ impl DaemonApi {
                             .store
                             .deny_action_proposal(&request.proposal_id, denial.as_str(), APPROVER)
                             .map_err(map_resolve_error)?;
+                        self.record_decision(&denied, "denied", APPROVER, Some(denial.as_str()));
                         return Ok(json!({"proposal_id": denied.id, "denied": denial.as_str()}));
                     }
                 }
@@ -1175,6 +1238,11 @@ impl DaemonApi {
                         .reject_action_proposal(&request.proposal_id, APPROVER),
                 };
                 let proposal = decided.map_err(map_resolve_error)?;
+                let word = match request.decision {
+                    Decision::Approve => "approved",
+                    Decision::Reject => "rejected",
+                };
+                self.record_decision(&proposal, word, APPROVER, None);
                 Ok(json!({"proposal_id": proposal.id}))
             },
         )?;
@@ -1385,6 +1453,16 @@ impl DaemonApi {
         self.store
             .record_action_outcome(&proposal.id, outcome, &approver)
             .map_err(map_resolve_error)?;
+        if let ActionOutcome::Executed { result_ref } = outcome {
+            if proposal.kind == orchestrator_core::orchestrator_action::ActionKind::TaskPropose {
+                let id = decision_id(&proposal.id, "approved");
+                if self.store.attach_decision_task(&id, result_ref).is_err() {
+                    self.config
+                        .diagnostics
+                        .warn("api", "decision_task_not_linked", &[]);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1890,6 +1968,7 @@ impl DaemonApi {
                         project_id: old.contract.project_id,
                         parent_id: old.contract.parent_id,
                         objective,
+                        title: old.contract.title,
                         kind: old.contract.kind,
                         agent: old.contract.agent,
                         dependencies: old.contract.dependencies,
@@ -2003,6 +2082,7 @@ impl DaemonApi {
                     project_id,
                     parent_id: propose.parent_id,
                     objective: propose.objective,
+                    title: propose.title,
                     kind: propose.task_kind,
                     agent,
                     dependencies: propose.dependencies,
@@ -2179,7 +2259,7 @@ impl DaemonApi {
                 // A promotion shows the scout it comes from, by title.
                 let promoted_from_title = propose.promote_from.as_deref().and_then(|source| {
                     self.store.get(source).ok().map(|task| {
-                        cut_at_char(&task.contract.objective, TARGET_TITLE_BYTES).to_owned()
+                        cut_at_char(task.contract.display_title(), TARGET_TITLE_BYTES).to_owned()
                     })
                 });
                 // Advisory: the gate as it is now, which can change before the user decides.
@@ -2226,7 +2306,7 @@ impl DaemonApi {
         };
         match self.store.get(task_id) {
             Ok(task) => json!({
-                "task_title": cut_at_char(&task.contract.objective, TARGET_TITLE_BYTES),
+                "task_title": cut_at_char(task.contract.display_title(), TARGET_TITLE_BYTES),
                 "task_state": serde_json::to_value(task.state).unwrap_or(Value::Null),
             }),
             Err(_) => Value::Null,
@@ -2334,4 +2414,57 @@ pub(super) fn map_resolve_error(error: ResolveError) -> RpcError {
         ResolveError::ParentNotExecuted => RpcError::ProposalInvalid,
         ResolveError::Store(error) => internal("actions", &error),
     }
+}
+
+fn decision_id(proposal_id: &str, decision: &str) -> String {
+    idempotency::stable_id("decision", &format!("{proposal_id}:{decision}"))
+}
+
+const DECISION_SUMMARY_BYTES: usize = 120;
+
+/// Bounded, redacted `kind: subject` summary stored on `decision_log.reason` so rebuilt sessions
+/// know what was approved, rejected, or denied after transcript pruning.
+fn action_decision_summary(action: &Action) -> String {
+    let kind = action.kind().as_str();
+    let subject = match action {
+        Action::WorkstreamCreate(a) => a.title.clone(),
+        Action::WorkstreamUpdate(a) => a.workstream_id.clone(),
+        Action::ObjectiveAdd(a) => a.title.clone(),
+        Action::ObjectiveRevise(a) => a.objective_id.clone(),
+        Action::TaskPropose(a) => format!(
+            "{} {}",
+            a.project,
+            a.title.as_deref().unwrap_or(a.objective.as_str())
+        ),
+        Action::TaskCancel(a) => a.task_id.clone(),
+        Action::TaskRetry(a) => a.task_id.clone(),
+        Action::WorkstreamLinkTask(a) => format!("{} -> {}", a.task_id, a.workstream_id),
+        Action::TaskRevise(a) => a.task_id.clone(),
+        Action::DeliveryMerge(a) => format!("{} #{}", a.task_id, a.pr_number),
+        Action::ProjectRemove(a) => a.project.clone(),
+        Action::ProjectRegister(a) => a.path.clone(),
+        Action::TaskArchive(a) => a.task_id.clone(),
+        Action::TaskDiscard(a) => a.task_id.clone(),
+        Action::MemoryRemove(a) => format!("{} {}", a.document.as_str(), a.key),
+        Action::WorkstreamUnlinkTask(a) => format!("{} <- {}", a.task_id, a.workstream_id),
+        Action::WorkstreamPrioritize(a) => a.workstream_id.clone(),
+        Action::DecisionHold(a) => format!("{} until {}", a.task_id, a.until),
+        Action::DecisionAsk(a) => format!("{} {}", a.task_id, a.question),
+        Action::TaskMessage(a) => a.task_id.clone(),
+        Action::MemorySet(a) => format!("{} {}", a.document.as_str(), a.key),
+        Action::CoordinatorRoute(a) => format!("{} {}", a.project, a.work),
+        Action::CoordinatorReport(a) => format!("{} {}", a.verb.as_str(), a.note),
+    };
+    let clean = super::wake_events::redact(&subject);
+    let flat: String = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut full = format!("{kind}: {flat}");
+    if full.len() > DECISION_SUMMARY_BYTES {
+        let mut end = DECISION_SUMMARY_BYTES;
+        while !full.is_char_boundary(end) {
+            end -= 1;
+        }
+        full.truncate(end);
+        full.push('…');
+    }
+    full
 }

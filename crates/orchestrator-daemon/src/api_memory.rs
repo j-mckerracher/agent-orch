@@ -105,6 +105,7 @@ impl DaemonApi {
         let stale_after_days = match kind {
             MemoryKind::Preference => Value::Null,
             MemoryKind::Learning => json!(LEARNING_STALE_AFTER_DAYS),
+            MemoryKind::StandingBrief | MemoryKind::Commitment => Value::Null,
         };
         Ok(json!({
             "kind": kind.as_str(),

@@ -56,6 +56,24 @@ describe("live D17 settings adapter", () => {
     });
   });
 
+  it("maps_the_retention_period_both_ways_and_sends_the_whole_group", async () => {
+    const fake = new FakeDaemon();
+    const retention = {
+      transcript_days: 30, activity_days: 14, decision_log_days: null, session_handoffs_keep: 5, brief_versions_keep: 10,
+      finished_task_days: 90, idle_deps_days: 7, idle_worktree_days: 30, database_cap_mb: null, max_live_sessions: 4, session_idle_minutes: 30,
+    };
+    fake.stub("settings.get", { ...WIRE, retention });
+    fake.stub("settings.set", { ...WIRE, retention });
+    const source = await settingsOf(fake);
+    const mapped = {
+      transcriptDays: 30, activityDays: 14, decisionLogDays: null, sessionHandoffsKeep: 5, briefVersionsKeep: 10,
+      finishedTaskDays: 90, idleDepsDays: 7, idleWorktreeDays: 30, databaseCapMb: null, maxLiveSessions: 4, sessionIdleMinutes: 30,
+    };
+    expect(await source.get()).toMatchObject({ status: "ok", data: { retention: mapped } });
+    await source.setGroups({ retention: mapped });
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({ idempotency_key: expect.any(String), retention });
+  });
+
   it("settings_live_maps_the_wire_to_limits_readings_and_a_hold_and_defaults_the_feed_to_the_sampler", async () => {
     const fake = new FakeDaemon();
     fake.stub("settings.get", WIRE);

@@ -19,6 +19,7 @@ use orchestrator_agents::{
     CatalogState, CopilotAdapter, CopilotRun, RoutableAdapter, SignInRecord, SignInState,
     TurnOutcome,
 };
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
 
 const FORBIDDEN: [&str; 15] = [
@@ -82,7 +83,7 @@ fn conversation_at(level: PermissionLevel, prompt: &str) -> Vec<String> {
         &usage_path(),
         &cwd_path(),
         false,
-        &[],
+        &CliGuardProjection::default(),
     )
     .expect("every level but Extended has a mapping")
 }
@@ -99,7 +100,7 @@ fn task_at(level: PermissionLevel, objective: &str) -> Vec<String> {
         level,
         false,
         None,
-        &[],
+        &CliGuardProjection::default(),
     )
 }
 
@@ -255,7 +256,7 @@ fn no_run_ever_passes_a_permission_widening_or_resume_flag() {
             PermissionLevel::Restricted,
             false,
             Some(&workflow_agent()),
-            &[],
+            &CliGuardProjection::default(),
         ),
         sign_in_check(),
     ] {
@@ -294,7 +295,7 @@ fn copilot_task_with_workflow_agent_appends_plugin_and_agent_at_every_level() {
             level,
             false,
             Some(&workflow_agent()),
-            &[],
+            &CliGuardProjection::default(),
         );
         let mut want = task_at(level, "do it");
         want.extend(["--plugin-dir", "/p", "--agent", AGENT_ID].map(str::to_owned));
@@ -322,7 +323,7 @@ fn credit_cap_is_off_by_default_and_exactly_thirty_when_on() {
         &usage_path(),
         &cwd_path(),
         true,
-        &[],
+        &CliGuardProjection::default(),
     )
     .unwrap();
     let task_on = CopilotAdapter::task_args(
@@ -332,7 +333,7 @@ fn credit_cap_is_off_by_default_and_exactly_thirty_when_on() {
         PermissionLevel::Auto,
         true,
         None,
-        &[],
+        &CliGuardProjection::default(),
     );
     let check_on = CopilotAdapter::sign_in_check_args(&usage_path(), &cwd_path(), true);
     for args in [&chat_on, &task_on, &check_on] {
@@ -362,7 +363,7 @@ fn copilot_conversation_argv_per_level_is_exact() {
             &usage_path(),
             &cwd_path(),
             false,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap()
     };
@@ -448,14 +449,17 @@ fn copilot_conversation_argv_per_level_is_exact() {
         &usage_path(),
         &cwd_path(),
         false,
-        &[],
+        &CliGuardProjection::default(),
     )
     .is_none());
 }
 
 #[test]
 fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
-    let denied = vec!["gh".to_owned(), "kubectl".to_owned()];
+    let guard = CliGuardProjection {
+        denied_clis: vec!["gh".to_owned(), "kubectl".to_owned()],
+        allowed_clis: vec!["docker".to_owned()],
+    };
     let task_auto = CopilotAdapter::task_args(
         "do it",
         &usage_path(),
@@ -463,7 +467,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         PermissionLevel::Auto,
         false,
         None,
-        &denied,
+        &guard,
     );
     let task_denies = values_of(&task_auto, "--deny-tool");
     assert!(task_denies.iter().any(|v| v == "shell(git push)"));
@@ -477,7 +481,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         PermissionLevel::Auto,
         false,
         None,
-        &[],
+        &CliGuardProjection::default(),
     );
     let task_empty_denies = values_of(&task_empty, "--deny-tool");
     assert!(task_empty_denies.iter().any(|v| v == "shell(git push)"));
@@ -490,7 +494,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         PermissionLevel::Full,
         false,
         None,
-        &denied,
+        &guard,
     );
     assert!(values_of(&task_full, "--deny-tool").is_empty());
 
@@ -500,7 +504,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         &usage_path(),
         &cwd_path(),
         false,
-        &denied,
+        &guard,
     )
     .unwrap();
     let chat_denies = values_of(&chat_auto, "--deny-tool");
@@ -514,7 +518,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         &usage_path(),
         &cwd_path(),
         false,
-        &[],
+        &CliGuardProjection::default(),
     )
     .unwrap();
     let chat_empty_denies = values_of(&chat_empty, "--deny-tool");
@@ -527,10 +531,20 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         &usage_path(),
         &cwd_path(),
         false,
-        &denied,
+        &guard,
     )
     .unwrap();
     assert!(values_of(&chat_full, "--deny-tool").is_empty());
+
+    let docker_allowed = |args: &[String]| {
+        values_of(args, "--allow-tool")
+            .iter()
+            .any(|v| v == "shell(docker:*)")
+    };
+    assert!(docker_allowed(&task_auto));
+    assert!(docker_allowed(&chat_auto));
+    assert!(!docker_allowed(&task_full));
+    assert!(!docker_allowed(&chat_full));
 }
 
 /// Only Full may widen. Every level, Full included, keeps the hard limits: no
@@ -889,7 +903,7 @@ async fn the_child_gets_no_github_token_and_keeps_path_and_home() {
             &run.usage_file(),
             &run.cwd(),
             false,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap(),
         working_dir: run.cwd(),
@@ -947,7 +961,7 @@ async fn a_leading_dash_prompt_reaches_the_child_as_one_argument() {
         &run.usage_file(),
         &run.cwd(),
         false,
-        &[],
+        &CliGuardProjection::default(),
     )
     .unwrap();
     let request = AgentLaunchRequest {
@@ -1030,7 +1044,7 @@ async fn a_replayed_completed_run_exits_completed_and_marks_sign_in_ready() {
             &run.usage_file(),
             &run.cwd(),
             false,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap(),
         working_dir: run.cwd(),
@@ -1450,7 +1464,7 @@ async fn a_replayed_bogus_model_run_exits_failed_with_the_message() {
             &run.usage_file(),
             &run.cwd(),
             false,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap(),
         working_dir: cwd,
@@ -1488,7 +1502,7 @@ async fn cancelling_a_running_turn_reports_cancelled_not_completed() {
             &run.usage_file(),
             &run.cwd(),
             false,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap(),
         working_dir: run.cwd(),

@@ -1,4 +1,4 @@
-/** Settings > Autonomy: time-bound CLI permissions section. Hidden quietly when the daemon lacks `cli_permissions`. */
+/** Settings > Agent Permissions: time-bound CLI permissions section. Hidden quietly when the daemon lacks `cli_permissions`. */
 import { useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { CliDurationCode } from "../../../daemon/types";
@@ -14,6 +14,7 @@ import {
   CLI_CODEX_NOTE,
   CLI_DURATION_OPTIONS,
   CLI_FIXTURE_TEXT,
+  CLI_NAME_REASON,
   CLI_NOT_CONNECTED_REASON,
   CLI_REVOKE_LOCKED_NOTE,
   CLI_SECTION_TITLE,
@@ -26,6 +27,7 @@ import {
   cliScopeText,
   cliStatusChip,
   isCliGrantActive,
+  isValidCliName,
 } from "./cliPermissionsModel";
 import { projectCode } from "./projectCode";
 
@@ -56,7 +58,7 @@ function CliPermissionsBody({
 
   const [adding, setAdding] = useState(false);
   const [showEnded, setShowEnded] = useState(false);
-  const [cli, setCli] = useState<string>(guardedClis[0] ?? "gh");
+  const [cli, setCli] = useState<string>("");
   const [duration, setDuration] = useState<CliDurationCode>(DEFAULT_CLI_DURATION);
   const [scopeKind, setScopeKind] = useState<"machine" | "project">("machine");
   const [projectId, setProjectId] = useState<string>("");
@@ -68,6 +70,7 @@ function CliPermissionsBody({
   const rows = useRef(new Map<string, HTMLLIElement>());
   const ids = {
     cli: useId(),
+    cliOptions: useId(),
     duration: useId(),
     scope: useId(),
     project: useId(),
@@ -80,15 +83,18 @@ function CliPermissionsBody({
     .filter((row) => row.archived !== true)
     .map((row) => ({ value: projectCode(row.id), label: basename(row.id) }));
 
-  const invalid = !cli || (scopeKind === "project" && projectId === "");
+  const cliName = cli.trim();
+  const projectMissing = scopeKind === "project" && projectId === "";
   const formBlocked =
     live && !gate.connected
       ? CLI_NOT_CONNECTED_REASON
       : locked
         ? APPROVER_REQUIRED_NOTICE
-        : invalid
-          ? "Choose a CLI and a project."
-          : null;
+        : !isValidCliName(cliName)
+          ? CLI_NAME_REASON
+          : projectMissing
+            ? "Choose a CLI and a project."
+            : null;
 
   const nowMs = Date.now();
   const activeGrants = grants.filter((grant) => isCliGrantActive(grant, nowMs));
@@ -108,15 +114,15 @@ function CliPermissionsBody({
     setAnnouncement(null);
     try {
       const scope = scopeKind === "machine" ? ({ kind: "machine" } as const) : ({ kind: "project", id: projectId } as const);
-      const receipt = await source.grant({ cli, scope, duration });
+      const receipt = await source.grant({ cli: cliName, scope, duration });
       setAdding(false);
-      setCli(guardedClis[0] ?? "gh");
+      setCli("");
       setDuration(DEFAULT_CLI_DURATION);
       setScopeKind("machine");
       setProjectId("");
       finish(
         "ok",
-        receipt.simulated ? `Allowed ${cli}. ${receipt.notice ?? CLI_FIXTURE_TEXT}` : `Allowed ${cli}.`,
+        receipt.simulated ? `Allowed ${cliName}. ${receipt.notice ?? CLI_FIXTURE_TEXT}` : `Allowed ${cliName}.`,
         !receipt.simulated,
       );
       reload();
@@ -212,13 +218,20 @@ function CliPermissionsBody({
                 <label htmlFor={ids.cli} className="settings-label">
                   CLI
                 </label>
-                <select id={ids.cli} value={cli} onChange={(event) => setCli(event.target.value)}>
+                <input
+                  id={ids.cli}
+                  type="text"
+                  list={ids.cliOptions}
+                  value={cli}
+                  placeholder="gh, docker, psql"
+                  autoComplete="off"
+                  onChange={(event) => setCli(event.target.value)}
+                />
+                <datalist id={ids.cliOptions}>
                   {guardedClis.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
+                    <option key={name} value={name} />
                   ))}
-                </select>
+                </datalist>
               </div>
               <div className="settings-row">
                 <label htmlFor={ids.duration} className="settings-label">

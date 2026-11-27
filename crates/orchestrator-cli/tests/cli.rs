@@ -220,6 +220,7 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
     store

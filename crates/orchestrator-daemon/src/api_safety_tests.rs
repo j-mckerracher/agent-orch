@@ -94,6 +94,7 @@ fn fixture() -> Fixture {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -185,6 +186,7 @@ fn invalid_path_fixture() -> (TempDir, DaemonApi, PathBuf, PathBuf) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))

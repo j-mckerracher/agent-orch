@@ -19,6 +19,7 @@
 //! time and bounded output. Only booleans and catalog fields are read from
 //! the output; account identifiers in it are never retained.
 
+use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1123,7 +1124,7 @@ impl ClaudeCodeAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         agent: Option<&WorkflowAgent>,
-        denied_clis: &[String],
+        cli_guard: &CliGuardProjection,
     ) -> Vec<String> {
         let mut args: Vec<String> = match level {
             PermissionLevel::Restricted => Self::args_for_prompt(objective),
@@ -1180,8 +1181,14 @@ impl ClaudeCodeAdapter {
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-                for cli in denied_clis {
+                for cli in &cli_guard.denied_clis {
                     args.push(format!("Bash({cli} *)"));
+                }
+                if !cli_guard.allowed_clis.is_empty() {
+                    args.push("--allowedTools".into());
+                    for cli in &cli_guard.allowed_clis {
+                        args.push(format!("Bash({cli} *)"));
+                    }
                 }
                 args
             }
@@ -1255,9 +1262,17 @@ impl ClaudeCodeAdapter {
         instructions: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
-        denied_clis: &[String],
+        cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, denied_clis)
+        Self::args_for_conversation_mcp(
+            mode,
+            prompt,
+            instructions,
+            model,
+            effort,
+            None,
+            cli_guard,
+        )
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -1271,17 +1286,73 @@ impl ClaudeCodeAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         mcp: Option<&McpWiring>,
-        denied_clis: &[String],
+        cli_guard: &CliGuardProjection,
+    ) -> Option<Vec<String>> {
+        let mut args: Vec<String> = [
+            "-p",
+            prompt,
+            "--verbose",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        args.extend(Self::conversation_level_flags(mode, cli_guard)?);
+        if let Some(mcp) = mcp {
+            args.push("--mcp-config".into());
+            args.push(mcp.claude_config_json());
+            args.push("--allowedTools".into());
+            args.extend(McpWiring::claude_allowed_tools());
+        }
+        Self::push_instructions_and_selection(&mut args, instructions, model, effort);
+        Some(args)
+    }
+
+    /// Arguments for one long-lived stream-json session at `mode`'s level, or `None` for Full and
+    /// Extended, which have no session profile. Prompts arrive on stdin, so there is no `-p`.
+    /// The level flags are the ones `args_for_conversation_mcp` sends, so a level means the same
+    /// in both.
+    pub fn args_for_session(
+        mode: &ResolvedMode,
+        instructions: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        cli_guard: &CliGuardProjection,
+    ) -> Option<Vec<String>> {
+        if matches!(mode.tier, PermissionLevel::Full | PermissionLevel::Extended) {
+            return None;
+        }
+        let mut args: Vec<String> = [
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+            "--setting-sources=",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        args.extend(Self::conversation_level_flags(mode, cli_guard)?);
+        Self::push_instructions_and_selection(&mut args, instructions, model, effort);
+        Some(args)
+    }
+
+    /// The flags a Claude turn or session shares for its level: permission mode, prompt policy,
+    /// tool set and session persistence, plus the Auto allow and deny rules. `None` for Extended,
+    /// which has no mapping.
+    fn conversation_level_flags(
+        mode: &ResolvedMode,
+        cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
         let permission = mode.permission;
-        let mut args: Vec<String> = match mode.tier {
-            PermissionLevel::Restricted => [
-                "-p",
-                prompt,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
+        let level_flags = match mode.tier {
+            PermissionLevel::Restricted => vec![
                 "--permission-mode",
                 permission,
                 "--permission-prompts",
@@ -1291,17 +1362,8 @@ impl ClaudeCodeAdapter {
                 "--no-session-persistence",
                 "--tools",
                 "",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            PermissionLevel::Auto => [
-                "-p",
-                prompt,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
+            ],
+            PermissionLevel::Auto => vec![
                 "--permission-mode",
                 permission,
                 "--permission-prompts",
@@ -1311,44 +1373,44 @@ impl ClaudeCodeAdapter {
                 "--no-session-persistence",
                 "--tools",
                 "Read,Edit,Write,Bash,WebFetch,WebSearch",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            PermissionLevel::Full => [
-                "-p",
-                prompt,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
+            ],
+            PermissionLevel::Full => vec![
                 "--permission-mode",
                 permission,
                 "--permission-prompts",
                 "none",
                 "--allow-dangerously-skip-permissions",
                 "--no-session-persistence",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            ],
             PermissionLevel::Extended => return None,
         };
-        args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
+        let mut flags: Vec<String> = level_flags.into_iter().map(str::to_owned).collect();
+        flags.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
         if mode.tier == PermissionLevel::Auto {
-            args.push("--disallowedTools".into());
-            args.push("Bash(git push *)".into());
-            args.push("Bash(git * push *)".into());
-            for cli in denied_clis {
-                args.push(format!("Bash({cli} *)"));
+            flags.push("--disallowedTools".into());
+            flags.push("Bash(git push *)".into());
+            flags.push("Bash(git * push *)".into());
+            for cli in &cli_guard.denied_clis {
+                flags.push(format!("Bash({cli} *)"));
+            }
+            if !cli_guard.allowed_clis.is_empty() {
+                flags.push("--allowedTools".into());
+                for cli in &cli_guard.allowed_clis {
+                    flags.push(format!("Bash({cli} *)"));
+                }
             }
         }
-        if let Some(mcp) = mcp {
-            args.push("--mcp-config".into());
-            args.push(mcp.claude_config_json());
-            args.push("--allowedTools".into());
-            args.extend(McpWiring::claude_allowed_tools());
-        }
+        Some(flags)
+    }
+
+    /// The trailing flags a Claude turn or session shares: the caller's system prompt, then the
+    /// selected model and effort.
+    fn push_instructions_and_selection(
+        args: &mut Vec<String>,
+        instructions: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) {
         if let Some(instructions) = instructions {
             args.push("--append-system-prompt".into());
             args.push(instructions.into());
@@ -1361,7 +1423,6 @@ impl ClaudeCodeAdapter {
             args.push("--effort".into());
             args.push(effort.into());
         }
-        Some(args)
     }
 }
 
@@ -1918,7 +1979,7 @@ mod tests {
             Some("rules"),
             None,
             Some("max"),
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         assert_eq!(&claude[..2], ["-p", prompt]);
@@ -2011,7 +2072,7 @@ mod tests {
                 None,
                 None,
                 None,
-                &[],
+                &CliGuardProjection::default(),
             )
             .unwrap()
         };
@@ -2048,7 +2109,7 @@ mod tests {
                 Some("rules"),
                 Some("m"),
                 None,
-                &[],
+                &CliGuardProjection::default(),
             )
             .unwrap();
             let at = with.len() - 4;
@@ -2112,7 +2173,14 @@ mod tests {
             assert!(!full.iter().any(|arg| arg == flag), "{flag}");
         }
         assert_eq!(
-            ClaudeCodeAdapter::args_for_conversation(&extended(), "hi", None, None, None, &[]),
+            ClaudeCodeAdapter::args_for_conversation(
+                &extended(),
+                "hi",
+                None,
+                None,
+                None,
+                &CliGuardProjection::default(),
+            ),
             None
         );
     }
@@ -2230,7 +2298,7 @@ mod tests {
             None,
             None,
             None,
-            &[],
+            &CliGuardProjection::default(),
         );
         let at = argv
             .iter()
@@ -2248,16 +2316,155 @@ mod tests {
         );
     }
 
+    /// The session argv for each level, exactly. Full and Extended have none, and no level has `-p`.
+    #[test]
+    fn claude_session_argv_per_level_is_exact() {
+        let session = |level| {
+            ClaudeCodeAdapter::args_for_session(
+                &chat("claude-code", level),
+                None,
+                None,
+                None,
+                &CliGuardProjection {
+                    denied_clis: vec!["gh".to_owned()],
+                    ..Default::default()
+                },
+            )
+        };
+        let head = [
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+            "--setting-sources=",
+        ];
+        assert_eq!(
+            session(PermissionLevel::Restricted).unwrap(),
+            [
+                &head[..],
+                &[
+                    "--permission-mode",
+                    "dontAsk",
+                    "--permission-prompts",
+                    "none",
+                    "--restricted",
+                    "--strict-mcp-config",
+                    "--no-session-persistence",
+                    "--tools",
+                    "",
+                ],
+            ]
+            .concat()
+        );
+        assert_eq!(
+            session(PermissionLevel::Auto).unwrap(),
+            [
+                &head[..],
+                &[
+                    "--permission-mode",
+                    "auto",
+                    "--permission-prompts",
+                    "none",
+                    "--restricted",
+                    "--strict-mcp-config",
+                    "--no-session-persistence",
+                    "--tools",
+                    "Read,Edit,Write,Bash,WebFetch,WebSearch",
+                    "--allowedTools",
+                    "Read,Edit,Write,WebFetch,WebSearch",
+                    "--disallowedTools",
+                    "Bash(git push *)",
+                    "Bash(git * push *)",
+                    "Bash(gh *)",
+                ],
+            ]
+            .concat()
+        );
+        assert_eq!(session(PermissionLevel::Full), None);
+        // Extended has no mode to resolve, so its `None` is checked on a hand-built mode.
+        let extended = ResolvedMode {
+            tier: PermissionLevel::Extended,
+            profile: String::new(),
+            permission: "dontAsk",
+            flags: Vec::new(),
+        };
+        assert_eq!(
+            ClaudeCodeAdapter::args_for_session(&extended, None, None, None, &CliGuardProjection::default()),
+            None
+        );
+    }
+
+    /// One-shot and session argv carry the same per-level flags, so a level cannot drift between them.
+    #[test]
+    fn claude_session_and_one_shot_share_the_level_flags() {
+        let denied = CliGuardProjection {
+            denied_clis: vec!["gh".to_owned()],
+            allowed_clis: vec!["docker".to_owned()],
+        };
+        for level in [PermissionLevel::Restricted, PermissionLevel::Auto] {
+            let mode = chat("claude-code", level);
+            let one_shot =
+                ClaudeCodeAdapter::args_for_conversation(&mode, "hi", None, None, None, &denied)
+                    .unwrap();
+            let session =
+                ClaudeCodeAdapter::args_for_session(&mode, None, None, None, &denied).unwrap();
+            let one_shot_at = one_shot
+                .iter()
+                .position(|arg| arg == "--permission-mode")
+                .unwrap();
+            let session_at = session
+                .iter()
+                .position(|arg| arg == "--permission-mode")
+                .unwrap();
+            assert_eq!(
+                &one_shot[one_shot_at..],
+                &session[session_at..],
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_session_argv_appends_instructions_model_and_effort_last() {
+        let argv = ClaudeCodeAdapter::args_for_session(
+            &chat("claude-code", PermissionLevel::Restricted),
+            Some("rules"),
+            Some("m"),
+            Some("max"),
+            &CliGuardProjection::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            &argv[argv.len() - 6..],
+            [
+                "--append-system-prompt",
+                "rules",
+                "--model",
+                "m",
+                "--effort",
+                "max"
+            ]
+        );
+        assert!(!argv.iter().any(|arg| arg == "-p"));
+    }
+
     #[test]
     fn claude_denied_clis_apply_at_auto_and_are_ignored_at_full() {
-        let denied = vec!["gh".to_owned(), "kubectl".to_owned()];
+        let guard = CliGuardProjection {
+            denied_clis: vec!["gh".to_owned(), "kubectl".to_owned()],
+            allowed_clis: vec!["docker".to_owned()],
+        };
         let task_auto = ClaudeCodeAdapter::args_for_task(
             PermissionLevel::Auto,
             "do it",
             None,
             None,
             None,
-            &denied,
+            &guard,
         );
         assert!(task_auto.iter().any(|a| a == "Bash(git push *)"));
         assert!(task_auto.iter().any(|a| a == "Bash(gh *)"));
@@ -2269,7 +2476,7 @@ mod tests {
             None,
             None,
             None,
-            &[],
+            &CliGuardProjection::default(),
         );
         assert!(task_empty.iter().any(|a| a == "Bash(git push *)"));
         assert!(!task_empty.iter().any(|a| a == "Bash(gh *)"));
@@ -2280,7 +2487,7 @@ mod tests {
             None,
             None,
             None,
-            &denied,
+            &guard,
         );
         assert!(!task_full.iter().any(|a| a == "--disallowedTools"));
         assert!(!task_full.iter().any(|a| a == "Bash(gh *)"));
@@ -2291,7 +2498,7 @@ mod tests {
             None,
             None,
             None,
-            &denied,
+            &guard,
         )
         .unwrap();
         assert!(chat_auto.iter().any(|a| a == "--disallowedTools"));
@@ -2306,7 +2513,7 @@ mod tests {
             None,
             None,
             None,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         assert!(chat_empty.iter().any(|a| a == "Bash(git push *)"));
@@ -2318,11 +2525,20 @@ mod tests {
             None,
             None,
             None,
-            &denied,
+            &guard,
         )
         .unwrap();
         assert!(!chat_full.iter().any(|a| a == "--disallowedTools"));
         assert!(!chat_full.iter().any(|a| a == "Bash(gh *)"));
+
+        let docker_allowed = |args: &[String]| {
+            args.windows(2)
+                .any(|pair| pair == ["--allowedTools", "Bash(docker *)"])
+        };
+        assert!(docker_allowed(&task_auto));
+        assert!(docker_allowed(&chat_auto));
+        assert!(!docker_allowed(&task_full));
+        assert!(!docker_allowed(&chat_full));
     }
 
     #[test]
@@ -2346,7 +2562,7 @@ mod tests {
                 Some("m"),
                 None,
                 None,
-                &[],
+                &CliGuardProjection::default(),
             ),
             [
                 "-p",
@@ -2376,7 +2592,7 @@ mod tests {
                 Some("m"),
                 Some("max"),
                 None,
-                &[],
+                &CliGuardProjection::default(),
             );
             let with = ClaudeCodeAdapter::args_for_task(
                 level,
@@ -2384,7 +2600,7 @@ mod tests {
                 Some("m"),
                 Some("max"),
                 Some(&agent),
-                &[],
+                &CliGuardProjection::default(),
             );
             let at = plain.iter().position(|arg| arg == "--model").unwrap();
             let mut want = plain.clone();
@@ -2411,7 +2627,7 @@ mod tests {
                     Some("m"),
                     Some("low"),
                     None,
-                    &[],
+                    &CliGuardProjection::default(),
                 ),
                 ClaudeCodeAdapter::args_for_conversation(
                     &chat("claude-code", level),
@@ -2419,7 +2635,7 @@ mod tests {
                     Some("rules"),
                     Some("m"),
                     Some("low"),
-                    &[],
+                    &CliGuardProjection::default(),
                 ),
                 "{level:?}"
             );
@@ -2510,7 +2726,7 @@ mod tests {
             Some("rules"),
             None,
             None,
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         let with = ClaudeCodeAdapter::args_for_conversation_mcp(
@@ -2520,7 +2736,7 @@ mod tests {
             None,
             None,
             Some(&wiring),
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         for flag in ["--strict-mcp-config", "--tools"] {
@@ -2555,7 +2771,7 @@ mod tests {
                 None,
                 None,
                 Some(&wiring),
-                &[],
+                &CliGuardProjection::default(),
             )
             .unwrap();
             let plain = ClaudeCodeAdapter::args_for_conversation(
@@ -2564,7 +2780,7 @@ mod tests {
                 None,
                 None,
                 None,
-                &[],
+                &CliGuardProjection::default(),
             )
             .unwrap();
             let config = with.iter().position(|arg| arg == "--mcp-config").unwrap();

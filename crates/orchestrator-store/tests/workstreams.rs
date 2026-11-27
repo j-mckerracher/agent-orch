@@ -45,6 +45,7 @@ fn contract(id: &str, project: &str) -> TaskContract {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     }
 }
 

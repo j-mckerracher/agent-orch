@@ -165,6 +165,7 @@ fn seed_task(store: &SqliteStore, project: &str, task: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     let base = git(Path::new(project), &["rev-parse", "HEAD"]);
     store

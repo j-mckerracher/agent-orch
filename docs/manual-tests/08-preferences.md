@@ -2,7 +2,7 @@
 
 Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator act on its own** is on.
 
-**Settings > Memory** has the section **Preferences and learnings**. It has three lists, each with its own add form, entries, byte use and **Removed entries**:
+**Settings > Orchestrator** has the section **Preferences and learnings**. It has three lists, each with its own add form, entries, byte use and **Removed entries**:
 
 - **Shared preferences**: read by every conversation.
 - **Project and workstream preferences**: pick one in **Preferences for**. Projects show by folder name, workstreams by title.
@@ -88,7 +88,7 @@ Purpose: learnings are data the orchestrator may keep; preferences are the user'
 
 2. Wait 30 seconds. Read both cards.
 3. Click **Approve** on the waiting card.
-4. Open **Settings > Memory**.
+4. Open **Settings > Orchestrator**.
 
 **Expected:**
 
@@ -127,7 +127,7 @@ Propose exactly one action and nothing else: workstream.create with title "Auto 
    Propose exactly one action and nothing else: memory.set with document local, key "branch" and text "Branch from main".
    ```
 
-6. Open **Settings > Memory**.
+6. Open **Settings > Orchestrator**.
 
 **Expected:**
 
@@ -161,7 +161,7 @@ Purpose: learnings nobody confirmed for 180 days are flagged, never removed.
 **Real agent:** none. Cost: low.
 **Preconditions:** Expand **Add learning** in **Learnings for** **Global**. Type key `old-fact` and text `The checks take two minutes`, then click **Add learning**. Quit the app and wait two minutes, so the daemon has exited. Make it look 181 days old in the store, since no control can do that: `sqlite3 "$HOME/agent-orch-manual-test/data/store.sqlite" "UPDATE memory_entries SET confirmed_at_ms = confirmed_at_ms - 181*86400000 WHERE kind = 'learning' AND key = 'old-fact'"`. Start the app.
 
-1. Open **Settings > Memory**, then the **Learnings** list.
+1. Open **Settings > Orchestrator**, then the **Learnings** list.
 2. Click **Keep** on `old-fact`.
 
 **Expected:**
@@ -179,7 +179,7 @@ Purpose: preferences are managed in Settings, not by history.
 **Preconditions:** Shared preference `tone` exists.
 
 1. In the **Global orchestrator** conversation, open the **⋯** button in the header (its name is "Conversation actions for Global orchestrator"). Choose **Clear history…**, then **Clear history permanently**.
-2. Open **Settings > Memory**.
+2. Open **Settings > Orchestrator**.
 
 **Expected:** `tone` is still listed.
 

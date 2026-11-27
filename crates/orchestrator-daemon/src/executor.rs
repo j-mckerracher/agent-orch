@@ -48,6 +48,7 @@ use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter,
     CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
 };
+use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection};
 use orchestrator_core::contract::{ModelSelection, TaskKind};
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
@@ -102,6 +103,9 @@ pub(crate) struct ExecutorConfig {
     pub(crate) copilot_program: Option<PathBuf>,
     /// The bundled treehouse program that leases each task's worktree.
     pub(crate) treehouse_program: PathBuf,
+    /// Pool directories (`<pool>/<repo>-<hex>/<slot>/<repo>`) whose work trees are registered as
+    /// projects: the app's own pool and the user's `~/.treehouse`.
+    pub(crate) treehouse_pools: Vec<PathBuf>,
     /// Whether Copilot runs pass `--max-ai-credits`, a soft cap. Off unless the
     /// daemon starts with `AGENT_ORCH_COPILOT_CREDIT_CAP=1` (DPES-1105 O2).
     pub(crate) copilot_credit_cap: bool,
@@ -327,6 +331,7 @@ impl ExecutorConfig {
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
             copilot_program: std::env::var_os("AGENT_ORCH_COPILOT_PROGRAM").map(PathBuf::from),
             treehouse_program: treehouse_program(),
+            treehouse_pools: treehouse_pools(data_dir),
             copilot_credit_cap: std::env::var("AGENT_ORCH_COPILOT_CREDIT_CAP").as_deref()
                 == Ok("1"),
             copilot_sign_in: Arc::default(),
@@ -377,6 +382,21 @@ fn treehouse_program() -> PathBuf {
     std::env::current_exe().map_or_else(|_| PathBuf::new(), |exe| exe.with_file_name(name))
 }
 
+/// The pools registered as projects. Unit tests have none, so a developer's own `~/.treehouse`
+/// never leaks into a project list a test reads.
+fn treehouse_pools(data_dir: &Path) -> Vec<PathBuf> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let user = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".treehouse"));
+    std::iter::once(data_dir.join("worktrees").join(".treehouse"))
+        .chain(user)
+        .collect()
+}
+
 /// The treehouse binary the tests lease worktrees with, from `AGENT_ORCH_TREEHOUSE_PROGRAM`.
 #[cfg(test)]
 pub(crate) fn test_treehouse_program() -> PathBuf {
@@ -401,6 +421,10 @@ pub(crate) fn serving(gate: &RwLock<bool>) -> Option<RwLockReadGuard<'_, bool>> 
     let guard = gate.read().unwrap_or_else(PoisonError::into_inner);
     (!*guard).then_some(guard)
 }
+
+/// Held while a task leases or reopens a slot, and while the retention pass checks and removes one,
+/// so a slot is never leased in the middle of its removal.
+pub(crate) type SlotGate = Arc<Mutex<()>>;
 
 pub(crate) struct Executor {
     inner: Arc<Inner>,
@@ -436,6 +460,8 @@ struct Inner {
     /// Supervisor and resumed-verification threads that have started and not ended.
     workers: AtomicUsize,
     stop_gate: StopGate,
+    /// Held while a slot is leased, and while the retention pass removes one (see `SlotGate`).
+    slot_gate: SlotGate,
 }
 
 /// Counts one supervisor or verification thread in `Inner::workers` from before it is spawned
@@ -459,7 +485,13 @@ impl Executor {
     /// [`Self::start_gated`] with a gate nothing closes.
     #[cfg(test)]
     pub(crate) fn start(store: Arc<SqliteStore>, config: ExecutorConfig) -> Result<Self, String> {
-        Self::start_gated(store, config, StopGate::default(), Arc::default())
+        Self::start_gated(
+            store,
+            config,
+            StopGate::default(),
+            Arc::default(),
+            SlotGate::default(),
+        )
     }
 
     pub(crate) fn start_gated(
@@ -467,6 +499,7 @@ impl Executor {
         config: ExecutorConfig,
         stop_gate: StopGate,
         board: Arc<ActivityBoard>,
+        slot_gate: SlotGate,
     ) -> Result<Self, String> {
         let admission = AdmissionGate::new(
             config.admission.clone(),
@@ -492,6 +525,7 @@ impl Executor {
             turn_commands: Mutex::default(),
             workers: AtomicUsize::new(0),
             stop_gate,
+            slot_gate,
         });
         // A weak reference: the gate outlives the executor and must not keep it alive.
         let weak = Arc::downgrade(&inner);
@@ -546,7 +580,7 @@ impl Executor {
                 &workspace.id,
             );
             match released {
-                Ok(Released::Returned) => {}
+                Ok(Released::Returned) => inner.note_slot_return(workspace),
                 Ok(Released::Dirty) => diagnostics.warn(
                     LOG,
                     "worktree_kept_leased",
@@ -1187,6 +1221,8 @@ impl Inner {
                         base_refspec(defaults.as_ref().and_then(|row| row.base_branch.as_deref()))?
                     }
                 };
+                // The slot gate keeps a cleanup from removing the slot between lease and record.
+                let _slot = lock(&self.slot_gate);
                 let worktree = create_task_worktree(
                     &repository,
                     &task_id,
@@ -1196,6 +1232,7 @@ impl Inner {
                     &self.treehouse,
                     &workspace_id,
                 )?;
+                self.note_slot_use(worktree.path(), &task.contract.project_id);
                 Ok(Checkout {
                     path: worktree.path().to_path_buf(),
                     branch: worktree.branch().to_string(),
@@ -1283,7 +1320,7 @@ impl Inner {
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
         let early: Vec<_> = early.iter().map(reply_for_worker).collect();
-        let denied_clis = denied_clis_for_launch(
+        let cli_guard = cli_guard_for_launch(
             store,
             job.permission,
             Some(&crate::api::project_code(&job.project_id)),
@@ -1297,7 +1334,7 @@ impl Inner {
                 worktree: (!in_place).then_some(checkout.path.as_path()),
                 plugin_dir: Some(&plugin_dir),
                 inputs: &launch.inputs,
-                denied_clis: &denied_clis,
+                denied_clis: &cli_guard.denied_clis,
                 cli_guard_enforced: job.agent != CODEX_AGENT,
             },
             &status_file,
@@ -1394,6 +1431,8 @@ impl Inner {
             .map_err(|error| format!("the worktree folder cannot be made: {error}"))?;
         let root = std::fs::canonicalize(&self.config.worktrees_root)
             .map_err(|error| format!("the worktree folder cannot be read: {error}"))?;
+        // The slot gate keeps a cleanup from removing the slot between lease and record.
+        let _slot = lock(&self.slot_gate);
         let worktree = reopen_task_worktree(
             &repository,
             &previous.branch,
@@ -1403,6 +1442,7 @@ impl Inner {
             workspace_id,
         )
         .map_err(|error| format!("a new worktree cannot be leased: {error}"))?;
+        self.note_slot_use(worktree.path(), &contract.project_id);
         let workspace = Workspace {
             id: workspace_id.to_owned(),
             task_id: previous.task_id.clone(),
@@ -1414,6 +1454,35 @@ impl Inner {
             .add_workspace(&workspace)
             .map_err(|error| format!("the new worktree cannot be recorded: {error}"))?;
         Ok(workspace)
+    }
+
+    /// Records that a task leased the slot at `path` for `project_id`, so the store counts it in use.
+    fn note_slot_use(&self, path: &Path, project_id: &str) {
+        let recorded =
+            self.store
+                .record_worktree_use(&path.display().to_string(), project_id, unix_now_ms());
+        if recorded.is_err() {
+            self.config
+                .diagnostics
+                .warn(LOG, "slot_use_not_recorded", &[]);
+        }
+    }
+
+    /// Records that the slot of `workspace` went back to the pool. Its last use is the return, not
+    /// the lease: idle time counts from the last use, so a task that ran for days would otherwise
+    /// leave its slot idle the moment it returned.
+    fn note_slot_return(&self, workspace: &Workspace) {
+        let now = unix_now_ms();
+        let recorded = self.store.get(&workspace.task_id).and_then(|task| {
+            self.store
+                .record_worktree_use(&workspace.path, &task.contract.project_id, now)?;
+            self.store.mark_worktree_released(&workspace.path, now)
+        });
+        if recorded.is_err() {
+            self.config
+                .diagnostics
+                .warn(LOG, "slot_return_not_recorded", &[]);
+        }
     }
 
     fn prepare_resume(self: &Arc<Self>, task: &TaskRecord) -> Result<(), String> {
@@ -1848,29 +1917,27 @@ impl RunChannel<'_> {
     }
 }
 
+pub(crate) fn cli_guard_for_launch(
+    store: &SqliteStore,
+    permission: PermissionLevel,
+    project_code: Option<&str>,
+) -> CliGuardProjection {
+    if permission == PermissionLevel::Full {
+        return CliGuardProjection::default();
+    }
+    let now = unix_now_ms();
+    let grants = store
+        .active_cli_grants_for(project_code, now)
+        .unwrap_or_default();
+    CliGuardPolicy::default().project(&grants, project_code, now)
+}
+
 /// The program and argument vector the daemon launches for `agent`, or `None`
 /// when the agent has no daemon launcher, or cannot resume `channel`'s session at
 /// `permission`. Shared by the launch and by the submit-time command-line check so the two
 /// cannot disagree; the selected model, effort, workflow agent, status directory and session
 /// are part of the vector, so the check measures them too. The channel flags come after the
 /// level's own, so a CLI that lacks a level flag is named for that flag first.
-pub(crate) fn denied_clis_for_launch(
-    store: &SqliteStore,
-    permission: PermissionLevel,
-    project_code: Option<&str>,
-) -> Vec<String> {
-    if permission == PermissionLevel::Full {
-        return Vec::new();
-    }
-    let now = unix_now_ms();
-    let grants = store
-        .active_cli_grants_for(project_code, now)
-        .unwrap_or_default();
-    orchestrator_core::cli_permission::CliGuardPolicy::default()
-        .project(&grants, project_code, now)
-        .denied_clis
-}
-
 pub(crate) fn agent_command(
     config: &ExecutorConfig,
     agent: &str,
@@ -1879,7 +1946,7 @@ pub(crate) fn agent_command(
     permission: PermissionLevel,
     workflow_agent: Option<&WorkflowAgent>,
     channel: RunChannel<'_>,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Option<(PathBuf, Vec<String>)> {
     let model = selection.and_then(|s| s.model.as_deref());
     let effort = selection.and_then(|s| s.effort.as_deref());
@@ -1925,7 +1992,7 @@ pub(crate) fn agent_command(
                 model,
                 effort,
                 workflow_agent,
-                denied_clis,
+                cli_guard,
             );
             args.extend(task_session::add_dir_args(&channel.write_dirs()));
             if let Some(session) = channel.session {
@@ -1950,7 +2017,7 @@ pub(crate) fn agent_command(
                 permission,
                 config.copilot_credit_cap,
                 workflow_agent,
-                denied_clis,
+                cli_guard,
             );
             args.extend(CopilotAdapter::selection_args(model, effort));
             extend_copilot_channel(&mut args, permission, channel);
@@ -2057,7 +2124,7 @@ async fn spawn_copilot(
     config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     let mut adapter = CopilotAdapter::new();
     if let Some(program) = &config.copilot_program {
@@ -2084,7 +2151,7 @@ async fn spawn_copilot(
         job.permission,
         config.copilot_credit_cap,
         workflow_agent.as_ref(),
-        denied_clis,
+        cli_guard,
     );
     let selection = job.model_selection.as_ref();
     args.extend(CopilotAdapter::selection_args(
@@ -2153,10 +2220,10 @@ async fn spawn_agent(
     config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     if job.agent == COPILOT_AGENT {
-        return spawn_copilot(config, job, workflow_agent, denied_clis).await;
+        return spawn_copilot(config, job, workflow_agent, cli_guard).await;
     }
     let selection = job.model_selection.as_ref();
     let program = config
@@ -2178,7 +2245,7 @@ async fn spawn_agent(
         job.permission,
         workflow_agent.as_ref(),
         job.channel(support),
-        denied_clis,
+        cli_guard,
     ) else {
         return Err(format!(
             "agent {:?} has no daemon launcher for this run at {} permission",
@@ -2228,7 +2295,7 @@ pub(crate) async fn launch_harness_check(
     agent: &str,
     objective: &str,
     scratch: &Scratch,
-    denied_clis: &[String],
+    cli_guard: &CliGuardProjection,
 ) -> Result<Box<dyn AgentHandle>, String> {
     let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
     let job = Job {
@@ -2249,7 +2316,7 @@ pub(crate) async fn launch_harness_check(
         diag: config.diagnostics.clone(),
         output: Arc::new(OutputStore::default()),
     };
-    match spawn_agent(config, &job, None, denied_clis).await {
+    match spawn_agent(config, &job, None, cli_guard).await {
         Ok((handle, _support)) => Ok(handle),
         Err(LaunchFailure::Compatibility(error)) => Err(error.to_string()),
         Err(LaunchFailure::Other(detail)) => Err(detail),
@@ -2267,12 +2334,12 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
         return Ok(());
     };
-    let denied_clis = denied_clis_for_launch(
+    let cli_guard = cli_guard_for_launch(
         store,
         job.permission,
         Some(&crate::api::project_code(&job.project_id)),
     );
-    let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow), &denied_clis)
+    let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow), &cli_guard)
         .await
     {
         Ok(spawned) => spawned,

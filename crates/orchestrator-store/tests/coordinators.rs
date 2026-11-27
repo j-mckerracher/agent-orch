@@ -132,6 +132,7 @@ fn make_task(store: &SqliteStore, id: &str, project_id: &str) {
         model_selection: None,
         work_item: None,
         permission: Default::default(),
+        title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition(id, TaskEvent::Admit).unwrap();

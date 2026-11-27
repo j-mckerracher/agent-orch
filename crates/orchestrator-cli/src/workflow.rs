@@ -363,6 +363,7 @@ pub async fn run_task(
         model_selection: None,
         permission: TASK_DEFAULT_PERMISSION,
         work_item: None,
+        title: None,
     };
     let base_commit = repository
         .resolve_base_ref(base_ref)
@@ -2318,6 +2319,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         };
         let assignment = TaskAssignment::provisional(
             AssignmentProfile::Standard,
@@ -3442,6 +3444,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         };
         let assignment = TaskAssignment::provisional(
             AssignmentProfile::Standard,

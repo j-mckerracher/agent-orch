@@ -182,6 +182,7 @@ mod tests {
         ProposeTask {
             project: "p-3fa9c1d2".to_owned(),
             objective: "Add unit tests for the retry module.".to_owned(),
+            title: None,
             agent: "codex".to_owned(),
             task_kind: TaskKind::Implement,
             delivery,

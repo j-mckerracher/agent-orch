@@ -54,6 +54,7 @@ function workstreamOf(summary: WorkstreamWire, detail: WorkstreamDetailWire, tas
       id: link.task_id,
       projectId: link.project_id,
       objectiveId: link.objective_id,
+      ...(record?.contract.title ? { title: record.contract.title } : {}),
       objective: record?.contract.objective ?? "",
       state: record?.state ?? link.task_state,
       agent: record?.contract.agent ?? UNJOINED_AGENT,
