@@ -13,11 +13,11 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
-/// The refusal the daemon gives when no cloud origin or invoker is configured (`api_cloud.rs`).
-const NOT_CONFIGURED: &str = "no cloud origin and invoker are configured for this daemon";
+/// The typed refusal the daemon gives when a cloud origin, invoker or bucket is not configured (`api_cloud.rs`).
+const NOT_CONFIGURED: &str = "cloud_not_configured";
 
 /// Answers every `cloud.*` call and records each call that reaches it. With `configured: false`
-/// it refuses each call the way the daemon does with no cloud origin.
+/// it refuses each call the way the daemon does with no cloud configuration.
 struct CloudDaemon {
     configured: bool,
     calls: Mutex<Vec<(String, Value)>>,
