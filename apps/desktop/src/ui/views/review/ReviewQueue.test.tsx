@@ -383,6 +383,20 @@ describe("Review queue against a daemon", () => {
     expect(feedbackHeading(7)).not.toBeNull();
   });
 
+  it("offers_every_registered_project_even_one_with_no_queue_items", async () => {
+    await connected(
+      (fake) => {
+        fake.stub("pulls.list", { pulls: [] });
+        fake.stub("pulls.feedback", { items: [feedbackItem({ task_id: "t-old", project_id: BETA, number: 7 })] });
+      },
+      populate,
+    );
+    const project = await screen.findByRole("combobox", { name: "Project" });
+    await waitFor(() => expect(within(project).queryByRole("option", { name: "beta" })).not.toBeNull());
+    await userEvent.selectOptions(project, BETA);
+    expect(await screen.findByRole("heading", { name: "PR #7" })).toBeTruthy();
+  });
+
   it("has_no_pull_requests_and_never_asks_when_the_daemon_has_no_landing_capability", async () => {
     const { fake } = await connected((f) => {
       f.unknownCapabilities = ["landing"];

@@ -64,7 +64,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
 
   // The shell's lists refresh on their own. This view reads again when the pending ids in them change, and keeps
   // the last answer on screen meanwhile, so the list and the count do not stay apart.
-  const { approvals, proposals, tasks } = useStore(data);
+  const { approvals, proposals, tasks, projects: registered } = useStore(data);
   const approvalIds = approvals.data?.map((item) => item.id).join(",") ?? "";
   const pendingIds = proposals.data?.map((item) => item.id).join(",") ?? "";
   const { queue, resolved, refresh } = useApprovalQueue(client, session, approvalIds);
@@ -151,7 +151,10 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   const tabs = TABS.filter((tab) => tab.id !== "held" || holds.supported);
   const heldCount = holds.loading || holds.unavailable !== null ? null : items.filter((item) => item.tab === "held").length;
   const countOf = (tab: QueueTab) => (tab === "needs" ? waiting : tab === "held" ? heldCount : null);
-  const projects = projectsOf(items);
+  // Registered projects too: pull request feedback can belong to a project with no queue item (an archived task, or a
+  // pull request past the pulls.list page), and the filter must still reach it.
+  const registeredIds = (registered.data ?? []).filter((row) => row.archived !== true).map((row) => row.id);
+  const projects = [...new Set([...projectsOf(items), ...registeredIds])].sort();
   const loaded = queue.status === "ready";
 
   const notices = [

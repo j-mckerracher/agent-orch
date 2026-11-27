@@ -13,6 +13,8 @@ use super::conversation_agent::sanitize;
 
 /// Longest id kept in a notice or a dedupe key, in bytes.
 const ID_BYTES: usize = 64;
+/// `wake_records.subject` holds at most this many characters (migration 0070).
+const WAKE_SUBJECT_CHARS: usize = 128;
 /// A run of this many id characters looks like a token and is not shown.
 const TOKEN_LIKE_CHARS: usize = 32;
 /// Stable failure code an attempt may carry when the agent needs a sign-in. Deferred: the
@@ -399,9 +401,14 @@ pub(crate) fn stall_candidate(
     Candidate {
         task_id: safe_id(task_id),
         kind: WakeKind::TaskStalled,
-        // Bounded, because the wake table caps `subject` at 128 characters and task ids have no
-        // length limit. The journal row takes the raw id from `stalled_task_id` instead.
-        subject: safe_id(task_id),
+        // The whole id when it fits, because wake notices and the brief look the task up by
+        // subject. The wake table caps `subject` at 128 characters and task ids have no length
+        // limit, so a longer id is cut; the journal row takes the raw id from `stalled_task_id`.
+        subject: if task_id.len() <= WAKE_SUBJECT_CHARS {
+            task_id.to_owned()
+        } else {
+            safe_id(task_id)
+        },
         dedupe_key: format!("stall:{attempt}:{rule}"),
         notice,
         stalled_task_id: Some(task_id.to_owned()),
@@ -643,6 +650,13 @@ mod tests {
         );
         assert!(stall.subject.len() <= 128);
         assert_eq!(stall.stalled_task_id.as_deref(), Some(long_task.as_str()));
+    }
+
+    #[test]
+    fn a_stall_keeps_the_whole_task_id_as_its_subject_when_it_fits_the_wake_table() {
+        let task = "t".repeat(128);
+        let stall = stall_candidate(&task, "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);
+        assert_eq!(stall.subject, task);
     }
 
     #[test]
