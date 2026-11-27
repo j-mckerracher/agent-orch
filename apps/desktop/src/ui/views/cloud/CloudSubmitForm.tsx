@@ -77,6 +77,7 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
           <input
             value={draft[field.key]}
             placeholder={field.placeholder}
+            disabled={submit.pending}
             onChange={(event) => {
               submit.clear();
               cloudRuns.setDraftField(field.key, event.target.value);

@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { FakeDaemon } from "../../../test/fakeDaemon";
@@ -153,5 +153,19 @@ describe("cloud runs panel", () => {
     expect(await screen.findByText(`Submitted ${RUN}.`)).toBeInTheDocument();
     const [first, second] = fake.callsTo("cloud.submit").map((call) => (call.params as { request_uuid: string }).request_uuid);
     expect(second).not.toBe(first);
+  });
+
+  it("disables the form's fields and its new-submission action while a submit is pending", async () => {
+    const fake = statusFake();
+    fake.delayNext("cloud.submit", 200);
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "created" });
+    const user = await openAgents(fake);
+    await fillSubmitForm(user);
+    await user.click(screen.getByRole("button", { name: "Submit run" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Repository path")).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Start new submission" })).toBeDisabled();
+    expect(await screen.findByText(`Submitted ${RUN}.`)).toBeInTheDocument();
+    expect(screen.getByLabelText("Repository path")).toBeEnabled();
   });
 });
