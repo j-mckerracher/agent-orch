@@ -16,6 +16,7 @@ import { useActionDecisions } from "../workspace/useActionDecisions";
 import { useRetained } from "../workspace/useRetained";
 import { WsTabs } from "../workstreams/WsTabs";
 import { HOLD_REASON_ID } from "./HoldControl";
+import { PullRequestFeedback } from "./PullRequestFeedback";
 import { QueueRow, type RowEnv } from "./QueueRows";
 import { TABS, TYPE_LABEL, buildQueue, filterQueue, projectsOf, type ItemType, type QueueItem, type QueueTab } from "./queue";
 import { useApprovalQueue } from "./useApprovalQueue";
@@ -173,7 +174,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
       return { kind: "saved", text: "Pending decisions refreshed." };
     });
 
-  return (
+  const queueView = (
     <section className="rq" aria-label="Review" data-testid="review-queue">
       <header className="rq-head">
         <h1>Review</h1>
@@ -245,5 +246,12 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
         />
       </div>
     </section>
+  );
+
+  return (
+    <>
+      {queueView}
+      <PullRequestFeedback projectId={project} />
+    </>
   );
 }

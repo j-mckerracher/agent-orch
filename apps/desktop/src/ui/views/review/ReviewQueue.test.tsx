@@ -2,11 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
-import type { QuestionWire } from "../../../daemon/types";
+import type { PullRequestFeedbackItemWire, QuestionWire } from "../../../daemon/types";
 import { approval, fail, makeClient, taskRecord } from "../../../review/testing";
-import { populate } from "../../../sources/surfaces/testkit";
+import { ALPHA, BETA, populate } from "../../../sources/surfaces/testkit";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
+import type { Route } from "../../router";
 import { ServicesProvider, type Services } from "../../services";
 import { holdRange } from "./holdDates";
 import { ReviewDecisionsView } from "./ReviewDecisionsView";
@@ -32,10 +33,10 @@ function mount(services: Services) {
   return client;
 }
 
-async function connected(setup: (fake: FakeDaemon) => void = () => undefined, base: (fake: FakeDaemon) => FakeDaemon = (fake) => fake) {
+async function connected(setup: (fake: FakeDaemon) => void = () => undefined, base: (fake: FakeDaemon) => FakeDaemon = (fake) => fake, initialRoute?: Route) {
   const fake = base(new FakeDaemon());
   setup(fake);
-  const services = createServices({ connector: fake, connection: { backoffMs: [5], requestTimeoutMs: 250 }, data: { coalesceMs: 10 } });
+  const services = createServices({ connector: fake, connection: { backoffMs: [5], requestTimeoutMs: 250 }, data: { coalesceMs: 10 }, initialRoute });
   stops.push(() => {
     services.connection.stop();
     services.data.dispose();
@@ -338,6 +339,48 @@ describe("Review queue against a daemon", () => {
     const again = screen.getByRole("button", { name: "Refresh pull request 42" });
     expect(again).toBeDisabled();
     expect(again).toHaveAccessibleDescription(/available again in about 10 seconds/);
+  });
+
+  const feedbackItem = (over: Partial<PullRequestFeedbackItemWire>): PullRequestFeedbackItemWire => ({
+    task_id: "t-1",
+    project_id: ALPHA,
+    number: 42,
+    url: "https://github.com/acme/app/pull/42",
+    fetched_at_ms: null,
+    next_poll_at_ms: 0,
+    observed_at_ms: null,
+    fault: null,
+    feedback: { reviews: [], comments: [], threads: [], complete: true },
+    new_keys: [],
+    ...over,
+  });
+
+  it("scopes_pull_request_feedback_to_the_project_the_queue_filters_to", async () => {
+    await connected(
+      (fake) => {
+        fake.stub("pulls.list", { pulls: [wire({ task_id: "t-run", number: 42 }), wire({ task_id: "t-free", number: 7 })] });
+        fake.stub("pulls.feedback", {
+          items: [
+            feedbackItem({ task_id: "t-run", project_id: ALPHA, number: 42 }),
+            feedbackItem({ task_id: "t-free", project_id: BETA, number: 7, url: "https://github.com/acme/beta/pull/7" }),
+          ],
+        });
+      },
+      populate,
+      { name: "global", view: "review", projectId: ALPHA },
+    );
+    const feedbackHeading = (number: number) => screen.queryByRole("heading", { name: `PR #${number}` });
+    await waitFor(() => expect(feedbackHeading(42)).not.toBeNull());
+    expect(feedbackHeading(7)).toBeNull();
+
+    const project = screen.getByRole("combobox", { name: "Project" });
+    await userEvent.selectOptions(project, "");
+    await waitFor(() => expect(feedbackHeading(7)).not.toBeNull());
+    expect(feedbackHeading(42)).not.toBeNull();
+
+    await userEvent.selectOptions(project, BETA);
+    await waitFor(() => expect(feedbackHeading(42)).toBeNull());
+    expect(feedbackHeading(7)).not.toBeNull();
   });
 
   it("has_no_pull_requests_and_never_asks_when_the_daemon_has_no_landing_capability", async () => {
