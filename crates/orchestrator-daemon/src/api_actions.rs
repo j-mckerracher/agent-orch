@@ -639,14 +639,35 @@ impl ProposeExec {
         idempotency::stable_id("task", &self.submit.idempotency_key)
     }
 
+    /// The cloud guard a task passes before it is written or admitted: authority, protocol, then a queue
+    /// slot (DPES-882). A local task passes.
+    fn cloud_guard(api: &DaemonApi, contract: &TaskContract) -> Result<(), RpcError> {
+        if contract.execution_target != Some(ExecutionTarget::Cloud) {
+            return Ok(());
+        }
+        api.cloud_admission(
+            &contract.project_id,
+            contract.kind,
+            &contract.agent,
+            contract.model_selection.as_ref(),
+        )
+    }
+
     /// Makes the task, admits it, links it and wakes the executor. Every step is safe
     /// to repeat, so a rerun after a stop only does what is still missing.
     fn run(&self, api: &DaemonApi) -> Result<String, ActionError> {
         let task_id = self.task_id();
         let link = self.link_target(api)?;
-        // A stopped run may have created the task and never admitted it.
-        let created = match find_task(api, &task_id)? {
-            Some(task) => task.state == TaskState::Created,
+        // A stopped run may have created the task and never admitted it. Either way a cloud task passes
+        // the cloud guard before it is written or admitted (DPES-882).
+        let (created, target) = match find_task(api, &task_id)? {
+            Some(task) => {
+                let pending = task.state == TaskState::Created;
+                if pending {
+                    Self::cloud_guard(api, &task.contract)?;
+                }
+                (pending, task.contract.execution_target)
+            }
             None => {
                 Self::preflight(api, link.as_ref())?;
                 self.preflight_owner(api)?;
@@ -662,8 +683,9 @@ impl ProposeExec {
                 // defaults were checked on save; the executor rechecks before launching.
                 let checked =
                     api.checked_contract_without_catalog(&submit, &submit.idempotency_key)?;
+                Self::cloud_guard(api, &checked.contract)?;
                 api.store.create(&checked.contract, &checked.assignment)?;
-                true
+                (true, checked.contract.execution_target)
             }
         };
         // The owner is written before the task is admitted, so no event of a coordinator's task
@@ -678,7 +700,7 @@ impl ProposeExec {
         // is checked against the owner just written.
         if created {
             self.record_origin(api, &task_id)?;
-            api.store.transition(&task_id, TaskEvent::Admit)?;
+            api.admit_written(&task_id, target)?;
         }
         if let Some(record) = &self.delivery_override {
             api.store

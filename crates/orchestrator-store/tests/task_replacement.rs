@@ -86,6 +86,7 @@ fn policy_replace() -> TaskReplacement {
             note: NOTE.into(),
         }],
         journal_policy_change: true,
+        cloud_queue_limit: 100,
     }
 }
 
@@ -215,4 +216,32 @@ fn replace_refuses_a_source_that_started_before_the_transaction() {
         store.get(REPLACEMENT),
         Err(StoreError::NotFound(_))
     ));
+}
+
+#[test]
+fn a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_rolls_back() {
+    let (_directory, store) = store_with_queued_source();
+    let cloud = |id: &str| {
+        let mut contract = contract(id);
+        contract.execution_target = Some(orchestrator_core::contract::ExecutionTarget::Cloud);
+        ReplacementTask {
+            assignment: assignment_for(&contract),
+            contract,
+            source_task_id: SOURCE.into(),
+            note: NOTE.into(),
+        }
+    };
+    let mut batch = policy_replace();
+    batch.replacements = vec![cloud("batch-1"), cloud("batch-2")];
+    batch.cloud_queue_limit = 1;
+    assert!(matches!(
+        store.replace_tasks(batch),
+        Err(ReplaceError::Cloud(
+            orchestrator_core::execution_guard::CloudRefusal::BatchTooLarge { limit: 1 }
+        ))
+    ));
+    // The source's cancel ran first in the same transaction, so the refusal leaves it queued.
+    assert_eq!(state_of(&store, SOURCE), TaskState::Queued);
+    assert!(store.get("batch-1").is_err());
+    assert_eq!(linked_tasks(&store), vec![SOURCE.to_owned()]);
 }

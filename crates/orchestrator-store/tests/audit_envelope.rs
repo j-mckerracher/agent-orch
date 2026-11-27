@@ -568,6 +568,7 @@ fn replace_task_by_policy(store: &SqliteStore, source: &str, replacement: &str) 
                 note: "execution policy changed".into(),
             }],
             journal_policy_change: true,
+            cloud_queue_limit: 100,
         })
         .expect("replace task policy");
 }

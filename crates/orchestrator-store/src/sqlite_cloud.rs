@@ -25,15 +25,9 @@ impl SqliteStore {
     /// How many tasks in `state` target the cloud, stopped at `cap + 1`. The count is exact up to
     /// `cap`, and `cap + 1` means more than `cap`. The query visits at most `cap + 1` index entries.
     pub fn count_cloud_tasks(&self, state: TaskState, cap: usize) -> Result<usize, StoreError> {
-        let state = encode(&state)?;
-        let limit = i64::try_from(cap.saturating_add(1)).unwrap_or(i64::MAX);
         self.call(move |pool| async move {
-            let count: i64 = sqlx::query_scalar(COUNT_CLOUD_TASKS_SQL)
-                .bind(state)
-                .bind(limit)
-                .fetch_one(&pool)
-                .await?;
-            Ok(usize::try_from(count).unwrap_or(0))
+            let mut connection = pool.acquire().await?;
+            count_cloud_tasks_on(&mut connection, state, cap).await
         })
     }
 
@@ -340,6 +334,19 @@ impl SqliteStore {
         self.transition_cloud(task_id, TaskEvent::Admit, vec![("guard", guard.to_owned())])
     }
 
+    /// Queues a cloud task again, `Failed | VerificationFailed -> Queued`, journaling the guard verdict
+    /// and the target beside the retry (DPES-882). The verdict is the caller's, as for `admit_cloud_task`.
+    pub fn retry_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
+        self.transition_cloud(
+            task_id,
+            TaskEvent::RetryRequested,
+            vec![
+                ("guard", guard.to_owned()),
+                ("execution_target", "cloud".to_owned()),
+            ],
+        )
+    }
+
     /// One transition with its journal fields, in one transaction with the state change.
     fn transition_cloud(
         &self,
@@ -361,6 +368,23 @@ impl SqliteStore {
             Ok(audit)
         })
     }
+}
+
+/// [`SqliteStore::count_cloud_tasks`] on a connection the caller holds, so a transaction counts the rows it
+/// has already written. The count is bounded by `cap` as there.
+pub(crate) async fn count_cloud_tasks_on(
+    connection: &mut sqlx::SqliteConnection,
+    state: TaskState,
+    cap: usize,
+) -> Result<usize, StoreError> {
+    let state = encode(&state)?;
+    let limit = i64::try_from(cap.saturating_add(1)).unwrap_or(i64::MAX);
+    let count: i64 = sqlx::query_scalar(COUNT_CLOUD_TASKS_SQL)
+        .bind(state)
+        .bind(limit)
+        .fetch_one(connection)
+        .await?;
+    Ok(usize::try_from(count).unwrap_or(0))
 }
 
 /// The id of the task's running attempt, if it has one: the newest attempt in `Running`.

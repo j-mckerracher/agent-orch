@@ -22,6 +22,9 @@ pub enum CloudRefusal {
     Unauthorized,
     /// The queue already holds `limit` cloud tasks.
     QueueFull { limit: usize },
+    /// The batch adds more cloud tasks than the queue can hold at all (`limit`), so no drain
+    /// makes room. Permanent: the request must add fewer.
+    BatchTooLarge { limit: usize },
     /// `limit` cloud runs are already in flight.
     ConcurrencyFull { limit: usize },
     /// The exported source is `bytes`, over the `limit` the cloud accepts.
@@ -79,10 +82,18 @@ pub fn admission_authority(granted: bool) -> Result<(), CloudRefusal> {
     }
 }
 
-/// Admission step 4: the queue must have room for one more task. `queued` is the bounded count,
-/// which the store stops at `limit + 1`. Transient.
-pub fn admission_capacity(queued: usize, limit: usize) -> Result<(), CloudRefusal> {
-    if queued < limit {
+/// Admission step 4: the queue must have room for `incoming` more tasks. A batch larger than the
+/// bound can never fit, so it is permanent. Otherwise `queued` is the bounded count, which the store
+/// stops at `limit + 1`, and a full queue is transient.
+pub fn admission_capacity(
+    queued: usize,
+    incoming: usize,
+    limit: usize,
+) -> Result<(), CloudRefusal> {
+    if incoming > limit {
+        return Err(CloudRefusal::BatchTooLarge { limit });
+    }
+    if queued.saturating_add(incoming) <= limit {
         Ok(())
     } else {
         Err(CloudRefusal::QueueFull { limit })
@@ -155,11 +166,21 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_at_its_limit_refuses_and_one_below_it_admits() {
-        assert_eq!(admission_capacity(4, 5), Ok(()));
+    fn a_queue_admits_a_batch_only_while_every_incoming_task_has_a_slot() {
+        assert_eq!(admission_capacity(4, 1, 5), Ok(()));
         assert_eq!(
-            admission_capacity(5, 5),
+            admission_capacity(5, 1, 5),
             Err(CloudRefusal::QueueFull { limit: 5 })
+        );
+        assert_eq!(admission_capacity(2, 3, 5), Ok(()));
+        assert_eq!(
+            admission_capacity(3, 3, 5),
+            Err(CloudRefusal::QueueFull { limit: 5 })
+        );
+        assert_eq!(admission_capacity(0, 5, 5), Ok(()));
+        assert_eq!(
+            admission_capacity(0, 6, 5),
+            Err(CloudRefusal::BatchTooLarge { limit: 5 })
         );
     }
 
@@ -167,6 +188,7 @@ mod tests {
     fn only_the_capacity_refusals_are_retryable() {
         assert!(CloudRefusal::QueueFull { limit: 1 }.retryable());
         assert!(CloudRefusal::ConcurrencyFull { limit: 1 }.retryable());
+        assert!(!CloudRefusal::BatchTooLarge { limit: 1 }.retryable());
         assert!(!CloudRefusal::Unauthorized.retryable());
         assert!(!CloudRefusal::SourceTooLarge { bytes: 2, limit: 1 }.retryable());
         assert!(!CloudRefusal::InvalidRequest { field: "model" }.retryable());

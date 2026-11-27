@@ -878,11 +878,10 @@ impl DaemonApi {
     fn submit_task(&self, params: Value) -> Result<Value, RpcError> {
         let mut request: TaskSubmitParams = parse_params(params)?;
         // The target is named before anything is read or replayed (DPES-882).
-        let target = request.contract.execution_target.ok_or_else(|| {
-            RpcError::InvalidParamsDetail(
-                orchestrator_core::contract::EXECUTION_TARGET_REQUIRED.to_owned(),
-            )
-        })?;
+        let target = request
+            .contract
+            .execution_target
+            .ok_or_else(target_required)?;
         if !request.contract.agent.trim().is_empty() {
             request.contract.agent = canonical_agent_id(&request.contract.agent)
                 .ok_or(RpcError::InvalidParams)?
@@ -910,7 +909,15 @@ impl DaemonApi {
             &request,
             || match target {
                 ExecutionTarget::Local => Ok(()),
-                ExecutionTarget::Cloud => self.cloud_admission(&resolved.contract),
+                ExecutionTarget::Cloud => {
+                    let contract = &resolved.contract;
+                    self.cloud_admission(
+                        &contract.project_id,
+                        contract.kind,
+                        &contract.agent,
+                        contract.model_selection.as_ref(),
+                    )
+                }
             },
             || self.submit_task_inner(&resolved, &key, selection_catalog.as_ref()),
         )
@@ -942,8 +949,9 @@ impl DaemonApi {
                     }
                 })?,
         };
-        // A store-only API has no task launcher and does not probe host executables.
-        if self.executor.is_some() {
+        // A store-only API has no task launcher and does not probe host executables. A cloud task
+        // runs in the cloud, so no host CLI gates it (DPES-882).
+        if self.executor.is_some() && resolved.execution_target != Some(ExecutionTarget::Cloud) {
             self.check_submission_cli(
                 &resolved,
                 deadline.saturating_duration_since(Instant::now()),
@@ -1129,6 +1137,11 @@ impl DaemonApi {
         request: &TaskSubmitParams,
         key: &str,
     ) -> Result<CheckedTask, RpcError> {
+        // Every task write comes through here: an absent target is refused before anything is read or
+        // written, so no path makes a task without naming where it runs (DPES-882).
+        if request.contract.execution_target.is_none() {
+            return Err(target_required());
+        }
         // The executor always launches a writing agent, so a policy
         // that denies workspace writes cannot be honored. Refuse it
         // rather than run an agent with more access than requested.
@@ -1334,19 +1347,30 @@ impl DaemonApi {
         )))
     }
 
+    /// Admits a task a write just made: a cloud task through the journaled admit its guard permits, any
+    /// other through the plain admit. The caller ran the cloud guard before the write (DPES-882).
+    pub(super) fn admit_written(
+        &self,
+        task_id: &str,
+        target: Option<ExecutionTarget>,
+    ) -> Result<(), StoreError> {
+        let admitted = if target == Some(ExecutionTarget::Cloud) {
+            self.store
+                .admit_cloud_task(task_id, orchestrator_core::execution_guard::GUARD_ADMITTED)
+        } else {
+            self.store.transition(task_id, TaskEvent::Admit)
+        };
+        admitted.map(|_| ())
+    }
+
     /// Creates and admits a contract `checked_contract` built, then wakes the executor.
     fn admit_contract(&self, checked: &CheckedTask) -> Result<Value, RpcError> {
         let id = &checked.contract.id;
         self.store
             .create(&checked.contract, &checked.assignment)
             .map_err(map_store_error)?;
-        let admitted = if checked.contract.execution_target == Some(ExecutionTarget::Cloud) {
-            self.store
-                .admit_cloud_task(id, orchestrator_core::execution_guard::GUARD_ADMITTED)
-        } else {
-            self.store.transition(id, TaskEvent::Admit)
-        };
-        admitted.map_err(map_store_error)?;
+        self.admit_written(id, checked.contract.execution_target)
+            .map_err(map_store_error)?;
         self.wake_executor();
         let record = self.store.get(id).map_err(map_store_error)?;
         crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
@@ -1395,9 +1419,19 @@ impl DaemonApi {
         {
             return Err(RpcError::Conflict);
         }
-        self.store
-            .transition(task_id, TaskEvent::RetryRequested)
-            .map_err(map_store_error)?;
+        // A cloud retry is queued again, so it needs the grant and a queue slot first. A refusal here
+        // leaves the task and its attempts as they were (DPES-882).
+        if task.contract.execution_target == Some(ExecutionTarget::Cloud) {
+            self.cloud_grant(&task.contract.project_id, task.contract.kind)?;
+            self.cloud_queue_room(1)?;
+            self.store
+                .retry_cloud_task(task_id, orchestrator_core::execution_guard::GUARD_ADMITTED)
+                .map_err(map_store_error)?;
+        } else {
+            self.store
+                .transition(task_id, TaskEvent::RetryRequested)
+                .map_err(map_store_error)?;
+        }
         self.wake_executor();
         let record = self.store.get(task_id).map_err(map_store_error)?;
         crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
@@ -2603,6 +2637,11 @@ fn agent_entry(
             "capabilities": Value::Null,
         }),
     }
+}
+
+/// The refusal for a task write that names no execution target: `local` or `cloud` is required (DPES-882).
+fn target_required() -> RpcError {
+    RpcError::InvalidParamsDetail(contract::EXECUTION_TARGET_REQUIRED.to_owned())
 }
 
 fn map_store_error(error: StoreError) -> RpcError {

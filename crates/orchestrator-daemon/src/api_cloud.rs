@@ -239,6 +239,9 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::SourceTooLarge { .. } => {
             RpcError::InvalidParamsDetail("the source is larger than the cloud accepts".to_owned())
         }
+        CloudRefusal::BatchTooLarge { .. } => RpcError::InvalidParamsDetail(
+            "the batch adds more cloud tasks than the queue can hold".to_owned(),
+        ),
         CloudRefusal::InvalidRequest { field } => RpcError::InvalidParamsDetail(format!(
             "the cloud protocol does not accept this {field}"
         )),
@@ -258,33 +261,59 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
 }
 
 impl DaemonApi {
-    /// Admission of a cloud submission (DPES-882), run before any write and before any upload: the
-    /// protocol's agent, model and thinking level; then the grant from the project's current
-    /// defaults; then room in the queue. Refusals are returned, not stored.
-    pub(super) fn cloud_admission(&self, submission: &TaskSubmission) -> Result<(), RpcError> {
+    /// The guard a cloud task passes before anything is written for it (DPES-882), in the approved
+    /// order: authority, then protocol, then one free slot in the queue. Refusals are returned, not stored.
+    pub(super) fn cloud_admission(
+        &self,
+        project_id: &str,
+        kind: TaskKind,
+        agent: &str,
+        selection: Option<&ModelSelection>,
+    ) -> Result<(), RpcError> {
+        self.cloud_permission(project_id, kind, agent, selection)?;
+        self.cloud_queue_room(1)
+    }
+
+    /// Authority, then protocol: the refusals no capacity cures (DPES-882). A replacement runs this
+    /// for each cloud task it makes, before its batch is written; the queue room is checked in the store.
+    pub(super) fn cloud_permission(
+        &self,
+        project_id: &str,
+        kind: TaskKind,
+        agent: &str,
+        selection: Option<&ModelSelection>,
+    ) -> Result<(), RpcError> {
+        self.cloud_grant(project_id, kind)?;
         let protocol = CloudProtocol {
             harnesses: &submit::HARNESSES,
             models: &submit::MODELS,
             thinking: &submit::THINKING_LEVELS,
         };
-        let selection = submission.model_selection.as_ref();
         execution_guard::admission_contract(
-            &submission.agent,
+            agent,
             selection.and_then(|selection| selection.model.as_deref()),
             selection.and_then(|selection| selection.effort.as_deref()),
             &protocol,
         )
-        .map_err(cloud_refusal)?;
-        let granted = envelope_for(&self.store, Some(&submission.project_id), submission.kind)
+        .map_err(cloud_refusal)
+    }
+
+    /// Authority: the grant the task's project and kind earn from its current defaults (DPES-882 decision 001).
+    pub(super) fn cloud_grant(&self, project_id: &str, kind: TaskKind) -> Result<(), RpcError> {
+        let granted = envelope_for(&self.store, Some(project_id), kind)
             .map_err(map_store_error)?
             .execution_grants(ExecutionTarget::Cloud);
-        execution_guard::admission_authority(granted).map_err(cloud_refusal)?;
+        execution_guard::admission_authority(granted).map_err(cloud_refusal)
+    }
+
+    /// Capacity: room in the queue for `incoming` more cloud tasks under the effective bound (DPES-882).
+    pub(super) fn cloud_queue_room(&self, incoming: usize) -> Result<(), RpcError> {
         let limit = self.config.cloud_caps.max_queued;
         let queued = self
             .store
             .count_cloud_tasks(TaskState::Queued, limit)
             .map_err(map_store_error)?;
-        execution_guard::admission_capacity(queued, limit).map_err(cloud_refusal)
+        execution_guard::admission_capacity(queued, incoming, limit).map_err(cloud_refusal)
     }
 }
 

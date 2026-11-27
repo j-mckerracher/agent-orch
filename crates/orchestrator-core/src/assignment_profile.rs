@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 
-use crate::contract::TaskContract;
+use crate::contract::{ExecutionTarget, TaskContract};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -418,7 +418,16 @@ impl TaskAssignment {
 }
 
 fn contract_digest(contract: &TaskContract) -> String {
-    let bytes = serde_json::to_vec(contract).expect("a task contract serializes to JSON");
+    // Migration 0094 backfills an explicit "local" into stored contracts; a pin taken before it
+    // digested the absent key, so local digests as absent. A cloud target still changes the pin.
+    let bytes = match contract.execution_target {
+        Some(ExecutionTarget::Local) => serde_json::to_vec(&TaskContract {
+            execution_target: None,
+            ..contract.clone()
+        }),
+        _ => serde_json::to_vec(contract),
+    }
+    .expect("a task contract serializes to JSON");
     format!("sha256:{}", sha256_hex(bytes))
 }
 
@@ -904,6 +913,29 @@ mod tests {
         let other =
             TaskAssignment::provisional(AssignmentProfile::Standard, &edited, BASE).unwrap();
         assert_ne!(assignment.contract_digest, other.contract_digest);
+    }
+
+    #[test]
+    fn a_pin_taken_before_the_backfill_still_verifies_after_it() {
+        let before = TaskContract {
+            execution_target: None,
+            ..contract_with_objective("write the design note")
+        };
+        let assignment =
+            TaskAssignment::provisional(AssignmentProfile::Standard, &before, BASE).unwrap();
+        let backfilled = TaskContract {
+            execution_target: Some(crate::contract::ExecutionTarget::Local),
+            ..before.clone()
+        };
+        assert!(assignment.validate_for(&backfilled).is_ok());
+        let cloud = TaskContract {
+            execution_target: Some(crate::contract::ExecutionTarget::Cloud),
+            ..before
+        };
+        assert!(matches!(
+            assignment.validate_for(&cloud),
+            Err(AssignmentError::Pinned("contract_digest"))
+        ));
     }
 
     #[test]

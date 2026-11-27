@@ -167,19 +167,28 @@ fn an_ungranted_cloud_submission_on_a_full_queue_is_forbidden_not_capacity() {
 fn a_granted_cloud_submission_on_a_full_queue_is_transient_capacity_and_writes_no_task() {
     let (_directory, mut api) = daemon();
     project(&api, true);
-    api.config.cloud_caps.max_queued = 0;
-    assert_eq!(
-        api.submit_task(submit_params(Some("cloud"))),
-        Err(RpcError::CapacityExhausted)
-    );
-    assert!(api.store.list().unwrap().is_empty());
+    api.config.cloud_caps.max_queued = 1;
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let mut second = submit_params(Some("cloud"));
+    second["idempotency_key"] = json!("cloud-2");
+    assert_eq!(api.submit_task(second), Err(RpcError::CapacityExhausted));
+    assert_eq!(api.store.list().unwrap().len(), 1);
 }
 
 #[test]
 fn a_granted_cloud_submission_with_room_in_the_queue_passes_admission() {
     let (_directory, api) = daemon();
     project(&api, true);
-    assert_eq!(api.cloud_admission(&parsed(Some("cloud"))), Ok(()));
+    let submission = parsed(Some("cloud"));
+    assert_eq!(
+        api.cloud_admission(
+            &submission.project_id,
+            submission.kind,
+            &submission.agent,
+            submission.model_selection.as_ref(),
+        ),
+        Ok(())
+    );
 }
 
 #[test]
@@ -201,6 +210,7 @@ fn only_a_retryable_refusal_is_the_transient_capacity_error() {
         CloudRefusal::Unauthorized,
         CloudRefusal::QueueFull { limit: 1 },
         CloudRefusal::ConcurrencyFull { limit: 1 },
+        CloudRefusal::BatchTooLarge { limit: 1 },
         CloudRefusal::SourceTooLarge { bytes: 2, limit: 1 },
         CloudRefusal::InvalidRequest { field: "model" },
     ];
@@ -216,6 +226,26 @@ fn only_a_retryable_refusal_is_the_transient_capacity_error() {
         cloud_refusal(CloudRefusal::InvalidRequest { field: "model" }),
         RpcError::InvalidParamsDetail(_)
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cloud_submission_is_not_refused_by_a_host_cli_it_never_launches() {
+    use std::os::unix::fs::PermissionsExt;
+    // The host CLI cannot be confirmed here; a cloud task never launches it, so it is admitted.
+    let directory = tempfile::tempdir().unwrap();
+    let broken = directory.path().join("codex");
+    std::fs::write(&broken, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = ExecutorConfig::for_data_dir(directory.path());
+    config.codex_program = Some(broken);
+    let api = DaemonApi::with_executor(directory.path(), config).unwrap();
+    project(&api, true);
+    assert!(api.submit_task(submit_params(Some("cloud"))).is_ok());
+    assert_eq!(api.store.list().unwrap().len(), 1);
+    // The probe refuses a local submission on this CLI, so only the cloud path skips it.
+    assert_eq!(api.submit_task(submit_params(Some("local"))), Err(RpcError::Conflict));
+    assert_eq!(api.store.list().unwrap().len(), 1);
 }
 
 fn environment<'a>(
@@ -646,4 +676,431 @@ fn a_cloud_admission_journals_the_guard_verdict_beside_the_target() {
         orchestrator_core::execution_guard::GUARD_ADMITTED
     );
     assert_eq!(admitted.payload["execution_target"], "cloud");
+}
+
+/// The first attempt of a cloud task, as the store records it before a run.
+fn cloud_attempt(task_id: &str) -> orchestrator_core::task::Attempt {
+    orchestrator_core::task::Attempt {
+        id: "attempt-1".into(),
+        task_id: task_id.into(),
+        attempt_number: 1,
+        state: orchestrator_core::task::AttemptState::Pending,
+        failure_reason: None,
+        summary: None,
+        changed_files: None,
+    }
+}
+/// A `workstreams.add_task` body for a `pi` task on `PROJECT`, linked to `workstream`.
+fn add_task_params(workstream: &str, target: Option<&str>, key: &str) -> Value {
+    let mut body = submit_params(target);
+    body["idempotency_key"] = json!(key);
+    json!({"workstream_id": workstream, "idempotency_key": key, "contract": body["contract"]})
+}
+
+fn cloud_workstream(api: &DaemonApi) -> String {
+    api.dispatch(
+        "workstreams.create",
+        json!({"title": "Cloud plan", "summary": "", "idempotency_key": "ws-cloud"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn add_task_with_no_target_is_refused_before_any_task_is_written() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let workstream = cloud_workstream(&api);
+    assert_eq!(
+        api.dispatch(
+            "workstreams.add_task",
+            add_task_params(&workstream, None, "a-none")
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            EXECUTION_TARGET_REQUIRED.to_owned()
+        ))
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
+fn an_ungranted_cloud_add_task_is_forbidden_and_writes_no_task_or_event() {
+    let (_directory, api) = daemon();
+    project(&api, false);
+    let workstream = cloud_workstream(&api);
+    assert_eq!(
+        api.dispatch(
+            "workstreams.add_task",
+            add_task_params(&workstream, Some("cloud"), "a-ungranted")
+        ),
+        Err(RpcError::Forbidden)
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
+fn a_granted_cloud_add_task_on_a_full_queue_is_retryable_capacity_and_writes_no_task() {
+    let (_directory, mut api) = daemon();
+    project(&api, true);
+    let workstream = cloud_workstream(&api);
+    api.config.cloud_caps.max_queued = 1;
+    api.dispatch(
+        "workstreams.add_task",
+        add_task_params(&workstream, Some("cloud"), "a-room"),
+    )
+    .unwrap();
+    assert_eq!(
+        api.dispatch(
+            "workstreams.add_task",
+            add_task_params(&workstream, Some("cloud"), "a-full")
+        ),
+        Err(RpcError::CapacityExhausted)
+    );
+    assert_eq!(api.store.list().unwrap().len(), 1);
+}
+
+#[test]
+fn a_granted_cloud_add_task_is_queued_with_its_guard_journaled() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let workstream = cloud_workstream(&api);
+    let added = api
+        .dispatch(
+            "workstreams.add_task",
+            add_task_params(&workstream, Some("cloud"), "a-ok"),
+        )
+        .unwrap();
+    let id = added["created"][0].as_str().unwrap().to_owned();
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    let events = api.store.task_events_after(&id, 0, 100).unwrap();
+    let admitted = events
+        .iter()
+        .find(|event| event.payload.get("guard").is_some())
+        .expect("the cloud add_task journals its guard verdict");
+    assert_eq!(
+        admitted.payload["guard"],
+        orchestrator_core::execution_guard::GUARD_ADMITTED
+    );
+    assert_eq!(admitted.payload["execution_target"], "cloud");
+}
+
+#[test]
+fn authority_refuses_before_capacity_when_both_fail() {
+    // No grant and no room: authority decides, so the refusal is Forbidden, not capacity.
+    let (_directory, mut api) = daemon();
+    project(&api, false);
+    api.config.cloud_caps.max_queued = 0;
+    assert_eq!(
+        api.cloud_admission(PROJECT, TaskKind::Implement, "pi", None),
+        Err(RpcError::Forbidden)
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+/// A granted cloud task driven through admit, start and failure, so a retry has a failed run to requeue.
+fn failed_cloud_task(api: &DaemonApi) -> String {
+    let mut body = submit_params(Some("cloud"));
+    body["contract"]["max_retries"] = json!(1);
+    api.submit_task(body).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    api.store.add_attempt(&id, &cloud_attempt(&id)).unwrap();
+    api.store
+        .transition(&id, TaskEvent::ExecutionStarted)
+        .unwrap();
+    api.store
+        .update_attempt_state(&id, "attempt-1", AttemptState::Running)
+        .unwrap();
+    api.store
+        .record_attempt_failure(&id, "attempt-1", "attempt failed")
+        .unwrap();
+    api.store
+        .transition(&id, TaskEvent::ExecutionFailed)
+        .unwrap();
+    id
+}
+
+#[test]
+fn retry_of_a_failed_cloud_task_without_a_grant_is_refused_and_leaves_state_unchanged() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let id = failed_cloud_task(&api);
+    let before = api.store.get(&id).unwrap();
+    set_grant(&api, false);
+    assert_eq!(api.retry_task_inner(&id), Err(RpcError::Forbidden));
+    let after = api.store.get(&id).unwrap();
+    assert_eq!(after.state, TaskState::Failed);
+    assert_eq!(after.attempts.len(), before.attempts.len());
+}
+
+#[test]
+fn a_granted_cloud_retry_is_queued_again_with_its_guard_journaled() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let id = failed_cloud_task(&api);
+    api.retry_task_inner(&id).unwrap();
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    let events = api.store.task_events_after(&id, 0, 100).unwrap();
+    let retried = events
+        .iter()
+        .rev()
+        .find(|event| event.payload.get("guard").is_some())
+        .expect("the cloud retry journals its guard verdict");
+    assert_eq!(
+        retried.payload["guard"],
+        orchestrator_core::execution_guard::GUARD_ADMITTED
+    );
+    assert_eq!(retried.payload["execution_target"], "cloud");
+}
+
+/// The parser stores only `codex`, `claude-code` and `github-copilot` proposals, so a `codex` cloud proposal is
+/// the one that reaches the cloud guard: its protocol refuses the agent before any task is written.
+#[test]
+fn an_approved_cloud_proposal_outside_the_protocol_writes_no_task_and_fails() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let code = super::actions::project_code(PROJECT);
+    let block = format!(
+        r#"{{"kind": "task.propose", "execution_target": "cloud", "project": "{code}", "objective": "Add a unit test.", "agent": "codex", "delivery": "PullRequest"}}"#
+    );
+    let ids = super::actions_tests::propose(&api, "cloud-turn", &block);
+    let resolved = super::actions_tests::resolve(&api, &ids[0], "approve", "cloud-propose-key");
+    assert_eq!(
+        resolved.unwrap()["proposal"]["state"],
+        "failed",
+        "a cloud proposal the protocol refuses must not execute"
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+/// A granted cloud task added to `workstream` under `key`, returned by id.
+fn cloud_add_task(api: &DaemonApi, workstream: &str, key: &str) -> String {
+    api.dispatch(
+        "workstreams.add_task",
+        add_task_params(workstream, Some("cloud"), key),
+    )
+    .unwrap()["created"][0]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A `workstreams.set_task_policy` that changes the retry budget, so the task is replaced.
+fn policy_params(workstream: &str, task_id: &str, key: &str) -> Value {
+    json!({"workstream_id": workstream, "task_id": task_id, "max_retries": 1, "idempotency_key": key})
+}
+
+#[test]
+fn a_replacement_of_a_queued_cloud_source_without_a_grant_is_refused_and_cancels_nothing() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let workstream = cloud_workstream(&api);
+    let source = cloud_add_task(&api, &workstream, "f-source");
+    set_grant(&api, false);
+    assert_eq!(
+        api.dispatch(
+            "workstreams.set_task_policy",
+            policy_params(&workstream, &source, "f-policy")
+        ),
+        Err(RpcError::Forbidden)
+    );
+    assert_eq!(api.store.get(&source).unwrap().state, TaskState::Queued);
+    assert_eq!(api.store.list().unwrap().len(), 1);
+}
+
+#[test]
+fn a_replacement_that_cancels_a_queued_cloud_source_fits_the_slot_it_frees() {
+    let (_directory, mut api) = daemon();
+    project(&api, true);
+    let workstream = cloud_workstream(&api);
+    let source = cloud_add_task(&api, &workstream, "g-source");
+    // The queue is at its bound: the replacement fits only because the source it cancels leaves.
+    api.config.cloud_caps.max_queued = 1;
+    let replaced = api
+        .dispatch(
+            "workstreams.set_task_policy",
+            policy_params(&workstream, &source, "g-policy"),
+        )
+        .unwrap();
+    let replacement = replaced["created"][0].as_str().unwrap().to_owned();
+    assert_eq!(api.store.get(&source).unwrap().state, TaskState::Cancelled);
+    assert_eq!(
+        api.store.get(&replacement).unwrap().state,
+        TaskState::Queued
+    );
+    assert_eq!(
+        api.store.count_cloud_tasks(TaskState::Queued, 10).unwrap(),
+        1
+    );
+    let events = api.store.task_events_after(&replacement, 0, 100).unwrap();
+    let admitted = events
+        .iter()
+        .find(|event| event.payload.get("guard").is_some())
+        .expect("the cloud replacement journals its guard verdict");
+    assert_eq!(admitted.payload["execution_target"], "cloud");
+}
+
+#[test]
+fn a_replacement_that_cancels_no_queued_cloud_source_is_refused_at_a_full_queue() {
+    let (_directory, mut api) = daemon();
+    project(&api, true);
+    let workstream = cloud_workstream(&api);
+    let kept = cloud_add_task(&api, &workstream, "g2-kept");
+    let failed = cloud_add_task(&api, &workstream, "g2-failed");
+    // A failed task is neither queued nor cancelled by a replace, so its replacement needs a free slot.
+    api.store
+        .fail_cloud_task(&failed, "attempt failed", None)
+        .unwrap();
+    api.config.cloud_caps.max_queued = 1;
+    assert_eq!(
+        api.dispatch(
+            "workstreams.set_task_policy",
+            policy_params(&workstream, &failed, "g2-policy")
+        ),
+        Err(RpcError::CapacityExhausted)
+    );
+    assert_eq!(api.store.get(&failed).unwrap().state, TaskState::Failed);
+    assert_eq!(api.store.get(&kept).unwrap().state, TaskState::Queued);
+    assert_eq!(api.store.list().unwrap().len(), 2);
+}
+
+#[test]
+fn an_ungranted_cloud_task_with_a_model_the_protocol_refuses_is_forbidden_not_invalid() {
+    let (_directory, api) = daemon();
+    project(&api, false);
+    let mut body = submit_params(Some("cloud"));
+    body["contract"]["model_selection"] = json!({"model": "not-a-model", "effort": "low"});
+    assert_eq!(api.submit_task(body), Err(RpcError::Forbidden));
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
+fn at_dispatch_a_revoked_grant_wins_over_full_run_slots_and_nothing_uploads() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    set_grant(&api, false);
+    api.config.cloud_caps.max_concurrent = 0;
+    let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Cancelled);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+#[test]
+fn at_dispatch_a_stored_cloud_flag_on_a_local_only_project_is_never_honored() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: PROJECT.to_owned(),
+            mode: "local-only".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: true,
+        })
+        .unwrap();
+    let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Cancelled);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+/// A stopped run left its cloud task made and never admitted. Its rerun admits it, so the guard runs first:
+/// a `codex` task the protocol refuses stays `Created`, and is never queued.
+#[test]
+fn a_stopped_cloud_proposal_is_not_admitted_past_the_guard_on_its_rerun() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let code = super::actions::project_code(PROJECT);
+    let block = format!(
+        r#"{{"kind": "task.propose", "execution_target": "cloud", "project": "{code}", "objective": "Add a unit test.", "agent": "codex", "delivery": "PullRequest"}}"#
+    );
+    let ids = super::actions_tests::propose(&api, "cloud-turn-stop", &block);
+    let task_id = super::actions_task_tests::proposed_task_id(&ids[0]);
+    let contract = TaskContract {
+        id: task_id.clone(),
+        project_id: PROJECT.to_owned(),
+        parent_id: None,
+        objective: "Add a unit test.".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::PullRequest,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+        execution_target: Some(ExecutionTarget::Cloud),
+    };
+    api.store
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
+        .unwrap();
+    let resolved = super::actions_tests::resolve(&api, &ids[0], "approve", "cloud-stop-key");
+    assert_eq!(resolved.unwrap()["proposal"]["state"], "failed");
+    assert_eq!(api.store.get(&task_id).unwrap().state, TaskState::Created);
+}
+
+/// A missing or invalid run setting fails the task permanently, and the journaled reason names the setting.
+#[test]
+fn a_missing_or_invalid_setting_fails_the_task_with_the_setting_named() {
+    for (refusal, setting) in [
+        (
+            crate::executor::CloudRunSettingsError::Missing("AGENT_ORCH_CLOUD_TARGET"),
+            "AGENT_ORCH_CLOUD_TARGET",
+        ),
+        (
+            crate::executor::CloudRunSettingsError::Invalid("AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE"),
+            "AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE",
+        ),
+    ] {
+        let (_directory, mut api) = daemon();
+        project(&api, true);
+        api.config.cloud_run = Err(refusal);
+        api.submit_task(submit_params(Some("cloud"))).unwrap();
+        let id = api.store.list().unwrap()[0].contract.id.clone();
+        let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+        submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+        assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
+        let events = api.store.task_events_after(&id, 0, 100).unwrap();
+        let failed = events
+            .iter()
+            .find(|event| event.payload.get("reason").is_some())
+            .expect("the failure journals its reason");
+        let reason = failed.payload["reason"].as_str().unwrap();
+        assert!(reason.contains(setting), "{reason}");
+        assert!(uploader.sent.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_capacity_refusal_releases_its_key_so_the_same_key_can_retry() {
+    let (_directory, mut api) = daemon();
+    project(&api, true);
+    let failed = failed_cloud_task(&api);
+    let workstream = cloud_workstream(&api);
+    // A queued cloud task takes the only slot, so the retry is refused for capacity.
+    cloud_add_task(&api, &workstream, "fill-the-slot");
+    api.config.cloud_caps.max_queued = 1;
+    let retry = json!({"idempotency_key": "retry-after-capacity", "task_id": failed});
+    assert_eq!(
+        api.dispatch("tasks.retry", retry.clone()),
+        Err(RpcError::CapacityExhausted)
+    );
+    assert_eq!(api.store.get(&failed).unwrap().state, TaskState::Failed);
+    // The refusal stored no reply, so the same key runs the retry once a slot is free.
+    api.config.cloud_caps.max_queued = 2;
+    api.dispatch("tasks.retry", retry).unwrap();
+    assert_eq!(api.store.get(&failed).unwrap().state, TaskState::Queued);
 }

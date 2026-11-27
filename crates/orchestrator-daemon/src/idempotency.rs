@@ -124,6 +124,14 @@ fn finish(
     fingerprint: &str,
     reply: Result<Value, RpcError>,
 ) -> Result<Value, RpcError> {
+    // A capacity refusal is transient and wrote nothing: release the claim so the key can rerun.
+    // CapacityExhausted has no other producer, so no other refusal is affected (DPES-882).
+    if matches!(reply, Err(RpcError::CapacityExhausted)) {
+        store
+            .release_idempotency(key, method, fingerprint)
+            .map_err(map_store_error)?;
+        return reply;
+    }
     let reply = match reply {
         Ok(value) => CachedReply::Success(value),
         Err(error) => CachedReply::Failure(error),

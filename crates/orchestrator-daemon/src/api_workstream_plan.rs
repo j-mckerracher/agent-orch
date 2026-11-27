@@ -20,6 +20,7 @@ use orchestrator_store::{
     WorkstreamTask,
 };
 
+use super::cloud::cloud_refusal;
 use super::workstreams::{map_workstream_error, LinkTaskParams};
 use super::*;
 
@@ -137,6 +138,11 @@ struct NewTask {
 impl DaemonApi {
     pub(super) fn workstreams_add_task(&self, params: Value) -> Result<Value, RpcError> {
         let request: AddTaskParams = parse_params(params)?;
+        // The target is named before anything is read or replayed (DPES-882).
+        let target = request
+            .contract
+            .execution_target
+            .ok_or_else(target_required)?;
         if let Some(reply) = idempotency::replay(
             &self.store,
             "workstreams.add_task",
@@ -153,12 +159,23 @@ impl DaemonApi {
         }
         let (resolved, catalog) = self.resolve_submission(&submission)?;
         let key = request.idempotency_key.clone();
-        idempotency::run(
+        // A cloud task's guard runs under the gate before the key is claimed, so a refusal stores no reply
+        // and the same key may be sent again once the refusal no longer holds (DPES-882).
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "workstreams.add_task",
             &key,
             &request,
+            || match target {
+                ExecutionTarget::Local => Ok(()),
+                ExecutionTarget::Cloud => self.cloud_admission(
+                    &resolved.project_id,
+                    resolved.kind,
+                    &resolved.agent,
+                    resolved.model_selection.as_ref(),
+                ),
+            },
             || {
                 self.check_link_target(&request.workstream_id, request.objective_id.as_deref())?;
                 let submit = TaskSubmitParams {
@@ -438,6 +455,16 @@ impl DaemonApi {
         let workstream_id = sources[0].1.workstream_id.clone();
         let mut replacements = Vec::with_capacity(tasks.len());
         for (index, task) in tasks.into_iter().enumerate() {
+            // A cloud replacement's authority and protocol are checked before anything is written. Its room
+            // in the queue is checked by the store, after the sources it cancels have left (DPES-882).
+            if task.submission.execution_target == Some(ExecutionTarget::Cloud) {
+                self.cloud_permission(
+                    &task.submission.project_id,
+                    task.submission.kind,
+                    &task.submission.agent,
+                    task.submission.model_selection.as_ref(),
+                )?;
+            }
             let submit = TaskSubmitParams {
                 idempotency_key: key.to_owned(),
                 contract: task.submission,
@@ -464,10 +491,12 @@ impl DaemonApi {
                 cancel,
                 replacements,
                 journal_policy_change,
+                cloud_queue_limit: self.config.cloud_caps.max_queued,
             })
             .map_err(|error| match error {
                 ReplaceError::Workstream(error) => map_workstream_error(error),
                 ReplaceError::SourceStarted(_) => RpcError::Conflict,
+                ReplaceError::Cloud(refusal) => cloud_refusal(refusal),
                 ReplaceError::Store(error) => match LineageError::of(&error) {
                     Some(_) => RpcError::Conflict,
                     None => map_store_error(error),
@@ -622,6 +651,10 @@ impl DaemonApi {
         task_id: &str,
     ) -> Result<Option<orchestrator_agents::AgentCatalog>, RpcError> {
         let task = self.store.get(task_id).map_err(map_store_error)?;
+        // A cloud task's model is checked against the cloud protocol, not the local catalog (DPES-882).
+        if task.contract.execution_target == Some(ExecutionTarget::Cloud) {
+            return Ok(None);
+        }
         self.selection_catalog(&task.contract.agent, task.contract.model_selection.as_ref())
     }
 }
