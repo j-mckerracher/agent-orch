@@ -93,7 +93,7 @@ impl DaemonApi {
     /// `request_uuid` across retries: after a lost answer, the same id replays the same run.
     pub(super) fn cloud_submit(&self, params: Value) -> Result<Value, RpcError> {
         let params: SubmitParams = parse_params(params)?;
-        let client = connect(&self.config.cloud)?;
+        let client = connect_for_transfer(&self.config.cloud)?;
         with_scratch(|scratch| {
             let exported = source::export(&params.repo, &params.commit, &params.task_file, scratch)
                 .map_err(cloud_error)?;
@@ -148,7 +148,7 @@ impl DaemonApi {
     pub(super) fn cloud_fetch(&self, params: Value) -> Result<Value, RpcError> {
         let params: FetchParams = parse_params(params)?;
         check_run_id(&params.run_id)?;
-        let client = connect(&self.config.cloud)?;
+        let client = connect_for_transfer(&self.config.cloud)?;
         let fetched =
             import::fetch(&client, &params.run_id, &params.out_dir).map_err(cloud_error)?;
         Ok(fetched_json(&fetched))
@@ -159,7 +159,7 @@ impl DaemonApi {
     pub(super) fn cloud_result_import(&self, params: Value) -> Result<Value, RpcError> {
         let params: ImportParams = parse_params(params)?;
         check_run_id(&params.run_id)?;
-        let client = connect(&self.config.cloud)?;
+        let client = connect_for_transfer(&self.config.cloud)?;
         with_scratch(|scratch| {
             let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
             let review = import::create_review_ref(&params.repo, &fetched).map_err(cloud_error)?;
@@ -175,15 +175,27 @@ impl DaemonApi {
 /// The client for one call. With no configured origin or invoker the call is refused before any
 /// credential is read, and `Client::new` checks the origin before it reads the credential file.
 fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
-    let not_configured = || {
-        RpcError::InvalidParamsDetail(
-            "no cloud origin and invoker are configured for this daemon".to_owned(),
-        )
-    };
     let origin = cloud.origin.as_deref().ok_or_else(not_configured)?;
     let invoker = cloud.invoker.as_deref().ok_or_else(not_configured)?;
     let adc = auth::default_adc_path().map_err(cloud_error)?;
     Client::new(origin, invoker, cloud.bucket.as_deref(), &adc).map_err(cloud_error)
+}
+
+/// The code for a daemon with no cloud origin, invoker or bucket configured. It is the whole detail, so a client
+/// keys on the code and never on a sentence.
+const NOT_CONFIGURED: &str = "cloud_not_configured";
+
+fn not_configured() -> RpcError {
+    RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
+}
+
+/// The client for a call that moves an archive. Without a storage bucket the service would create the run and then
+/// refuse its upload, so this refuses, under the same code, before anything is sent.
+fn connect_for_transfer(cloud: &CloudConfig) -> Result<Client, RpcError> {
+    if cloud.bucket.is_none() {
+        return Err(not_configured());
+    }
+    connect(cloud)
 }
 
 /// A submit replay whose run is past upload but was never started: its create answered, its start did not.
@@ -364,10 +376,30 @@ mod tests {
             let (directory, api) = new_api(cloud);
             for (name, error) in call_every_networked_method(&api, directory.path()) {
                 assert!(
-                    matches!(&error, RpcError::InvalidParamsDetail(detail) if detail.contains("configured")),
+                    matches!(&error, RpcError::InvalidParamsDetail(detail) if detail == NOT_CONFIGURED),
                     "cloud.{name} gave {error:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_transfer_is_refused_before_anything_is_sent_without_a_bucket() {
+        let (directory, api) = new_api(CloudConfig {
+            bucket: None,
+            ..configured("https://control.example.invalid")
+        });
+        let fetch = json!({
+            "run_id": RUN_ID,
+            "out_dir": directory.path().join("out").display().to_string(),
+        });
+        let import = json!({"run_id": RUN_ID, "repo": directory.path().display().to_string()});
+        for error in [
+            api.cloud_submit(submit_params(directory.path())).unwrap_err(),
+            api.cloud_fetch(fetch).unwrap_err(),
+            api.cloud_result_import(import).unwrap_err(),
+        ] {
+            assert_eq!(error, RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned()));
         }
     }
 
