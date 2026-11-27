@@ -103,6 +103,9 @@ mod approver_tests;
 #[path = "brief_tests.rs"]
 mod brief_tests;
 #[cfg(all(test, any(unix, windows)))]
+#[path = "cloud_tests.rs"]
+mod cloud_tests;
+#[cfg(all(test, any(unix, windows)))]
 #[path = "coordinator_review_tests.rs"]
 mod coordinator_review_tests;
 #[cfg(all(test, any(unix, windows)))]
@@ -174,6 +177,10 @@ pub enum RpcError {
     /// behind a submit. Same code as `InvalidParams`. The message goes to the caller,
     /// so it must be sanitized.
     InvalidParamsDetail(String),
+    /// A refusal that the same request id can never get past, such as a cloud submit whose id
+    /// expired. Same code and message as `InvalidParamsDetail`; `data` names it with
+    /// `new_request_id`, so the client mints a new id before it retries.
+    InvalidParamsNewRequestId(String),
     NotFound,
     ParentNotFound,
     Conflict,
@@ -209,7 +216,9 @@ pub enum RpcError {
 impl RpcError {
     pub(crate) const fn code(&self) -> i32 {
         match self {
-            Self::InvalidParams | Self::InvalidParamsDetail(_) => -32602,
+            Self::InvalidParams
+            | Self::InvalidParamsDetail(_)
+            | Self::InvalidParamsNewRequestId(_) => -32602,
             Self::NotFound => -32010,
             Self::ParentNotFound => -32020,
             Self::Conflict => -32011,
@@ -233,10 +242,20 @@ impl RpcError {
         }
     }
 
+    /// The JSON-RPC `data` member, set only where a client acts on it.
+    pub(crate) fn data(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::InvalidParamsNewRequestId(_) => Some(serde_json::json!({"new_request_id": true})),
+            _ => None,
+        }
+    }
+
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::InvalidParams => "request parameters are invalid",
-            Self::InvalidParamsDetail(detail) => detail.as_str(),
+            Self::InvalidParamsDetail(detail) | Self::InvalidParamsNewRequestId(detail) => {
+                detail.as_str()
+            }
             Self::NotFound => "resource was not found",
             Self::ParentNotFound => {
                 "parent task was not found; provide an existing task ID or leave the parent blank"

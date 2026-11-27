@@ -33,7 +33,8 @@ export type Capability =
   | "holds"
   | "landing"
   | "standing_approvals"
-  | "cli_permissions";
+  | "cli_permissions"
+  | "cloud";
 
 export const ALL_CAPABILITIES: readonly Capability[] = [
   "health",
@@ -62,6 +63,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "landing",
   "standing_approvals",
   "cli_permissions",
+  "cloud",
 ];
 
 /** The capabilities the UI requests: every capability the daemon offers (M5-02, M5-02b, M5-02c). */
@@ -88,6 +90,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "landing",
   "standing_approvals",
   "cli_permissions",
+  "cloud",
 ];
 
 export interface Welcome {
@@ -1719,6 +1722,97 @@ export interface CliGrantsGrantResultWire {
 /** `cli_permissions.revoke` result (user-only). */
 export interface CliGrantsRevokeResultWire {
   grant: CliGrantWire;
+}
+
+/** DPES-881 `cloud.submit` params (user-only). The daemon's configuration supplies the origin, invoker and bucket; no call can set them. */
+export interface CloudSubmitParams {
+  repo: string;
+  commit: string;
+  task_file: string;
+  target: string;
+  harness: string;
+  model: string;
+  thinking: string;
+  toolchain_profile: string;
+  max_runtime_seconds: number;
+  task_id: string;
+  workflow_correlation: string;
+  origin_repository: string;
+  assignment_id?: string | null;
+  /** Keep one id across retries: after a lost answer, the same id replays the same run. */
+  request_uuid?: string | null;
+}
+
+/** `cloud.submit` result: the run the service created or replayed. */
+export interface CloudSubmitReceiptWire {
+  run_id: string;
+  request_uuid: string;
+  status: string;
+}
+
+/** `cloud.status` and `cloud.cancel` result: the service's run view, passed through. */
+export interface CloudRunViewWire {
+  run_id: string;
+  state: string;
+  /** `null` while the run has no failure. */
+  failure: unknown;
+}
+
+/** `cloud.logs` entry: a sequence number and its lines. */
+export interface CloudLogEntryWire {
+  seq: number;
+  lines: string[];
+}
+
+/** `cloud.logs` gap: a sequence range the log does not hold. */
+export interface CloudLogGapWire {
+  from_seq: number;
+  to_seq: number;
+}
+
+/** `cloud.logs` result: pages read from the cursor until caught up or `max_pages` ran out. */
+export interface CloudLogsWire {
+  attempt: number;
+  entries: CloudLogEntryWire[];
+  gaps: CloudLogGapWire[];
+  next_cursor: string | null;
+  caught_up: boolean;
+  watermark: number;
+}
+
+/** `cloud.source_export` params. `commit` must be a full lowercase SHA-1. */
+export interface CloudSourceExportParams {
+  repo: string;
+  commit: string;
+  task_file: string;
+  out_dir: string;
+}
+
+/** `cloud.source_export` result. */
+export interface CloudSourceExportWire {
+  base_sha: string;
+  source_digest: string;
+  task_digest: string;
+  archive_path: string;
+  archive_sha256: string;
+  archive_size: number;
+}
+
+/** `cloud.fetch` result: the run's verified result, downloaded into `out_dir`. */
+export interface CloudFetchWire {
+  run_id: string;
+  attempt: number;
+  base_sha: string;
+  final_sha: string;
+  bundle: string;
+  result: unknown;
+}
+
+/** `cloud.result_import` result: the local review branch created in the repo. */
+export interface CloudResultImportWire {
+  branch: string;
+  sha: string;
+  base_sha: string;
 }
 
 /** A memory document's kind (capability `standing_approvals`, DPES-1108 phase 6). */

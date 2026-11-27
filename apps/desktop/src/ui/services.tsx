@@ -6,6 +6,7 @@ import type { Capability } from "../daemon/types";
 import type { Provenance, SourceResult, Sources } from "../sources/types";
 import type { SurfaceResult, SurfaceSources } from "../sources/surfaces/types";
 import type { DraftsStore } from "./drafts";
+import type { CloudRunsStore } from "./cloudRuns";
 import type { HistoryStore } from "./history";
 import type { RouterStore } from "./router";
 import type { DecisionNotificationsClient } from "../native/decisionNotifications";
@@ -19,6 +20,8 @@ export interface Services {
   router: RouterStore;
   drafts: DraftsStore;
   history: HistoryStore;
+  /** DPES-881 cloud runs: the runs this session submitted or opened, the submit form's text, and one run's log. */
+  cloudRuns: CloudRunsStore;
   /** False in explicit fixture demo mode: no connector, sample data only. */
   bridgeBound: boolean;
   /** The desktop host's reminder settings. A test passes a stub, as it does for `surfaces`. */

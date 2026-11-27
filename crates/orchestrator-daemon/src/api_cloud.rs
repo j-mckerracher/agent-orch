@@ -78,6 +78,8 @@ impl DaemonApi {
     /// SHA-1: the cloud crate refuses any other form before it reads the repository.
     pub(super) fn cloud_source_export(&self, params: Value) -> Result<Value, RpcError> {
         let params: ExportParams = parse_params(params)?;
+        // Refused like every cloud.* call when unset, though it sends nothing.
+        origin_and_invoker(&self.config.cloud)?;
         fs::create_dir_all(&params.out_dir).map_err(|error| internal("cloud", &error))?;
         let exported = source::export(
             &params.repo,
@@ -93,7 +95,7 @@ impl DaemonApi {
     /// `request_uuid` across retries: after a lost answer, the same id replays the same run.
     pub(super) fn cloud_submit(&self, params: Value) -> Result<Value, RpcError> {
         let params: SubmitParams = parse_params(params)?;
-        let client = connect(&self.config.cloud)?;
+        let client = connect_for_transfer(&self.config.cloud)?;
         with_scratch(|scratch| {
             let exported = source::export(&params.repo, &params.commit, &params.task_file, scratch)
                 .map_err(cloud_error)?;
@@ -148,7 +150,7 @@ impl DaemonApi {
     pub(super) fn cloud_fetch(&self, params: Value) -> Result<Value, RpcError> {
         let params: FetchParams = parse_params(params)?;
         check_run_id(&params.run_id)?;
-        let client = connect(&self.config.cloud)?;
+        let client = connect_for_transfer(&self.config.cloud)?;
         let fetched =
             import::fetch(&client, &params.run_id, &params.out_dir).map_err(cloud_error)?;
         Ok(fetched_json(&fetched))
@@ -159,7 +161,7 @@ impl DaemonApi {
     pub(super) fn cloud_result_import(&self, params: Value) -> Result<Value, RpcError> {
         let params: ImportParams = parse_params(params)?;
         check_run_id(&params.run_id)?;
-        let client = connect(&self.config.cloud)?;
+        let client = connect_for_transfer(&self.config.cloud)?;
         with_scratch(|scratch| {
             let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
             let review = import::create_review_ref(&params.repo, &fetched).map_err(cloud_error)?;
@@ -175,24 +177,67 @@ impl DaemonApi {
 /// The client for one call. With no configured origin or invoker the call is refused before any
 /// credential is read, and `Client::new` checks the origin before it reads the credential file.
 fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
-    let not_configured = || {
-        RpcError::InvalidParamsDetail(
-            "no cloud origin and invoker are configured for this daemon".to_owned(),
-        )
-    };
-    let origin = cloud.origin.as_deref().ok_or_else(not_configured)?;
-    let invoker = cloud.invoker.as_deref().ok_or_else(not_configured)?;
+    let (origin, invoker) = origin_and_invoker(cloud)?;
     let adc = auth::default_adc_path().map_err(cloud_error)?;
     Client::new(origin, invoker, cloud.bucket.as_deref(), &adc).map_err(cloud_error)
 }
 
+/// The control origin and invoker that every `cloud.*` call needs. Either one being unset
+/// refuses the call before anything is read or sent.
+fn origin_and_invoker(cloud: &CloudConfig) -> Result<(&str, &str), RpcError> {
+    let origin = cloud.origin.as_deref().ok_or_else(not_configured)?;
+    let invoker = cloud.invoker.as_deref().ok_or_else(not_configured)?;
+    Ok((origin, invoker))
+}
+
+/// The code for a daemon with no cloud origin, invoker or bucket configured. It is the whole detail, so a client
+/// keys on the code and never on a sentence.
+const NOT_CONFIGURED: &str = "cloud_not_configured";
+
+fn not_configured() -> RpcError {
+    RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
+}
+
+/// The client for a call that moves an archive. Without a storage bucket the service would create the run and then
+/// refuse its upload, so this refuses, under the same code, before anything is sent.
+fn connect_for_transfer(cloud: &CloudConfig) -> Result<Client, RpcError> {
+    if cloud.bucket.is_none() {
+        return Err(not_configured());
+    }
+    connect(cloud)
+}
+
+/// A submit replay whose run is past upload but was never started: its create answered, its start did not.
+const START_NOT_ACCEPTED: &str = "start_not_accepted";
+
+/// Submit refusals that the same `request_uuid` can never get past: the id is past its window, an
+/// earlier upload under it already landed, or its run was not started.
+const NEW_REQUEST_ID_CODES: [&str; 3] =
+    ["idempotency_expired", "upload_unknown", START_NOT_ACCEPTED];
+
 /// Maps a cloud failure to the IPC failure. A refusal and a service's typed code are safe to show,
 /// so they travel as the detail. Anything unexpected is `Internal`, and its cause goes to
 /// diagnostics. A submit whose answer was lost is `Internal` as well: retry it with the same
-/// `request_uuid`.
+/// `request_uuid`. A submit that the same `request_uuid` can never complete travels as one of
+/// [`NEW_REQUEST_ID_CODES`], whatever the service's status, flagged so a client mints a new one.
 fn cloud_error(error: CloudError) -> RpcError {
     match &error {
         CloudError::Refused(detail) => RpcError::InvalidParamsDetail(detail.clone()),
+        CloudError::Http {
+            code,
+            retryable: false,
+            ..
+        } if NEW_REQUEST_ID_CODES.contains(&code.as_str()) => {
+            RpcError::InvalidParamsNewRequestId(code.clone())
+        }
+        CloudError::Http {
+            status: 200..=299,
+            retryable: false,
+            ..
+        } => {
+            record_internal_cause("cloud", &error);
+            RpcError::InvalidParamsNewRequestId(START_NOT_ACCEPTED.to_owned())
+        }
         CloudError::Http {
             status: 401 | 403, ..
         } => RpcError::Forbidden,
@@ -343,10 +388,44 @@ mod tests {
             let (directory, api) = new_api(cloud);
             for (name, error) in call_every_networked_method(&api, directory.path()) {
                 assert!(
-                    matches!(&error, RpcError::InvalidParamsDetail(detail) if detail.contains("configured")),
+                    matches!(&error, RpcError::InvalidParamsDetail(detail) if detail == NOT_CONFIGURED),
                     "cloud.{name} gave {error:?}"
                 );
             }
+            let export = json!({
+                "repo": directory.path().display().to_string(),
+                "commit": "0123456789abcdef0123456789abcdef01234567",
+                "task_file": directory.path().join("task.md").display().to_string(),
+                "out_dir": directory.path().join("export").display().to_string(),
+            });
+            assert_eq!(
+                api.cloud_source_export(export).unwrap_err(),
+                RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn every_transfer_is_refused_before_anything_is_sent_without_a_bucket() {
+        let (directory, api) = new_api(CloudConfig {
+            bucket: None,
+            ..configured("https://control.example.invalid")
+        });
+        let fetch = json!({
+            "run_id": RUN_ID,
+            "out_dir": directory.path().join("out").display().to_string(),
+        });
+        let import = json!({"run_id": RUN_ID, "repo": directory.path().display().to_string()});
+        for error in [
+            api.cloud_submit(submit_params(directory.path()))
+                .unwrap_err(),
+            api.cloud_fetch(fetch).unwrap_err(),
+            api.cloud_result_import(import).unwrap_err(),
+        ] {
+            assert_eq!(
+                error,
+                RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
+            );
         }
     }
 
@@ -389,7 +468,7 @@ mod tests {
 
     #[test]
     fn source_export_refuses_a_branch_name_as_the_commit() {
-        let (directory, api) = new_api(CloudConfig::default());
+        let (directory, api) = new_api(configured("https://control.example.invalid"));
         let task_file = directory.path().join("task.txt");
         fs::write(&task_file, "task").unwrap();
         let error = api
@@ -400,7 +479,10 @@ mod tests {
                 "out_dir": directory.path().join("out").display().to_string(),
             }))
             .unwrap_err();
-        assert!(matches!(error, RpcError::InvalidParamsDetail(_)));
+        assert!(
+            matches!(&error, RpcError::InvalidParamsDetail(detail) if detail != NOT_CONFIGURED),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -410,5 +492,82 @@ mod tests {
             .cloud_status(json!({"run_id": "run_../../admin"}))
             .unwrap_err();
         assert_eq!(error, RpcError::InvalidParams);
+    }
+
+    fn http(status: u16, code: &str, retryable: bool) -> CloudError {
+        CloudError::Http {
+            status,
+            code: code.to_owned(),
+            message: "refused".to_owned(),
+            retryable,
+        }
+    }
+
+    #[test]
+    fn a_submit_the_same_request_id_cannot_complete_is_named_by_its_code_whatever_the_status() {
+        for (status, code) in [
+            (409, "idempotency_expired"),
+            (410, "idempotency_expired"),
+            (412, "upload_unknown"),
+            (200, "upload_unknown"),
+        ] {
+            assert_eq!(
+                cloud_error(http(status, code, false)),
+                RpcError::InvalidParamsNewRequestId(code.to_owned()),
+                "{status} {code}"
+            );
+        }
+        for (status, code) in [(200, "run_failed"), (201, "start_not_accepted")] {
+            assert_eq!(
+                cloud_error(http(status, code, false)),
+                RpcError::InvalidParamsNewRequestId("start_not_accepted".to_owned()),
+                "{status} {code}"
+            );
+        }
+        assert_eq!(
+            cloud_error(http(400, "invalid_argument", false)),
+            RpcError::InvalidParamsDetail("invalid_argument".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_start_not_accepted_refusal_reports_the_services_failure_to_diagnostics() {
+        let directory = tempfile::tempdir().unwrap();
+        let diagnostics = orchestrator_diagnostics::Diagnostics::memory();
+        let mut config = ExecutorConfig::for_data_dir(directory.path());
+        config.diagnostics = diagnostics.clone();
+        let api = DaemonApi::with_config(
+            directory.path(),
+            config,
+            Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+            Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+        )
+        .unwrap();
+        let failure = CloudError::Http {
+            status: 200,
+            code: "agent_failed".to_owned(),
+            message: "the agent exited with status 3".to_owned(),
+            retryable: false,
+        };
+
+        let error = api.report_internal(|| cloud_error(failure));
+
+        assert_eq!(
+            error,
+            RpcError::InvalidParamsNewRequestId(START_NOT_ACCEPTED.to_owned())
+        );
+        let lines = diagnostics.lines().join("\n");
+        assert!(lines.contains("\"event\":\"internal_error\""), "{lines}");
+        assert!(lines.contains("\"source\":\"cloud\""), "{lines}");
+        assert!(lines.contains("agent_failed"), "{lines}");
+        assert!(lines.contains("the agent exited with status 3"), "{lines}");
+    }
+
+    #[test]
+    fn a_refused_upload_url_stays_forbidden_so_the_same_request_id_is_retried() {
+        assert_eq!(
+            cloud_error(http(403, "upload_expired", true)),
+            RpcError::Forbidden
+        );
     }
 }

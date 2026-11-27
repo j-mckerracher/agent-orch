@@ -22,7 +22,7 @@ import { isAssignmentProfile } from "../daemon/types";
 import { assignmentFixture } from "../review/testing";
 import { DEFAULT_QUEUE_SETTINGS, fakeQueueSnapshot, type FakeQueueSettings } from "./queueSnapshot";
 
-export type Failure = { code: number; message: string } | "hang";
+export type Failure = { code: number; message: string; data?: unknown } | "hang";
 
 /** States the daemon accepts `tasks.cancel` from; mirrors the daemon, so the fake does not import UI code. */
 const CANCELLABLE_STATES: ReadonlySet<TaskState> = new Set(["Created", "Queued", "Running", "Verifying"]);
@@ -196,6 +196,7 @@ export class FakeDaemon implements DaemonConnector {
   private stubs = new Map<string, (params: Record<string, unknown>) => unknown>();
   private failures = new Map<string, Failure[]>();
   private delays = new Map<string, number[]>();
+  private openHolds: Array<{ released: boolean }> = [];
   private submitted = new Map<string, TaskRecord>();
   private nextSub = 1;
   private nextTask = 1;
@@ -266,12 +267,23 @@ export class FakeDaemon implements DaemonConnector {
     this.delays.set(method, list);
   }
 
+  /** Holds the next `open` until the returned function is called, so a test can change the connection while it waits. */
+  holdNextOpen(): () => void {
+    const hold = { released: false };
+    this.openHolds.push(hold);
+    return () => {
+      hold.released = true;
+    };
+  }
+
   callsTo(method: string): Array<{ method: string; params: unknown }> {
     return this.calls.filter((call) => call.method === method);
   }
 
   async open(requested: readonly Capability[]): Promise<OpenedChannel> {
     this.openRequests.push([...requested]);
+    const hold = this.openHolds.shift();
+    if (hold) await until(() => hold.released);
     const failure = this.openFailures.shift() ?? this.openError;
     if (failure) throw failure;
     if (requested.some((capability) => this.unknownCapabilities.includes(capability))) {
