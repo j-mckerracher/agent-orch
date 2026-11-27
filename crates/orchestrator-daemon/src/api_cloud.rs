@@ -225,7 +225,10 @@ fn cloud_error(error: CloudError) -> RpcError {
             status: 200..=299,
             retryable: false,
             ..
-        } => RpcError::InvalidParamsDetail(START_NOT_ACCEPTED.to_owned()),
+        } => {
+            record_internal_cause("cloud", &error);
+            RpcError::InvalidParamsDetail(START_NOT_ACCEPTED.to_owned())
+        }
         CloudError::Http {
             status: 401 | 403, ..
         } => RpcError::Forbidden,
@@ -495,6 +498,39 @@ mod tests {
                 "{status} {code}"
             );
         }
+    }
+
+    #[test]
+    fn a_start_not_accepted_refusal_reports_the_services_failure_to_diagnostics() {
+        let directory = tempfile::tempdir().unwrap();
+        let diagnostics = orchestrator_diagnostics::Diagnostics::memory();
+        let mut config = ExecutorConfig::for_data_dir(directory.path());
+        config.diagnostics = diagnostics.clone();
+        let api = DaemonApi::with_config(
+            directory.path(),
+            config,
+            Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+            Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+        )
+        .unwrap();
+        let failure = CloudError::Http {
+            status: 200,
+            code: "agent_failed".to_owned(),
+            message: "the agent exited with status 3".to_owned(),
+            retryable: false,
+        };
+
+        let error = api.report_internal(|| cloud_error(failure));
+
+        assert_eq!(
+            error,
+            RpcError::InvalidParamsDetail(START_NOT_ACCEPTED.to_owned())
+        );
+        let lines = diagnostics.lines().join("\n");
+        assert!(lines.contains("\"event\":\"internal_error\""), "{lines}");
+        assert!(lines.contains("\"source\":\"cloud\""), "{lines}");
+        assert!(lines.contains("agent_failed"), "{lines}");
+        assert!(lines.contains("the agent exited with status 3"), "{lines}");
     }
 
     #[test]
