@@ -199,9 +199,17 @@ fn a_local_submission_takes_the_unchanged_path_whatever_the_cloud_grant_and_queu
     api.submit_task(local_params()).unwrap();
     let tasks = api.store.list().unwrap();
     assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].contract.execution_target, Some(ExecutionTarget::Local));
-    let events = api.store.task_events_after(&tasks[0].contract.id, 0, 100).unwrap();
-    assert!(events.iter().all(|event| event.payload.get("guard").is_none()));
+    assert_eq!(
+        tasks[0].contract.execution_target,
+        Some(ExecutionTarget::Local)
+    );
+    let events = api
+        .store
+        .task_events_after(&tasks[0].contract.id, 0, 100)
+        .unwrap();
+    assert!(events
+        .iter()
+        .all(|event| event.payload.get("guard").is_none()));
 }
 
 #[test]
@@ -381,7 +389,12 @@ fn one_commit_repository() -> (tempfile::TempDir, String) {
     git(repository.path(), &["init", "-q"]);
     git(
         repository.path(),
-        &["remote", "add", "origin", "https://github.com/octo/demo.git"],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/octo/demo.git",
+        ],
     );
     git(
         repository.path(),
@@ -752,9 +765,17 @@ fn a_local_add_task_with_an_explicit_target_is_accepted_without_a_cloud_grant() 
     api.dispatch("workstreams.add_task", body).unwrap();
     let tasks = api.store.list().unwrap();
     assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].contract.execution_target, Some(ExecutionTarget::Local));
-    let events = api.store.task_events_after(&tasks[0].contract.id, 0, 100).unwrap();
-    assert!(events.iter().all(|event| event.payload.get("guard").is_none()));
+    assert_eq!(
+        tasks[0].contract.execution_target,
+        Some(ExecutionTarget::Local)
+    );
+    let events = api
+        .store
+        .task_events_after(&tasks[0].contract.id, 0, 100)
+        .unwrap();
+    assert!(events
+        .iter()
+        .all(|event| event.payload.get("guard").is_none()));
 }
 
 #[test]

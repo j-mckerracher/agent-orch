@@ -32,8 +32,13 @@ fn task_action(code: &str, objective: &str) -> String {
 }
 
 fn task_action_with(code: &str, objective: &str, fields: Value) -> String {
-    let mut action =
-        json!({"kind": "task.propose", "execution_target": "local", "project": code, "objective": objective, "agent": "codex"});
+    let mut action = json!({
+        "kind": "task.propose",
+        "execution_target": "local",
+        "project": code,
+        "objective": objective,
+        "agent": "codex"
+    });
     action
         .as_object_mut()
         .unwrap()

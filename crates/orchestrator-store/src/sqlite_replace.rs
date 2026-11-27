@@ -94,12 +94,8 @@ async fn apply_replacement(
         .filter(|replacement| is_cloud(&replacement.contract))
         .count();
     if incoming > 0 {
-        let queued = count_cloud_tasks_on(
-            transaction,
-            TaskState::Queued,
-            replace.cloud_queue_limit,
-        )
-        .await?;
+        let queued =
+            count_cloud_tasks_on(transaction, TaskState::Queued, replace.cloud_queue_limit).await?;
         admission_capacity(queued, incoming, replace.cloud_queue_limit)
             .map_err(ReplaceError::Cloud)?;
     }

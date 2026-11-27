@@ -495,16 +495,19 @@ fn focus_first_check(store: &SqliteStore) {
     let checks = two_checks();
     let focused_checks = vec![checks[0].clone()];
     store
-        .set_project_defaults(&ProjectDefaultsRow { project_id: store.get(TASK).unwrap().contract.project_id,
-        mode: "local-only".to_owned(),
-        base_branch: None,
-        branch_prefix: None,
-        checks,
-        focused_checks,
-        merge_method: "squash".to_owned(),
-        agent: None,
-        rules: None,
-        updated_at: String::new(), cloud_execution: false, })
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: store.get(TASK).unwrap().contract.project_id,
+            mode: "local-only".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks,
+            focused_checks,
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: false,
+        })
         .expect("store focused checks");
 }
 

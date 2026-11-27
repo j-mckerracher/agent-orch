@@ -135,16 +135,19 @@ fn register_project_with_checks(fixture: &Fixture, mode: &str, checks: Vec<Vec<S
         })
         .unwrap();
     store
-        .set_project_defaults(&ProjectDefaultsRow { project_id,
-        mode: mode.to_owned(),
-        base_branch: None,
-        branch_prefix: None,
-        checks,
-        focused_checks: Vec::new(),
-        merge_method: "squash".to_owned(),
-        agent: None,
-        rules: None,
-        updated_at: String::new(), cloud_execution: false, })
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id,
+            mode: mode.to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks,
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: false,
+        })
         .unwrap();
 }
 
