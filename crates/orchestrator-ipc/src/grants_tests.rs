@@ -41,9 +41,13 @@ impl RpcHandler for Recorder {
     }
 }
 
-fn serve(dir: &Path, recorder: &Arc<Recorder>, approver: &Arc<ApproverSecret>) -> JoinHandle<()> {
+pub(crate) fn serve<H: RpcHandler>(
+    dir: &Path,
+    handler: &Arc<H>,
+    approver: &Arc<ApproverSecret>,
+) -> JoinHandle<()> {
     let dir = dir.to_path_buf();
-    let recorder = recorder.clone();
+    let handler = handler.clone();
     // `ApproverSecret` is deliberately not `Clone`; the server gets its own copy.
     let approver = ApproverSecret::from_wire(&approver.to_wire()).unwrap();
     thread::spawn(move || {
@@ -52,13 +56,13 @@ fn serve(dir: &Path, recorder: &Arc<Recorder>, approver: &Arc<ApproverSecret>) -
                 .with_idle_timeout(Duration::from_secs(30))
                 .with_stream_timeout(Duration::from_secs(5))
                 .with_approver(approver),
-            recorder,
+            handler,
         )
         .unwrap();
     })
 }
 
-fn connect(
+pub(crate) fn connect(
     dir: &Path,
     capabilities: &[Capability],
     approver: Option<&Arc<ApproverSecret>>,
@@ -80,7 +84,7 @@ fn connect(
     }
 }
 
-fn stop(dir: &Path, daemon: JoinHandle<()>) {
+pub(crate) fn stop(dir: &Path, daemon: JoinHandle<()>) {
     connect(dir, &[Capability::Health], None)
         .shutdown()
         .unwrap();

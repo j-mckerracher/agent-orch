@@ -222,6 +222,70 @@ impl Client {
         )
     }
 
+    /// `cloud.submit`: creates the run, uploads its source, and starts it. The daemon answers only
+    /// after the upload, so use a client from `connect_with_timeout` with a timeout above
+    /// `DEFAULT_IO_TIMEOUT`. A lost answer is safe to retry with the same `request_uuid`.
+    pub fn cloud_submit(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Cloud, "cloud.submit", params)
+    }
+
+    /// `cloud.status`: the run's state as the cloud service reports it.
+    pub fn cloud_status(&mut self, run_id: &str) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Cloud, "cloud.status", json!({"run_id": run_id}))
+    }
+
+    /// `cloud.logs`: one page of the run's log lines, starting after `cursor`.
+    pub fn cloud_logs(
+        &mut self,
+        run_id: &str,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Cloud,
+            "cloud.logs",
+            json!({"run_id": run_id, "cursor": cursor, "limit": limit}),
+        )
+    }
+
+    /// `cloud.cancel`: asks the cloud service to cancel the run.
+    pub fn cloud_cancel(&mut self, run_id: &str) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Cloud, "cloud.cancel", json!({"run_id": run_id}))
+    }
+
+    /// `cloud.fetch`: fetches the run's result into `out_dir`.
+    pub fn cloud_fetch(&mut self, run_id: &str, out_dir: &str) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Cloud,
+            "cloud.fetch",
+            json!({"run_id": run_id, "out_dir": out_dir}),
+        )
+    }
+
+    /// `cloud.source_export`: exports `commit` and the task file into `out_dir`.
+    pub fn cloud_source_export(
+        &mut self,
+        repo: &str,
+        commit: &str,
+        task_file: &str,
+        out_dir: &str,
+    ) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Cloud,
+            "cloud.source_export",
+            json!({"repo": repo, "commit": commit, "task_file": task_file, "out_dir": out_dir}),
+        )
+    }
+
+    /// `cloud.result_import`: imports a fetched run result as a local review ref in `repo`.
+    pub fn cloud_result_import(&mut self, run_id: &str, repo: &str) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Cloud,
+            "cloud.result_import",
+            json!({"run_id": run_id, "repo": repo}),
+        )
+    }
+
     pub fn sessions_list(&mut self, task_id: Option<&str>) -> Result<Value, IpcError> {
         self.call_feature(
             Capability::Sessions,

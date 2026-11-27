@@ -1,0 +1,204 @@
+//! The `cloud.*` IPC methods through the public `Client` and `Server` API (DPES-881). The fake
+//! daemon records each call that reaches its handler, so a refusal at a gate (negotiation or the
+//! user-only check) is told apart from a call the daemon answered. The cloud service is never
+//! contacted, and no origin, invoker, or credential appears here. No platform-specific socket
+//! code, so these also compile and run on Windows.
+
+use crate::grants_tests::{connect, serve, stop};
+use crate::{
+    ApproverSecret, Capability, Client, IpcError, IpcEvent, RpcError, RpcHandler,
+    DEFAULT_IO_TIMEOUT,
+};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use tempfile::TempDir;
+
+/// The refusal the daemon gives when no cloud origin or invoker is configured (`api_cloud.rs`).
+const NOT_CONFIGURED: &str = "no cloud origin and invoker are configured for this daemon";
+
+/// Answers every `cloud.*` call and records each call that reaches it. With `configured: false`
+/// it refuses each call the way the daemon does with no cloud origin.
+struct CloudDaemon {
+    configured: bool,
+    calls: Mutex<Vec<(String, Value)>>,
+}
+
+impl CloudDaemon {
+    fn new(configured: bool) -> Arc<Self> {
+        Arc::new(Self {
+            configured,
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> Vec<(String, Value)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl RpcHandler for CloudDaemon {
+    fn capabilities(&self) -> Vec<Capability> {
+        vec![Capability::Health, Capability::Cloud]
+    }
+
+    fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), params.clone()));
+        if !self.configured {
+            return Err(RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned()));
+        }
+        Ok(json!({"method": method, "params": params}))
+    }
+
+    fn events_after(&self, _after_sequence: i64, _limit: usize) -> Result<Vec<IpcEvent>, RpcError> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn the_cloud_methods_reach_the_daemon_with_their_arguments() {
+    let dir = TempDir::new().unwrap();
+    let daemon = CloudDaemon::new(true);
+    let approver = Arc::new(ApproverSecret::generate().unwrap());
+    let server = serve(dir.path(), &daemon, &approver);
+    let mut user = connect(
+        dir.path(),
+        &[Capability::Health, Capability::Cloud],
+        Some(&approver),
+    );
+
+    let submit = json!({"request_uuid": "req-1", "task_id": "task-1"});
+    assert_eq!(
+        user.cloud_submit(submit.clone()).unwrap()["method"],
+        "cloud.submit"
+    );
+    user.cloud_status("run_1").unwrap();
+    user.cloud_logs("run_1", Some("cursor-2"), Some(50))
+        .unwrap();
+    user.cloud_logs("run_1", None, None).unwrap();
+    user.cloud_cancel("run_1").unwrap();
+    user.cloud_fetch("run_1", "out").unwrap();
+    user.cloud_source_export("repo", "commit", "task", "out")
+        .unwrap();
+    user.cloud_result_import("run_1", "repo").unwrap();
+    assert_eq!(
+        daemon.calls(),
+        [
+            ("cloud.submit".to_owned(), submit),
+            ("cloud.status".to_owned(), json!({"run_id": "run_1"})),
+            (
+                "cloud.logs".to_owned(),
+                json!({"run_id": "run_1", "cursor": "cursor-2", "limit": 50}),
+            ),
+            (
+                "cloud.logs".to_owned(),
+                json!({"run_id": "run_1", "cursor": null, "limit": null}),
+            ),
+            ("cloud.cancel".to_owned(), json!({"run_id": "run_1"})),
+            (
+                "cloud.fetch".to_owned(),
+                json!({"run_id": "run_1", "out_dir": "out"}),
+            ),
+            (
+                "cloud.source_export".to_owned(),
+                json!({"repo": "repo", "commit": "commit", "task_file": "task", "out_dir": "out"}),
+            ),
+            (
+                "cloud.result_import".to_owned(),
+                json!({"run_id": "run_1", "repo": "repo"}),
+            ),
+        ]
+    );
+    drop(user);
+    stop(dir.path(), server);
+}
+
+#[test]
+fn the_cloud_methods_need_the_cloud_capability() {
+    let dir = TempDir::new().unwrap();
+    let daemon = CloudDaemon::new(true);
+    let approver = Arc::new(ApproverSecret::generate().unwrap());
+    let server = serve(dir.path(), &daemon, &approver);
+    let mut health_only = connect(dir.path(), &[Capability::Health], Some(&approver));
+
+    let refusals = [
+        health_only.cloud_submit(json!({})).err(),
+        health_only.cloud_status("run_1").err(),
+        health_only.cloud_logs("run_1", None, None).err(),
+        health_only.cloud_cancel("run_1").err(),
+        health_only.cloud_fetch("run_1", "out").err(),
+        health_only
+            .cloud_source_export("repo", "commit", "task", "out")
+            .err(),
+        health_only.cloud_result_import("run_1", "repo").err(),
+    ];
+    for refusal in refusals {
+        assert!(matches!(refusal, Some(IpcError::UnsupportedCapability)));
+    }
+    assert!(daemon.calls().is_empty());
+    drop(health_only);
+    stop(dir.path(), server);
+}
+
+#[test]
+fn a_session_without_the_approver_secret_is_refused_before_the_handler() {
+    let dir = TempDir::new().unwrap();
+    let daemon = CloudDaemon::new(true);
+    let approver = Arc::new(ApproverSecret::generate().unwrap());
+    let server = serve(dir.path(), &daemon, &approver);
+    let mut token_only = connect(dir.path(), &[Capability::Health, Capability::Cloud], None);
+
+    assert!(!token_only.is_approver());
+    let refusals = [
+        token_only.cloud_submit(json!({})).err(),
+        token_only.cloud_status("run_1").err(),
+        token_only.cloud_cancel("run_1").err(),
+    ];
+    for refusal in refusals {
+        assert!(matches!(refusal, Some(IpcError::Forbidden)));
+    }
+    assert!(daemon.calls().is_empty());
+    drop(token_only);
+    stop(dir.path(), server);
+}
+
+#[test]
+fn a_daemon_with_no_cloud_origin_refuses_every_method_as_invalid_params() {
+    let dir = TempDir::new().unwrap();
+    let daemon = CloudDaemon::new(false);
+    let approver = Arc::new(ApproverSecret::generate().unwrap());
+    let server = serve(dir.path(), &daemon, &approver);
+    let mut user = connect(
+        dir.path(),
+        &[Capability::Health, Capability::Cloud],
+        Some(&approver),
+    );
+
+    let refusals = [
+        user.cloud_submit(json!({})).err(),
+        user.cloud_status("run_1").err(),
+        user.cloud_logs("run_1", None, None).err(),
+        user.cloud_cancel("run_1").err(),
+        user.cloud_fetch("run_1", "out").err(),
+        user.cloud_source_export("repo", "commit", "task", "out")
+            .err(),
+        user.cloud_result_import("run_1", "repo").err(),
+    ];
+    for refusal in refusals {
+        assert!(matches!(refusal, Some(IpcError::InvalidParams)));
+    }
+    assert_eq!(daemon.calls().len(), 7);
+    drop(user);
+    stop(dir.path(), server);
+}
+
+#[test]
+fn no_daemon_token_is_refused_before_connecting() {
+    let dir = TempDir::new().unwrap();
+    assert!(matches!(
+        Client::connect_with_timeout(dir.path(), &[Capability::Cloud], DEFAULT_IO_TIMEOUT),
+        Err(IpcError::Authentication)
+    ));
+}

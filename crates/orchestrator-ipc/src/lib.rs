@@ -103,6 +103,9 @@ mod approver_tests;
 #[path = "brief_tests.rs"]
 mod brief_tests;
 #[cfg(all(test, any(unix, windows)))]
+#[path = "cloud_tests.rs"]
+mod cloud_tests;
+#[cfg(all(test, any(unix, windows)))]
 #[path = "coordinator_review_tests.rs"]
 mod coordinator_review_tests;
 #[cfg(all(test, any(unix, windows)))]
