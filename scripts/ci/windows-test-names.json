@@ -2030,7 +2030,9 @@
    "the_preview_counts_what_cleanup_removes_and_writes_nothing",
    "transcripts_older_than_the_cutoff_go_but_the_newest_user_exchanges_stay_and_a_second_pass_changes_nothing",
    "usage_names_each_kind_and_orchestrator_from_the_rows_that_are_there",
-   "when_only_protected_rows_are_over_the_cap_the_cleanup_says_so_and_no_decision_goes"
+   "when_only_protected_rows_are_over_the_cap_the_cleanup_says_so_and_no_decision_goes",
+   "a_disable_persists_across_a_restart_and_later_patches",
+   "marking_a_missing_turn_fails_and_reading_one_says_no"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
