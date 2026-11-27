@@ -11,7 +11,7 @@ const NOT_CONFIGURED = /no cloud configuration/;
 const FORM: Array<[label: string, value: string]> = [
   ["Repository path", "/work/repo"],
   ["Commit", COMMIT],
-  ["Task file", "tasks/task.md"],
+  ["Task file", "/work/repo/tasks/task.md"],
   ["GitHub repository", "mc-innersource/motif-mcao"],
   ["Task id", "DPES-881"],
   ["Workflow correlation", "wf-1"],
@@ -72,6 +72,14 @@ describe("cloud runs panel", () => {
         }),
       },
     ]);
+  });
+
+  // The daemon opens task_file as a filesystem path, not a path inside the repository.
+  it("asks for the task file as an absolute path", async () => {
+    const user = await openAgents(new FakeDaemon());
+    await user.click(screen.getByText("Submit a cloud run"));
+
+    expect(screen.getByLabelText("Task file")).toHaveAttribute("placeholder", "Absolute path to the task file");
   });
 
   it("shows the typed reason when the daemon has no cloud configuration, and lists no run", async () => {

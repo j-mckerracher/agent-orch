@@ -20,7 +20,7 @@ interface Field {
 const FIELDS: readonly Field[] = [
   { key: "repo", label: "Repository path", placeholder: "Absolute path to the git repository" },
   { key: "commit", label: "Commit", placeholder: "Full lowercase SHA-1" },
-  { key: "task_file", label: "Task file", placeholder: "Path inside the repository" },
+  { key: "task_file", label: "Task file", placeholder: "Absolute path to the task file" },
   { key: "origin_repository", label: "GitHub repository", placeholder: "owner/name" },
   { key: "task_id", label: "Task id" },
   { key: "workflow_correlation", label: "Workflow correlation" },
