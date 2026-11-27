@@ -5,6 +5,54 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.61](https://github.com/mc-innersource/motif-mcao/compare/v0.1.60...v0.1.61) (2026-11-27)
+
+
+### Features
+
+* **desktop:** DPES-1044 - Promote the board feature to main ([2e22753](https://github.com/mc-innersource/motif-mcao/commit/2e22753789b9442ed8ef0408e9a133b1ecb66d44))
+* **desktop:** DPES-881 - Add cloud runs panel and typed cloud IPC client methods ([0d528e7](https://github.com/mc-innersource/motif-mcao/commit/0d528e7eb39c5f22a967779d0ce730bc02c92a6c))
+* **desktop:** DPES-881 - Add cloud runs panel over typed actions ([d9b8e83](https://github.com/mc-innersource/motif-mcao/commit/d9b8e833135d704f80bd19ab7eb14674f0bdf412))
+* **desktop:** DPES-881 - Add Start new submission to drop stored key ([7b75722](https://github.com/mc-innersource/motif-mcao/commit/7b757225316e792e9b56ad50f0898f0665538e30))
+* **ipc:** DPES-881 - Flag refusals that need a new request id ([4223c2f](https://github.com/mc-innersource/motif-mcao/commit/4223c2f1a9e99093c40ae9ced9540ca12a56fa0a))
+
+
+### Bug Fixes
+
+* **audit:** DPES-1044 - Address board feature review comments ([7cdcd28](https://github.com/mc-innersource/motif-mcao/commit/7cdcd28e8d11f348a4fa06182c391e1cd4aaa17f))
+* **audit:** DPES-1044 - Address board feature review comments ([9bf335f](https://github.com/mc-innersource/motif-mcao/commit/9bf335f9f851c045e469352070cddfc16a40ddb0))
+* **audit:** DPES-1044 - Keep fitting stall subjects whole and pin new tests ([a8ecc0d](https://github.com/mc-innersource/motif-mcao/commit/a8ecc0d6cdc748856c4f97f362470c445d502cf2))
+* **ci:** DPES-1044 - Regenerate store gate pins from promotion CI evidence ([996f45e](https://github.com/mc-innersource/motif-mcao/commit/996f45ee509c73c26e6edb8ceef6094c52530a14))
+* **ci:** DPES-881 - Rename a CI test name to match its test ([02d6cfc](https://github.com/mc-innersource/motif-mcao/commit/02d6cfc7e255b254e7e68ba477fb37b2531953bf))
+* **ci:** DPES-881 - The PR's code is fine. The engine and crates gates failed because this PR added tests and the CI test-count pins in `scripts/ci/expected.mjs` were not updated. Every test passed; only the pinned counts were wrong: - macOS crates and Windows engine tests (a): the `orchestrator-ipc` lib has 131 tests, pinned at 126. - macOS engine and Windows engine tests (a): `orchestrator-daemon` has 1196 passed on macOS (pinned 1192) and 987 on Windows (pinned 983). - Windows engine build: `windows-transport-tests` filters out 117 tests, pinned at 112. The new tests are 5 `cloud_tests` in `crates/orchestrator-ipc/src/cloud_tests.rs` and 4 in `api::cloud::tests` in `crates/orchestrator-daemon/src/api_cloud.rs`, all added by this PR. The invariant: the pins must match the tests in the tree, on both macOS and Windows, for every counted gate. Fix: I ran the repo's own `node scripts/ci/sync-expected.mjs` on the run's `gate-evidence-*` artifacts (run 45975758960). It updated the WINDOWS and MACOS `ipc` and `daemon` pins and WINDOWS `windowsTransport.filteredOut` in `expected.mjs`, and added the 9 new names to `scripts/ci/macos-test-names.json` and `scripts/ci/windows-test-names.json`. It removed no names. I also added one-line provenance comments next to the changed pins, as the file does elsewhere. `gates (macos)` and `gates (windows)` only summarise those legs, so they need no separate change. Verification: - `node --test scripts/ci/expected.test.mjs scripts/ci/sync-expected.test.mjs`: 14 of 14 pass. - `cargo test --locked -p orchestrator-ipc`: 131 passed. The first local run showed 126 because the shared cargo cache was stale; after touching `lib.rs` it showed 131. - The 4 new daemon tests are in `api_cloud.rs` and are not platform-gated, so +4 on both platforms is correct. I did not run the 11-minute daemon suite locally. Not a code issue: `pr-validate / validate` fails on the PR metadata, not the code. The title "feat(desktop): add cloud runs panel and typed cloud IPC client methods" does not pass the org title check; the org's commits here use the "type(scope): DPES-881 - Description" form, so it probably needs the key. The body is missing the org PR template sections: Summary, Ticket, Changes, Type of Change, the checklists, Workflow Runs, Key Decisions, and the work-item markers. The phase that owns the PR must fix the title and body; no file change can fix them. Cleanup: deleted /tmp/ci700, the downloaded logs and evidence artifacts (a few MB). The changes are uncommitted in the worktree ([8ac0cc2](https://github.com/mc-innersource/motif-mcao/commit/8ac0cc2eadf11e6762f21a21af81cba4eaf56fba))
+* **ci:** DPES-881 - Two checks failed because of real problems. I fixed both. The other three need no file change. 1. **macos: crates (ipc-tests FAIL: "test not reported: integration_tests::a_named_invalid_params_refusal_keeps_its_code_and_carries_its_message").** Invariant: the CI name pins must match the test names in the tree. Commit 6ce64bb3 renamed that test to `a_named_refusal_keeps_its_code_and_message_and_flags_a_new_request_id`, but `scripts/ci/macos-test-names.json` still had the old name. Fix: I renamed that one entry. The count does not change (131 is still correct). - Sibling sites: `windows-test-names.json` has no entry for it, because `integration_tests` is `#[cfg(all(test, unix))]`. No other test fn was renamed, added or removed since the last pin sync (b8a84fc5). - Verified: `cargo test --locked -p orchestrator-ipc --lib -- --list` shows 131 tests, including the new name. `node --test scripts/ci/expected.test.mjs scripts/ci/sync-expected.test.mjs`: 14 of 14 pass. 2. **windows: desktop (1/3), `ReviewQueue.test.tsx > keeps_the_typed_answer_when_the_daemon_refuses` (aria-busy was null, expected "true").** This PR does not touch that test. The test is flaky. Invariant: a test that asserts the in-flight busy state must hold the daemon reply until the assertion runs. The fake daemon delivers the `failNext` refusal on a microtask. On the slow Windows runner the refusal arrived before `userEvent.click` resolved, so the busy state had already cleared. - Fix: I added `f.delayNext("decisions.answer", 200)`, the pattern every other aria-busy test in the suite uses (screens1/screens2, ActivityPanel, SettingsView). - Verified: the ReviewQueue file passed 22 of 22 on three local runs. I could not reproduce the Windows race on macOS. 3. **gates (macos) and gates (windows).** These only roll up the two legs above, so no separate change. 4. **pr-validate / validate.** It fails on the PR body (Summary, Ticket and the other template sections, and the work-item markers are missing). That is PR metadata, so no file change can fix it; the phase that owns the PR must update the body. This matches the round-3 ask-user decision. Files changed (uncommitted in the worktree): `scripts/ci/macos-test-names.json`, `apps/desktop/src/ui/views/review/ReviewQueue.test.tsx`. Cleanup: I deleted `/tmp/ci700b` (downloaded logs) and the `apps/desktop/node_modules` I installed for the test run (a few hundred MB). Both deletes finished ([02d6cfc](https://github.com/mc-innersource/motif-mcao/commit/02d6cfc7e255b254e7e68ba477fb37b2531953bf))
+* **ci:** DPES-881 - Update CI test-count pins for new tests ([8ac0cc2](https://github.com/mc-innersource/motif-mcao/commit/8ac0cc2eadf11e6762f21a21af81cba4eaf56fba))
+* **cloud:** DPES-881 - Return the receipt when replaying a terminal run ([457d2c3](https://github.com/mc-innersource/motif-mcao/commit/457d2c3688df3a7d111e0d53a971c9f6443fbdf6))
+* **daemon:** DPES-881 - Flag cloud submit refusals that need a new id ([35b1f5a](https://github.com/mc-innersource/motif-mcao/commit/35b1f5a803fbf380b4665c8ea0e3ec89c62c8843))
+* **daemon:** DPES-881 - Refuse cloud transfers without a bucket ([512b572](https://github.com/mc-innersource/motif-mcao/commit/512b5723d513f5458cff1a0cb441a7cec00a086a))
+* **daemon:** DPES-881 - Refuse source export when cloud is unset ([b01c750](https://github.com/mc-innersource/motif-mcao/commit/b01c75039e676ec90132574830574d53961b59d3))
+* **desktop:** DPES-881 - Disable cloud submit inputs while pending ([6b32bdb](https://github.com/mc-innersource/motif-mcao/commit/6b32bdb7c0c86e5745d07a2809d119b50633ce36))
+* **desktop:** DPES-881 - Read the daemon's new request id flag ([b1ca736](https://github.com/mc-innersource/motif-mcao/commit/b1ca736b294424d3ace1718672a2dc112fb80b59))
+* **desktop:** DPES-881 - Reject stale separate connections after open ([2f37e16](https://github.com/mc-innersource/motif-mcao/commit/2f37e16a6ff9dc57830e2af78849c903da317729))
+* **desktop:** DPES-881 - Run cloud status, logs and cancel off main ([e0e9791](https://github.com/mc-innersource/motif-mcao/commit/e0e9791e9cf7a33043fad492dc9aae35af95c70d))
+* **desktop:** DPES-881 - Settle a submit key only while it is current ([0746e20](https://github.com/mc-innersource/motif-mcao/commit/0746e201caccc6261b5cb96085007221b9d7b9d0))
+* **document:** DPES-881 - Document cloud runs panel and bucket pre-check ([264e70b](https://github.com/mc-innersource/motif-mcao/commit/264e70b9903dd72588870761b4f8493b28c2ba6c))
+* **review:** DPES-881 - Isolate long cloud calls, keep submit retry ids ([59db173](https://github.com/mc-innersource/motif-mcao/commit/59db17367fa99e5c5e38b6fe5884a5c3aa6b79ca))
+* **review:** DPES-881 - Record start_not_accepted causes in diagnostics ([b6745b1](https://github.com/mc-innersource/motif-mcao/commit/b6745b1417a7336920a5b482eb10f1cb27d3969b))
+* **review:** DPES-881 - Release cloud submit ids only on final refusals ([9ed670e](https://github.com/mc-innersource/motif-mcao/commit/9ed670e723ccf12a3016c2557b992aec94160283))
+* **test:** DPES-881 - Ask for an absolute task file path in submit form ([f53d5b4](https://github.com/mc-innersource/motif-mcao/commit/f53d5b41d409bc1fee1d7a813dc9ffbe22111e6c))
+
+
+### Tests
+
+* **desktop:** DPES-881 - Remove the CI-fix delay from a review test ([44ced24](https://github.com/mc-innersource/motif-mcao/commit/44ced245d2ff145d6e0dd6439f78904f0d2a29fb))
+* **orchestrator-ipc:** DPES-881 - Fake daemon's missing-config code ([c8a62eb](https://github.com/mc-innersource/motif-mcao/commit/c8a62ebc319ca5d026417fb0506f403cdac2b64b))
+
+
+### CI
+
+* **gates:** DPES-881 - Regenerate gate pins after cloud replay test ([007d559](https://github.com/mc-innersource/motif-mcao/commit/007d5590f7acd13006df7f0d6f2e971c0d8f8800))
+
 ## [0.1.60](https://github.com/mc-innersource/motif-mcao/compare/v0.1.59...v0.1.60) (2026-11-27)
 
 
