@@ -40,7 +40,6 @@ export type DaemonErrorKind =
   | "timeout"
   | "disconnected"
   | "daemon-unavailable"
-  | "cloud-not-configured"
   | "protocol";
 
 const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
@@ -170,10 +169,6 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   "invalid-params": {
     reason: "The daemon rejected the request as invalid.",
     nextStep: "Check the entered values and try again.",
-  },
-  "cloud-not-configured": {
-    reason: "Cloud runs are not configured on this daemon.",
-    nextStep: "Set AGENT_ORCH_CLOUD_ORIGIN, AGENT_ORCH_CLOUD_INVOKER and AGENT_ORCH_CLOUD_BUCKET on the daemon, restart it, then retry.",
   },
   "not-found": {
     reason: "The record no longer exists.",

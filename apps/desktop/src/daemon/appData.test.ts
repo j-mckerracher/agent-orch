@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppData, PROPOSALS_REFRESH_MS, timelineKey } from "./appData";
 import { ConnectionManager } from "./connection";
-import { DaemonError, presentError } from "./errors";
+import { DaemonError } from "./errors";
 import { OPTIONAL_CAPABILITIES, type OutputLine, type TaskSubmission } from "./types";
 import { FakeDaemon, mkEvent, mkSession, mkTask, until } from "../test/fakeDaemon";
 
@@ -842,7 +842,6 @@ describe("AppData output tail", () => {
 describe("AppData cloud run actions (DPES-881)", () => {
   const RUN = "run_0123456789abcdef0123456789abcdef";
   const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  const BUCKET_REFUSAL = "no storage bucket is configured, so no signed transfer is made";
   const cloudSubmission = {
     repo: "/repo",
     commit: "0".repeat(40),
@@ -876,16 +875,16 @@ describe("AppData cloud run actions (DPES-881)", () => {
     expect(requestIds(fake)[0]).toMatch(UUID_V7);
   });
 
-  it("reuses the request id after an indeterminate outcome, and mints a new one after a success", async () => {
+  it("keeps the request id after a definitive failure, so a retry resumes the same submission, and mints a new one after a success", async () => {
     const fake = new FakeDaemon();
     fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
     const { connection, data } = setup(fake);
     connection.start();
     await until(() => status(connection) === "connected");
 
-    fake.failNext("cloud.submit", "hang");
+    fake.failNext("cloud.submit", { code: -32012, message: "forbidden" });
     const first = await data.submitCloudRun(cloudSubmission);
-    expect(!first.ok && first.error.kind).toBe("timeout");
+    expect(!first.ok && first.error.kind).toBe("forbidden");
     expect((await data.submitCloudRun(cloudSubmission)).ok).toBe(true);
     expect(requestIds(fake)[1]).toBe(requestIds(fake)[0]);
 
@@ -893,35 +892,62 @@ describe("AppData cloud run actions (DPES-881)", () => {
     expect(requestIds(fake)[2]).not.toBe(requestIds(fake)[1]);
   });
 
-  it("reuses the request id after a configuration refusal, so a retry resumes a run it may have created", async () => {
+  it("mints a new request id when a failed submission is followed by different params", async () => {
     const fake = new FakeDaemon();
     fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
     const { connection, data } = setup(fake);
     connection.start();
     await until(() => status(connection) === "connected");
 
-    fake.failNext("cloud.submit", { code: -32602, message: BUCKET_REFUSAL });
-    const refused = await data.submitCloudRun(cloudSubmission);
-    expect(!refused.ok && refused.error.kind).toBe("cloud-not-configured");
-    expect((await data.submitCloudRun(cloudSubmission)).ok).toBe(true);
-    expect(requestIds(fake)[1]).toBe(requestIds(fake)[0]);
+    fake.failNext("cloud.submit", { code: -32602, message: "invalid params" });
+    await data.submitCloudRun(cloudSubmission);
+    await data.submitCloudRun({ ...cloudSubmission, commit: "1".repeat(40) });
+
+    expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
   });
 
-  it("shows a typed missing-configuration error that names the daemon settings", async () => {
+  it("keeps a failed submission's request id while another submission runs in between", async () => {
     const fake = new FakeDaemon();
-    fake.failNext("cloud.submit", {
-      code: -32602,
-      message: "no cloud origin and invoker are configured for this daemon",
-    });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
     const { connection, data } = setup(fake);
     connection.start();
     await until(() => status(connection) === "connected");
 
-    const result = await data.submitCloudRun(cloudSubmission);
+    fake.failNext("cloud.submit", { code: -32012, message: "forbidden" });
+    await data.submitCloudRun(cloudSubmission);
+    await data.submitCloudRun({ ...cloudSubmission, task_id: "task-2" });
+    await data.submitCloudRun(cloudSubmission);
 
-    if (result.ok) throw new Error("submit should be refused");
-    expect(result.error.kind).toBe("cloud-not-configured");
-    expect(presentError(result.error).nextStep).toContain("AGENT_ORCH_CLOUD_ORIGIN");
+    expect(requestIds(fake)[2]).toBe(requestIds(fake)[0]);
+    expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
+  });
+
+  it("sends the submit on a connection of its own and closes it, leaving the main connection up", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
+    fake.delayNext("cloud.submit", 200);
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    const main = fake.channels[0];
+    const { generation } = connection.getSnapshot();
+
+    const submitted = data.submitCloudRun(cloudSubmission);
+    await until(() => fake.live.length === 2);
+    await expect(connection.api().health()).resolves.toBeDefined();
+    expect((await submitted).ok).toBe(true);
+
+    expect(fake.live).toEqual([main]);
+    expect(main!.subscriptionId).not.toBeNull();
+    expect(connection.getSnapshot()).toMatchObject({ status: "connected", generation });
+  });
+
+  it("reports a submit while disconnected as disconnected, opening no connection", async () => {
+    const fake = new FakeDaemon();
+    const { data } = setup(fake);
+    const result = await data.submitCloudRun(cloudSubmission);
+    expect(!result.ok && result.error.kind).toBe("disconnected");
+    expect(fake.channels).toEqual([]);
   });
 
   it("reads status and logs, cancels by id, and refuses a fixture id before any call", async () => {

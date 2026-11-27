@@ -540,19 +540,20 @@ export class AppData extends Store<AppDataSnapshot> {
   }
 
   /**
-   * Submits a cloud run. The request id is reused after an indeterminate outcome or a configuration
-   * refusal: the daemon may already have created the run, and a replay with the same id resumes it.
+   * Submits a cloud run on a connection of its own, since the daemon answers only after the upload. The request id
+   * is kept per params after any failure, even across other submissions, so a retry with the same params resumes a run
+   * the daemon may already have created. A success or changed params mint a new id.
    */
   async submitCloudRun(
     params: Omit<CloudSubmitParams, "request_uuid">,
   ): Promise<MutationResult<CloudSubmitReceiptWire>> {
-    const requestUuid = this.cloudSubmitKeys.keyFor("cloud.submit", JSON.stringify(params));
+    const fingerprint = JSON.stringify(params);
+    const scope = `cloud.submit:${fingerprint}`;
+    const requestUuid = this.cloudSubmitKeys.keyFor(scope, fingerprint);
     const result = await this.runCloud(() =>
-      this.connection.api().cloudSubmit({ ...params, request_uuid: requestUuid }),
+      this.connection.onSeparateConnection((api) => api.cloudSubmit({ ...params, request_uuid: requestUuid })),
     );
-    if (result.ok || result.error.kind !== "cloud-not-configured") {
-      this.cloudSubmitKeys.settle("cloud.submit", result.ok ? null : result.error);
-    }
+    if (result.ok) this.cloudSubmitKeys.settle(scope, null);
     return result;
   }
 

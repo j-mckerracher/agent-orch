@@ -163,25 +163,11 @@ function realIdFields(value: unknown, idField = false): void {
 /** The daemon waits up to 15 s for Pi; the desktop request must outlast that. */
 const STEER_REQUEST_TIMEOUT_MS = 20_000;
 
-/** The daemon's fixed refusals for unset cloud configuration: the origin and invoker, or the bucket. */
-const CLOUD_NOT_CONFIGURED: Record<string, true> = {
-  "no cloud origin and invoker are configured for this daemon": true,
-  "no storage bucket is configured, so no signed transfer is made": true,
-};
+/** Bounds `cloud.submit`: the daemon exports the source, uploads its archive and starts the run before it answers. */
+const CLOUD_SOURCE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
 
-/**
- * Gives a missing-configuration refusal its own kind; any other error passes through unchanged.
- * shortcut: matches the daemon's fixed refusal text, since it has no typed code for missing configuration; upgrade when it does.
- */
-function cloudCall<T>(request: Promise<T>): Promise<T> {
-  return request.catch((error: unknown) => {
-    const failure = asDaemonError(error);
-    if (failure.kind === "invalid-params" && CLOUD_NOT_CONFIGURED[failure.message] === true) {
-      throw new DaemonError("cloud-not-configured", failure.message, failure.code);
-    }
-    throw failure;
-  });
-}
+/** Bounds `cloud.fetch` and `cloud.result_import`: the daemon downloads and verifies the result bundle before it answers. */
+const CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 
 /** `sessions.attach` / `sessions.detach`: whether this connection holds the single steer writer claim. */
 export interface SessionClaim {
@@ -1050,28 +1036,29 @@ export class DaemonApi {
     return this.session.request("cli_permissions.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
   }
 
-  /** Exports the commit and creates a cloud run. User-only; needs `cloud`. Keep `request_uuid` across retries. */
+  /**
+   * Exports the commit and creates a cloud run. User-only; needs `cloud`. Keep `request_uuid` across retries.
+   * Send it on a connection of its own (`ConnectionManager.onSeparateConnection`): the daemon answers only after the upload.
+   */
   async cloudSubmit(params: CloudSubmitParams): Promise<CloudSubmitReceiptWire> {
     realId(params.task_id);
     if (params.assignment_id) realId(params.assignment_id);
-    return cloudCall(this.session.request<CloudSubmitReceiptWire>("cloud.submit", params));
+    return this.session.request("cloud.submit", params, CLOUD_SOURCE_UPLOAD_TIMEOUT_MS);
   }
 
   /** One cloud run's status. A read; needs `cloud`. */
   async cloudStatus(runId: string): Promise<CloudRunViewWire> {
-    return cloudCall(this.session.request<CloudRunViewWire>("cloud.status", { run_id: realId(runId) }));
+    return this.session.request("cloud.status", { run_id: realId(runId) });
   }
 
-  /** Log pages from `cursor`, following `next_cursor` for up to `maxPages` pages. A read; needs `cloud`. */
-  async cloudLogs(runId: string, cursor?: string, limit?: number, maxPages?: number): Promise<CloudLogsWire> {
-    return cloudCall(
-      this.session.request<CloudLogsWire>("cloud.logs", { run_id: realId(runId), cursor, limit, max_pages: maxPages }),
-    );
+  /** One log page from `cursor`. A read; needs `cloud`. */
+  async cloudLogs(runId: string, cursor?: string, limit?: number): Promise<CloudLogsWire> {
+    return this.session.request("cloud.logs", { run_id: realId(runId), cursor, limit });
   }
 
   /** Cancels a cloud run. User-only; needs `cloud`. */
   async cloudCancel(runId: string): Promise<CloudRunViewWire> {
-    return cloudCall(this.session.request<CloudRunViewWire>("cloud.cancel", { run_id: realId(runId) }));
+    return this.session.request("cloud.cancel", { run_id: realId(runId) });
   }
 
   /** Exports a commit and its task file into `out_dir`. User-only; needs `cloud`. */
@@ -1079,18 +1066,20 @@ export class DaemonApi {
     return this.session.request("cloud.source_export", params);
   }
 
-  /** Downloads a finished run's verified result into `outDir`. User-only; needs `cloud`. */
+  /**
+   * Downloads a finished run's verified result into `outDir`. User-only; needs `cloud`.
+   * Send it on a connection of its own (`ConnectionManager.onSeparateConnection`).
+   */
   async cloudFetch(runId: string, outDir: string): Promise<CloudFetchWire> {
-    return cloudCall(
-      this.session.request<CloudFetchWire>("cloud.fetch", { run_id: realId(runId), out_dir: outDir }),
-    );
+    return this.session.request("cloud.fetch", { run_id: realId(runId), out_dir: outDir }, CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS);
   }
 
-  /** Imports a finished run's result as a local review branch in `repo`. User-only; needs `cloud`. */
+  /**
+   * Imports a finished run's result as a local review branch in `repo`. User-only; needs `cloud`.
+   * Send it on a connection of its own (`ConnectionManager.onSeparateConnection`).
+   */
   async cloudResultImport(runId: string, repo: string): Promise<CloudResultImportWire> {
-    return cloudCall(
-      this.session.request<CloudResultImportWire>("cloud.result_import", { run_id: realId(runId), repo }),
-    );
+    return this.session.request("cloud.result_import", { run_id: realId(runId), repo }, CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS);
   }
 
   /** DPES-1108 phase 6. One memory document with its archive and limits. A read; needs `standing_approvals`. */

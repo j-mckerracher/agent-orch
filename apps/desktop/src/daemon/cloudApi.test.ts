@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DaemonApi } from "./api";
 import { DaemonSession } from "./session";
 import { ALL_CAPABILITIES } from "./types";
-import { FakeDaemon, StubRpcError } from "../test/fakeDaemon";
+import { FakeDaemon } from "../test/fakeDaemon";
 
 const RUN = "run_0123456789abcdef0123456789abcdef";
 const SUBMIT = {
@@ -64,28 +64,15 @@ describe("DaemonApi cloud client (DPES-881)", () => {
   });
 
   it.each([
-    "no cloud origin and invoker are configured for this daemon",
-    "no storage bucket is configured, so no signed transfer is made",
-  ])("maps the daemon's missing-configuration refusal %j to cloud-not-configured", async (message) => {
+    ["cloud.submit", (api: DaemonApi) => api.cloudSubmit(SUBMIT)],
+    ["cloud.fetch", (api: DaemonApi) => api.cloudFetch(RUN, "/out")],
+    ["cloud.result_import", (api: DaemonApi) => api.cloudResultImport(RUN, "/repo")],
+  ] as const)("waits for a %s answer past the session's default request timeout", async (method, call) => {
     const fake = new FakeDaemon();
-    fake.stub("cloud.submit", () => {
-      throw new StubRpcError(-32602, message);
-    });
-    const api = await apiFor(fake);
-    await expect(api.cloudSubmit(SUBMIT)).rejects.toMatchObject({
-      kind: "cloud-not-configured",
-      code: -32602,
-      message,
-    });
-  });
-
-  it("leaves other invalid-params refusals as invalid-params", async () => {
-    const fake = new FakeDaemon();
-    fake.stub("cloud.status", () => {
-      throw new StubRpcError(-32602, "run_id is not a valid run");
-    });
-    const api = await apiFor(fake);
-    await expect(api.cloudStatus(RUN)).rejects.toMatchObject({ kind: "invalid-params" });
+    fake.stub(method, { ok: true });
+    fake.delayNext(method, 50);
+    const api = new DaemonApi(new DaemonSession(await fake.open(ALL_CAPABILITIES), { requestTimeoutMs: 10 }));
+    await expect(call(api)).resolves.toEqual({ ok: true });
   });
 
   it("rejects a cloud call on a closed session as disconnected, sending nothing", async () => {
