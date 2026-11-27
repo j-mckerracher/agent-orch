@@ -1,0 +1,616 @@
+//! Cloud admission (DPES-882): the target is named first, then the grant, then the queue's room; each
+//! refusal is typed, and a refused submission writes nothing. Fakes only: no cloud client is built.
+
+use std::sync::Arc;
+
+use orchestrator_core::contract::EXECUTION_TARGET_REQUIRED;
+use orchestrator_core::execution_guard::CloudRefusal;
+use orchestrator_core::records::Project;
+use orchestrator_store::ProjectDefaultsRow;
+use serde_json::{json, Value};
+
+use super::cloud::cloud_refusal;
+use super::*;
+use crate::base_resolver::BaseResolver;
+use crate::executor::{CloudCaps, CloudRunSettings};
+use orchestrator_git::{Error as GitError, Repository};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::cloud::{
+    origin_repository_from_url, submit_attempts, submit_cloud_run_with, LaunchFailure, Uploader,
+};
+use orchestrator_cloud::limits::{
+    CLOUD_RUNTIME_SECONDS, CLOUD_SUBMIT_ATTEMPTS, CLOUD_SUBMIT_BACKOFF_SECS,
+};
+use orchestrator_cloud::source::SourceExport;
+use orchestrator_cloud::{submit, Error as CloudError};
+use orchestrator_core::task::TaskState;
+
+const RUN_ID: &str = "run_0123456789abcdef0123456789abcdef";
+
+const PROJECT: &str = "project-cloud";
+
+fn daemon() -> (tempfile::TempDir, DaemonApi) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = ExecutorConfig::for_data_dir(directory.path());
+    let api = DaemonApi::with_config(
+        directory.path(),
+        config,
+        Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+        Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+    )
+    .unwrap();
+    (directory, api)
+}
+
+/// Registers `PROJECT`, whose defaults grant cloud execution when `granted`.
+fn project(api: &DaemonApi, granted: bool) {
+    project_at(api, PROJECT, granted);
+}
+
+/// Registers `PROJECT` rooted at `root`, whose defaults grant cloud execution when `granted`.
+fn project_at(api: &DaemonApi, root: &str, granted: bool) {
+    api.store
+        .register_project(&Project {
+            id: PROJECT.to_owned(),
+            root_path: root.to_owned(),
+            settings: json!({}),
+        })
+        .unwrap();
+    set_grant(api, granted);
+}
+
+/// Sets `PROJECT`'s cloud grant. The mode stays direct-pr, so only the grant changes.
+fn set_grant(api: &DaemonApi, granted: bool) {
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: PROJECT.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: granted,
+        })
+        .unwrap();
+}
+
+/// A `tasks.submit` body for a `pi` task on the protocol's model, with `target` when given.
+fn submit_params(target: Option<&str>) -> Value {
+    let mut contract = json!({
+        "project_id": PROJECT,
+        "objective": "Add a unit test.",
+        "kind": "Implement",
+        "agent": "pi",
+        "dependencies": [],
+        "autonomy": "WorkspaceWrites",
+        "max_retries": 0,
+        "max_repairs": 0,
+        "model_selection": {"model": "gemini-3.8-flash", "effort": "low"},
+        "permission": "restricted",
+        "profile": "standard",
+    });
+    if let Some(target) = target {
+        contract["execution_target"] = json!(target);
+    }
+    json!({"idempotency_key": "cloud-1", "contract": contract})
+}
+
+fn parsed(target: Option<&str>) -> TaskSubmission {
+    serde_json::from_value(submit_params(target)["contract"].clone()).unwrap()
+}
+
+#[test]
+fn a_submission_that_names_no_target_is_refused_before_anything_is_written() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    assert_eq!(
+        api.submit_task(submit_params(None)),
+        Err(RpcError::InvalidParamsDetail(
+            EXECUTION_TARGET_REQUIRED.to_owned()
+        ))
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
+fn a_cloud_submission_without_a_grant_is_forbidden_and_writes_no_task() {
+    let (_directory, api) = daemon();
+    project(&api, false);
+    assert_eq!(
+        api.submit_task(submit_params(Some("cloud"))),
+        Err(RpcError::Forbidden)
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
+fn an_ungranted_cloud_submission_on_a_full_queue_is_forbidden_not_capacity() {
+    let (_directory, mut api) = daemon();
+    project(&api, false);
+    api.config.cloud_caps.max_queued = 0;
+    assert_eq!(
+        api.submit_task(submit_params(Some("cloud"))),
+        Err(RpcError::Forbidden)
+    );
+}
+
+#[test]
+fn a_granted_cloud_submission_on_a_full_queue_is_transient_capacity_and_writes_no_task() {
+    let (_directory, mut api) = daemon();
+    project(&api, true);
+    api.config.cloud_caps.max_queued = 0;
+    assert_eq!(
+        api.submit_task(submit_params(Some("cloud"))),
+        Err(RpcError::CapacityExhausted)
+    );
+    assert!(api.store.list().unwrap().is_empty());
+}
+
+#[test]
+fn a_granted_cloud_submission_with_room_in_the_queue_passes_admission() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    assert_eq!(api.cloud_admission(&parsed(Some("cloud"))), Ok(()));
+}
+
+#[test]
+fn only_a_retryable_refusal_is_the_transient_capacity_error() {
+    let refusals = [
+        CloudRefusal::Unauthorized,
+        CloudRefusal::QueueFull { limit: 1 },
+        CloudRefusal::ConcurrencyFull { limit: 1 },
+        CloudRefusal::SourceTooLarge { bytes: 2, limit: 1 },
+        CloudRefusal::InvalidRequest { field: "model" },
+    ];
+    for refusal in refusals {
+        let transient = matches!(cloud_refusal(refusal.clone()), RpcError::CapacityExhausted);
+        assert_eq!(transient, refusal.retryable(), "{refusal:?}");
+    }
+    assert_eq!(
+        cloud_refusal(CloudRefusal::Unauthorized),
+        RpcError::Forbidden
+    );
+    assert!(matches!(
+        cloud_refusal(CloudRefusal::InvalidRequest { field: "model" }),
+        RpcError::InvalidParamsDetail(_)
+    ));
+}
+
+fn environment<'a>(
+    vars: &'a [(&'static str, &'static str)],
+) -> impl Fn(&str) -> Result<String, std::env::VarError> + 'a {
+    move |name| {
+        vars.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+            .ok_or(std::env::VarError::NotPresent)
+    }
+}
+
+#[test]
+fn cloud_count_overrides_are_accepted_only_from_one_to_their_ceiling() {
+    let defaults = CloudCaps::default();
+    assert_eq!(CloudCaps::from_vars(environment(&[])), Ok(defaults));
+    let raised = CloudCaps::from_vars(environment(&[
+        ("AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS", "10000"),
+        ("AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS", "1000000"),
+    ]))
+    .unwrap();
+    assert_eq!(raised.max_concurrent, 10_000);
+    assert_eq!(raised.max_queued, 1_000_000);
+    for refused in ["0", "10001", "many", "-1"] {
+        assert!(
+            CloudCaps::from_vars(environment(&[(
+                "AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS",
+                refused
+            )]))
+            .is_err(),
+            "{refused}"
+        );
+    }
+    assert!(CloudCaps::from_vars(environment(&[(
+        "AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS",
+        "1000001"
+    )]))
+    .is_err());
+}
+
+#[test]
+fn a_missing_cloud_setting_fails_the_task_before_any_export_or_upload() {
+    let (_directory, mut api) = daemon();
+    project(&api, true);
+    api.config.cloud_run = Err(crate::executor::CloudRunSettingsError::Missing(
+        "AGENT_ORCH_CLOUD_TARGET",
+    ));
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
+    // Nothing was exported, so no request id was minted and nothing was uploaded.
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+#[test]
+fn an_origin_with_credentials_is_refused_and_never_stripped() {
+    assert!(origin_repository_from_url(
+        concat!("https://", "x-access-token", ":", "ghp_secret", "@github.com/octo/demo.git")
+    )
+    .is_err());
+    assert!(origin_repository_from_url("https://user@github.com/octo/demo").is_err());
+    assert!(origin_repository_from_url("ssh://git@github.com/octo/demo.git").is_err());
+    assert!(origin_repository_from_url("git@github.com:octo/demo.git").is_err());
+    assert_eq!(
+        origin_repository_from_url("ssh://github.com/octo/demo.git"),
+        Ok("octo/demo".to_owned())
+    );
+    assert_eq!(
+        origin_repository_from_url("https://github.com/octo/demo"),
+        Ok("octo/demo".to_owned())
+    );
+    assert!(origin_repository_from_url("https://gitlab.com/octo/demo").is_err());
+}
+
+fn git(directory: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn a_task_whose_origin_carries_credentials_fails_before_any_upload() {
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), &["init", "-q"]);
+    git(
+        repository.path(),
+        &[
+            "remote",
+            "add",
+            "origin",
+            concat!("https://", "user", ":", "token", "@github.com/octo/demo.git"),
+        ],
+    );
+    let (_directory, api) = daemon();
+    project_at(&api, &repository.path().display().to_string(), true);
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+/// Stands in for the base resolver with a commit the test repository has. Admission pins it, and
+/// the export reads it; the fake resolver names a commit the repository does not have.
+struct PinnedBase(String);
+
+impl BaseResolver for PinnedBase {
+    fn resolve(&self, _project_id: &str, _base_branch: Option<&str>) -> Result<String, GitError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A granted GitHub project on a repository with one commit, whose admission pins that commit.
+fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), &["init", "-q"]);
+    git(
+        repository.path(),
+        &["remote", "add", "origin", "https://github.com/octo/demo.git"],
+    );
+    git(
+        repository.path(),
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    );
+    let base = Repository::new(repository.path())
+        .unwrap()
+        .resolve_base_ref("HEAD")
+        .unwrap();
+    let (directory, mut api) = daemon();
+    api.base_resolver = Arc::new(PinnedBase(base));
+    api.config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+    });
+    project_at(&api, &repository.path().display().to_string(), true);
+    (repository, directory, api)
+}
+
+#[test]
+fn a_revoked_grant_cancels_the_queued_task_and_uploads_nothing() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    set_grant(&api, false);
+    let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Cancelled);
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+#[test]
+fn a_full_run_slot_leaves_the_task_queued_and_uploads_nothing() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    api.config.cloud_caps.max_concurrent = 0;
+    let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+#[test]
+fn an_oversized_source_fails_the_task_before_any_upload() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.config.cloud_caps.source_max_bytes = 0;
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+#[test]
+fn a_source_within_the_limit_is_uploaded_once_and_starts_the_run() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Running);
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+/// A test upload: records each request as (request id, archive digest) and answers with `answer`. It
+/// never sleeps, so a retry runs at once.
+#[derive(Clone)]
+struct Recorder {
+    sent: Rc<RefCell<Vec<(Option<String>, String)>>>,
+    answer: fn() -> Result<Value, CloudError>,
+}
+
+impl Recorder {
+    fn answering(answer: fn() -> Result<Value, CloudError>) -> Self {
+        Self {
+            sent: Rc::default(),
+            answer,
+        }
+    }
+}
+
+impl Uploader for Recorder {
+    fn upload(&self, request: &submit::SubmitRequest) -> Result<Value, CloudError> {
+        self.sent.borrow_mut().push((
+            request.request_uuid.clone(),
+            request.source.archive_sha256.clone(),
+        ));
+        (self.answer)()
+    }
+
+    fn pause(&self, _: Duration) {}
+}
+
+fn submit_request() -> submit::SubmitRequest {
+    submit::SubmitRequest {
+        source: SourceExport {
+            base_sha: "a".repeat(40),
+            source_digest: "b".repeat(64),
+            task_digest: "c".repeat(64),
+            archive_path: PathBuf::from("archive.tar"),
+            archive_sha256: "d".repeat(64),
+            archive_size: 9,
+        },
+        target: "target-one".to_owned(),
+        harness: "pi".to_owned(),
+        model: "model-one".to_owned(),
+        thinking: "low".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+        max_runtime_seconds: CLOUD_RUNTIME_SECONDS,
+        task_id: "task-one".to_owned(),
+        workflow_correlation: "task-one".to_owned(),
+        origin_repository: "octo/demo".to_owned(),
+        assignment_id: None,
+        request_uuid: Some("uuid-1".to_owned()),
+    }
+}
+
+fn http(code: &str) -> CloudError {
+    CloudError::Http {
+        status: 409,
+        code: code.to_owned(),
+        message: String::new(),
+        retryable: false,
+    }
+}
+
+/// The durable attempt count a fresh store hands out: 1, 2, 3, ...
+fn attempt_counter() -> impl FnMut() -> Result<u32, RpcError> {
+    let mut count = 0;
+    move || {
+        count += 1;
+        Ok(count)
+    }
+}
+
+#[test]
+fn a_lost_answer_is_retried_with_the_same_uuid_and_the_same_source() {
+    let mut request = submit_request();
+    let digest = request.source.archive_sha256.clone();
+    let mut sent = Vec::new();
+    let mut pauses = Vec::new();
+    let receipt = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        |attempt| {
+            sent.push((
+                attempt.request_uuid.clone(),
+                attempt.source.archive_sha256.clone(),
+            ));
+            if sent.len() == 1 {
+                Err(CloudError::NoAnswer)
+            } else {
+                Ok(json!({"run_id": RUN_ID}))
+            }
+        },
+        |_, _| panic!("a lost answer mints no fresh request id"),
+        |pause| pauses.push(pause),
+    )
+    .unwrap();
+    assert_eq!(receipt["run_id"], RUN_ID);
+    assert_eq!(sent, vec![(Some("uuid-1".to_owned()), digest.clone()); 2]);
+    assert_eq!(pauses, [Duration::from_secs(CLOUD_SUBMIT_BACKOFF_SECS)]);
+}
+
+#[test]
+fn exhausted_lost_answers_are_a_refusal_and_back_off_by_doubling() {
+    let mut request = submit_request();
+    let mut sent = 0;
+    let mut pauses = Vec::new();
+    let failure = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        |_| {
+            sent += 1;
+            Err(CloudError::NoAnswer)
+        },
+        |_, _| panic!("no expired id"),
+        |pause| pauses.push(pause),
+    )
+    .unwrap_err();
+    assert_eq!(sent, CLOUD_SUBMIT_ATTEMPTS as usize);
+    assert!(matches!(
+        failure,
+        LaunchFailure::Refused(CloudRefusal::SubmitAttemptsExhausted { attempts }) if attempts == CLOUD_SUBMIT_ATTEMPTS
+    ));
+    let expected: Vec<Duration> = (1..CLOUD_SUBMIT_ATTEMPTS)
+        .map(|retry| Duration::from_secs(CLOUD_SUBMIT_BACKOFF_SECS << (retry - 1)))
+        .collect();
+    assert_eq!(pauses, expected);
+}
+
+#[test]
+fn an_expired_request_id_is_rotated_and_the_rotated_id_is_submitted_again() {
+    let mut request = submit_request();
+    let mut sent = Vec::new();
+    let mut rotated = Vec::new();
+    let receipt = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        |attempt| {
+            sent.push(attempt.request_uuid.clone());
+            if sent.len() == 1 {
+                Err(http(submit::IDEMPOTENCY_EXPIRED))
+            } else {
+                Ok(json!({"run_id": RUN_ID}))
+            }
+        },
+        |expired, fresh| {
+            assert_eq!(expired, "uuid-1");
+            rotated.push(fresh.to_owned());
+            Ok(fresh.to_owned())
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(receipt["run_id"], RUN_ID);
+    assert_eq!(rotated.len(), 1);
+    assert_ne!(rotated[0], "uuid-1");
+    assert_eq!(
+        sent,
+        vec![Some("uuid-1".to_owned()), Some(rotated[0].clone())]
+    );
+}
+
+#[test]
+fn a_durable_count_past_the_cap_is_refused_without_sending() {
+    let mut request = submit_request();
+    let mut sent = 0;
+    let failure = submit_attempts(
+        &mut request,
+        || Ok(CLOUD_SUBMIT_ATTEMPTS + 1),
+        |_| {
+            sent += 1;
+            Ok(json!({}))
+        },
+        |_, _| panic!("no rotation past the cap"),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(sent, 0);
+    assert!(matches!(
+        failure,
+        LaunchFailure::Refused(CloudRefusal::SubmitAttemptsExhausted { .. })
+    ));
+}
+
+#[test]
+fn any_other_refusal_is_permanent_with_no_retry_and_no_new_uuid() {
+    let mut request = submit_request();
+    let mut sent = 0;
+    let failure = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        |_| {
+            sent += 1;
+            Err(http("invalid_request"))
+        },
+        |_, _| panic!("a permanent refusal mints no fresh request id"),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(sent, 1);
+    assert!(matches!(
+        failure,
+        LaunchFailure::Refused(CloudRefusal::SubmitRejected { .. })
+    ));
+}
+
+#[test]
+fn a_cloud_admission_journals_the_guard_verdict_beside_the_target() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let events = api.store.task_events_after(&id, 0, 100).unwrap();
+    let admitted = events
+        .iter()
+        .find(|event| event.payload.get("guard").is_some())
+        .expect("the cloud admission journals its guard verdict");
+    assert_eq!(
+        admitted.payload["guard"],
+        orchestrator_core::execution_guard::GUARD_ADMITTED
+    );
+    assert_eq!(admitted.payload["execution_target"], "cloud");
+}

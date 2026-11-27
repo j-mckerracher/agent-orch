@@ -27,6 +27,7 @@ fn task_action(code: &str, delivery: &str) -> String {
 fn task_action_for(code: &str, delivery: &str, objective: &str) -> String {
     json!({
         "kind": "task.propose",
+        "execution_target": "local",
         "project": code,
         "objective": objective,
         "agent": "codex",
@@ -68,6 +69,7 @@ fn set_row(api: &DaemonApi, mode: &str) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
 }
@@ -535,6 +537,7 @@ fn set_local_row(api: &DaemonApi) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
 }
@@ -551,6 +554,7 @@ fn inheriting_submit(project_id: &str) -> Value {
     json!({
         "idempotency_key": "inherit",
         "contract": {
+            "execution_target": "local",
             "project_id": project_id,
             "parent_id": null,
             "objective": OBJECTIVE,
@@ -885,6 +889,54 @@ fn set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing(
             "rules": null
         })
     );
+}
+
+#[test]
+fn set_defaults_refuses_cloud_execution_on_a_local_only_project_and_stores_nothing() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let before = call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap();
+    assert_eq!(
+        call(
+            &api,
+            "projects.set_defaults",
+            set_params(
+                ALPHA,
+                "refuse-cloud",
+                json!({"mode": "local-only", "cloud_execution": true}),
+            ),
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "cloud execution needs a direct-pr or no-mistakes project, not local-only".to_owned()
+        ))
+    );
+    assert_eq!(
+        call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_cloud_flag_stored_on_a_local_only_project_grants_no_cloud_execution() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: ALPHA.to_owned(),
+            mode: "local-only".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: true,
+        })
+        .unwrap();
+    let envelope = envelope_for(&api.store, Some(ALPHA), TaskKind::Implement).unwrap();
+    assert!(!envelope.execution_grants(ExecutionTarget::Cloud));
 }
 
 #[test]

@@ -14,7 +14,9 @@
 use crate::approval::ParameterDigest;
 use crate::assignment_profile::AssignmentProfile;
 use crate::authorization::Authorization;
-use crate::contract::{limits, ContractError, DeliveryPolicy, ModelSelection, TaskKind};
+use crate::contract::{
+    limits, ContractError, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind,
+};
 use crate::permission::PermissionLevel;
 use crate::project_mode::MergeMethod;
 use crate::task_envelope::{check_task, Denial};
@@ -161,7 +163,9 @@ impl ProposeTask {
         if self.permission.is_some_and(permission_above_auto) {
             return Some(AutonomyRefusal::ElevatedPermission);
         }
-        self.work_item.is_some().then_some(AutonomyRefusal::WorkItem)
+        self.work_item
+            .is_some()
+            .then_some(AutonomyRefusal::WorkItem)
     }
 }
 
@@ -512,6 +516,10 @@ pub struct ProposeTask {
     /// task as the provisional `standard` profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<AssignmentProfile>,
+    /// The execution target the task runs on (DPES-882). Absent is denied: `validate_proposal`
+    /// requires one. Left out when absent, so a stored digest stays valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<ExecutionTarget>,
 }
 
 /// A work item a `task.propose` carries. Its criteria are plain text, so a proposal cannot mark
@@ -1895,9 +1903,7 @@ impl ReplyFilter {
         }
         match self.held {
             Some(held) => match split_closed(&held) {
-                Some((block_text, after))
-                    if !after.lines().any(|line| is_fence_line(line)) =>
-                {
+                Some((block_text, after)) if !after.lines().any(|line| is_fence_line(line)) => {
                     let tail = if after.trim().is_empty() {
                         String::new()
                     } else {
@@ -1967,6 +1973,7 @@ mod tests {
     const CREATE: &str = r#"{"kind":"workstream.create","ref":"a","title":"Post-MVP work","summary":"Work after the MVP."}"#;
     const ADD_REF: &str = r#"{"kind":"objective.add","workstream_ref":"a","title":"Plan post-MVP scope","gates":["Scope list approved"]}"#;
     const PROPOSE: &str = r#"{"kind":"task.propose","project":"p-3fa9c1d2","objective":"Add unit tests for the retry module.","agent":"codex"}"#;
+    const PROPOSE_LOCAL: &str = r#"{"kind":"task.propose","execution_target":"local","project":"p-3fa9c1d2","objective":"Add unit tests for the retry module.","agent":"codex"}"#;
     const CANCEL: &str = r#"{"kind":"task.cancel","task_id":"task-1"}"#;
     const RETRY: &str = r#"{"kind":"task.retry","task_id":"task-1"}"#;
     const LINK: &str =
@@ -1976,6 +1983,7 @@ mod tests {
     fn propose(fields: &[(&str, Value)]) -> String {
         let mut action = json!({
             "kind": "task.propose",
+            "execution_target": "local",
             "project": "p-3fa9c1d2",
             "objective": "Add unit tests for the retry module.",
             "agent": "codex",
@@ -2575,7 +2583,7 @@ mod tests {
         assert_eq!(action.target_task(), None);
         assert_eq!(
             action.canonical(None).json,
-            r#"{"agent":"codex","delivery":"ReportOnly","kind":"task.propose","objective":"Add unit tests for the retry module.","objective_id":"obj-1","project":"p-3fa9c1d2","task_kind":"Investigate","workstream_id":"ws-1"}"#
+            r#"{"agent":"codex","delivery":"ReportOnly","execution_target":"local","kind":"task.propose","objective":"Add unit tests for the retry module.","objective_id":"obj-1","project":"p-3fa9c1d2","task_kind":"Investigate","workstream_id":"ws-1"}"#
         );
 
         // `PullRequest` parses so that the envelope, not the parser, denies it.
@@ -2674,7 +2682,7 @@ mod tests {
         let parsed = parse(&block(&explicit)).expect("valid block");
         assert_eq!(
             parsed.actions()[0].canonical(None).json,
-            r#"{"agent":"github-copilot","delivery":"LocalReview","effort":"high","kind":"task.propose","model":"gemini-4-neon","objective":"Add unit tests for the retry module.","project":"p-3fa9c1d2","task_kind":"Implement"}"#
+            r#"{"agent":"github-copilot","delivery":"LocalReview","effort":"high","execution_target":"local","kind":"task.propose","model":"gemini-4-neon","objective":"Add unit tests for the retry module.","project":"p-3fa9c1d2","task_kind":"Implement"}"#
         );
     }
 
@@ -2879,7 +2887,10 @@ mod tests {
 
     #[test]
     fn a_block_with_one_capitalized_permission_word_is_refused_whole() {
-        let text = block(&format!("{CREATE},{}", propose(&[("permission", json!("Auto"))])));
+        let text = block(&format!(
+            "{CREATE},{}",
+            propose(&[("permission", json!("Auto"))])
+        ));
         assert_eq!(
             parse_block(&text, BlockScope::Global).map(|_| ()),
             Err(BlockError::Malformed)
@@ -3345,7 +3356,7 @@ mod tests {
     #[test]
     fn a_checked_block_denies_only_a_pull_request_task_propose() {
         let pull_request = propose(&[("delivery", json!("PullRequest"))]);
-        let text = block(&format!("{CREATE},{PROPOSE},{pull_request},{CANCEL}"));
+        let text = block(&format!("{CREATE},{PROPOSE_LOCAL},{pull_request},{CANCEL}"));
         let parsed = parse(&text).expect("valid block");
         assert!((0..4).all(|index| parsed.denial(index).is_none()));
 
@@ -3395,6 +3406,7 @@ mod tests {
         let envelope = chat_task_envelope();
         for c in (0..=0xFFFF).filter_map(char::from_u32) {
             let action = ProposeTask {
+                execution_target: Some(ExecutionTarget::Local),
                 objective: format!("a{c}b"),
                 ..(*base).clone()
             };

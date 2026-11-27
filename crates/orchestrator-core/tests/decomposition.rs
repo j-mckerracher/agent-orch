@@ -1,3 +1,4 @@
+use orchestrator_core::contract::ContractError;
 use orchestrator_core::decomposition::{validate_proposal, DecompositionError};
 use serde_json::{json, Value};
 
@@ -7,6 +8,7 @@ fn task(title: &str, key: &str, objective: &str, dependencies: &[&str]) -> Value
         "contract": {
             "id": key,
             "project_id": "project",
+            "execution_target": "local",
             "parent_id": null,
             "objective": objective,
             "kind": "Implement",
@@ -45,8 +47,8 @@ fn assigns_canonical_ids_and_rewrites_dependencies() {
 
 #[test]
 fn reordered_json_keys_produce_same_plan() {
-    let contract_a = r#"{"id":"local","project_id":"project","parent_id":null,"objective":"Build widget","kind":"Implement","agent":"test-agent","dependencies":[],"verification":"None","delivery":"LocalReview","autonomy":"WorkspaceWrites","max_retries":0,"max_repairs":0}"#;
-    let contract_b = r#"{"max_repairs":0,"autonomy":"WorkspaceWrites","delivery":"LocalReview","verification":"None","dependencies":[],"agent":"test-agent","kind":"Implement","objective":"Build widget","parent_id":null,"project_id":"project","max_retries":0,"id":"local"}"#;
+    let contract_a = r#"{"id":"local","project_id":"project","execution_target":"local","parent_id":null,"objective":"Build widget","kind":"Implement","agent":"test-agent","dependencies":[],"verification":"None","delivery":"LocalReview","autonomy":"WorkspaceWrites","max_retries":0,"max_repairs":0}"#;
+    let contract_b = r#"{"max_repairs":0,"autonomy":"WorkspaceWrites","delivery":"LocalReview","verification":"None","dependencies":[],"agent":"test-agent","kind":"Implement","objective":"Build widget","parent_id":null,"project_id":"project","execution_target":"local","max_retries":0,"id":"local"}"#;
     let first = format!(
         r#"{{"objective":"Build widget","tasks":[{{"title":"Widget","contract":{contract_a}}}]}}"#
     );
@@ -236,4 +238,19 @@ fn rejects_duplicate_local_keys() {
     .unwrap_err();
 
     assert!(matches!(error, DecompositionError::DuplicateKey(key) if key == "same"));
+}
+
+#[test]
+fn a_plan_item_without_an_execution_target_is_refused() {
+    let mut item = task("Foundation", "local-a", "Build foundation", &[]);
+    item["contract"]
+        .as_object_mut()
+        .unwrap()
+        .remove("execution_target");
+    let error = validate_proposal(&proposal(vec![item])).unwrap_err();
+    assert!(matches!(
+        error,
+        DecompositionError::InvalidContracts { ref failures }
+            if failures.iter().any(|failure| matches!(failure.error, ContractError::ExecutionTargetRequired))
+    ));
 }

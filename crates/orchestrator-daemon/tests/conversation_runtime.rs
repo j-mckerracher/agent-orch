@@ -3384,6 +3384,7 @@ fn task_block(project: &str, delivery: &str) -> String {
         "mcao_actions": 1,
         "actions": [{
             "kind": "task.propose",
+            "execution_target": "local",
             "project": project,
             "objective": TASK_OBJECTIVE,
             "agent": "codex",
@@ -3450,6 +3451,7 @@ fn seed_idle_task(layout: &Layout, task_id: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     store
         .create(
@@ -4534,6 +4536,7 @@ fn seed_merge_target(layout: &Layout) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     store
         .create(
@@ -4583,6 +4586,7 @@ fn seed_merge_target(layout: &Layout) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
     let now = std::time::SystemTime::now()

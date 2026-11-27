@@ -1917,7 +1917,14 @@ pub(crate) async fn update_attempt_state_in(
         .await?;
     bump_task_version(transaction, task_id).await?;
     let payload = serde_json::json!({"attempt_id": attempt_id, "state": state});
-    append_durable_event(transaction, task_id, None, "attempt.state_changed", &payload).await
+    append_durable_event(
+        transaction,
+        task_id,
+        None,
+        "attempt.state_changed",
+        &payload,
+    )
+    .await
 }
 
 impl Store for SqliteStore {
@@ -2380,6 +2387,17 @@ pub(crate) async fn apply_task_event_in(
     task_id: &str,
     event: TaskEvent,
 ) -> Result<AuditEvent, StoreError> {
+    apply_task_event_with_fields_in(transaction, task_id, event, &[]).await
+}
+
+/// `apply_task_event_in`, journaling `fields` beside the state change: the cloud run id a start
+/// names, a refusal reason, or a request uuid (DPES-882).
+pub(crate) async fn apply_task_event_with_fields_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    event: TaskEvent,
+    fields: &[(&str, &str)],
+) -> Result<AuditEvent, StoreError> {
     let current = current_task_state(transaction, task_id).await?;
     let (next, audit) = task_transition(current, event)?;
     // A worker's own question must be closed before its work counts as done: the guard behind
@@ -2408,7 +2426,21 @@ pub(crate) async fn apply_task_event_in(
     if event == TaskEvent::RetryRequested {
         journal_relaunch(transaction, task_id).await?;
     }
-    let payload = serde_json::json!({"audit": &audit, "state": &next});
+    let mut payload = serde_json::json!({"audit": &audit, "state": &next});
+    if matches!(event, TaskEvent::Admit | TaskEvent::ExecutionStarted) {
+        let target: Option<String> = sqlx::query_scalar(
+            "SELECT json_extract(contract_json, '$.execution_target') FROM tasks WHERE id = ?",
+        )
+        .bind(task_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        if let Some(target) = target {
+            payload["execution_target"] = serde_json::json!(target);
+        }
+    }
+    for (key, value) in fields {
+        payload[*key] = serde_json::json!(value);
+    }
     append_durable_event(transaction, task_id, None, "task.transition", &payload).await?;
     Ok(audit)
 }
@@ -2533,6 +2565,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         }
     }
 

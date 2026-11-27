@@ -142,6 +142,20 @@ fn is_valid_effort(effort: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
+/// Where a task runs (DPES-882). `Local` is the daemon's own worker; `Cloud` is a motif-mcao-cloud
+/// run, admitted through `tasks.submit` only when the envelope grants it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionTarget {
+    Local,
+    Cloud,
+}
+
+/// The refusal text for a submission or proposal that names no execution target.
+pub const EXECUTION_TARGET_REQUIRED: &str = "execution_target is required: \"local\" or \"cloud\"";
+
 /// The persisted, validated contract for one unit of work.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TaskContract {
@@ -182,6 +196,10 @@ pub struct TaskContract {
     /// omitted from the contract JSON so existing digests are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_item: Option<WorkItem>,
+    /// Where the task runs (DPES-882). Absent only on a legacy record read from before the field;
+    /// `validate` refuses an absent target on create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<ExecutionTarget>,
 }
 
 /// Errors from [`validate`]. Each variant names the invariant that failed.
@@ -195,6 +213,8 @@ pub enum ContractError {
     DuplicateDependency,
     /// An agent was not resolved.
     EmptyAgent,
+    /// No execution target is named; a contract on create must say local or cloud.
+    ExecutionTargetRequired,
     /// A `Commands` verification gate carries no commands.
     EmptyVerificationCommands,
     /// A field exceeds its documented size bound; the payload names it.
@@ -259,6 +279,7 @@ impl std::fmt::Display for ContractError {
             ContractError::SelfDependency => write!(f, "task cannot depend on itself"),
             ContractError::DuplicateDependency => write!(f, "duplicate dependency"),
             ContractError::EmptyAgent => write!(f, "agent must be resolved"),
+            ContractError::ExecutionTargetRequired => write!(f, "{EXECUTION_TARGET_REQUIRED}"),
             ContractError::EmptyVerificationCommands => {
                 write!(
                     f,
@@ -301,6 +322,9 @@ impl std::error::Error for ContractError {}
 pub fn validate(contract: &TaskContract) -> Result<(), ContractError> {
     if contract.objective.trim().is_empty() {
         return Err(ContractError::EmptyObjective);
+    }
+    if contract.execution_target.is_none() {
+        return Err(ContractError::ExecutionTargetRequired);
     }
     if contract.agent.trim().is_empty() {
         return Err(ContractError::EmptyAgent);
@@ -480,6 +504,8 @@ pub struct TaskProposal {
     pub autonomy: AutonomyPolicy,
     pub max_retries: u32,
     pub max_repairs: u32,
+    /// The execution target the proposal names. An absent target is denied by `validate_proposal`.
+    pub execution_target: Option<ExecutionTarget>,
 }
 
 /// The result of validating a proposal against a caller's authorization
@@ -514,6 +540,8 @@ pub enum Validation {
 ///
 /// 3. **Verification.** The proposal must retain the authorized gate.
 ///
+/// 4. **Execution.** The proposal must name a target, and the envelope must grant it.
+///
 /// Delivery and autonomy are orthogonal; neither implies the other.
 pub fn validate_proposal(proposal: &TaskProposal, envelope: &Authorization) -> Validation {
     // Autonomy: the proposal must request exactly the autonomy the envelope
@@ -543,6 +571,17 @@ pub fn validate_proposal(proposal: &TaskProposal, envelope: &Authorization) -> V
             ),
         };
     }
+    // Execution: the proposal must name a target, and the envelope must grant it.
+    let Some(target) = proposal.execution_target else {
+        return Validation::Denied {
+            reason: EXECUTION_TARGET_REQUIRED.into(),
+        };
+    };
+    if !envelope.execution_grants(target) {
+        return Validation::Denied {
+            reason: format!("execution {target:?} is not among the envelope's authorized targets"),
+        };
+    }
     let probe = TaskContract {
         id: String::new(),
         project_id: String::new(),
@@ -559,6 +598,7 @@ pub fn validate_proposal(proposal: &TaskProposal, envelope: &Authorization) -> V
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: proposal.execution_target,
     };
     match validate(&probe) {
         Ok(()) => Validation::Accept,
@@ -591,6 +631,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(ExecutionTarget::Local),
         }
     }
 
@@ -599,7 +640,11 @@ mod tests {
         // Pins the pre-DPES-673 wire shape so digests and idempotency keys
         // computed over a contract JSON stay valid.
         assert_eq!(
-            serde_json::to_string(&contract()).unwrap(),
+            serde_json::to_string(&TaskContract {
+                execution_target: None,
+                ..contract()
+            })
+            .unwrap(),
             r#"{"id":"t1","project_id":"p1","parent_id":null,"objective":"Add unit tests","kind":"Implement","agent":"codex","dependencies":[],"verification":{"Commands":{"commands":[["cargo","test"]]}},"delivery":"LocalReview","autonomy":"WorkspaceWrites","max_retries":1,"max_repairs":1}"#
         );
     }
@@ -815,6 +860,7 @@ mod tests {
 
     fn proposal() -> TaskProposal {
         TaskProposal {
+            execution_target: Some(ExecutionTarget::Local),
             objective: "Add unit tests".into(),
             kind: TaskKind::Implement,
             agent: "codex".into(),
@@ -832,9 +878,19 @@ mod tests {
         delivery: &std::collections::BTreeSet<DeliveryPolicy>,
     ) -> Authorization {
         Authorization {
+            execution: [ExecutionTarget::Local].into_iter().collect(),
             autonomy,
             delivery: delivery.clone(),
             verification: VerificationPolicy::None,
+        }
+    }
+
+    fn granting(proposal: &TaskProposal, target: ExecutionTarget) -> Authorization {
+        Authorization {
+            autonomy: proposal.autonomy,
+            delivery: std::collections::BTreeSet::from([proposal.delivery]),
+            verification: proposal.verification.clone(),
+            execution: [target].into_iter().collect(),
         }
     }
 
@@ -893,11 +949,46 @@ mod tests {
         p.autonomy = AutonomyPolicy::ApprovalRequired;
         // Envelope that authorizes ApprovalRequired but no writes.
         let e = Authorization {
+            execution: [ExecutionTarget::Local].into_iter().collect(),
             autonomy: AutonomyPolicy::ApprovalRequired,
             delivery: std::collections::BTreeSet::from([DeliveryPolicy::LocalReview]),
             verification: VerificationPolicy::None,
         };
         assert_eq!(validate_proposal(&p, &e), Validation::Accept);
+    }
+
+    #[test]
+    fn a_proposal_without_an_execution_target_is_denied() {
+        let mut p = proposal();
+        p.execution_target = None;
+        assert!(matches!(
+            validate_proposal(&p, &granting(&p, ExecutionTarget::Local)),
+            Validation::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn a_cloud_proposal_is_accepted_only_when_the_envelope_grants_cloud() {
+        let mut p = proposal();
+        p.execution_target = Some(ExecutionTarget::Cloud);
+        assert!(matches!(
+            validate_proposal(&p, &granting(&p, ExecutionTarget::Local)),
+            Validation::Denied { .. }
+        ));
+        assert_eq!(
+            validate_proposal(&p, &granting(&p, ExecutionTarget::Cloud)),
+            Validation::Accept
+        );
+    }
+
+    #[test]
+    fn a_contract_without_an_execution_target_is_refused() {
+        let mut contract = contract();
+        contract.execution_target = None;
+        assert_eq!(
+            validate(&contract),
+            Err(ContractError::ExecutionTargetRequired)
+        );
     }
 
     #[test]

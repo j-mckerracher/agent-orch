@@ -5,16 +5,26 @@
 //! nowhere else, and signed storage URLs must name the configured bucket. Archives and bundles that
 //! the call does not keep go into an owner-only scratch directory, removed on return.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use orchestrator_cloud::{auth, import, source, submit, Client, Error as CloudError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::projects_defaults::envelope_for;
 use super::*;
-use crate::executor::CloudConfig;
+use crate::executor::{CloudConfig, CloudRunSettingsError, ExecutorConfig, Inner};
+use orchestrator_cloud::limits::{
+    CLOUD_DISPATCH_PAGE_SIZE, CLOUD_RUNTIME_SECONDS, CLOUD_SUBMIT_ATTEMPTS,
+    CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
+};
+use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
+use orchestrator_store::{SqliteStore, TaskRecord};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,7 +121,7 @@ impl DaemonApi {
                 assignment_id: params.assignment_id,
                 request_uuid: params.request_uuid,
             };
-            submit::submit(&client, &request).map_err(cloud_error)
+            submit_run(&client, &request)
         })
     }
 
@@ -208,6 +218,537 @@ fn cloud_error(error: CloudError) -> RpcError {
     }
 }
 
+/// The upload of an exported source, shared by `cloud.submit` and dispatch (DPES-882). The source must
+/// still be in its scratch directory until this returns.
+fn submit_run(client: &Client, request: &submit::SubmitRequest) -> Result<Value, RpcError> {
+    submit::submit(client, request).map_err(cloud_error)
+}
+
+/// The IPC answer to a refused cloud admission. Only a capacity refusal is transient
+/// (`CapacityExhausted`); a grant refusal is `Forbidden`; a request the protocol does not take is
+/// `InvalidParamsDetail`.
+pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
+    match refusal {
+        CloudRefusal::Unauthorized => RpcError::Forbidden,
+        CloudRefusal::QueueFull { .. } | CloudRefusal::ConcurrencyFull { .. } => {
+            RpcError::CapacityExhausted
+        }
+        CloudRefusal::SourceTooLarge { .. } => {
+            RpcError::InvalidParamsDetail("the source is larger than the cloud accepts".to_owned())
+        }
+        CloudRefusal::InvalidRequest { field } => RpcError::InvalidParamsDetail(format!(
+            "the cloud protocol does not accept this {field}"
+        )),
+        CloudRefusal::MissingSetting { setting } => {
+            RpcError::InvalidParamsDetail(format!("the daemon does not configure {setting}"))
+        }
+        CloudRefusal::InvalidSetting { setting } => {
+            RpcError::InvalidParamsDetail(format!("the daemon's {setting} is invalid"))
+        }
+        CloudRefusal::OriginRepository { reason } => {
+            RpcError::InvalidParamsDetail(reason.to_owned())
+        }
+        CloudRefusal::SubmitAttemptsExhausted { .. } | CloudRefusal::SubmitRejected { .. } => {
+            RpcError::Internal
+        }
+    }
+}
+
+impl DaemonApi {
+    /// Admission of a cloud submission (DPES-882), run before any write and before any upload: the
+    /// protocol's agent, model and thinking level; then the grant from the project's current
+    /// defaults; then room in the queue. Refusals are returned, not stored.
+    pub(super) fn cloud_admission(&self, submission: &TaskSubmission) -> Result<(), RpcError> {
+        let protocol = CloudProtocol {
+            harnesses: &submit::HARNESSES,
+            models: &submit::MODELS,
+            thinking: &submit::THINKING_LEVELS,
+        };
+        let selection = submission.model_selection.as_ref();
+        execution_guard::admission_contract(
+            &submission.agent,
+            selection.and_then(|selection| selection.model.as_deref()),
+            selection.and_then(|selection| selection.effort.as_deref()),
+            &protocol,
+        )
+        .map_err(cloud_refusal)?;
+        let granted = envelope_for(&self.store, Some(&submission.project_id), submission.kind)
+            .map_err(map_store_error)?
+            .execution_grants(ExecutionTarget::Cloud);
+        execution_guard::admission_authority(granted).map_err(cloud_refusal)?;
+        let limit = self.config.cloud_caps.max_queued;
+        let queued = self
+            .store
+            .count_cloud_tasks(TaskState::Queued, limit)
+            .map_err(map_store_error)?;
+        execution_guard::admission_capacity(queued, limit).map_err(cloud_refusal)
+    }
+}
+
+impl Inner {
+    /// Starts an upload worker for each queued cloud task that the free run slots and the upload bound
+    /// allow (DPES-882). The tick only claims tasks: the grant, the export and every submit attempt, with
+    /// its backoff, run on the worker.
+    pub(crate) fn dispatch_cloud_tasks(&self) {
+        let caps = self.config.cloud_caps;
+        let diag = &self.config.diagnostics;
+        let running = match self
+            .store
+            .count_cloud_tasks(TaskState::Running, caps.max_concurrent)
+        {
+            Ok(running) => running,
+            Err(error) => {
+                diag.error(
+                    "cloud",
+                    "cloud_dispatch_unreadable",
+                    &[("error", &error.to_string())],
+                );
+                return;
+            }
+        };
+        let budget = upload_budget(caps.max_concurrent, running, self.cloud_uploads_in_flight());
+        if budget == 0 {
+            return;
+        }
+        let mut started = 0;
+        let mut after = 0;
+        loop {
+            let page =
+                match self
+                    .store
+                    .cloud_task_page(TaskState::Queued, after, CLOUD_DISPATCH_PAGE_SIZE)
+                {
+                    Ok(page) => page,
+                    Err(error) => {
+                        diag.error(
+                            "cloud",
+                            "cloud_dispatch_unreadable",
+                            &[("error", &error.to_string())],
+                        );
+                        return;
+                    }
+                };
+            let Some(&(last, _)) = page.last() else {
+                return;
+            };
+            for (_, task_id) in page {
+                if started == budget {
+                    return;
+                }
+                if self.start_cloud_upload(task_id) {
+                    started += 1;
+                }
+            }
+            after = last;
+        }
+    }
+
+    /// Uploads in flight: the claims of workers that have not returned.
+    fn cloud_uploads_in_flight(&self) -> usize {
+        self.cloud_uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Starts the worker that submits `task_id`, unless a worker already holds it. Returns whether a worker
+    /// started. A worker that cannot start drops its claim with the closure, so nothing stays held.
+    fn start_cloud_upload(&self, task_id: String) -> bool {
+        let Some(claim) = UploadClaim::take(&self.cloud_uploads, task_id) else {
+            return false;
+        };
+        let store = Arc::clone(&self.store);
+        let config = self.config.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cloud-submit".to_owned())
+            .spawn(move || {
+                let claim = claim;
+                submit_cloud_run(&store, &config, &claim.task_id);
+            });
+        match spawned {
+            Ok(_) => true,
+            Err(error) => {
+                self.config.diagnostics.error(
+                    "cloud",
+                    "cloud_worker_unstarted",
+                    &[("error", &error.to_string())],
+                );
+                false
+            }
+        }
+    }
+}
+
+/// Where a launch uploads, and how it waits between submit attempts: the cloud client and the thread in
+/// production, a recording fake in tests (DPES-882).
+pub(super) trait Uploader {
+    fn upload(&self, request: &submit::SubmitRequest) -> Result<Value, CloudError>;
+
+    fn pause(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+}
+
+impl Uploader for Client {
+    fn upload(&self, request: &submit::SubmitRequest) -> Result<Value, CloudError> {
+        submit::submit(self, request)
+    }
+}
+
+/// A task's upload claim, held by its worker until the worker returns. Dropping it releases the claim, so
+/// a worker that never starts releases it too (DPES-882).
+struct UploadClaim {
+    uploads: Arc<Mutex<BTreeSet<String>>>,
+    task_id: String,
+}
+
+impl UploadClaim {
+    /// Claims `task_id`, or returns `None` when a worker already holds it.
+    fn take(uploads: &Arc<Mutex<BTreeSet<String>>>, task_id: String) -> Option<Self> {
+        let inserted = uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(task_id.clone());
+        inserted.then(|| Self {
+            uploads: Arc::clone(uploads),
+            task_id,
+        })
+    }
+}
+
+impl Drop for UploadClaim {
+    fn drop(&mut self) {
+        self.uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.task_id);
+    }
+}
+
+/// The upload slots a dispatch pass may fill: the free run slots, with uploads in flight counted as taken,
+/// capped by the uploads still allowed in flight (DPES-882).
+fn upload_budget(max_concurrent: usize, running: usize, in_flight: usize) -> usize {
+    max_concurrent
+        .saturating_sub(running + in_flight)
+        .min(CLOUD_SUBMIT_CONCURRENCY.saturating_sub(in_flight))
+}
+
+/// Why a launch did not start a run: a refusal the task fails with, or a fault that is not one.
+#[derive(Debug)]
+pub(super) enum LaunchFailure {
+    Refused(CloudRefusal),
+    Fault(RpcError),
+}
+
+impl From<RpcError> for LaunchFailure {
+    fn from(error: RpcError) -> Self {
+        Self::Fault(error)
+    }
+}
+
+impl LaunchFailure {
+    /// The reason the task's failure event journals.
+    fn reason(&self) -> String {
+        match self {
+            Self::Refused(refusal) => format!("{refusal:?}"),
+            Self::Fault(error) => format!("{error:?}"),
+        }
+    }
+}
+
+/// Dispatches one queued cloud task (DPES-882). The only path that uploads a cloud run. Order: the grant
+/// is re-checked (revoked: cancelled, nothing uploaded); a run slot must be free (none free: the task
+/// stays queued); then the launch, which starts the run or fails the task with its typed reason.
+pub(crate) fn submit_cloud_run(store: &SqliteStore, config: &ExecutorConfig, task_id: &str) {
+    submit_cloud_run_with(store, config, task_id, || connect(&config.cloud));
+}
+
+/// [`submit_cloud_run`] over any uploader. `connect` runs only after every refusal before the upload has passed.
+pub(super) fn submit_cloud_run_with<U: Uploader>(
+    store: &SqliteStore,
+    config: &ExecutorConfig,
+    task_id: &str,
+    connect: impl FnOnce() -> Result<U, RpcError>,
+) {
+    let diag = &config.diagnostics;
+    let caps = config.cloud_caps;
+    let task = match store.get(task_id) {
+        Ok(task) => task,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_task_unreadable",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            return;
+        }
+    };
+    let granted = match envelope_for(
+        store,
+        Some(task.contract.project_id.as_str()),
+        task.contract.kind,
+    ) {
+        Ok(envelope) => envelope.execution_grants(ExecutionTarget::Cloud),
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_grant_unreadable",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            return;
+        }
+    };
+    let running = match store.count_cloud_tasks(TaskState::Running, caps.max_concurrent) {
+        Ok(running) => running,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_dispatch_unreadable",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            return;
+        }
+    };
+    match execution_guard::dispatch_gate(granted, running, caps.max_concurrent) {
+        DispatchGate::Revoked => {
+            let reason = format!("{:?}", CloudRefusal::Unauthorized);
+            if let Err(error) = store.cancel_cloud_task(task_id, &reason) {
+                diag.error(
+                    "cloud",
+                    "cloud_cancel_failed",
+                    &[("task_id", task_id), ("error", &error.to_string())],
+                );
+            }
+            return;
+        }
+        DispatchGate::Wait(_) => return,
+        DispatchGate::Proceed => {}
+    }
+    let failure = match launch(store, config, task_id, &task, connect) {
+        Ok(run_id) => match store.start_cloud_run(task_id, &run_id) {
+            Ok(_) => return,
+            Err(error) => LaunchFailure::Fault(map_store_error(error)),
+        },
+        Err(failure) => failure,
+    };
+    let reason = failure.reason();
+    diag.warn(
+        "cloud",
+        "cloud_run_not_started",
+        &[("task_id", task_id), ("error", reason.as_str())],
+    );
+    // The request uuid, when a submit minted one, is already on the row: the failure records it too.
+    let request_uuid = store.cloud_request_uuid(task_id).ok().flatten();
+    if let Err(error) = store.fail_cloud_task(task_id, &reason, request_uuid.as_deref()) {
+        diag.error(
+            "cloud",
+            "cloud_failure_unrecorded",
+            &[("task_id", task_id), ("error", &error.to_string())],
+        );
+    }
+}
+
+/// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the run settings,
+/// the origin repository, the export and its size check, then the submit under the retry rules. Nothing
+/// is uploaded unless every earlier step passes. Returns the run id the service issued.
+fn launch<U: Uploader>(
+    store: &SqliteStore,
+    config: &ExecutorConfig,
+    task_id: &str,
+    task: &TaskRecord,
+    connect: impl FnOnce() -> Result<U, RpcError>,
+) -> Result<String, LaunchFailure> {
+    let settings = config.cloud_run.as_ref().map_err(|error| {
+        LaunchFailure::Refused(match error {
+            CloudRunSettingsError::Missing(setting) => {
+                CloudRefusal::MissingSetting { setting: *setting }
+            }
+            CloudRunSettingsError::Invalid(setting) => {
+                CloudRefusal::InvalidSetting { setting: *setting }
+            }
+        })
+    })?;
+    let project = store
+        .get_project(&task.contract.project_id)
+        .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?;
+    let origin_repository = origin_repository_of(Path::new(&project.root_path))
+        .map_err(|reason| LaunchFailure::Refused(CloudRefusal::OriginRepository { reason }))?;
+    let contract = &task.contract;
+    let base = task
+        .assignment
+        .as_ref()
+        .and_then(|assignment| assignment.base_commit.clone())
+        .ok_or_else(|| {
+            LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+                "the task has no pinned base commit".to_owned(),
+            ))
+        })?;
+    let model = contract
+        .model_selection
+        .as_ref()
+        .and_then(|selection| selection.model.clone());
+    let thinking = contract
+        .model_selection
+        .as_ref()
+        .and_then(|selection| selection.effort.clone());
+    let (Some(model), Some(thinking)) = (model, thinking) else {
+        return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+            "the cloud run needs a model and a thinking level".to_owned(),
+        )));
+    };
+    with_scratch(|scratch| {
+        let task_file = scratch.join("task.txt");
+        fs::write(&task_file, contract.objective.as_bytes())
+            .map_err(|error| internal("cloud", &error))?;
+        let exported = source::export(Path::new(&project.root_path), &base, &task_file, scratch)
+            .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
+        execution_guard::source_size(exported.archive_size, config.cloud_caps.source_max_bytes)
+            .map_err(LaunchFailure::Refused)?;
+        let uploader = connect()?;
+        // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
+        let request_uuid = store
+            .ensure_cloud_request(task_id, &submit::new_request_id())
+            .map_err(map_store_error)?;
+        let mut request = submit::SubmitRequest {
+            source: exported,
+            target: settings.target.clone(),
+            harness: contract.agent.clone(),
+            model,
+            thinking,
+            toolchain_profile: settings.toolchain_profile.clone(),
+            max_runtime_seconds: CLOUD_RUNTIME_SECONDS,
+            task_id: contract.id.clone(),
+            workflow_correlation: contract.id.clone(),
+            origin_repository,
+            assignment_id: None,
+            request_uuid: Some(request_uuid),
+        };
+        let receipt = submit_attempts(
+            &mut request,
+            || store.begin_cloud_attempt(task_id).map_err(map_store_error),
+            |sent| uploader.upload(sent),
+            |expired, fresh| rotate_request_uuid(store, task_id, expired, fresh),
+            |pause| uploader.pause(pause),
+        )?;
+        receipt["run_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(LaunchFailure::Fault(RpcError::Internal))
+    })
+}
+
+/// Submits `request` under the retry rules of DPES-882 decision 002-3. `begin` records each attempt in the
+/// store and returns the count so far, so the bound holds across a restart: past `CLOUD_SUBMIT_ATTEMPTS`
+/// the launch is refused without sending. A lost answer, or a refusal the service marks retryable, is
+/// retried with the same request id and source, after a backoff that doubles from `CLOUD_SUBMIT_BACKOFF_SECS`.
+/// An expired id is replaced by what `rotate` returns. Any other refusal is permanent.
+pub(super) fn submit_attempts(
+    request: &mut submit::SubmitRequest,
+    mut begin: impl FnMut() -> Result<u32, RpcError>,
+    mut send: impl FnMut(&submit::SubmitRequest) -> Result<Value, CloudError>,
+    mut rotate: impl FnMut(&str, &str) -> Result<String, RpcError>,
+    mut pause: impl FnMut(Duration),
+) -> Result<Value, LaunchFailure> {
+    let mut backoff = Duration::from_secs(CLOUD_SUBMIT_BACKOFF_SECS);
+    loop {
+        let count = begin()?;
+        if count > CLOUD_SUBMIT_ATTEMPTS {
+            return Err(LaunchFailure::Refused(
+                CloudRefusal::SubmitAttemptsExhausted {
+                    attempts: CLOUD_SUBMIT_ATTEMPTS,
+                },
+            ));
+        }
+        match send(request) {
+            Ok(receipt) => return Ok(receipt),
+            Err(CloudError::Http { code, .. }) if code == submit::IDEMPOTENCY_EXPIRED => {
+                let expired = request.request_uuid.clone().unwrap_or_default();
+                let fresh = submit::new_request_id();
+                request.request_uuid = Some(rotate(&expired, &fresh)?);
+            }
+            Err(
+                CloudError::NoAnswer
+                | CloudError::Http {
+                    retryable: true, ..
+                },
+            ) => {
+                // Back off only when another attempt is still allowed.
+                if count < CLOUD_SUBMIT_ATTEMPTS {
+                    pause(backoff);
+                    backoff *= 2;
+                }
+            }
+            Err(error) => {
+                return Err(LaunchFailure::Refused(CloudRefusal::SubmitRejected {
+                    detail: error.to_string(),
+                }))
+            }
+        }
+    }
+}
+
+/// Swaps an expired request id for `fresh` while the stored id is still `expired`. Otherwise another
+/// attempt already rotated it, so the stored id is the one to replay (DPES-882 decision 002-3).
+fn rotate_request_uuid(
+    store: &SqliteStore,
+    task_id: &str,
+    expired: &str,
+    fresh: &str,
+) -> Result<String, RpcError> {
+    if store
+        .rotate_cloud_request_uuid(task_id, expired, fresh)
+        .map_err(map_store_error)?
+    {
+        return Ok(fresh.to_owned());
+    }
+    store
+        .cloud_request_uuid(task_id)
+        .map_err(map_store_error)?
+        .ok_or(RpcError::Internal)
+}
+
+/// The `owner/name` of the project repository's `origin` remote (DPES-882 decision 002-1). A repository
+/// with no origin, or an origin the parser refuses, is a permanent refusal.
+fn origin_repository_of(root: &Path) -> Result<String, &'static str> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|_| "the project repository could not be read")?;
+    if !output.status.success() {
+        return Err("the project repository has no origin remote");
+    }
+    let url = std::str::from_utf8(&output.stdout).map_err(|_| "the origin URL is not UTF-8")?;
+    origin_repository_from_url(url.trim())
+}
+
+/// Parses `owner/name` from an origin URL: `https://github.com/`, `ssh://github.com/`, or `github.com:`
+/// (`.git` optional). Userinfo is refused in every form, the SSH user `git` included, and never stripped,
+/// so a credential in a remote is never kept or used (DPES-882 amendment A1). The refusal names `origin`,
+/// never the URL.
+pub(super) fn origin_repository_from_url(url: &str) -> Result<String, &'static str> {
+    let not_github = "the origin is not a GitHub repository";
+    let (authority, path) = match url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("ssh://"))
+    {
+        Some(rest) => rest.split_once('/').ok_or(not_github)?,
+        None => url.split_once(':').ok_or(not_github)?,
+    };
+    if authority.contains('@') {
+        return Err("the origin URL carries credentials, which the cloud path does not accept");
+    }
+    if authority != "github.com" {
+        return Err(not_github);
+    }
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if !submit::is_repository(path) {
+        return Err("the origin is not owner/name on GitHub");
+    }
+    Ok(path.to_owned())
+}
+
 /// Rejects a run id that is not `run_` and 32 lowercase hex digits, the protocol's RUN_ID_PATTERN.
 /// The id becomes part of a URL path, so this runs before any request is built.
 fn check_run_id(run_id: &str) -> Result<(), RpcError> {
@@ -226,7 +767,7 @@ fn check_run_id(run_id: &str) -> Result<(), RpcError> {
 
 /// Runs `work` in a fresh owner-only directory under the system temp directory, then removes it.
 /// Source archives and downloaded bundles are written there and nowhere else.
-fn with_scratch<T>(work: impl FnOnce(&Path) -> Result<T, RpcError>) -> Result<T, RpcError> {
+fn with_scratch<T, E: From<RpcError>>(work: impl FnOnce(&Path) -> Result<T, E>) -> Result<T, E> {
     let dir = std::env::temp_dir().join(format!("mao-cloud-{}", Uuid::new_v4()));
     orchestrator_private_fs::create_private_dir(&dir).map_err(|error| internal("cloud", &error))?;
     let result = work(&dir);

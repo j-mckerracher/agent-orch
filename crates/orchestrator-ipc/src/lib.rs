@@ -203,6 +203,9 @@ pub enum RpcError {
     SteerUnconfirmed,
     /// The connection does not hold the steer claim for the session (DPES-1095).
     SteerNotWriter,
+    /// Transient cloud capacity refusal: the queue or the run slots are full, and the same request
+    /// may succeed later (DPES-882).
+    CapacityExhausted,
     Internal,
 }
 
@@ -229,6 +232,7 @@ impl RpcError {
             Self::SteerRefused(_) => -32026,
             Self::SteerUnconfirmed => -32027,
             Self::SteerNotWriter => -32028,
+            Self::CapacityExhausted => -32029,
             Self::Internal => -32603,
         }
     }
@@ -258,6 +262,7 @@ impl RpcError {
             Self::SteerRefused(reason) => reason.as_str(),
             Self::SteerUnconfirmed => "the agent did not confirm the steer; delivery is unknown",
             Self::SteerNotWriter => "attach to this session before steering it",
+            Self::CapacityExhausted => "cloud capacity is exhausted; retry later",
             Self::Internal => "internal operation failed",
         }
     }

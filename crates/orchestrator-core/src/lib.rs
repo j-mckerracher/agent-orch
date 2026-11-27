@@ -23,6 +23,7 @@ pub mod charter;
 pub mod cli_permission;
 pub mod contract;
 pub mod decomposition;
+pub mod execution_guard;
 pub mod identity;
 pub mod interval;
 pub mod landing;

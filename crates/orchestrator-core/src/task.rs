@@ -146,8 +146,8 @@ pub enum AuditEvent {
     /// `Verifying -> VerificationFailed` on a failing
     /// [`TaskEvent::VerificationOutcome`] with no repair allowance left.
     VerificationFailed,
-    /// `Running -> Failed` on [`TaskEvent::ExecutionFailed`] with no retry
-    /// allowance left.
+    /// `Running -> Failed` on [`TaskEvent::ExecutionFailed`] with no retry allowance left, or
+    /// `Queued -> Failed` on it when a cloud run is refused before its upload starts.
     ExecutionFailed,
     /// `Failed | VerificationFailed -> Queued` on [`TaskEvent::RetryRequested`].
     RetryScheduled,
@@ -220,6 +220,12 @@ const MOVE: &[(TaskState, TaskEvent, TaskState, AuditEvent)] = &[
     ),
     (
         TaskState::Running,
+        TaskEvent::ExecutionFailed,
+        TaskState::Failed,
+        AuditEvent::ExecutionFailed,
+    ),
+    (
+        TaskState::Queued,
         TaskEvent::ExecutionFailed,
         TaskState::Failed,
         AuditEvent::ExecutionFailed,

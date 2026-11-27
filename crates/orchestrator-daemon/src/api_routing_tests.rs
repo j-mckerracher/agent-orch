@@ -19,7 +19,7 @@ use super::*;
 /// The `task.propose` action that routes `objective` to `workstream`.
 fn route_block(workstream: &str, objective: &str) -> String {
     format!(
-        r#"{{"kind": "task.propose", "project": "{}", "objective": "{objective}", "agent": "codex", "workstream_id": "{workstream}"}}"#,
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{}", "objective": "{objective}", "agent": "codex", "workstream_id": "{workstream}"}}"#,
         project_code(ALPHA)
     )
 }

@@ -459,6 +459,7 @@ mod tests {
             model_selection: None,
             permission: PermissionLevel::Restricted,
             work_item: None,
+            execution_target: Some(crate::contract::ExecutionTarget::Local),
         }
     }
 
@@ -686,9 +687,8 @@ mod tests {
             Path::new("/s"),
             WorkerTemplate::Full,
         );
-        assert!(enforced_brief.contains(
-            "These CLIs are denied until the user approves them: `gh`, `kubectl`."
-        ));
+        assert!(enforced_brief
+            .contains("These CLIs are denied until the user approves them: `gh`, `kubectl`."));
 
         let policy_only = Environment {
             cli_guard_enforced: false,

@@ -106,7 +106,7 @@ fn routed_work_runs_under_its_coordinator_and_returns_only_through_reports() {
         BlockScope::Project(&code),
         "c1",
         &format!(
-            r#"{{"kind": "task.propose", "project": "{code}", "objective": "Fix the export.", "agent": "codex", "request": "{request}"}}"#
+            r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "Fix the export.", "agent": "codex", "request": "{request}"}}"#
         ),
     );
     let made = approve(&api, &ids[0], "c1-approve");
@@ -364,7 +364,7 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
         &code,
         "c1",
         &format!(
-            r#"{{"kind": "task.propose", "project": "{code}", "objective": "Fix the export.", "agent": "codex", "request": "{request}"}}, {{"kind": "task.propose", "project": "{code}", "objective": "Work of my own.", "agent": "codex"}}, {{"kind": "coordinator.report", "verb": "caveat", "request": "{request}", "note": "CI is slow today."}}"#
+            r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "Fix the export.", "agent": "codex", "request": "{request}"}}, {{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "Work of my own.", "agent": "codex"}}, {{"kind": "coordinator.report", "verb": "caveat", "request": "{request}", "note": "CI is slow today."}}"#
         ),
     );
     assert_eq!(

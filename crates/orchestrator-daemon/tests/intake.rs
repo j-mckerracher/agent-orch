@@ -177,6 +177,7 @@ fn start_with_fake_agent(layout: &Layout) -> Daemon {
 
 fn submit(client: &mut Rpc, project: &str, key: &str, work_item: Option<Value>) -> Value {
     let mut contract = json!({
+            "execution_target": "local",
         "project_id": project,
         "parent_id": null,
         "objective": format!("objective of {key}"),

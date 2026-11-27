@@ -103,6 +103,7 @@ impl Rpc {
     /// `tasks.submit` of a task that names no delivery or verification unless `extra` does.
     fn submit(&mut self, project: &str, key: &str, extra: Value) -> Value {
         let mut contract = json!({
+            "execution_target": "local",
             "project_id": project,
             "parent_id": null,
             "objective": format!("objective of {key}"),

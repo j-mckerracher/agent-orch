@@ -864,6 +864,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(crate::contract::ExecutionTarget::Local),
         }
     }
 

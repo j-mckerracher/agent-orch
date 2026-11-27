@@ -11,18 +11,19 @@ use uuid::Uuid;
 
 use crate::api::Client;
 use crate::error::{Error, Result};
+use crate::limits::{CLOUD_RUNTIME_SECONDS, CLOUD_SOURCE_MAX_BYTES};
 use crate::source::SourceExport;
 use crate::transport::{retryable_status, Reply};
 
 const MEDIA_TYPE: &str = "application/x-tar";
 /// The only resource class the protocol defines; every run requests it.
 const CAPACITY: &str = "standard";
-const HARNESSES: [&str; 1] = ["pi"];
-const MODELS: [&str; 1] = ["gemini-3.8-flash"];
-const THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
-const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
+/// The harness, models and thinking levels the cloud protocol accepts. The daemon's cloud contract
+/// checks use these same sets.
+pub const HARNESSES: [&str; 1] = ["pi"];
+pub const MODELS: [&str; 1] = ["gemini-3.8-flash"];
+pub const THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
 const MIN_RUNTIME_SECONDS: u64 = 60;
-const MAX_RUNTIME_SECONDS: u64 = 2 * 60 * 60;
 const MAX_LOG_LIMIT: u32 = 500;
 /// States that follow an accepted start. A run in any other state did not start.
 const STARTED_STATES: [&str; 7] = [
@@ -37,6 +38,9 @@ const STARTED_STATES: [&str; 7] = [
 /// Attempts at the start. A lost or transient answer is retried with the identical body, which the
 /// service answers from the recorded receipt while the source generation is still held.
 const START_ATTEMPTS: u32 = 3;
+
+/// The service's code for a request id past its seven-day window. A submit that gets it takes a new id.
+pub const IDEMPOTENCY_EXPIRED: &str = "idempotency_expired";
 
 /// One exported source, submitted as one run. Keep `request_uuid` to retry a submit whose answer was
 /// lost. Without one, a fresh id is minted, so a lost answer cannot be retried safely.
@@ -239,11 +243,11 @@ fn check(request: &SubmitRequest) -> Result<()> {
     one_of("model", &request.model, &MODELS)?;
     one_of("thinking", &request.thinking, &THINKING_LEVELS)?;
     rule(
-        is_lower_id(&request.target, 3, 63),
+        is_target(&request.target),
         "target must be 3 to 63 characters: a lower-case letter, then lower-case letters, digits, or hyphens",
     )?;
     rule(
-        is_lower_id(&request.toolchain_profile, 2, 63),
+        is_toolchain_profile(&request.toolchain_profile),
         "toolchain_profile must be 2 to 63 characters: a lower-case letter, then lower-case letters, digits, or hyphens",
     )?;
     rule(
@@ -263,7 +267,7 @@ fn check(request: &SubmitRequest) -> Result<()> {
         "assignment_id must be 1 to 128 characters: a letter, then letters, digits, or _.:-",
     )?;
     rule(
-        (MIN_RUNTIME_SECONDS..=MAX_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
+        (MIN_RUNTIME_SECONDS..=CLOUD_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
         "max_runtime_seconds must be 60 to 7200",
     )?;
     rule(
@@ -283,7 +287,7 @@ fn check(request: &SubmitRequest) -> Result<()> {
         "archive_sha256 must be a 64-character lower-case hex SHA-256",
     )?;
     rule(
-        (1..=MAX_SOURCE_BYTES).contains(&source.archive_size),
+        (1..=CLOUD_SOURCE_MAX_BYTES).contains(&source.archive_size),
         "the source archive must be 1 byte to 512 MiB",
     )
 }
@@ -314,12 +318,18 @@ fn canonical_request_id(value: Option<&str>) -> Result<String> {
         .ok_or_else(|| Error::Refused("request_uuid must be an RFC 4122 version 7 UUID".to_owned()))
 }
 
+/// A fresh request id for a new submit. Persist it before the first attempt, so every retry and
+/// restart replays the same run (DPES-882 decision 002-3).
+pub fn new_request_id() -> String {
+    Uuid::now_v7().to_string()
+}
+
 /// A create (201) or its replay (200). A replay of a run still awaiting upload carries its capability.
 fn create(client: &Client, plan: &Plan) -> Result<Run> {
     let reply = client.create_run(&plan.body)?;
     let answer_status = reply.status;
     let body = reply.into_body().map_err(|error| match error {
-        Error::Http { status, code, .. } if code == "idempotency_expired" => Error::Http {
+        Error::Http { status, code, .. } if code == IDEMPOTENCY_EXPIRED => Error::Http {
             status,
             code,
             message: "the request id is past its seven-day window; submit with a new request UUID"
@@ -455,6 +465,16 @@ fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<()> {
     )
 }
 
+/// Whether `value` is a protocol `target`: 3 to 63 characters, the rule the daemon checks its configured target with.
+pub fn is_target(value: &str) -> bool {
+    is_lower_id(value, 3, 63)
+}
+
+/// Whether `value` is a protocol `toolchain_profile`: 2 to 63 characters, the same alphabet as a target.
+pub fn is_toolchain_profile(value: &str) -> bool {
+    is_lower_id(value, 2, 63)
+}
+
 /// A lower-case id: a letter, then lower-case letters, digits, or hyphens, within `min` to `max` bytes.
 fn is_lower_id(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&value.len())
@@ -482,7 +502,7 @@ fn is_correlation(value: &str) -> bool {
 }
 
 /// `owner/name`: an owner of up to 39 letters, digits, or hyphens, and a name of up to 100 characters.
-fn is_repository(value: &str) -> bool {
+pub fn is_repository(value: &str) -> bool {
     value.split_once('/').is_some_and(|(owner, name)| {
         (1..=39).contains(&owner.len())
             && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')

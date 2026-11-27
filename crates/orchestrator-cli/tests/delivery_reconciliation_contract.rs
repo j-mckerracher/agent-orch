@@ -149,23 +149,21 @@ fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
 }
 
 fn seed_task(store: &SqliteStore, project: &str, task: &str) {
-    let contract = TaskContract {
-        id: task.to_owned(),
-        project_id: project.to_owned(),
-        parent_id: None,
-        objective: "delivery reconciliation".to_owned(),
-        kind: TaskKind::Implement,
-        agent: "codex".to_owned(),
-        dependencies: Vec::new(),
-        verification: VerificationPolicy::None,
-        delivery: DeliveryPolicy::LocalReview,
-        autonomy: AutonomyPolicy::WorkspaceWrites,
-        max_retries: 0,
-        max_repairs: 0,
-        model_selection: None,
-        permission: Default::default(),
-        work_item: None,
-    };
+    let contract = TaskContract { id: task.to_owned(),
+    project_id: project.to_owned(),
+    parent_id: None,
+    objective: "delivery reconciliation".to_owned(),
+    kind: TaskKind::Implement,
+    agent: "codex".to_owned(),
+    dependencies: Vec::new(),
+    verification: VerificationPolicy::None,
+    delivery: DeliveryPolicy::LocalReview,
+    autonomy: AutonomyPolicy::WorkspaceWrites,
+    max_retries: 0,
+    max_repairs: 0,
+    model_selection: None,
+    permission: Default::default(),
+    work_item: None, execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local), };
     let base = git(Path::new(project), &["rev-parse", "HEAD"]);
     store
         .create(&contract, &assignment_for(&contract, &base))

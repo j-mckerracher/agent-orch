@@ -39,6 +39,7 @@ fn create_task(api: &DaemonApi, project: &str, id: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -491,6 +492,7 @@ fn task_submission_is_unchanged_by_the_workstream_model() {
     let params = json!({
         "idempotency_key": "submit",
         "contract": {
+            "execution_target": "local",
             "project_id": "project-1",
             "parent_id": null,
             "objective": "Plain task",

@@ -381,6 +381,7 @@ mod tests {
             model_selection: None,
             work_item: None,
             permission: Default::default(),
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         };
         store
             .create(&contract, &crate::test_assignment(&contract))
@@ -663,6 +664,7 @@ mod tests {
                 model_selection: None,
                 work_item: None,
                 permission: Default::default(),
+                execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             };
             store
                 .create(&contract, &crate::test_assignment(&contract))

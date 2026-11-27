@@ -46,6 +46,7 @@ fn submit_codex(client: &mut Client, project_id: &str) -> String {
         .tasks_submit(json!({
             "idempotency_key": "diag-1",
             "contract": {
+                "execution_target": "local",
                 "project_id": project_id,
                 "parent_id": null,
                 "objective": "never launches",

@@ -52,10 +52,25 @@ pub(crate) fn run<P: Serialize>(
     params: &P,
     operation: impl FnOnce() -> Result<Value, RpcError>,
 ) -> Result<Value, RpcError> {
+    run_guarded(store, gate, method, key, params, || Ok(()), operation)
+}
+
+/// `run`, with `guard` checked under the gate before the key is claimed. A refusal from `guard` stores
+/// no reply, so the same key may be sent again once the refusal no longer holds (DPES-882).
+pub(crate) fn run_guarded<P: Serialize>(
+    store: &SqliteStore,
+    gate: &Mutex<()>,
+    method: &str,
+    key: &str,
+    params: &P,
+    guard: impl FnOnce() -> Result<(), RpcError>,
+    operation: impl FnOnce() -> Result<Value, RpcError>,
+) -> Result<Value, RpcError> {
     if key.starts_with(ACTION_KEY_PREFIX) {
         return Err(RpcError::InvalidParams);
     }
     let held = gate.lock().unwrap_or_else(|error| error.into_inner());
+    guard()?;
     run_locked(&held, store, method, key, params, operation)
 }
 

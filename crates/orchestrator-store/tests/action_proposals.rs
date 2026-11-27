@@ -29,9 +29,9 @@ const PLAN_ALPHA: &str = r#"{"kind": "objective.add", "workstream_ref": "w1", "t
 
 // The four task kinds. PROPOSE_TASK passes the chat envelope; the pull request variants do
 // not, because the envelope grants report-only and local-review delivery only.
-const PROPOSE_TASK: &str = r#"{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Add unit tests for the retry module.", "agent": "codex"}"#;
-const PROPOSE_TASK_AS_PULL_REQUEST: &str = r#"{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Add unit tests for the retry module.", "agent": "codex", "delivery": "PullRequest"}"#;
-const PROPOSE_PULL_REQUEST: &str = r#"{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Document the retry module.", "agent": "codex", "delivery": "PullRequest"}"#;
+const PROPOSE_TASK: &str = r#"{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Add unit tests for the retry module.", "agent": "codex"}"#;
+const PROPOSE_TASK_AS_PULL_REQUEST: &str = r#"{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Add unit tests for the retry module.", "agent": "codex", "delivery": "PullRequest"}"#;
+const PROPOSE_PULL_REQUEST: &str = r#"{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Document the retry module.", "agent": "codex", "delivery": "PullRequest"}"#;
 const CANCEL_TASK: &str = r#"{"kind": "task.cancel", "task_id": "task-aaaa0001"}"#;
 const RETRY_TASK: &str = r#"{"kind": "task.retry", "task_id": "task-aaaa0002"}"#;
 const LINK_TASK: &str = r#"{"kind": "workstream.link_task", "workstream_id": "workstream-1", "task_id": "task-aaaa0003"}"#;
@@ -1454,7 +1454,7 @@ fn a_denied_proposal_is_not_approvable_and_creates_no_pending_card() {
             checked(
                 BlockScope::Global,
                 &format!(
-                    r#"{CREATE_ALPHA}, {{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Document the retry module.", "agent": "codex", "delivery": "PullRequest", "workstream_ref": "w1"}}"#
+                    r#"{CREATE_ALPHA}, {{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Document the retry module.", "agent": "codex", "delivery": "PullRequest", "workstream_ref": "w1"}}"#
                 ),
             ),
         )
@@ -1538,7 +1538,7 @@ fn task_requests(first: usize, count: usize) -> String {
     (first..first + count)
         .map(|number| {
             format!(
-                r#"{{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Task number {number}.", "agent": "codex"}}"#
+                r#"{{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Task number {number}.", "agent": "codex"}}"#
             )
         })
         .collect::<Vec<_>>()
@@ -1604,7 +1604,7 @@ fn a_scope_with_20_pending_proposals_stores_no_more_and_the_block_is_rejected() 
     // A block that replaces a pending card leaves the count where it was, so it fits at
     // the cap. Same project, objective and agent as task 1, another delivery.
     begin(&store, &global, "t4");
-    let replacement = r#"{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Task number 1.", "agent": "codex", "delivery": "ReportOnly"}"#;
+    let replacement = r#"{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Task number 1.", "agent": "codex", "delivery": "ReportOnly"}"#;
     let stored = store
         .complete_conversation_turn("t4", accepted(BlockScope::Global, replacement))
         .unwrap()
@@ -1639,7 +1639,7 @@ fn a_scope_with_20_pending_proposals_stores_no_more_and_the_block_is_rejected() 
     // full global one.
     let workstream = ConversationTarget::Workstream("ws-1".to_owned());
     begin(&store, &workstream, "t6");
-    let linked = r#"{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Task number 0.", "agent": "codex", "workstream_id": "ws-1"}"#;
+    let linked = r#"{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Task number 0.", "agent": "codex", "workstream_id": "ws-1"}"#;
     let stored = store
         .complete_conversation_turn("t6", accepted(BlockScope::Workstream("ws-1"), linked))
         .unwrap()
@@ -1708,7 +1708,7 @@ fn an_over_the_cap_block_records_the_turn_as_rejected_in_one_transaction() {
     // two are new, so the block would end at 22. Everything it wrote is undone, the
     // replacement included, and one call both completes the turn and records the outcome.
     begin(&store, &global, "t3");
-    let replacement = r#"{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Task number 1.", "agent": "codex", "delivery": "ReportOnly"}"#;
+    let replacement = r#"{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Task number 1.", "agent": "codex", "delivery": "ReportOnly"}"#;
     let over = format!("{replacement}, {}", task_requests(20, 2));
     let stored = store
         .complete_conversation_turn("t3", accepted(BlockScope::Global, &over))
@@ -1861,7 +1861,7 @@ fn a_clear_scrubs_task_proposal_parameters_and_leaves_only_digests_in_events() {
     let target = ConversationTarget::Global;
     let task = |delivery: &str| {
         format!(
-            r#"{{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "{MARKER} {delivery}", "agent": "codex", "delivery": "{delivery}"}}"#
+            r#"{{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "{MARKER} {delivery}", "agent": "codex", "delivery": "{delivery}"}}"#
         )
     };
     begin(&store, &target, "t1");
@@ -1898,7 +1898,7 @@ fn a_clear_scrubs_task_proposal_parameters_and_leaves_only_digests_in_events() {
 
 fn route_request(workstream: &str, number: usize) -> String {
     format!(
-        r#"{{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Routed task number {number}.", "agent": "codex", "workstream_id": "{workstream}"}}"#
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Routed task number {number}.", "agent": "codex", "workstream_id": "{workstream}"}}"#
     )
 }
 
@@ -1952,6 +1952,7 @@ fn link(store: &SqliteStore, workstream_id: &str, task_id: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     store.link_task(workstream_id, task_id, None).unwrap();

@@ -99,6 +99,8 @@ pub enum DefaultsError {
     NulInArg,
     /// `no-mistakes` with no checks.
     ChecksRequired,
+    /// `cloud_execution` on a `local-only` project.
+    CloudNeedsPullRequestMode,
 }
 
 impl DefaultsError {
@@ -112,6 +114,7 @@ impl DefaultsError {
             Self::ArgTooLong => "arg_too_long",
             Self::NulInArg => "nul_in_arg",
             Self::ChecksRequired => "checks_required",
+            Self::CloudNeedsPullRequestMode => "cloud_needs_pull_request_mode",
         }
     }
 }
@@ -136,6 +139,10 @@ impl std::fmt::Display for DefaultsError {
             }
             Self::NulInArg => write!(f, "a check argument must not contain a NUL byte"),
             Self::ChecksRequired => write!(f, "no-mistakes needs at least one check command"),
+            Self::CloudNeedsPullRequestMode => write!(
+                f,
+                "cloud execution needs a direct-pr or no-mistakes project, not local-only"
+            ),
         }
     }
 }
@@ -152,6 +159,9 @@ pub struct ProjectDefaults {
     /// Argument arrays, never a shell string.
     pub checks: Vec<Vec<String>>,
     pub merge_method: MergeMethod,
+    /// Whether a task of this project may run in the cloud (DPES-882). Off by default; only the
+    /// user-only `projects.set_defaults` turns it on.
+    pub cloud_execution: bool,
 }
 
 impl fmt::Debug for ProjectDefaults {
@@ -162,6 +172,7 @@ impl fmt::Debug for ProjectDefaults {
             .field("has_branch_prefix", &self.branch_prefix.is_some())
             .field("checks", &self.checks.len())
             .field("merge_method", &self.merge_method)
+            .field("cloud_execution", &self.cloud_execution)
             .finish()
     }
 }
@@ -174,6 +185,7 @@ impl ProjectDefaults {
         branch_prefix: None,
         checks: Vec::new(),
         merge_method: MergeMethod::Squash,
+        cloud_execution: false,
     };
 
     /// The verification a task of this project asks for.
@@ -181,8 +193,12 @@ impl ProjectDefaults {
         verification_for(self.mode, &self.checks)
     }
 
-    /// Bounds on the checks, and checks present for `no-mistakes`.
+    /// Bounds on the checks, checks present for `no-mistakes`, and cloud execution only on a
+    /// pull-request mode.
     pub fn validate(&self) -> Result<(), DefaultsError> {
+        if self.cloud_execution && self.mode == ProjectMode::LocalOnly {
+            return Err(DefaultsError::CloudNeedsPullRequestMode);
+        }
         validate_checks(self.mode, &self.checks)
     }
 }
@@ -281,6 +297,7 @@ mod tests {
 
     fn with(mode: ProjectMode, checks: Vec<Vec<String>>) -> ProjectDefaults {
         ProjectDefaults {
+            cloud_execution: false,
             mode,
             checks,
             ..ProjectDefaults::LOCAL
@@ -403,6 +420,7 @@ mod tests {
     #[test]
     fn debug_prints_names_and_counts_never_values() {
         let defaults = ProjectDefaults {
+            cloud_execution: false,
             base_branch: Some("secret-base".to_owned()),
             branch_prefix: Some("secret-prefix/".to_owned()),
             checks: vec![vec!["/home/me/token".to_owned()]],

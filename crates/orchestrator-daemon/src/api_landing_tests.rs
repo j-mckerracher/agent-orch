@@ -66,6 +66,7 @@ pub(super) fn set_mode(api: &DaemonApi, project: &str, mode: &str) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
 }
@@ -99,6 +100,7 @@ pub(super) fn succeeded_task(
         model_selection: None,
         permission: PermissionLevel::Restricted,
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -160,6 +162,7 @@ pub(super) fn failed_pr_task(api: &DaemonApi, id: &str, project: &str) {
         model_selection: None,
         permission: PermissionLevel::Restricted,
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -462,6 +465,7 @@ pub(super) fn submit_pr_task_not_finished(api: &DaemonApi, project: &str) -> Str
         model_selection: None,
         permission: PermissionLevel::Restricted,
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))

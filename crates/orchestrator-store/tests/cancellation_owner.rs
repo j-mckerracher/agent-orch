@@ -49,6 +49,7 @@ fn running_task(store: &SqliteStore, task_id: &str, register_owner: bool) -> Can
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition(task_id, TaskEvent::Admit).unwrap();

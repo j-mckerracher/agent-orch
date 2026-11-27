@@ -948,6 +948,7 @@ mod tests {
                     model_selection: None,
                     permission: Default::default(),
                     work_item: None,
+                    execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
                 };
                 sqlx::query(
                     "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version) \

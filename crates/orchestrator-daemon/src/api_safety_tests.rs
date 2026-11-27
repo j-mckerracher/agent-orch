@@ -94,6 +94,7 @@ fn fixture() -> Fixture {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -185,6 +186,7 @@ fn invalid_path_fixture() -> (TempDir, DaemonApi, PathBuf, PathBuf) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -356,6 +358,7 @@ fn submit_with(
     let mut params = json!({
         "idempotency_key": key,
         "contract": {
+            "execution_target": "local",
             "project_id": "project-1",
             "parent_id": null,
             "objective": "Review one candidate",

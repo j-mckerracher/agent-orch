@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
-    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
-    COPILOT_AGENT,
+    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord, COPILOT_AGENT,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
@@ -18,7 +17,7 @@ use orchestrator_core::approval::{
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
-    self, AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind,
+    self, AutonomyPolicy, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
     VerificationPolicy,
 };
 use orchestrator_core::identity::ProcessClassification;
@@ -165,6 +164,9 @@ struct TaskSubmission {
     /// submission that names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<AssignmentProfile>,
+    /// Where the task runs: `local` or `cloud` (DPES-882). Required: a submission without one is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution_target: Option<ExecutionTarget>,
 }
 
 /// A submission that passed every admission check: the contract it makes and the assignment
@@ -583,10 +585,8 @@ impl RpcHandler for DaemonApi {
             }
             "conversations.cancel" => self.conversations_cancel(params),
             "conversations.interrupt" => self.conversations_interrupt(params),
-            "conversations.steer" => self.conversations_steer(
-                params,
-                context.negotiated(Capability::OrchestratorActions),
-            ),
+            "conversations.steer" => self
+                .conversations_steer(params, context.negotiated(Capability::OrchestratorActions)),
             "conversations.clear" => self.conversations_clear(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
@@ -877,6 +877,12 @@ impl DaemonApi {
 
     fn submit_task(&self, params: Value) -> Result<Value, RpcError> {
         let mut request: TaskSubmitParams = parse_params(params)?;
+        // The target is named before anything is read or replayed (DPES-882).
+        let target = request.contract.execution_target.ok_or_else(|| {
+            RpcError::InvalidParamsDetail(
+                orchestrator_core::contract::EXECUTION_TARGET_REQUIRED.to_owned(),
+            )
+        })?;
         if !request.contract.agent.trim().is_empty() {
             request.contract.agent = canonical_agent_id(&request.contract.agent)
                 .ok_or(RpcError::InvalidParams)?
@@ -896,12 +902,16 @@ impl DaemonApi {
             idempotency_key: key.clone(),
             contract: resolved,
         };
-        idempotency::run(
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "tasks.submit",
             &key,
             &request,
+            || match target {
+                ExecutionTarget::Local => Ok(()),
+                ExecutionTarget::Cloud => self.cloud_admission(&resolved.contract),
+            },
             || self.submit_task_inner(&resolved, &key, selection_catalog.as_ref()),
         )
     }
@@ -917,16 +927,21 @@ impl DaemonApi {
         // Both metadata reads must fit under the 2 s IPC deadline.
         let deadline = Instant::now() + Duration::from_millis(1700);
         let resolved = self.resolve_dispatch_defaults(submission)?;
-        let selection_catalog = self
-            .selection_catalog(&resolved.agent, resolved.model_selection.as_ref())
-            .inspect_err(|_| {
-                if let Some(class) = &resolved.work_class {
-                    eprintln!(
-                        "orchestrator-daemon: work class {} could not be checked against the catalog",
-                        crate::executor::log_safe(class)
-                    );
-                }
-            })?;
+        // A cloud task's model and thinking level are checked against the cloud protocol, not the
+        // local catalog (DPES-882).
+        let selection_catalog = match resolved.execution_target {
+            Some(ExecutionTarget::Cloud) => None,
+            _ => self
+                .selection_catalog(&resolved.agent, resolved.model_selection.as_ref())
+                .inspect_err(|_| {
+                    if let Some(class) = &resolved.work_class {
+                        eprintln!(
+                            "orchestrator-daemon: work class {} could not be checked against the catalog",
+                            crate::executor::log_safe(class)
+                        );
+                    }
+                })?,
+        };
         // A store-only API has no task launcher and does not probe host executables.
         if self.executor.is_some() {
             self.check_submission_cli(
@@ -1101,7 +1116,8 @@ impl DaemonApi {
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
     ) -> Result<CheckedTask, RpcError> {
         let checked = self.checked_contract_without_catalog(request, key)?;
-        if let Some(selection) = &checked.contract.model_selection {
+        let local = checked.contract.execution_target == Some(ExecutionTarget::Local);
+        if let Some(selection) = checked.contract.model_selection.as_ref().filter(|_| local) {
             let catalog = selection_catalog.ok_or(RpcError::Internal)?;
             self.check_selection(request.contract.work_class.as_deref(), catalog, selection)?;
         }
@@ -1173,6 +1189,7 @@ impl DaemonApi {
             model_selection: request.contract.model_selection.clone(),
             permission,
             work_item: request.contract.work_item.clone(),
+            execution_target: request.contract.execution_target,
         };
         // A task in the home directory leaves nothing to review or land.
         if project.is_in_place() && contract.delivery != DeliveryPolicy::ReportOnly {
@@ -1323,9 +1340,13 @@ impl DaemonApi {
         self.store
             .create(&checked.contract, &checked.assignment)
             .map_err(map_store_error)?;
-        self.store
-            .transition(id, TaskEvent::Admit)
-            .map_err(map_store_error)?;
+        let admitted = if checked.contract.execution_target == Some(ExecutionTarget::Cloud) {
+            self.store
+                .admit_cloud_task(id, orchestrator_core::execution_guard::GUARD_ADMITTED)
+        } else {
+            self.store.transition(id, TaskEvent::Admit)
+        };
+        admitted.map_err(map_store_error)?;
         self.wake_executor();
         let record = self.store.get(id).map_err(map_store_error)?;
         crate::task_view::task_view(&record).map_err(|_| RpcError::Internal)
@@ -1398,6 +1419,9 @@ impl DaemonApi {
             &request,
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                if task.contract.execution_target != Some(ExecutionTarget::Local) {
+                    return Err(RpcError::Conflict);
+                }
                 let executor = self.executor.as_ref().ok_or(RpcError::Conflict)?;
                 if task.state != TaskState::Queued
                     || executor.dispatch_state().1
@@ -1691,11 +1715,7 @@ impl DaemonApi {
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
                 if delivery == TaskMessageDelivery::Steer {
-                    return self.steer_running_task(
-                        &task,
-                        &request.idempotency_key,
-                        &request.text,
-                    );
+                    return self.steer_running_task(&task, &request.idempotency_key, &request.text);
                 }
                 let finished = matches!(
                     task.state,
@@ -2684,6 +2704,9 @@ mod brief;
 mod cli_grants;
 #[path = "api_cloud.rs"]
 mod cloud;
+#[cfg(test)]
+#[path = "api_cloud_execution_tests.rs"]
+mod cloud_execution_tests;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "api_conversation_orphans.rs"]
@@ -2790,6 +2813,9 @@ mod actions_tests;
 #[path = "api_authority_tests.rs"]
 mod authority_tests;
 #[cfg(test)]
+#[path = "api_cli_grants_tests.rs"]
+mod cli_grants_tests;
+#[cfg(test)]
 #[path = "api_coordinator_tests.rs"]
 mod coordinator_tests;
 #[cfg(test)]
@@ -2801,9 +2827,6 @@ mod grant_matcher_tests;
 #[cfg(test)]
 #[path = "api_grants_tests.rs"]
 mod grants_tests;
-#[cfg(test)]
-#[path = "api_cli_grants_tests.rs"]
-mod cli_grants_tests;
 #[cfg(test)]
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;

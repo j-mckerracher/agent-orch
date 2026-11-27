@@ -108,6 +108,10 @@ impl Fixture {
     fn config(&self, data: &Path, program: &Path) -> ExecutorConfig {
         ExecutorConfig {
             worktrees_root: data.join("worktrees"),
+            cloud_caps: CloudCaps::default(),
+            cloud_run: Err(crate::executor::CloudRunSettingsError::Missing(
+                "AGENT_ORCH_CLOUD_TARGET",
+            )),
             data_dir: data.to_owned(),
             codex_program: Some(program.to_owned()),
             claude_program: None,
@@ -180,6 +184,7 @@ impl Fixture {
                 json!({
                     "idempotency_key": key,
                     "contract": {
+                        "execution_target": "local",
                         "project_id": self.project_id(),
                         "parent_id": null,
                         "objective": format!("objective of {key}"),
@@ -221,6 +226,7 @@ impl Fixture {
                         "objective": format!("objective of {key}"),
                         "kind": "Implement",
                         "agent": agent,
+                        "execution_target": "local",
                         "dependencies": dependencies,
                         "verification": "None",
                         "delivery": "ReportOnly",
@@ -486,6 +492,7 @@ fn submit_kind(fixture: &Fixture, api: &DaemonApi, key: &str, kind: &str) -> Str
             json!({
                 "idempotency_key": key,
                 "contract": {
+                    "execution_target": "local",
                     "project_id": fixture.project_id(),
                     "parent_id": null,
                     "objective": format!("objective of {key}"),
@@ -1623,6 +1630,7 @@ fn queued_contract(fixture: &Fixture, id: &str) -> TaskContract {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     }
 }
 
@@ -1820,8 +1828,17 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             in_place: false,
             git_dirs: &git,
         };
-        agent_command(&config, agent, "do it", None, permission, None, channel, &[])
-            .map(|(_, args)| args)
+        agent_command(
+            &config,
+            agent,
+            "do it",
+            None,
+            permission,
+            None,
+            channel,
+            &[],
+        )
+        .map(|(_, args)| args)
     };
     let new = TaskSession::New("u-1");
     let resume = TaskSession::Resume("u-1");
@@ -1925,6 +1942,7 @@ fn task_launches_grant_the_slot_git_dirs_and_nothing_more() {
 
 fn launch_contract(fixture: &Fixture, agent: &str) -> Value {
     json!({
+        "execution_target": "local",
         "project_id": fixture.project_id(),
         "parent_id": null,
         "objective": "objective of launch",
@@ -2737,6 +2755,7 @@ fn task_launch_refuses_a_replaced_cli_without_required_permission_options() {
             json!({
                 "idempotency_key": "refuse-replacement",
                 "contract": {
+                    "execution_target": "local",
                     "project_id": fixture.project_id(),
                     "parent_id": null,
                     "objective": "never launch this task",
@@ -2889,6 +2908,7 @@ fn project_defaults_row(
     base_branch: &str,
 ) -> orchestrator_store::ProjectDefaultsRow {
     orchestrator_store::ProjectDefaultsRow {
+        cloud_execution: false,
         project_id: fixture.project_id(),
         mode: "local-only".to_owned(),
         base_branch: Some(base_branch.to_owned()),
@@ -3227,6 +3247,7 @@ fn update_idle_waits_for_a_running_agent_and_its_supervisor_then_accepts() {
         json!({
             "idempotency_key": "update-idle-2",
             "contract": {
+                "execution_target": "local",
                 "project_id": fixture.project_id(),
                 "parent_id": null,
                 "objective": "after the gate closed",
@@ -3268,6 +3289,7 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     };
     create_task(&store, &fixture, &contract);
     store
@@ -5256,11 +5278,7 @@ fn tasks_interrupt_moves_running_task_to_waiting_preserving_session() {
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     wait_state(&api, &task_id, "Running");
     wait_until("agent session id recorded", || {
-        store
-            .continuable_session(&task_id)
-            .ok()
-            .flatten()
-            .is_some()
+        store.continuable_session(&task_id).ok().flatten().is_some()
     });
 
     let interrupted = api
@@ -5300,11 +5318,7 @@ fn tasks_steer_queues_message_and_interrupts_running_task_to_resume() {
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     wait_until("first run started", || marker.exists());
     wait_until("agent session id recorded", || {
-        store
-            .continuable_session(&task_id)
-            .ok()
-            .flatten()
-            .is_some()
+        store.continuable_session(&task_id).ok().flatten().is_some()
     });
 
     let steered = api
@@ -5390,4 +5404,121 @@ fn the_recovery_gate_journals_its_open_state_once_while_it_holds() {
     let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
     assert_eq!(payload, json!({"state": "open", "reason": "changed"}));
     executor.shutdown();
+}
+
+/// A loopback origin that counts the connections a cloud call makes. Nothing is ever served.
+fn counting_origin() -> (String, std::net::TcpListener) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    (
+        format!("http://{}", listener.local_addr().unwrap()),
+        listener,
+    )
+}
+
+fn assert_no_cloud_call(listener: &std::net::TcpListener) {
+    let accepted = listener.accept();
+    assert!(
+        matches!(&accepted, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "a cloud call reached the origin"
+    );
+}
+
+/// Sets `fixture`'s project grant for cloud execution, as `projects.set_defaults` does.
+fn set_cloud_grant(store: &SqliteStore, fixture: &Fixture, granted: bool) {
+    store
+        .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+            project_id: fixture.project_id(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: granted,
+        })
+        .unwrap();
+}
+
+/// A `pi` contract on `fixture`'s repository that runs in the cloud.
+fn cloud_contract(fixture: &Fixture, id: &str) -> orchestrator_core::contract::TaskContract {
+    use orchestrator_core::contract::{
+        AutonomyPolicy, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
+        VerificationPolicy,
+    };
+    TaskContract {
+        id: id.to_owned(),
+        project_id: fixture.project_id(),
+        parent_id: None,
+        objective: "Add a unit test.".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "pi".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: Some(ModelSelection {
+            model: Some("gemini-3.8-flash".to_owned()),
+            effort: Some("low".to_owned()),
+        }),
+        permission: orchestrator_core::permission::PermissionLevel::Restricted,
+        work_item: None,
+        execution_target: Some(ExecutionTarget::Cloud),
+    }
+}
+
+/// The executor config of `fixture` with a cloud origin that counts calls and run settings set.
+fn cloud_config(fixture: &Fixture, data: &Path, origin: String) -> ExecutorConfig {
+    let program = succeeding_agent(fixture);
+    let mut config = fixture.config(data, &program);
+    config.cloud = CloudConfig {
+        origin: Some(origin),
+        invoker: Some("invoker@project.iam.gserviceaccount.com".to_owned()),
+        bucket: Some("bucket-one".to_owned()),
+    };
+    config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+    });
+    config
+}
+
+#[test]
+fn a_queued_cloud_task_whose_grant_is_revoked_before_dispatch_is_cancelled_without_an_upload() {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let (origin, listener) = counting_origin();
+    let store = SqliteStore::new(&data.join("store.sqlite")).unwrap();
+    fixture.register(&store);
+    set_cloud_grant(&store, &fixture, true);
+    admit(&store, &fixture, &cloud_contract(&fixture, "cloud-revoked"));
+    set_cloud_grant(&store, &fixture, false);
+    let api = DaemonApi::with_executor(&data, cloud_config(&fixture, &data, origin)).unwrap();
+    wait_state(&api, "cloud-revoked", "Cancelled");
+    assert_no_cloud_call(&listener);
+}
+
+#[test]
+fn a_cloud_source_over_its_size_limit_fails_the_task_before_any_upload() {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let (origin, listener) = counting_origin();
+    let store = SqliteStore::new(&data.join("store.sqlite")).unwrap();
+    fixture.register(&store);
+    set_cloud_grant(&store, &fixture, true);
+    admit(
+        &store,
+        &fixture,
+        &cloud_contract(&fixture, "cloud-oversize"),
+    );
+    let mut config = cloud_config(&fixture, &data, origin);
+    config.cloud_caps.source_max_bytes = 1;
+    let api = DaemonApi::with_executor(&data, config).unwrap();
+    wait_state(&api, "cloud-oversize", "Failed");
+    assert_no_cloud_call(&listener);
 }

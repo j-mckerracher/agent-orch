@@ -526,6 +526,7 @@ fn a_project_agent_is_written_read_back_and_kept_by_a_patch_that_does_not_name_i
         agent: agent.map(str::to_owned),
         rules: None,
         updated_at: String::new(),
+        cloud_execution: false,
     };
     assert_eq!(store.project_defaults_or_local("p1").unwrap().agent, None);
 
@@ -567,6 +568,7 @@ fn row_with_focus(
         agent: None,
         rules: None,
         updated_at: String::new(),
+        cloud_execution: false,
     }
 }
 

@@ -37,6 +37,7 @@ fn contract(id: &str) -> TaskContract {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     }
 }
 
@@ -60,7 +61,10 @@ fn store_with_queued_source() -> (tempfile::TempDir, SqliteStore) {
         })
         .unwrap();
     store
-        .create_workstream(&Workstream::new(WORKSTREAM, "Initiative", "").unwrap(), "user")
+        .create_workstream(
+            &Workstream::new(WORKSTREAM, "Initiative", "").unwrap(),
+            "user",
+        )
         .unwrap();
     store
         .create(&contract(SOURCE), &assignment_for(&contract(SOURCE)))
@@ -134,7 +138,9 @@ fn policy_replace_commits_cancel_replacement_link_lineage_and_policy_change_toge
     assert_eq!(lineage.relation, LineageRelation::RevisedFrom);
     assert_eq!(lineage.added_intent.as_deref(), Some(NOTE));
     assert!(linked_tasks(&store).contains(&REPLACEMENT.to_owned()));
-    let journal = store.task_events_after(SOURCE, 0, 100).expect("source journal");
+    let journal = store
+        .task_events_after(SOURCE, 0, 100)
+        .expect("source journal");
     let change = journal.last().expect("policy change row");
     assert_eq!(change.kind, "policy.changed");
     assert_eq!(change.payload, json!({"replacement_task_id": REPLACEMENT}));
@@ -205,5 +211,8 @@ fn replace_refuses_a_source_that_started_before_the_transaction() {
         .expect_err("started source is refused");
     assert!(matches!(&error, ReplaceError::SourceStarted(task_id) if task_id == SOURCE));
     assert_eq!(state_of(&store, SOURCE), TaskState::Running);
-    assert!(matches!(store.get(REPLACEMENT), Err(StoreError::NotFound(_))));
+    assert!(matches!(
+        store.get(REPLACEMENT),
+        Err(StoreError::NotFound(_))
+    ));
 }

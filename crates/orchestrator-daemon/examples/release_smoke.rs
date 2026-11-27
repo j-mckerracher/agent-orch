@@ -456,6 +456,7 @@ fn submit(data: &Path, project_id: &str, key: &str) -> String {
             .tasks_submit(json!({
                 "idempotency_key": key,
                 "contract": {
+                    "execution_target": "local",
                     "project_id": project_id,
                     "parent_id": null,
                     "objective": "run until canceled",

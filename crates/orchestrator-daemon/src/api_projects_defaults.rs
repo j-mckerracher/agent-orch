@@ -20,7 +20,7 @@
 use std::path::Path;
 
 use orchestrator_core::authorization::Authorization;
-use orchestrator_core::contract::{DeliveryPolicy, TaskKind, VerificationPolicy};
+use orchestrator_core::contract::{DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy};
 use orchestrator_core::orchestrator_action::{Action, ProposeTask};
 use orchestrator_core::policy_layers::{
     resolve, resolve_agent, EffectivePolicy, Resolved, TaskChoice,
@@ -75,6 +75,9 @@ struct SetParams {
     agent: Option<String>,
     #[serde(default)]
     rules: Option<String>,
+    /// Whether the project's tasks may run in the cloud (DPES-882). Absent means off.
+    #[serde(default)]
+    cloud_execution: bool,
     idempotency_key: String,
 }
 
@@ -183,10 +186,23 @@ pub(super) fn revise_denial(
         return Some(Denial::Contract);
     }
     match envelope_for(store, Some(&old.contract.project_id), old.contract.kind) {
-        Ok(envelope) => {
-            (!envelope.delivery_grants(old.contract.delivery)).then_some(Denial::Delivery)
-        }
+        Ok(envelope) => revise_grant_denial(&envelope, &old.contract),
         Err(_) => Some(Denial::Delivery),
+    }
+}
+
+/// The refusal of a `task.revise` of `old` under `envelope`: its delivery and its execution target
+/// must both still be granted, and a task with no target is refused (DPES-882).
+fn revise_grant_denial(envelope: &Authorization, old: &TaskContract) -> Option<Denial> {
+    if !envelope.delivery_grants(old.delivery) {
+        Some(Denial::Delivery)
+    } else if !old
+        .execution_target
+        .is_some_and(|target| envelope.execution_grants(target))
+    {
+        Some(Denial::Execution)
+    } else {
+        None
     }
 }
 
@@ -198,6 +214,7 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "checks": row.checks,
         "focused_checks": row.focused_checks,
         "merge_method": row.merge_method,
+        "cloud_execution": row.cloud_execution,
         "agent": row.agent,
         "rules": row.rules,
     })
@@ -314,6 +331,7 @@ impl DaemonApi {
             )
         })?;
         let defaults = ProjectDefaults {
+            cloud_execution: request.cloud_execution,
             mode,
             base_branch: request.base_branch.clone(),
             branch_prefix: request.branch_prefix.clone(),
@@ -401,6 +419,7 @@ impl DaemonApi {
                     merge_method: merge_method.as_str().to_owned(),
                     agent: agent.clone(),
                     rules: rules.clone(),
+                    cloud_execution: request.cloud_execution,
                     updated_at: String::new(),
                 };
                 self.store
@@ -456,7 +475,7 @@ impl DaemonApi {
                     old.contract.kind,
                 )
                 .map_err(map_store_error)?;
-                Ok((!envelope.delivery_grants(old.contract.delivery)).then_some(Denial::Delivery))
+                Ok(revise_grant_denial(&envelope, &old.contract))
             }
             _ => Ok(None),
         }

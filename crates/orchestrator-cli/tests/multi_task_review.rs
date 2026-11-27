@@ -46,6 +46,7 @@ fn proposal_task(title: &str, key: &str, dependencies: &[&str]) -> Value {
     json!({
         "title": title,
         "contract": {
+            "execution_target": "local",
             "id": key,
             "project_id": "project",
             "parent_id": null,

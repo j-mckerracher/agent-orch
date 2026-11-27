@@ -665,6 +665,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         };
         store
             .create(&contract, &crate::test_assignment(&contract))

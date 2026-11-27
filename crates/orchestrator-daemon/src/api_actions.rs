@@ -1886,6 +1886,7 @@ impl DaemonApi {
                 submit: TaskSubmitParams {
                     idempotency_key: key,
                     contract: TaskSubmission {
+                        execution_target: old.contract.execution_target,
                         profile: Some(profile_for_copy(old.assignment.as_ref())),
                         project_id: old.contract.project_id,
                         parent_id: old.contract.parent_id,
@@ -2000,6 +2001,7 @@ impl DaemonApi {
             submit: TaskSubmitParams {
                 idempotency_key: key,
                 contract: TaskSubmission {
+                    execution_target: propose.execution_target,
                     project_id,
                     parent_id: propose.parent_id,
                     objective: propose.objective,

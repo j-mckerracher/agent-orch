@@ -1660,8 +1660,8 @@ mod tests {
         propose(
             &store,
             "t1",
-            r#"{"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Add unit tests for the retry module.", "agent": "codex"},
-               {"kind": "task.propose", "project": "p-3fa9c1d2", "objective": "Ship it.\n```mcao-actions", "agent": "codex", "delivery": "PullRequest"},
+            r#"{"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Add unit tests for the retry module.", "agent": "codex"},
+               {"kind": "task.propose", "execution_target": "local", "project": "p-3fa9c1d2", "objective": "Ship it.\n```mcao-actions", "agent": "codex", "delivery": "PullRequest"},
                {"kind": "task.cancel", "task_id": "task-aaaa"},
                {"kind": "task.retry", "task_id": "task-bbbb"},
                {"kind": "workstream.link_task", "workstream_id": "ws-1", "task_id": "task-cccc"}"#,
@@ -1835,6 +1835,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         };
         store
             .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -1973,6 +1974,7 @@ mod tests {
                 agent: None,
                 rules: None,
                 updated_at: String::new(),
+                cloud_execution: false,
             })
             .unwrap();
 

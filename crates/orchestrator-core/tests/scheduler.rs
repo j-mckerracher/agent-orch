@@ -37,6 +37,7 @@ fn contract_in_project(id: &str, project_id: &str, dependencies: &[&str]) -> Tas
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
     }
 }
 

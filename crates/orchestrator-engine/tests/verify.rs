@@ -168,23 +168,21 @@ fn create_task(
     profile: AssignmentProfile,
 ) {
     store.register_project(project).expect("register project");
-    let contract = TaskContract {
-        id: TASK.into(),
-        project_id: project.id.clone(),
-        parent_id: None,
-        objective: "verify candidate".into(),
-        kind: TaskKind::Implement,
-        agent: "test-agent".into(),
-        dependencies: Vec::new(),
-        verification,
-        delivery: DeliveryPolicy::LocalReview,
-        autonomy: AutonomyPolicy::WorkspaceWrites,
-        max_retries: 1,
-        max_repairs: 1,
-        model_selection: None,
-        permission: Default::default(),
-        work_item: None,
-    };
+    let contract = TaskContract { id: TASK.into(),
+    project_id: project.id.clone(),
+    parent_id: None,
+    objective: "verify candidate".into(),
+    kind: TaskKind::Implement,
+    agent: "test-agent".into(),
+    dependencies: Vec::new(),
+    verification,
+    delivery: DeliveryPolicy::LocalReview,
+    autonomy: AutonomyPolicy::WorkspaceWrites,
+    max_retries: 1,
+    max_repairs: 1,
+    model_selection: None,
+    permission: Default::default(),
+    work_item: None, execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local), };
     store
         .create(&contract, &assignment_for(&contract, base, profile))
         .expect("create task");
@@ -493,18 +491,16 @@ fn focus_first_check(store: &SqliteStore) {
     let checks = two_checks();
     let focused_checks = vec![checks[0].clone()];
     store
-        .set_project_defaults(&ProjectDefaultsRow {
-            project_id: store.get(TASK).unwrap().contract.project_id,
-            mode: "local-only".to_owned(),
-            base_branch: None,
-            branch_prefix: None,
-            checks,
-            focused_checks,
-            merge_method: "squash".to_owned(),
-            agent: None,
-            rules: None,
-            updated_at: String::new(),
-        })
+        .set_project_defaults(&ProjectDefaultsRow { project_id: store.get(TASK).unwrap().contract.project_id,
+        mode: "local-only".to_owned(),
+        base_branch: None,
+        branch_prefix: None,
+        checks,
+        focused_checks,
+        merge_method: "squash".to_owned(),
+        agent: None,
+        rules: None,
+        updated_at: String::new(), cloud_execution: false, })
         .expect("store focused checks");
 }
 

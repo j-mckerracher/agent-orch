@@ -59,6 +59,7 @@ mod sqlite_attempts;
 mod sqlite_authority;
 mod sqlite_brief;
 mod sqlite_cli_permissions;
+mod sqlite_cloud;
 mod sqlite_conversation_usage;
 mod sqlite_conversations;
 mod sqlite_coordinators;
@@ -868,6 +869,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         }
     }
 

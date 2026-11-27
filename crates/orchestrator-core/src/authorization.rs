@@ -10,7 +10,7 @@
 //! The engine is the only actor that *applies* an authorization; everything
 //! else *proposes* against it.
 
-use crate::contract::{AutonomyPolicy, DeliveryPolicy, VerificationPolicy};
+use crate::contract::{AutonomyPolicy, DeliveryPolicy, ExecutionTarget, VerificationPolicy};
 use std::collections::BTreeSet;
 
 /// The bounds a caller is authorized to grant. A proposal may stay within the
@@ -31,12 +31,21 @@ pub struct Authorization {
     pub delivery: BTreeSet<DeliveryPolicy>,
     /// The verification gate authorized for this proposal.
     pub verification: VerificationPolicy,
+    /// The targets a proposed task may run on. A target not listed is denied, so an envelope
+    /// that never names cloud grants none (DPES-882).
+    #[serde(default)]
+    pub execution: BTreeSet<ExecutionTarget>,
 }
 
 impl Authorization {
     /// Whether the envelope explicitly authorizes `d`.
     pub fn delivery_grants(&self, d: DeliveryPolicy) -> bool {
         self.delivery.contains(&d)
+    }
+
+    /// Whether the envelope explicitly authorizes running on `target`.
+    pub fn execution_grants(&self, target: ExecutionTarget) -> bool {
+        self.execution.contains(&target)
     }
 }
 
@@ -318,11 +327,26 @@ mod tests {
             autonomy: AutonomyPolicy::WorkspaceWrites,
             delivery: BTreeSet::new(),
             verification: VerificationPolicy::None,
+            execution: BTreeSet::new(),
         };
         assert!(!e.delivery_grants(DeliveryPolicy::PullRequest));
         e.delivery.insert(DeliveryPolicy::LocalReview);
         assert!(e.delivery_grants(DeliveryPolicy::LocalReview));
         // Authorizing LocalReview does not grant PullRequest.
         assert!(!e.delivery_grants(DeliveryPolicy::PullRequest));
+    }
+
+    #[test]
+    fn execution_grants_name_each_target_separately() {
+        let mut e = Authorization {
+            autonomy: AutonomyPolicy::ApprovalRequired,
+            delivery: BTreeSet::new(),
+            verification: VerificationPolicy::None,
+            execution: BTreeSet::from([ExecutionTarget::Local]),
+        };
+        assert!(e.execution_grants(ExecutionTarget::Local));
+        assert!(!e.execution_grants(ExecutionTarget::Cloud));
+        e.execution.insert(ExecutionTarget::Cloud);
+        assert!(e.execution_grants(ExecutionTarget::Cloud));
     }
 }
