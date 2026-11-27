@@ -294,6 +294,23 @@ describe("ConnectionManager", () => {
     expect(status(connection)).toBe("idle");
     expect(fake.live).toHaveLength(0);
   });
+
+  it("closes a separate connection that opens across a stop and restart, without running its call", async () => {
+    const fake = new FakeDaemon();
+    const { connection } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    const release = fake.holdNextOpen();
+    const call = vi.fn(async () => "ran");
+    const pending = connection.onSeparateConnection(call);
+    connection.stop();
+    connection.start();
+    await until(() => status(connection) === "connected");
+    release();
+    await expect(pending).rejects.toMatchObject({ kind: "disconnected" });
+    expect(call).not.toHaveBeenCalled();
+    expect(fake.live).toHaveLength(1);
+  });
 });
 
 describe("AppData", () => {

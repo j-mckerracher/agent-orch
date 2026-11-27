@@ -137,16 +137,20 @@ export class ConnectionManager extends Store<ConnectionSnapshot> {
   /**
    * Runs `call` on a connection of its own, opened with the capabilities the current one negotiated, then closes it.
    * The daemon serves one request at a time per connection, so a long call here holds up neither the requests nor the
-   * event stream of the main connection. Throws when not connected.
+   * event stream of the main connection. Throws when not connected or when the connection changes while it opens.
    */
   async onSeparateConnection<T>(call: (api: DaemonApi) => Promise<T>): Promise<T> {
     const main = this.session;
     if (!main || this.state_().status !== "connected") {
       throw new DaemonError("disconnected", "not connected to the daemon");
     }
-    const session = new DaemonSession(await this.connector.open(main.welcome.capabilities), {
-      requestTimeoutMs: this.requestTimeoutMs,
-    });
+    const epoch = this.epoch;
+    const opened = await this.connector.open(main.welcome.capabilities);
+    if (epoch !== this.epoch || this.session !== main) {
+      opened.channel.close();
+      throw new DaemonError("disconnected", "the connection changed while the call was opening");
+    }
+    const session = new DaemonSession(opened, { requestTimeoutMs: this.requestTimeoutMs });
     try {
       return await call(new DaemonApi(session));
     } finally {
