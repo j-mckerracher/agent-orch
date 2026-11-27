@@ -398,11 +398,15 @@ mod tests {
         });
         let import = json!({"run_id": RUN_ID, "repo": directory.path().display().to_string()});
         for error in [
-            api.cloud_submit(submit_params(directory.path())).unwrap_err(),
+            api.cloud_submit(submit_params(directory.path()))
+                .unwrap_err(),
             api.cloud_fetch(fetch).unwrap_err(),
             api.cloud_result_import(import).unwrap_err(),
         ] {
-            assert_eq!(error, RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned()));
+            assert_eq!(
+                error,
+                RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
+            );
         }
     }
 
