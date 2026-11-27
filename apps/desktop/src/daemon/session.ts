@@ -140,6 +140,13 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "cli_permissions.list": "cli_permissions",
   "cli_permissions.grant": "cli_permissions",
   "cli_permissions.revoke": "cli_permissions",
+  "cloud.submit": "cloud",
+  "cloud.status": "cloud",
+  "cloud.logs": "cloud",
+  "cloud.cancel": "cloud",
+  "cloud.source_export": "cloud",
+  "cloud.fetch": "cloud",
+  "cloud.result_import": "cloud",
 };
 
 interface Pending {

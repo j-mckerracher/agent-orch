@@ -94,6 +94,14 @@ import type {
   CliGrantsGrantResultWire,
   CliGrantsListWire,
   CliGrantsRevokeResultWire,
+  CloudFetchWire,
+  CloudLogsWire,
+  CloudResultImportWire,
+  CloudRunViewWire,
+  CloudSourceExportParams,
+  CloudSourceExportWire,
+  CloudSubmitParams,
+  CloudSubmitReceiptWire,
   MemoryKindWire,
   MemoryListWire,
   MemoryRemoveWire,
@@ -154,6 +162,26 @@ function realIdFields(value: unknown, idField = false): void {
 
 /** The daemon waits up to 15 s for Pi; the desktop request must outlast that. */
 const STEER_REQUEST_TIMEOUT_MS = 20_000;
+
+/** The daemon's fixed refusals for unset cloud configuration: the origin and invoker, or the bucket. */
+const CLOUD_NOT_CONFIGURED: Record<string, true> = {
+  "no cloud origin and invoker are configured for this daemon": true,
+  "no storage bucket is configured, so no signed transfer is made": true,
+};
+
+/**
+ * Gives a missing-configuration refusal its own kind; any other error passes through unchanged.
+ * shortcut: matches the daemon's fixed refusal text, since it has no typed code for missing configuration; upgrade when it does.
+ */
+function cloudCall<T>(request: Promise<T>): Promise<T> {
+  return request.catch((error: unknown) => {
+    const failure = asDaemonError(error);
+    if (failure.kind === "invalid-params" && CLOUD_NOT_CONFIGURED[failure.message] === true) {
+      throw new DaemonError("cloud-not-configured", failure.message, failure.code);
+    }
+    throw failure;
+  });
+}
 
 /** `sessions.attach` / `sessions.detach`: whether this connection holds the single steer writer claim. */
 export interface SessionClaim {
@@ -1020,6 +1048,49 @@ export class DaemonApi {
   /** Revokes a CLI permission grant immediately. User-only. */
   async cliPermissionsRevoke(grantId: string, idempotencyKey: string): Promise<CliGrantsRevokeResultWire> {
     return this.session.request("cli_permissions.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
+  }
+
+  /** Exports the commit and creates a cloud run. User-only; needs `cloud`. Keep `request_uuid` across retries. */
+  async cloudSubmit(params: CloudSubmitParams): Promise<CloudSubmitReceiptWire> {
+    realId(params.task_id);
+    if (params.assignment_id) realId(params.assignment_id);
+    return cloudCall(this.session.request<CloudSubmitReceiptWire>("cloud.submit", params));
+  }
+
+  /** One cloud run's status. A read; needs `cloud`. */
+  async cloudStatus(runId: string): Promise<CloudRunViewWire> {
+    return cloudCall(this.session.request<CloudRunViewWire>("cloud.status", { run_id: realId(runId) }));
+  }
+
+  /** Log pages from `cursor`, following `next_cursor` for up to `maxPages` pages. A read; needs `cloud`. */
+  async cloudLogs(runId: string, cursor?: string, limit?: number, maxPages?: number): Promise<CloudLogsWire> {
+    return cloudCall(
+      this.session.request<CloudLogsWire>("cloud.logs", { run_id: realId(runId), cursor, limit, max_pages: maxPages }),
+    );
+  }
+
+  /** Cancels a cloud run. User-only; needs `cloud`. */
+  async cloudCancel(runId: string): Promise<CloudRunViewWire> {
+    return cloudCall(this.session.request<CloudRunViewWire>("cloud.cancel", { run_id: realId(runId) }));
+  }
+
+  /** Exports a commit and its task file into `out_dir`. User-only; needs `cloud`. */
+  async cloudSourceExport(params: CloudSourceExportParams): Promise<CloudSourceExportWire> {
+    return this.session.request("cloud.source_export", params);
+  }
+
+  /** Downloads a finished run's verified result into `outDir`. User-only; needs `cloud`. */
+  async cloudFetch(runId: string, outDir: string): Promise<CloudFetchWire> {
+    return cloudCall(
+      this.session.request<CloudFetchWire>("cloud.fetch", { run_id: realId(runId), out_dir: outDir }),
+    );
+  }
+
+  /** Imports a finished run's result as a local review branch in `repo`. User-only; needs `cloud`. */
+  async cloudResultImport(runId: string, repo: string): Promise<CloudResultImportWire> {
+    return cloudCall(
+      this.session.request<CloudResultImportWire>("cloud.result_import", { run_id: realId(runId), repo }),
+    );
   }
 
   /** DPES-1108 phase 6. One memory document with its archive and limits. A read; needs `standing_approvals`. */

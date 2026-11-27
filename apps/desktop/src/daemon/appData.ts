@@ -12,11 +12,15 @@ import type { SessionClaim, SessionSteer } from "./api";
 import { DaemonError, asDaemonError, isMissingFeature } from "./errors";
 import { mapHold } from "../sources/surfaces/holds";
 import type { HoldItem } from "../sources/surfaces/types";
-import { IdempotencyTracker } from "./idempotency";
+import { IdempotencyTracker, uuidV7 } from "./idempotency";
 import { Store } from "./store";
 import type {
   ActionsPendingWire,
   Approval,
+  CloudLogsWire,
+  CloudRunViewWire,
+  CloudSubmitParams,
+  CloudSubmitReceiptWire,
   DaemonEvent,
   OutputLine,
   ProjectRow,
@@ -169,6 +173,7 @@ export class AppData extends Store<AppDataSnapshot> {
   private readonly outputLoads = new Map<string, number>();
   private proposalsLoads = 0;
   private holdsLoads = 0;
+  private readonly cloudSubmitKeys = new IdempotencyTracker(() => uuidV7());
 
   constructor(
     private readonly connection: ConnectionManager,
@@ -529,6 +534,46 @@ export class AppData extends Store<AppDataSnapshot> {
     try {
       const value = await this.connection.api().sessionsSteer(taskId, sessionId, message);
       return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
+    }
+  }
+
+  /**
+   * Submits a cloud run. The request id is reused after an indeterminate outcome or a configuration
+   * refusal: the daemon may already have created the run, and a replay with the same id resumes it.
+   */
+  async submitCloudRun(
+    params: Omit<CloudSubmitParams, "request_uuid">,
+  ): Promise<MutationResult<CloudSubmitReceiptWire>> {
+    const requestUuid = this.cloudSubmitKeys.keyFor("cloud.submit", JSON.stringify(params));
+    const result = await this.runCloud(() =>
+      this.connection.api().cloudSubmit({ ...params, request_uuid: requestUuid }),
+    );
+    if (result.ok || result.error.kind !== "cloud-not-configured") {
+      this.cloudSubmitKeys.settle("cloud.submit", result.ok ? null : result.error);
+    }
+    return result;
+  }
+
+  /** One cloud run's status. */
+  cloudRunStatus(runId: string): Promise<MutationResult<CloudRunViewWire>> {
+    return this.runCloud(() => this.connection.api().cloudStatus(runId));
+  }
+
+  /** One page of a cloud run's log, from `cursor`. */
+  cloudRunLogs(runId: string, cursor?: string): Promise<MutationResult<CloudLogsWire>> {
+    return this.runCloud(() => this.connection.api().cloudLogs(runId, cursor));
+  }
+
+  /** Asks the cloud service to cancel a run. */
+  cancelCloudRun(runId: string): Promise<MutationResult<CloudRunViewWire>> {
+    return this.runCloud(() => this.connection.api().cloudCancel(runId));
+  }
+
+  private async runCloud<T>(call: () => Promise<T>): Promise<MutationResult<T>> {
+    try {
+      return { ok: true, value: await call() };
     } catch (error) {
       return { ok: false, error: asDaemonError(error) };
     }
