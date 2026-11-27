@@ -554,7 +554,7 @@ export class AppData extends Store<AppDataSnapshot> {
     const result = await this.runCloud(() =>
       this.connection.onSeparateConnection((api) => api.cloudSubmit({ ...params, request_uuid: requestUuid })),
     );
-    if (result.ok || result.error.newRequestId) this.cloudSubmitKeys.settle(scope, null);
+    if (result.ok || result.error.newRequestId) this.cloudSubmitKeys.settleKey(scope, requestUuid);
     return result;
   }
 

@@ -969,6 +969,28 @@ describe("AppData cloud run actions (DPES-881)", () => {
     expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
   });
 
+  it("settles a request id only while it is still current, so an older success cannot clear a newer key", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
+    fake.delayNext("cloud.submit", 500);
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+
+    // A is slow. B is refused for good, which clears the key. C fails and keeps its key. A succeeds last.
+    const slow = data.submitCloudRun(cloudSubmission);
+    await until(() => fake.callsTo("cloud.submit").length === 1);
+    fake.failNext("cloud.submit", { code: -32602, message: "idempotency_expired", data: { new_request_id: true } });
+    await data.submitCloudRun(cloudSubmission);
+    fake.failNext("cloud.submit", { code: -32603, message: "internal error" });
+    await data.submitCloudRun(cloudSubmission);
+    expect((await slow).ok).toBe(true);
+
+    await data.submitCloudRun(cloudSubmission);
+    expect(requestIds(fake)[2]).not.toBe(requestIds(fake)[0]);
+    expect(requestIds(fake)[3]).toBe(requestIds(fake)[2]);
+  });
+
   it("sends the submit on a connection of its own and closes it, leaving the main connection up", async () => {
     const fake = new FakeDaemon();
     fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
