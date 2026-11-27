@@ -1,5 +1,5 @@
 /**
- * Settings > Autonomy: three switches that save the moment they are clicked (`autonomous_actions`, `chat_pr_delivery`,
+ * Settings > Agent Permissions: three switches that save the moment they are clicked (`autonomous_actions`, `chat_pr_delivery`,
  * `mcp.enabled`). A switch the daemon does not send is left out.
  */
 import { useEffect, useId, useState } from "react";

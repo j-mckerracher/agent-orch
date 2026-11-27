@@ -44,7 +44,7 @@ Do not put passwords or tokens in an entry. The daemon refuses entries that look
 
 ### Standing brief
 
-The standing brief holds the goals, direction, constraints and current plan of one conversation: the Global orchestrator, a workstream, or a project. The orchestrator keeps it current, and you can add, edit or remove an entry under **Standing brief for** on the Memory page. Each entry has a short key and one line of text of up to 280 bytes, and the whole brief is limited to 2,048 bytes for each conversation. A replaced or removed entry moves to **Removed entries**, and you can restore it from there.
+The standing brief holds the goals, direction, constraints and current plan of one conversation: the Global orchestrator, a workstream, or a project. The orchestrator keeps it current, and you can add, edit or remove an entry under **Standing brief for** on the Orchestrator page. Each entry has a short key and one line of text of up to 280 bytes, and the whole brief is limited to 2,048 bytes for each conversation. A replaced or removed entry moves to **Removed entries**, and you can restore it from there.
 
 ### Open commitments
 

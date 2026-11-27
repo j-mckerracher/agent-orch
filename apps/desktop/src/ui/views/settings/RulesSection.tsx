@@ -1,4 +1,4 @@
-/** The "Orchestrator rules" section of Settings > Rules (`orchestrator_rules`): standing rules injected into every orchestrator turn. */
+/** The "Orchestrator rules" section of Settings > Orchestrator (`orchestrator_rules`): standing rules injected into every orchestrator turn. */
 import { useEffect, useId, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import { MAX_RULES_BYTES, byteLength, normalizeRules, validateRulesText } from "../../../sources/surfaces/projectDefaults";

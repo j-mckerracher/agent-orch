@@ -5,6 +5,7 @@ import type { DecisionNotificationSnapshot, DecisionNotificationsClient } from "
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
+import { PAGES } from "./settingsPages";
 
 afterEach(cleanup);
 
@@ -77,7 +78,7 @@ describe("Settings buttons give feedback", () => {
     const shown = within(page as HTMLElement)
       .getAllByRole("button")
       .map((button) => button.textContent?.trim() ?? "")
-      .filter((name) => !["Agents", "Limits", "Autonomy", "Repositories", "Memory", "Notifications", "Appearance"].includes(name));
+      .filter((name) => !PAGES.some((page) => page.label === name));
     expect(shown.filter((name) => !known.has(name))).toEqual([]);
   });
 });

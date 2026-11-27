@@ -1,4 +1,4 @@
-/** Settings > Autonomy: time-bound CLI permissions section. Hidden quietly when the daemon lacks `cli_permissions`. */
+/** Settings > Agent Permissions: time-bound CLI permissions section. Hidden quietly when the daemon lacks `cli_permissions`. */
 import { useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { CliDurationCode } from "../../../daemon/types";
