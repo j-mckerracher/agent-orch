@@ -1004,6 +1004,22 @@ describe("AppData cloud run actions (DPES-881)", () => {
     expect(fake.callsTo("cloud.cancel")).toEqual([{ method: "cloud.cancel", params: { run_id: RUN } }]);
   });
 
+  it("passes a typed refusal through as invalid-params, its code as the message, and forwards the log page limit", async () => {
+    const fake = new FakeDaemon();
+    fake.failNext("cloud.status", { code: -32602, message: "cloud_not_configured" });
+    fake.stub("cloud.logs", { attempt: 1, entries: [], gaps: [], next_cursor: null, caught_up: true, watermark: 0 });
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+
+    await expect(data.cloudRunStatus(RUN)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "invalid-params", message: "cloud_not_configured" },
+    });
+    await data.cloudRunLogs(RUN, undefined, 100);
+    expect(fake.callsTo("cloud.logs")).toEqual([{ method: "cloud.logs", params: { run_id: RUN, limit: 100 } }]);
+  });
+
   it("reports a cloud action while disconnected as disconnected, without throwing", async () => {
     const { data } = setup(new FakeDaemon());
     const result = await data.cloudRunStatus(RUN);

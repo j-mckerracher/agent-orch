@@ -570,9 +570,9 @@ export class AppData extends Store<AppDataSnapshot> {
     return this.runCloud(() => this.connection.api().cloudStatus(runId));
   }
 
-  /** One page of a cloud run's log, from `cursor`. */
-  cloudRunLogs(runId: string, cursor?: string): Promise<MutationResult<CloudLogsWire>> {
-    return this.runCloud(() => this.connection.api().cloudLogs(runId, cursor));
+  /** One page of a cloud run's log, from `cursor`, at most `limit` entries. The daemon's default is 100. */
+  cloudRunLogs(runId: string, cursor?: string, limit?: number): Promise<MutationResult<CloudLogsWire>> {
+    return this.runCloud(() => this.connection.api().cloudLogs(runId, cursor, limit));
   }
 
   /** Asks the cloud service to cancel a run. */

@@ -2,6 +2,7 @@
 import { useServices, useStore } from "../../services";
 import { PlaceholderBadge } from "../../widgets";
 import { EmptyState } from "../../theme";
+import { CloudRunsPanel } from "../cloud/CloudRunsPanel";
 import { summaryLine } from "./model";
 import { TaskDetail } from "./TaskDetail";
 import { TaskList } from "./TaskList";
@@ -43,6 +44,7 @@ export function AgentsView() {
           </div>
         </header>
         <TaskList work={model.work} live={model.live} onOpen={open} onRetry={model.reloadWork} />
+        <CloudRunsPanel />
       </>
     );
   }

@@ -1,0 +1,59 @@
+.cloud-panel {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.cloud-form,
+.cloud-open,
+.cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.cloud-field {
+  display: grid;
+  gap: 4px;
+  min-width: 160px;
+}
+
+.cloud-runs {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cloud-run-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+
+.cloud-run-row[aria-pressed="true"] {
+  font-weight: 600;
+}
+
+.cloud-run-id {
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
+.cloud-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.cloud-log {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: ui-monospace, monospace;
+}
