@@ -5,6 +5,19 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.60](https://github.com/mc-innersource/motif-mcao/compare/v0.1.59...v0.1.60) (2026-11-27)
+
+
+### Features
+
+* **desktop:** DPES-1105 - Merge Rules and Memory into an Orchestrator page and rename Autonomy to Agent Permissions ([ecaa5bf](https://github.com/mc-innersource/motif-mcao/commit/ecaa5bfc9bf08e33b58aeed8c440f3606e2c779f))
+* **desktop:** DPES-1105 - Merge Rules and Memory into an Orchestrator settings page ([0a46466](https://github.com/mc-innersource/motif-mcao/commit/0a4646619c071a5c5e222a5209d7dfc93ba0fd9f))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1105 - Name the app MCAO instead of Motif in Settings text ([b3ec9f2](https://github.com/mc-innersource/motif-mcao/commit/b3ec9f259297ee488513ef95bc9e14db7220aed3))
+
 ## [0.1.59](https://github.com/mc-innersource/motif-mcao/compare/v0.1.58...v0.1.59) (2026-11-26)
 
 
