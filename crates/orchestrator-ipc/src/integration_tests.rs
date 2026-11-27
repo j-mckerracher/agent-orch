@@ -1,4 +1,6 @@
-use crate::{Capability, Client, IpcEvent, RpcError, RpcHandler, Server, ServerConfig};
+use crate::{
+    ApproverSecret, Capability, Client, IpcEvent, RpcError, RpcHandler, Server, ServerConfig,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
@@ -74,16 +76,20 @@ impl RpcHandler for EventHandler {
     }
 }
 
-fn start_with_handler(dir: &Path, handler: std::sync::Arc<dyn RpcHandler>) -> JoinHandle<()> {
+fn start_with_handler(
+    dir: &Path,
+    handler: std::sync::Arc<dyn RpcHandler>,
+    approver: Option<ApproverSecret>,
+) -> JoinHandle<()> {
     let dir = dir.to_path_buf();
     thread::spawn(move || {
-        Server::serve_with_handler(
-            ServerConfig::new(dir, "event-test")
-                .with_idle_timeout(Duration::from_secs(10))
-                .with_stream_timeout(Duration::from_millis(50)),
-            handler,
-        )
-        .unwrap();
+        let mut config = ServerConfig::new(dir, "event-test")
+            .with_idle_timeout(Duration::from_secs(10))
+            .with_stream_timeout(Duration::from_millis(50));
+        if let Some(secret) = approver {
+            config = config.with_approver(secret);
+        }
+        Server::serve_with_handler(config, handler).unwrap();
     })
 }
 
@@ -140,27 +146,36 @@ fn raw_request(dir: &Path, token: Option<&str>, capabilities: Vec<&str>) -> Stri
 }
 
 fn authenticated_stream(dir: &Path, capabilities: &[&str]) -> UnixStream {
+    authenticated_stream_as(dir, capabilities, None)
+}
+
+/// Like `authenticated_stream`, presenting the wire form of the approver secret when one is given.
+fn authenticated_stream_as(
+    dir: &Path,
+    capabilities: &[&str],
+    approver: Option<&str>,
+) -> UnixStream {
     let token = fs::read_to_string(dir.join("daemon.token")).unwrap();
     let mut stream = UnixStream::connect(dir.join("ipc/daemon.sock")).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
+    let mut params = json!({
+        "token": token,
+        "versions": [1],
+        "capabilities": capabilities
+    });
+    if let Some(approver) = approver {
+        params["approver"] = json!(approver);
+    }
     crate::protocol::write(
         &mut stream,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "handshake",
-            "params": {
-                "token": token,
-                "versions": [1],
-                "capabilities": capabilities
-            }
-        }),
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "handshake", "params": params}),
     )
     .unwrap();
     let welcome: Value = crate::protocol::read(&mut stream).unwrap();
     assert!(welcome.get("result").is_some());
+    assert_eq!(welcome["result"]["approver"], json!(approver.is_some()));
     stream
 }
 
@@ -267,7 +282,7 @@ fn subscription_replays_then_streams_and_reconnects_from_observed_cursor() {
     let handler = std::sync::Arc::new(EventHandler::default());
     handler.push(1);
     handler.push(2);
-    let daemon = start_with_handler(dir.path(), handler.clone());
+    let daemon = start_with_handler(dir.path(), handler.clone(), None);
     ready(dir.path());
 
     let mut client = Client::connect(dir.path()).unwrap();
@@ -298,7 +313,7 @@ fn replay_backlog_beyond_the_live_buffer_is_delivered_in_order() {
     for sequence in 1..=257 {
         handler.push(sequence);
     }
-    let daemon = start_with_handler(dir.path(), handler);
+    let daemon = start_with_handler(dir.path(), handler, None);
     ready(dir.path());
     let mut client = Client::connect(dir.path()).unwrap();
     client.events_subscribe(None).unwrap();
@@ -313,7 +328,7 @@ fn replay_backlog_beyond_the_live_buffer_is_delivered_in_order() {
 fn methods_require_handshake_and_negotiated_capability() {
     let dir = TempDir::new().unwrap();
     let handler = std::sync::Arc::new(EventHandler::default());
-    let daemon = start_with_handler(dir.path(), handler);
+    let daemon = start_with_handler(dir.path(), handler, None);
     ready(dir.path());
 
     let mut unopened = UnixStream::connect(dir.path().join("ipc/daemon.sock")).unwrap();
@@ -427,12 +442,12 @@ fn requests_reject_unknown_fields_and_control_params() {
     daemon.join().unwrap();
 }
 
-/// Refuses every method; `tasks.submit` names what it refused.
+/// Refuses every method; `tasks.submit` and `cloud.submit` name what they refused.
 struct Refusals;
 
 impl RpcHandler for Refusals {
     fn capabilities(&self) -> Vec<Capability> {
-        vec![Capability::Health, Capability::Tasks]
+        vec![Capability::Health, Capability::Tasks, Capability::Cloud]
     }
 
     fn dispatch(&self, method: &str, _: Value) -> Result<Value, RpcError> {
@@ -440,6 +455,7 @@ impl RpcHandler for Refusals {
             "tasks.submit" => Err(RpcError::InvalidParamsDetail(
                 "work class \"review\" is not defined or its settings are unreadable".into(),
             )),
+            "cloud.submit" => Err(RpcError::InvalidParamsNewRequestId("upload_unknown".into())),
             _ => Err(RpcError::InvalidParams),
         }
     }
@@ -450,12 +466,15 @@ impl RpcHandler for Refusals {
 }
 
 #[test]
-fn a_named_invalid_params_refusal_keeps_its_code_and_carries_its_message() {
+fn a_named_refusal_keeps_its_code_and_message_and_flags_a_new_request_id() {
     let dir = TempDir::new().unwrap();
-    let daemon = start_with_handler(dir.path(), std::sync::Arc::new(Refusals));
+    let approver = ApproverSecret::generate().unwrap();
+    let wire = approver.to_wire();
+    let daemon = start_with_handler(dir.path(), std::sync::Arc::new(Refusals), Some(approver));
     ready(dir.path());
 
-    let mut stream = authenticated_stream(dir.path(), &["health", "tasks"]);
+    let mut stream =
+        authenticated_stream_as(dir.path(), &["health", "cloud", "tasks"], Some(&wire));
     let mut call = |id: i64, method: &str| -> Value {
         crate::protocol::write(
             &mut stream,
@@ -473,6 +492,11 @@ fn a_named_invalid_params_refusal_keeps_its_code_and_carries_its_message() {
     let plain = call(2, "tasks.list");
     assert_eq!(plain["error"]["code"], -32602);
     assert_eq!(plain["error"]["message"], "request parameters are invalid");
+    assert!(plain["error"].get("data").is_none());
+    let flagged = call(3, "cloud.submit");
+    assert_eq!(flagged["error"]["code"], -32602);
+    assert_eq!(flagged["error"]["message"], "upload_unknown");
+    assert_eq!(flagged["error"]["data"], json!({"new_request_id": true}));
     drop(stream);
 
     let mut client = Client::connect(dir.path()).unwrap();
