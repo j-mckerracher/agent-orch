@@ -191,7 +191,7 @@ fn a_legacy_task_without_a_target_reads_as_local_and_its_assignment_is_unchanged
         let entry = entry.unwrap().path();
         let name = entry.file_name().unwrap().to_str().unwrap().to_owned();
         let version: u32 = name.split('_').next().unwrap().parse().unwrap();
-        if version < 94 {
+        if version < 96 {
             fs::copy(&entry, legacy_dir.join(name)).unwrap();
         }
     }
