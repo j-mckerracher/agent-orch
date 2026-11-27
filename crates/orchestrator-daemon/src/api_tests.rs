@@ -63,6 +63,7 @@ fn create_running_task(api: &DaemonApi, task_id: &str) {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -331,6 +332,7 @@ fn task_submission_accepts_an_existing_parent() {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -384,6 +386,7 @@ fn session_events_replay_task_and_only_selected_session_events() {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -863,6 +866,7 @@ fn approval_resolution_uses_allowlisted_actor_and_is_idempotent() {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -1349,7 +1353,7 @@ fn agent_commands_carry_the_whole_objective_and_windows_refuses_a_65000_characte
             Default::default(),
             None,
             crate::executor::submit_channel(&status_dir, crate::executor::ChannelSupport::ALL),
-            &[],
+            &CliGuardProjection::default(),
         )
         .unwrap();
         assert!(
@@ -1369,7 +1373,7 @@ fn agent_commands_carry_the_whole_objective_and_windows_refuses_a_65000_characte
         Default::default(),
         None,
         crate::executor::submit_channel(&status_dir, crate::executor::ChannelSupport::ALL),
-        &[],
+        &CliGuardProjection::default(),
     )
     .is_none());
 }

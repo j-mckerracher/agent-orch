@@ -51,6 +51,7 @@ fn new_store() -> (tempfile::TempDir, SqliteStore) {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     (directory, store)

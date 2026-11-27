@@ -1,12 +1,12 @@
 //! `cli_permissions.list`, `cli_permissions.grant`, and `cli_permissions.revoke`, driven in
 //! process.
 
-use orchestrator_core::cli_permission::{CliDuration, GUARDED_CLIS};
-use orchestrator_ipc::{Capability, USER_ONLY_METHODS};
 use super::actions::project_code;
 use super::actions_task_tests::{register_project, ALPHA};
 use super::actions_tests::{call, new_api};
 use super::*;
+use orchestrator_core::cli_permission::{CliDuration, GUARDED_CLIS};
+use orchestrator_ipc::{Capability, USER_ONLY_METHODS};
 
 #[test]
 fn cli_permissions_list_returns_default_policy() {
@@ -62,8 +62,18 @@ fn cli_permissions_grant_supports_machine_and_project_scopes_timed_and_forever_a
     assert_eq!(proj_grant["expires_at_ms"], Value::Null);
     assert_eq!(proj_grant["status"], "active");
 
+    let docker_params = json!({
+        "cli": "docker",
+        "scope": { "kind": "machine" },
+        "duration": "1d",
+        "idempotency_key": "cli-k-3",
+    });
+    let docker = call(&api, "cli_permissions.grant", docker_params).unwrap();
+    assert_eq!(docker["grant"]["cli"], "docker");
+    assert_eq!(docker["grant"]["status"], "active");
+
     let listed = call(&api, "cli_permissions.list", json!({})).unwrap();
-    assert_eq!(listed["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["grants"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -76,7 +86,7 @@ fn cli_permissions_grant_rejects_invalid_cli_duration_and_unknown_project() {
             &api,
             "cli_permissions.grant",
             json!({
-                "cli": "curl",
+                "cli": "gh pr",
                 "scope": { "kind": "machine" },
                 "duration": "1h",
                 "idempotency_key": "bad-cli",

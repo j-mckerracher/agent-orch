@@ -1369,6 +1369,7 @@ fn admission_refuses_a_base_branch_that_names_no_commit() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        title: None,
     };
     let refused = api.admitted_assignment(
         &contract,

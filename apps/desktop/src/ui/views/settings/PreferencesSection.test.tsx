@@ -29,7 +29,7 @@ const entry = (key: string, text: string, over: Partial<MemoryEntryWire> = {}): 
 });
 
 const bytes = (doc: Doc) => doc.entries.reduce((sum, item) => sum + new TextEncoder().encode(item.key + item.text).length, 0);
-const budgetOf = (kind: string) => (kind === "learning" ? 1024 : 2048);
+const budgetOf = (kind: string) => (kind === "learning" || kind === "commitment" ? 1024 : 2048);
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -358,6 +358,37 @@ describe("preferences section", () => {
     // The learnings picker offers Global, the project and the workstream.
     const learningsPicker = screen.getByRole("combobox", { name: "Learnings for" });
     expect(within(learningsPicker).getAllByRole("option").map((option) => option.textContent)).toEqual(["Global", "shop", "First stream"]);
+  });
+
+  it("lists_the_standing_brief_and_the_open_commitments_of_the_chosen_scope", async () => {
+    const { fake } = await section({
+      docs: {
+        "brief|global": { entries: [entry("goals", "Ship the storage section this week.")], archived: [] },
+        "commitment|global": { entries: [entry("reply-review", "Answer the review on the retention PR.", { written_by: "orchestrator" })], archived: [] },
+      },
+    });
+    const brief = await screen.findByRole("list", { name: "Standing brief" });
+    expect(within(brief).getByText("goals")).toBeInTheDocument();
+    expect(within(brief).getByText("Ship the storage section this week.")).toBeInTheDocument();
+    const commitments = await screen.findByRole("list", { name: "Open commitments" });
+    expect(within(commitments).getByText("Answer the review on the retention PR.")).toBeInTheDocument();
+    expect(within(commitments).getByText(/Written by the orchestrator\./)).toBeInTheDocument();
+    expect(fake.callsTo("memory.list").map((call) => call.params)).toEqual(
+      expect.arrayContaining([
+        { kind: "brief", scope: "global" },
+        { kind: "commitment", scope: "global" },
+      ]),
+    );
+  });
+
+  it("closing_a_commitment_removes_it_through_memory_remove", async () => {
+    const { fake, user } = await section({
+      docs: { "commitment|global": { entries: [entry("reply-review", "Answer the review.")], archived: [] } },
+    });
+    await user.click(await screen.findByRole("button", { name: "Remove commitment reply-review" }));
+    await waitFor(() => expect(fake.callsTo("memory.remove")).toHaveLength(1));
+    expect(fake.callsTo("memory.remove")[0]!.params).toEqual({ kind: "commitment", scope: "global", key: "reply-review", idempotency_key: expect.any(String) });
+    expect(await screen.findByText("Removed reply-review. It is under Removed entries.")).toBeInTheDocument();
   });
 
   it("fixture_says_nothing_was_saved_and_calls_no_daemon_method", async () => {

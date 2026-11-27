@@ -41,6 +41,7 @@ fn create(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))

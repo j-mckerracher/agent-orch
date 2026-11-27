@@ -1059,6 +1059,7 @@ fn a_stopped_cloud_proposal_is_not_admitted_past_the_guard_on_its_rerun() {
         permission: PermissionLevel::Restricted,
         work_item: None,
         execution_target: Some(ExecutionTarget::Cloud),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))

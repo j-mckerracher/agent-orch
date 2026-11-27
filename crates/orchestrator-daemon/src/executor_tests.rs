@@ -123,6 +123,7 @@ impl Fixture {
             copilot_sign_in: Default::default(),
             compatibility: Default::default(),
             limits: SchedulerLimits::default(),
+            treehouse_pools: Vec::new(),
             admission: Default::default(),
             poll: Duration::from_millis(25),
             wait_for_exit_before_identity: false,
@@ -1631,6 +1632,7 @@ fn queued_contract(fixture: &Fixture, id: &str) -> TaskContract {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     }
 }
 
@@ -1836,7 +1838,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             permission,
             None,
             channel,
-            &[],
+            &CliGuardProjection::default(),
         )
         .map(|(_, args)| args)
     };
@@ -3290,6 +3292,7 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     create_task(&store, &fixture, &contract);
     store
@@ -3298,8 +3301,14 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
     let gate = StopGate::default();
     *gate.write().unwrap() = true;
     let config = fixture.config(&data, &succeeding_agent(&fixture));
-    let executor =
-        Executor::start_gated(store.clone(), config, gate.clone(), Arc::default()).unwrap();
+    let executor = Executor::start_gated(
+        store.clone(),
+        config,
+        gate.clone(),
+        Arc::default(),
+        SlotGate::default(),
+    )
+    .unwrap();
 
     executor.wake();
     thread::sleep(Duration::from_millis(300));
@@ -5469,6 +5478,7 @@ fn cloud_contract(fixture: &Fixture, id: &str) -> orchestrator_core::contract::T
         permission: orchestrator_core::permission::PermissionLevel::Restricted,
         work_item: None,
         execution_target: Some(ExecutionTarget::Cloud),
+        title: None,
     }
 }
 
@@ -5553,6 +5563,7 @@ fn a_running_cloud_task_reads_as_created_to_the_local_scheduler() {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Cloud),
+        title: None,
     };
     let assignment = TaskAssignment::provisional(
         AssignmentProfile::Standard,

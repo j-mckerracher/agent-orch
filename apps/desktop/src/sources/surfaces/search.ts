@@ -80,8 +80,8 @@ export function createSearchSource(
               });
             }
             for (const task of workstream.tasks) {
-              if (matches(terms, task.id, task.objective, task.agent)) {
-                hits.push({ kind: "task", id: task.id, title: task.objective, detail: `${task.state} - ${task.agent}`, origin });
+              if (matches(terms, task.id, task.title ?? "", task.objective, task.agent)) {
+                hits.push({ kind: "task", id: task.id, title: task.title?.trim() || task.objective, detail: `${task.state} - ${task.agent}`, origin });
               }
             }
           }

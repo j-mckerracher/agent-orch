@@ -176,7 +176,6 @@ impl CliGrant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CliGrantRefusal {
     InvalidCli,
-    CliNotGuarded,
     InvalidScope,
 }
 
@@ -184,7 +183,6 @@ impl CliGrantRefusal {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::InvalidCli => "invalid_cli",
-            Self::CliNotGuarded => "cli_not_guarded",
             Self::InvalidScope => "invalid_scope",
         }
     }
@@ -209,9 +207,6 @@ impl CliGrantTerms {
         {
             return Err(CliGrantRefusal::InvalidCli);
         }
-        if !GUARDED_CLIS.contains(&self.cli.as_str()) {
-            return Err(CliGrantRefusal::CliNotGuarded);
-        }
         if let CliGrantScope::Project { id } = &self.scope {
             let len = id.chars().count();
             if len == 0 || len > MAX_PROJECT_CODE_CHARS || id.chars().any(char::is_control) {
@@ -226,8 +221,8 @@ impl CliGrantTerms {
     }
 }
 
-/// Partition of guarded CLIs into denied and allowed for one launch context.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// CLIs one launch context must not run (guarded, not granted) and may run (granted).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliGuardProjection {
     pub denied_clis: Vec<String>,
     pub allowed_clis: Vec<String>,
@@ -263,15 +258,19 @@ impl CliGuardPolicy {
         now_ms: u64,
     ) -> CliGuardProjection {
         let mut denied_clis = Vec::new();
-        let mut allowed_clis = Vec::new();
         for cli in &self.guarded {
-            if grants
+            if !grants
                 .iter()
                 .any(|grant| grant.covers(cli, project_code, now_ms))
             {
-                allowed_clis.push(cli.clone());
-            } else {
                 denied_clis.push(cli.clone());
+            }
+        }
+        let mut allowed_clis: Vec<String> = Vec::new();
+        for grant in grants {
+            let granted = grant.covers(&grant.cli, project_code, now_ms);
+            if granted && !allowed_clis.contains(&grant.cli) {
+                allowed_clis.push(grant.cli.clone());
             }
         }
         CliGuardProjection {
@@ -416,7 +415,13 @@ mod tests {
 
     #[test]
     fn status_boundaries_and_revoked_precedence() {
-        let timed = grant("gh", CliGrantScope::Machine, CliDuration::OneHour, 1_000, None);
+        let timed = grant(
+            "gh",
+            CliGrantScope::Machine,
+            CliDuration::OneHour,
+            1_000,
+            None,
+        );
         let exp = 1_000 + 3_600_000;
         assert_eq!(timed.status(exp - 1), CliGrantStatus::Active);
         assert_eq!(timed.status(exp), CliGrantStatus::Expired);
@@ -429,9 +434,18 @@ mod tests {
             1_000,
             Some(2_000),
         );
-        assert_eq!(revoked_and_expired.status(exp + 10_000), CliGrantStatus::Revoked);
+        assert_eq!(
+            revoked_and_expired.status(exp + 10_000),
+            CliGrantStatus::Revoked
+        );
 
-        let forever = grant("gh", CliGrantScope::Machine, CliDuration::Forever, 1_000, None);
+        let forever = grant(
+            "gh",
+            CliGrantScope::Machine,
+            CliDuration::Forever,
+            1_000,
+            None,
+        );
         assert_eq!(forever.status(u64::MAX), CliGrantStatus::Active);
     }
 
@@ -460,7 +474,13 @@ mod tests {
     fn policy_projection_partitions_allowed_and_denied() {
         let policy = CliGuardPolicy::default();
         let grants = vec![
-            grant("gh", CliGrantScope::Machine, CliDuration::OneHour, 1_000, None),
+            grant(
+                "gh",
+                CliGrantScope::Machine,
+                CliDuration::OneHour,
+                1_000,
+                None,
+            ),
             grant(
                 "aws",
                 CliGrantScope::Project {
@@ -477,14 +497,24 @@ mod tests {
                 1_000,
                 Some(1_500),
             ),
+            grant(
+                "docker",
+                CliGrantScope::Machine,
+                CliDuration::OneHour,
+                1_000,
+                None,
+            ),
         ];
 
         let proj = policy.project(&grants, Some("p-aaaaaaaa"), 2_000);
-        assert_eq!(proj.allowed_clis, vec!["gh", "aws"]);
-        assert_eq!(proj.denied_clis, vec!["az", "gcloud", "kubectl", "terraform"]);
+        assert_eq!(proj.allowed_clis, vec!["gh", "aws", "docker"]);
+        assert_eq!(
+            proj.denied_clis,
+            vec!["az", "gcloud", "kubectl", "terraform"]
+        );
 
         let other = policy.project(&grants, Some("p-bbbbbbbb"), 2_000);
-        assert_eq!(other.allowed_clis, vec!["gh"]);
+        assert_eq!(other.allowed_clis, vec!["gh", "docker"]);
         assert_eq!(
             other.denied_clis,
             vec!["az", "gcloud", "aws", "kubectl", "terraform"]
@@ -513,16 +543,12 @@ mod tests {
         );
         assert_eq!(CliGrantRefusal::InvalidCli.code(), "invalid_cli");
 
-        let not_guarded = CliGrantTerms {
+        let any_cli = CliGrantTerms {
             cli: "cargo".into(),
             scope: CliGrantScope::Machine,
             duration: CliDuration::OneHour,
         };
-        assert_eq!(
-            not_guarded.validate_terms(),
-            Err(CliGrantRefusal::CliNotGuarded)
-        );
-        assert_eq!(CliGrantRefusal::CliNotGuarded.code(), "cli_not_guarded");
+        assert_eq!(any_cli.validate_terms(), Ok(()));
 
         let invalid_scope = CliGrantTerms {
             cli: "gh".into(),
@@ -540,7 +566,10 @@ mod tests {
     fn extract_guarded_cli_and_detect_blocked_cli() {
         assert_eq!(extract_guarded_cli("gh pr view"), Some("gh"));
         assert_eq!(extract_guarded_cli("GH_TOKEN=x gh api"), Some("gh"));
-        assert_eq!(extract_guarded_cli("/opt/homebrew/bin/gh auth status"), Some("gh"));
+        assert_eq!(
+            extract_guarded_cli("/opt/homebrew/bin/gh auth status"),
+            Some("gh")
+        );
         assert_eq!(
             extract_guarded_cli("env FOO=1 sudo -n /usr/local/bin/kubectl get pods"),
             Some("kubectl")

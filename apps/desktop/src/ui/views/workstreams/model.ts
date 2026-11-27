@@ -14,7 +14,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { isFixtureId } from "../../../daemon/api";
 import type { Loadable } from "../../../daemon/appData";
 import { presentError } from "../../../daemon/errors";
-import type { Approval, SessionEntry, TaskContract, TaskRecord, TaskState } from "../../../daemon/types";
+import { taskDisplayTitle, type Approval, type SessionEntry, type TaskContract, type TaskRecord, type TaskState } from "../../../daemon/types";
 import type {
   Measured,
   PermissionLevel,
@@ -40,6 +40,7 @@ export interface WsTask {
   projectId: string;
   /** The objective this task is linked under; null when linked to the workstream only. */
   objectiveId: string | null;
+  title?: string;
   objective: string;
   state: TaskState;
   /** The adapter the contract asks for; sessions record the adapter that actually ran. */
@@ -122,9 +123,12 @@ export function taskCount(count: number): string {
   return `${count} ${count === 1 ? "task" : "tasks"}`;
 }
 
-/** A task's display name: its objective, or its id when the objective is blank. */
-export function taskLabelOf(task: Pick<WsTask, "id" | "objective">): string {
-  return task.objective.trim() === "" ? task.id : task.objective;
+/** A task's display name: its short title, its objective, or its id when both are blank. */
+export function taskLabelOf(
+  task: Pick<WsTask, "id" | "objective"> & { title?: string | null; contract?: Pick<TaskContract, "title"> | null },
+): string {
+  const display = taskDisplayTitle({ title: task.title ?? task.contract?.title, objective: task.objective });
+  return display.trim() === "" ? task.id : display;
 }
 
 function approvalKind(approval: Approval): string {
@@ -195,6 +199,7 @@ function wsTaskOf(
     id: base.id,
     projectId: base.projectId,
     objectiveId: base.objectiveId,
+    ...(record?.contract.title || base.title ? { title: record?.contract.title ?? base.title } : {}),
     objective: record?.contract.objective ?? base.objective,
     state,
     agent: record?.contract.agent ?? base.agent,
@@ -280,6 +285,7 @@ export function groupsFromSource(workstreams: readonly Workstream[]): WsGroup[] 
       id: task.id,
       projectId: task.projectId,
       objectiveId: task.objectiveId,
+      ...(task.title ? { title: task.title } : {}),
       objective: task.objective,
       state: task.state,
       agent: task.agent,

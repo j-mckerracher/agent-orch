@@ -466,3 +466,157 @@ fn migration_0068_moves_every_note_into_the_preferences_of_its_scope() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_commitment_done_closes_it_and_archives_it_as_removed() {
+    let (_directory, store) = open();
+    let global = MemoryScope::Global;
+    store
+        .set_memory_entry(
+            MemoryKind::Commitment,
+            &global,
+            "ship-x",
+            "Ship X by Friday.",
+            AGENT,
+            1,
+        )
+        .unwrap();
+    // The word is `done` in any case, and surrounding spaces do not count.
+    assert_eq!(
+        store
+            .set_memory_entry(
+                MemoryKind::Commitment,
+                &global,
+                "ship-x",
+                "  DONE ",
+                USER,
+                2
+            )
+            .unwrap(),
+        MemoryWriteOutcome::Closed
+    );
+    assert!(store
+        .memory_entries(MemoryKind::Commitment, &global)
+        .unwrap()
+        .is_empty());
+    let archived = store
+        .memory_archive(MemoryKind::Commitment, &global)
+        .unwrap();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].text, "Ship X by Friday.");
+    assert_eq!(archived[0].reason, "removed");
+    // A `done` for a key that is not open has nothing to close, and creates nothing.
+    assert_eq!(
+        store
+            .set_memory_entry(
+                MemoryKind::Commitment,
+                &global,
+                "never-open",
+                "done",
+                AGENT,
+                3
+            )
+            .unwrap(),
+        MemoryWriteOutcome::Closed
+    );
+    assert!(store
+        .memory_entries(MemoryKind::Commitment, &global)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn done_closes_only_a_commitment_and_only_as_the_whole_text() {
+    let (_directory, store) = open();
+    let global = MemoryScope::Global;
+    // A brief's `done` is ordinary text.
+    assert_eq!(
+        store
+            .set_memory_entry(MemoryKind::StandingBrief, &global, "goal", "done", AGENT, 1)
+            .unwrap(),
+        MemoryWriteOutcome::Created
+    );
+    // A commitment's `done` closes it, so with none open under the key nothing is written.
+    assert_eq!(
+        store
+            .set_memory_entry(MemoryKind::Commitment, &global, "goal", "done", AGENT, 1)
+            .unwrap(),
+        MemoryWriteOutcome::Closed
+    );
+    // Only the whole text is the word: a commitment that says more is an ordinary entry.
+    assert_eq!(
+        store
+            .set_memory_entry(
+                MemoryKind::Commitment,
+                &global,
+                "reply",
+                "done with the spike",
+                AGENT,
+                1
+            )
+            .unwrap(),
+        MemoryWriteOutcome::Created
+    );
+    assert_eq!(
+        store
+            .memory_entries(MemoryKind::StandingBrief, &global)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .memory_entries(MemoryKind::Commitment, &global)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_conversation_reads_its_own_brief_and_commitments_only() {
+    let (_directory, store) = open();
+    let w1 = MemoryScope::Workstream("w1".to_owned());
+    store
+        .set_memory_entry(
+            MemoryKind::StandingBrief,
+            &MemoryScope::Global,
+            "goal",
+            "Global goal.",
+            USER,
+            1,
+        )
+        .unwrap();
+    store
+        .set_memory_entry(
+            MemoryKind::StandingBrief,
+            &w1,
+            "goal",
+            "Workstream goal.",
+            AGENT,
+            1,
+        )
+        .unwrap();
+    store
+        .set_memory_entry(
+            MemoryKind::Commitment,
+            &w1,
+            "reply",
+            "Reply by Monday.",
+            AGENT,
+            1,
+        )
+        .unwrap();
+    let memory = store
+        .conversation_memory(&ConversationTarget::Workstream("w1".to_owned()))
+        .unwrap();
+    assert_eq!(memory.brief.len(), 1);
+    assert_eq!(memory.brief[0].text, "Workstream goal.");
+    assert_eq!(memory.commitments.len(), 1);
+    assert_eq!(memory.commitments[0].key, "reply");
+    let memory = store
+        .conversation_memory(&ConversationTarget::Global)
+        .unwrap();
+    assert_eq!(memory.brief[0].text, "Global goal.");
+    assert!(memory.commitments.is_empty());
+}

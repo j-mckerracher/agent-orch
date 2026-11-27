@@ -171,6 +171,7 @@ fn cloud_contract(id: &str) -> TaskContract {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(ExecutionTarget::Cloud),
+        title: None,
     }
 }
 

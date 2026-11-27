@@ -1,27 +1,52 @@
 //! Scripted stand-in for `copilot --acp`, used by copilot_acp_adapter and interactive contract tests.
 //!
-//! Runs in the test's working directory: prints each line of `script.txt` to stdout, records every
-//! stdin line to `stdin.log`, and exits when stdin closes with the status in `exit_code` (default 0).
-//! An empty script exits at once, which models a child that dies before answering the handshake.
+//! Runs in the test's working directory. It records its argv to `argv.txt`, then logs each stdin
+//! line to `stdin.log` and exits with the status in `exit_code` (default 0) once stdin closes.
+//!
+//! `script.txt` is split into blocks at lines that read `---`, as in the Claude fake: block 0 prints
+//! at startup and each later stdin line prints the next block. An empty script exits at once, which
+//! models a child that dies before answering the handshake.
 
-use std::io::{BufRead, Write};
+use std::io::{self, BufRead, Write};
 
 fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // One argument per line, each terminated, so an empty argument survives `lines()`.
+    let recorded: String = argv.iter().map(|arg| format!("{arg}\n")).collect();
+    std::fs::write("argv.txt", recorded).expect("record argv");
     let script = std::fs::read_to_string("script.txt").expect("script.txt");
     if script.is_empty() {
         return;
     }
-    let mut out = std::io::stdout().lock();
+    let mut replies = blocks(&script).into_iter();
+    let mut log = std::fs::File::create("stdin.log").expect("stdin.log");
+    let mut stdout = io::stdout();
+    print_block(&mut stdout, replies.next());
+    for line in io::stdin().lock().lines() {
+        writeln!(log, "{}", line.expect("stdin line")).expect("log line");
+        log.flush().expect("flush log");
+        print_block(&mut stdout, replies.next());
+    }
+    std::process::exit(exit_code());
+}
+
+/// The script's blocks in order. Block 0 is everything before the first separator.
+fn blocks(script: &str) -> Vec<Vec<&str>> {
+    let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
     for line in script.lines() {
+        match line {
+            "---" => blocks.push(Vec::new()),
+            _ => blocks.last_mut().expect("at least one block").push(line),
+        }
+    }
+    blocks
+}
+
+fn print_block(out: &mut impl Write, block: Option<Vec<&str>>) {
+    for line in block.unwrap_or_default() {
         writeln!(out, "{line}").expect("stdout line");
     }
     out.flush().expect("flush");
-    drop(out);
-    let mut log = std::fs::File::create("stdin.log").expect("stdin.log");
-    for line in std::io::stdin().lock().lines() {
-        writeln!(log, "{}", line.expect("stdin line")).expect("log line");
-    }
-    std::process::exit(exit_code());
 }
 
 fn exit_code() -> i32 {

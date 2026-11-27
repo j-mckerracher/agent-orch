@@ -112,7 +112,7 @@ describe("CliPermissionsSection", () => {
     await user.click(await screen.findByRole("button", { name: "Allow CLI" }));
     const dialog = screen.getByRole("dialog", { name: "Allow CLI" });
 
-    await user.selectOptions(within(dialog).getByLabelText("CLI"), "aws");
+    await user.type(within(dialog).getByLabelText("CLI"), "aws");
     await user.selectOptions(within(dialog).getByLabelText("Duration"), "1d");
     await user.click(within(dialog).getByRole("button", { name: "Save permission" }));
 
@@ -126,7 +126,8 @@ describe("CliPermissionsSection", () => {
 
     await user.click(screen.getByRole("button", { name: "Allow CLI" }));
     const dialog2 = screen.getByRole("dialog", { name: "Allow CLI" });
-    await user.selectOptions(within(dialog2).getByLabelText("CLI"), "kubectl");
+    expect(within(dialog2).getByLabelText("CLI")).toHaveValue("");
+    await user.type(within(dialog2).getByLabelText("CLI"), "kubectl");
     await user.selectOptions(within(dialog2).getByLabelText("Duration"), "forever");
     await user.click(within(dialog2).getByRole("radio", { name: "One project" }));
     await waitFor(() => expect(within(dialog2).getAllByRole("option", { name: "repo" })).toHaveLength(1));
@@ -140,6 +141,33 @@ describe("CliPermissionsSection", () => {
       scope: { kind: "project", id: CODE },
       duration: "forever",
     });
+  });
+
+  it("allows a CLI outside the guarded list by name", async () => {
+    const { fake, user } = await renderSection({ grants: [] });
+    await user.click(await screen.findByRole("button", { name: "Allow CLI" }));
+    const dialog = screen.getByRole("dialog", { name: "Allow CLI" });
+
+    await user.type(within(dialog).getByLabelText("CLI"), " docker ");
+    await user.click(within(dialog).getByRole("button", { name: "Save permission" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(fake.calls.find((c) => c.method === "cli_permissions.grant")?.params).toMatchObject({
+      cli: "docker",
+      scope: { kind: "machine" },
+    });
+  });
+
+  it("blocks Save for a name that is not a valid CLI name", async () => {
+    const { fake, user } = await renderSection({ grants: [] });
+    await user.click(await screen.findByRole("button", { name: "Allow CLI" }));
+    const dialog = screen.getByRole("dialog", { name: "Allow CLI" });
+
+    await user.type(within(dialog).getByLabelText("CLI"), "gh pr");
+
+    expect(within(dialog).getByRole("button", { name: "Save permission" })).toBeDisabled();
+    expect(within(dialog).getByText("Enter a CLI name using letters, digits, - or _.")).toBeInTheDocument();
+    expect(fake.calls.some((c) => c.method === "cli_permissions.grant")).toBe(false);
   });
 
   it("revokes an active CLI permission", async () => {

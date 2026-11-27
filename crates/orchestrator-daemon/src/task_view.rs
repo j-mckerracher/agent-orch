@@ -76,6 +76,7 @@ mod tests {
                 permission,
                 work_item: None,
                 execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+                title: None,
             },
             assignment: None,
             state: TaskState::Created,

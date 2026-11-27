@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use orchestrator_core::load_gate::LoadLimits;
+use orchestrator_core::retention::RetentionSettings;
 use orchestrator_store::{McpPatch, SettingsPatch};
 
 use super::load::tests::{at, close_gate, cpu};
@@ -476,4 +477,66 @@ fn orchestrator_rules_round_trip_clear_and_reject_invalid() {
     let logs = api.config.diagnostics.lines().join("\n");
     assert!(!logs.contains("Always summarize first"));
     assert!(!logs.contains("Second rule"));
+}
+
+#[test]
+fn settings_set_stores_the_retention_group_and_settings_get_returns_it() {
+    let (_directory, api) = new_api();
+    assert_eq!(
+        get(&api)["retention"],
+        serde_json::to_value(RetentionSettings::default()).unwrap()
+    );
+    let retention = json!({
+        "transcript_days": 30,
+        "activity_days": 7,
+        "decision_log_days": 90,
+        "session_handoffs_keep": 20,
+        "brief_versions_keep": 1,
+        "finished_task_days": 365,
+        "idle_deps_days": 1,
+        "idle_worktree_days": 90,
+        "database_cap_mb": null,
+        "max_live_sessions": 16,
+        "session_idle_minutes": 5,
+    });
+    let saved = api
+        .dispatch(
+            "settings.set",
+            json!({"idempotency_key": "retention-1", "retention": retention}),
+        )
+        .unwrap();
+    assert_eq!(saved["retention"], retention);
+    assert_eq!(get(&api)["retention"], retention);
+    // A value outside its choices is refused, and the saved group does not change.
+    let mut bad = retention.clone();
+    bad["transcript_days"] = json!(5);
+    assert_eq!(
+        api.dispatch(
+            "settings.set",
+            json!({"idempotency_key": "retention-2", "retention": bad}),
+        ),
+        Err(RpcError::InvalidParams)
+    );
+    // A partial object (even with a valid field or missing nullable key) is refused so defaults
+    // cannot silently overwrite unlimited/disabled values.
+    assert_eq!(
+        api.dispatch(
+            "settings.set",
+            json!({"idempotency_key": "retention-3", "retention": {"max_live_sessions": 8}}),
+        ),
+        Err(RpcError::InvalidParams)
+    );
+    let mut missing_nullable = retention.clone();
+    missing_nullable
+        .as_object_mut()
+        .unwrap()
+        .remove("database_cap_mb");
+    assert_eq!(
+        api.dispatch(
+            "settings.set",
+            json!({"idempotency_key": "retention-4", "retention": missing_nullable}),
+        ),
+        Err(RpcError::InvalidParams)
+    );
+    assert_eq!(get(&api)["retention"], retention);
 }

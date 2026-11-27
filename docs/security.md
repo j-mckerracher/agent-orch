@@ -1,6 +1,6 @@
 # Security Architecture and Threat Model
 
-Updated: 2026-11-23 (DPES-1105 task.propose fields: section 6 not-autonomous list). Earlier: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
+Updated: 2026-11-25 (DPES-1220 orchestrator sessions: section 6, automatic updates in a session). Earlier: 2026-11-23 (DPES-1105 task.propose fields: section 6 not-autonomous list). Earlier: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
 5 to 8: preferences, coordinators and wake caps in section 6).
 
 Status: M0-04 candidate. This document defines the v1 threat model for the
@@ -148,7 +148,7 @@ something happen instead of only making a card the user can refuse.
 `orchestrator-core/src/orchestrator_action.rs`): `workstream.create`, `workstream.update`
 (except archiving, which is terminal), `objective.add`, `objective.revise`, `task.propose`,
 `task.retry`, `workstream.link_task`, `decision.ask`, `task.message`, `memory.set` of a
-learning (phase 6), `coordinator.route` from the global conversation to a registered project
+learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to a registered project
 whose coordinator is active, and `coordinator.report` from a coordinator (phase 7).
 
 **What is explicitly not autonomous** (always a card, whatever the turn): `task.cancel`,
@@ -175,7 +175,8 @@ credential, permission-level and approval write (user-only methods, never action
   proposes, and its cards wait for the user's approval (DPES-1105 round 2). A Full turn has a
   shell and can call `tasks.submit` with the daemon token, as the Auto paragraph already admits.
   So at Full the origin and bound checks constrain only the orchestrator's own action path, not
-  that shell. A wake turn is always Restricted.
+  that shell. A wake turn runs Restricted, except one routed into a session while the chat is at Auto (see the bullet below).
+- Automatic updates in a session (DPES-1220). A wake turn routed into a session runs at Auto when the chat is at Auto, and at Restricted otherwise. A routed turn at Auto has the shell that Auto gives an orchestrator turn, and no user message starts it. Its update text is still redacted and framed as data, and the wake trigger rules are unchanged. Its autonomous actions keep the wake limits: it may retry, message, ask, or (a coordinator) report about existing work, and everything else it proposes stays a card. A merge runs only from a card the user approves, or under a merge grant the user made. Every level that may propose actions may propose a merge card, and each one is a card the user approves. The rule that only a Restricted turn's merge card may be approved is not built (`docs/design/orchestrator-session-continuity.md`, section 8). Scout report relays and candidate, delivery and work-check wakes stay one-shot at Restricted.
 - Origin. A task the orchestrator starts on its own must cite a user turn: a turn the user's
   own message opened that read no agent report. Reading report text over the MCP server
   (`task_report`) counts as reading a report, and the turn is marked before the text is
@@ -195,8 +196,8 @@ credential, permission-level and approval write (user-only methods, never action
   message or ask about. Its proposals stay cards, and each card says it came from a turn that
   fetched web content. The mark is set when the tool starts (`mark_turn_read_web`, column
   `read_web`, migration 0080) and it is not capped like the stored tool rows; a mark that cannot
-  be stored fails the turn. The one-card refusal code is `web_content_read`. Wake turns are
-  Restricted and unaffected.
+  be stored fails the turn. The one-card refusal code is `web_content_read`. Restricted
+  wake turns have no web tool. A wake turn routed into an Auto session can use one, and it is marked the same way.
   Gap, stated plainly: a shell `curl` at Auto is a command inside Bash, not a web tool, so the
   daemon cannot see it, and such a turn is not marked. Chat Auto's web access is therefore a
   second channel alongside the shell the user already allows at Auto. Closing it means denying

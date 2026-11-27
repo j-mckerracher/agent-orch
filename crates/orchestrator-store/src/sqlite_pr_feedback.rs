@@ -1,4 +1,4 @@
-//! Review feedback of the watched pull requests (DPES-852, migration 0092).
+//! Review feedback of the watched pull requests (DPES-852, migration 0094).
 //!
 //! `pull_request_feedback` holds the daemon's last stored read of one pull request: its
 //! schedule, the typed fault of the latest failed read, the last good view and the item keys

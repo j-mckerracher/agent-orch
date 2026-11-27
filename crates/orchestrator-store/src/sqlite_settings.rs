@@ -20,6 +20,7 @@ use orchestrator_core::interval::{IntervalPolicy, IntervalPolicyError};
 use orchestrator_core::load_gate::{LoadLimits, LoadMeter};
 use orchestrator_core::policy_layers::PolicyDefaults;
 use orchestrator_core::project_mode::ProjectMode;
+use orchestrator_core::retention::RetentionSettings;
 use orchestrator_core::rules::{validate_rules, RulesError};
 use orchestrator_core::supervision::{MonitoringMode, WakeLimits};
 use sqlx::{Row, SqliteConnection};
@@ -44,7 +45,7 @@ pub struct OrchestratorSettings {
     /// belongs to. The daemon validates the path before it is stored. `None` means none is set.
     pub home_directory: Option<String>,
     pub dispatch_defaults: DispatchDefaults,
-    /// Migration 0088 (DPES-692): the machine-wide task policy, the bottom layer under a
+    /// Migration 0090 (DPES-692): the machine-wide task policy, the bottom layer under a
     /// project's row and a task's own choice. Set through `settings.set` only.
     pub policy_defaults: PolicyDefaults,
     /// Migration 0066 (DPES-1108 phase 5): the orchestrator runs autonomous-class actions on its
@@ -52,6 +53,8 @@ pub struct OrchestratorSettings {
     pub autonomous_actions: bool,
     /// Migration 0085: global user rules injected into every orchestrator turn.
     pub orchestrator_rules: Option<String>,
+    /// Migration 0087 (DPES-1220): how long each kind of record is kept. The defaults when unset.
+    pub retention: RetentionSettings,
 }
 
 /// Defaults for new tasks only. Provider keys are canonical agent adapter ids.
@@ -173,6 +176,8 @@ pub struct SettingsPatch {
     pub autonomous_actions: Option<bool>,
     /// `Some(None)` clears the global orchestrator rules.
     pub orchestrator_rules: Option<Option<String>>,
+    /// Replaces every retention setting; an absent group leaves them unchanged.
+    pub retention: Option<RetentionSettings>,
 }
 
 impl SettingsPatch {
@@ -258,6 +263,16 @@ impl SqliteStore {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let current = read_settings(&mut transaction).await?;
             let mut named: Vec<(&'static str, Bound)> = Vec::new();
+            if let Some(settings) = &patch.retention {
+                settings.validate().map_err(|field| {
+                    StoreError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("the retention setting {field} is not an allowed value"),
+                    ))
+                })?;
+                let json = serde_json::to_string(settings).map_err(|_| damaged())?;
+                named.push(("retention", Bound::Owned(json)));
+            }
 
             if patch.load != LoadPatch::default() {
                 LoadLimits::new(
@@ -508,12 +523,12 @@ async fn read_away(connection: &mut SqliteConnection) -> Result<AwayWindows, Sto
     })
 }
 
-async fn read_settings(
+pub(crate) async fn read_settings(
     connection: &mut SqliteConnection,
 ) -> Result<OrchestratorSettings, StoreError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         // Safe to assert: a constant list of column names.
-        "SELECT {SETTINGS_COLUMNS} FROM orchestrator_settings WHERE id = 1"
+        "SELECT {SETTINGS_COLUMNS}, retention FROM orchestrator_settings WHERE id = 1"
     )))
     .fetch_one(connection)
     .await?;
@@ -569,6 +584,14 @@ async fn read_settings(
         checks: default_checks,
     };
     policy_defaults.validate().map_err(|_| damaged())?;
+    let retention = match row.try_get::<Option<String>, _>("retention")? {
+        None => RetentionSettings::default(),
+        Some(text) => {
+            let stored: RetentionSettings = serde_json::from_str(&text).map_err(|_| damaged())?;
+            stored.validate().map_err(|_| damaged())?;
+            stored
+        }
+    };
     Ok(OrchestratorSettings {
         load,
         supervision,
@@ -583,6 +606,7 @@ async fn read_settings(
         policy_defaults,
         autonomous_actions: row.try_get::<i64, _>("autonomous_actions")? != 0,
         orchestrator_rules: row.try_get("orchestrator_rules")?,
+        retention,
     })
 }
 

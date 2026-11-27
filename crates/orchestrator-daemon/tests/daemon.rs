@@ -351,6 +351,7 @@ fn blocker_contract() -> TaskContract {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     }
 }
 

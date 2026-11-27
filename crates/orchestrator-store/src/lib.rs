@@ -160,12 +160,16 @@ mod siem_spool;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod sqlite_reconcile;
+mod sqlite_record;
+mod sqlite_retention;
 mod sqlite_usage;
 pub mod usage_prices;
 pub use sqlite::SqliteStore;
 pub use sqlite_ops::{
     CancellationOwner, CancellationStatus, EventJournalEntry, OpenTask, TaskOverview,
 };
+pub use sqlite_record::{DecisionRecord, SessionHandoff, WorktreeCleanupCandidates, WorktreeSlot};
+pub use sqlite_retention::{ConversationRetentionStatus, WorktreeBytes};
 pub use sqlite_thinking::{
     ActivityEntry, SessionActivityPage, SessionThinkingPage, ThinkingChunk,
     MAX_THINKING_BYTES_PER_SESSION, MAX_THINKING_CHUNK_BYTES,
@@ -870,6 +874,7 @@ mod tests {
             permission: Default::default(),
             work_item: None,
             execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+            title: None,
         }
     }
 

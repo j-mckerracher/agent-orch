@@ -141,6 +141,9 @@ pub enum WaitError {
     BadLine,
     /// A finished task has no agent session to continue: no run of it ever reported one.
     NoSession,
+    /// The task's record was pruned by retention (DPES-1220). Its agent session is gone, so it
+    /// cannot be continued; a new task carries the work on.
+    TaskPruned,
 }
 
 impl fmt::Display for WaitError {
@@ -153,6 +156,7 @@ impl fmt::Display for WaitError {
             Self::UnknownReply => "a reply is not an undelivered reply of the task",
             Self::BadLine => "a status line or a worker question is not accepted",
             Self::NoSession => "the task has no agent session to continue",
+            Self::TaskPruned => "the task was pruned by retention and cannot be continued",
         })
     }
 }
@@ -579,6 +583,15 @@ impl SqliteStore {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             if message_queued(&mut transaction, &key).await? {
                 return Ok(());
+            }
+            // A pruned task has no agent session left to continue, so it takes no message.
+            let pruned: Option<Option<i64>> =
+                sqlx::query_scalar("SELECT pruned_at FROM tasks WHERE id = ?")
+                    .bind(&task_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if matches!(pruned, Some(Some(_))) {
+                return Err(WaitError::TaskPruned.into());
             }
             let state = current_task_state(&mut transaction, &task_id).await?;
             let attempt_id = match state {

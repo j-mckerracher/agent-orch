@@ -1,4 +1,4 @@
-//! Review feedback of a watched pull request (DPES-852, migration 0092). The store keeps the
+//! Review feedback of a watched pull request (DPES-852, migration 0094). The store keeps the
 //! daemon's last read of each pull request as one row: a write replaces the row whole, each pull
 //! request keeps its own row, and a stored value it cannot decode is an error, never an empty
 //! view. Time is injected and no test sleeps.
@@ -40,6 +40,7 @@ fn task_contract(id: &str, project: &str) -> TaskContract {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     }
 }
 

@@ -237,6 +237,7 @@ pub(super) fn chat_submit(key: &str, objective: &str) -> TaskSubmitParams {
             project_id: ALPHA.to_owned(),
             parent_id: None,
             objective: objective.to_owned(),
+            title: None,
             kind: TaskKind::Implement,
             agent: "codex".to_owned(),
             dependencies: Vec::new(),
@@ -273,6 +274,7 @@ pub(super) fn chat_contract(id: &str, objective: &str) -> TaskContract {
         permission: PermissionLevel::Auto,
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     }
 }
 
@@ -396,7 +398,7 @@ fn link_task(api: &DaemonApi, workstream: &str, task_id: &str, key: &str) {
     .unwrap();
 }
 
-/// Makes `task_id` a task admitted before migration 0090: its stored decision is gone.
+/// Makes `task_id` a task admitted before migration 0092: its stored decision is gone.
 pub(super) fn clear_assignment(directory: &std::path::Path, task_id: &str) {
     use sqlx::Connection;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -415,7 +417,7 @@ pub(super) fn clear_assignment(directory: &std::path::Path, task_id: &str) {
 }
 
 /// A task whose stored decision is the provisional Standard one, pinned to the base that
-/// admission resolves, as a copy of a pre-0090 task gets.
+/// admission resolves, as a copy of a pre-0092 task gets.
 pub(super) fn assert_provisional_standard(api: &DaemonApi, task_id: &str) {
     let assignment = api
         .store
@@ -1550,6 +1552,7 @@ fn a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names() {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            title: None,
         };
         api.store
             .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -1676,4 +1679,36 @@ fn a_proposal_naming_no_saved_work_class_fails_on_approval_without_making_a_task
     let result = resolve(&api, &ids[0], "approve", "unknown-class-approve").unwrap();
     assert_failed(&result, "invalid");
     assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn a_proposed_task_title_is_persisted_and_used_in_proposal_target() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "titled-propose",
+        &format!(
+            r#"{{"kind":"task.propose","project":"{code}","title":"Create Phase 3 board.json","objective":"{OBJECTIVE}","agent":"codex"}}"#
+        ),
+    );
+    resolve(&api, &ids[0], "approve", "titled-propose-approve").unwrap();
+    let task_id = proposed_task_id(&ids[0]);
+    let task = api.store.get(&task_id).unwrap();
+    assert_eq!(
+        task.contract.title.as_deref(),
+        Some("Create Phase 3 board.json")
+    );
+
+    let cancel_ids = propose(
+        &api,
+        "titled-cancel",
+        &format!(r#"{{"kind":"task.cancel","task_id":"{task_id}"}}"#),
+    );
+    let cancelled = resolve(&api, &cancel_ids[0], "approve", "titled-cancel-approve").unwrap();
+    assert_eq!(
+        cancelled["proposal"]["target"]["task_title"].as_str(),
+        Some("Create Phase 3 board.json")
+    );
 }

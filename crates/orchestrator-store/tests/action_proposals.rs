@@ -1953,6 +1953,7 @@ fn link(store: &SqliteStore, workstream_id: &str, task_id: &str) {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     store.link_task(workstream_id, task_id, None).unwrap();

@@ -42,6 +42,7 @@ fn create_task(store: &SqliteStore, id: &str, profile: AssignmentProfile) {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     store
         .create(&contract, &assignment_for(&contract, profile))
@@ -524,6 +525,7 @@ fn all_delivery_steps_survive_reopen() {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     store
         .create(

@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use orchestrator_store::Store;
+use orchestrator_core::retention::DAY_MS;
+use orchestrator_store::{ConversationTarget, Store, TurnOutcome, TurnTrigger};
 
 use super::super::conversation_runtime::{
     Choice, ConversationRuntime, ConversationService, NoWorkstreams, ReplySink, RuntimeFailure,
@@ -1356,4 +1357,113 @@ fn a_conversation_tool_call_journals_its_name_outcome_and_duration_only() {
         "{payload}"
     );
     assert!(!rows[0].payload.contains("SECRET"), "{}", rows[0].payload);
+}
+
+/// Writes one completed wake exchange into the global conversation, as the wake service does.
+fn wake_exchange(api: &DaemonApi, turn: &str, reply: &str) {
+    api.store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            turn,
+            "status",
+            "test-runtime",
+            "1.0.0",
+            TurnTrigger::Wake,
+        )
+        .unwrap();
+    api.store.append_reply_chunk(turn, reply).unwrap();
+    api.store
+        .finish_conversation_turn(turn, &TurnOutcome::Completed)
+        .unwrap();
+}
+
+#[test]
+fn a_wake_exchange_never_pushes_an_older_user_exchange_out_of_the_history() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["one".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    send(&api, global(), "first", "k1").unwrap();
+    for n in 0..10 {
+        wake_exchange(&api, &format!("w{n}"), &format!("Checking {n}."));
+    }
+    send(&api, global(), "second", "k2").unwrap();
+    let seen = runtime.requests.lock().unwrap();
+    let history = &seen[1].0;
+    // The user's exchange stays first; of the ten wake exchanges only the newest three are kept.
+    assert_eq!(history.len(), 4, "{history:?}");
+    assert_eq!(history[0], ("first".to_owned(), "one".to_owned()));
+    assert_eq!(
+        history[1..]
+            .iter()
+            .map(|(_, reply)| reply.as_str())
+            .collect::<Vec<_>>(),
+        ["Checking 7.", "Checking 8.", "Checking 9."]
+    );
+    assert!(history[1..]
+        .iter()
+        .all(|(user, _)| user.starts_with("[automatic update] ")));
+}
+
+#[test]
+fn over_the_byte_budget_wake_exchanges_go_before_any_user_exchange() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["a".repeat(4096)]));
+    let (_directory, api) = pinned(runtime.clone());
+    send(&api, global(), "first", "k1").unwrap();
+    send(&api, global(), "second", "k2").unwrap();
+    for n in 0..3 {
+        wake_exchange(&api, &format!("w{n}"), &format!("{n}{}", "w".repeat(1023)));
+    }
+    send(&api, global(), "third", "k3").unwrap();
+    let seen = runtime.requests.lock().unwrap();
+    let history = &seen[2].0;
+    let users: Vec<&str> = history
+        .iter()
+        .filter(|(user, _)| !user.starts_with("[automatic update]"))
+        .map(|(user, _)| user.as_str())
+        .collect();
+    let wakes: Vec<&(String, String)> = history
+        .iter()
+        .filter(|(user, _)| user.starts_with("[automatic update]"))
+        .collect();
+    // Both user exchanges keep their full replies; of the wake exchanges only the newest fits.
+    assert_eq!(users, ["first", "second"]);
+    assert_eq!(wakes.len(), 1, "{history:?}");
+    assert!(wakes[0].1.starts_with('2'), "{history:?}");
+    let bytes: usize = history
+        .iter()
+        .map(|(user, reply)| user.len() + reply.len())
+        .sum();
+    assert!(bytes <= 10 * 1024, "{bytes}");
+}
+
+#[test]
+fn a_conversation_that_lost_old_messages_says_so_on_its_page() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime);
+    // Twenty-five exchanges: retention protects the newest twenty user messages, so five go.
+    for n in 0..25 {
+        let turn = format!("u{n:02}");
+        api.store
+            .begin_conversation_turn(
+                &ConversationTarget::Global,
+                &turn,
+                "hi",
+                "test-runtime",
+                "1.0.0",
+            )
+            .unwrap();
+        api.store.append_reply_chunk(&turn, "ok").unwrap();
+        api.store
+            .finish_conversation_turn(&turn, &TurnOutcome::Completed)
+            .unwrap();
+    }
+    assert!(get(&api, global(), 0).get("retention_notice").is_none());
+    api.store
+        .storage_cleanup(crate::executor::unix_now_ms() + 100 * DAY_MS, &[])
+        .unwrap();
+    let page = get(&api, global(), 0);
+    assert_eq!(
+        page["retention_notice"],
+        json!({"pruned_count": 15, "retention_days": 90}),
+        "{page}"
+    );
 }

@@ -57,6 +57,7 @@ fn contract(id: &str, project_id: &str, delivery: DeliveryPolicy) -> TaskContrac
         permission: Default::default(),
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     }
 }
 

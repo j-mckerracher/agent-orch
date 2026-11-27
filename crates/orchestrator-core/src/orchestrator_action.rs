@@ -457,6 +457,9 @@ pub struct ProposeTask {
     /// The `p-xxxxxxxx` code the snapshot shows after a project's folder name.
     pub project: String,
     pub objective: String,
+    /// Optional short summary title (1 to 5 words). Left out when absent so digests stay valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default = "default_task_agent")]
     pub agent: String,
     #[serde(default = "default_task_kind")]
@@ -717,9 +720,10 @@ pub struct MessageTask {
     pub text: String,
 }
 
-/// `memory.set` (DPES-1108 phase 6). Writes one entry of a preference or learning document,
-/// keyed, so the same key updates the entry in place. `document` is relative to the
-/// conversation: the shared preferences, its own preferences, or its own learnings. The daemon
+/// `memory.set` (DPES-1108 phase 6). Writes one entry of a preference, learning, brief or
+/// commitment document, keyed, so the same key updates the entry in place. `document` is relative
+/// to the conversation: the shared preferences, its own preferences, its own learnings, its own
+/// standing brief or its own commitments. A commitment whose text is `done` closes it. The daemon
 /// refuses a write to the shared preferences from any conversation but the global one
 /// ([`crate::memory::resolve`]).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -1299,6 +1303,10 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
     {
         return Err(BlockError::InvalidField("objective"));
     }
+    if let Some(title) = &propose.title {
+        crate::contract::validate_task_title(title)
+            .map_err(|_| BlockError::InvalidField("title"))?;
+    }
     if propose.agent != "default" && !TASK_AGENTS.contains(&propose.agent.as_str()) {
         return Err(BlockError::InvalidField("agent"));
     }
@@ -1602,7 +1610,8 @@ impl Action {
     ///   be undone;
     /// - a `memory.set` of a preference (shared or local). Preferences are the user's standing
     ///   instructions, which later prompts follow, so the orchestrator may only propose them. A
-    ///   learning is the orchestrator's own note, framed as data, so it runs on its own.
+    ///   learning, a standing brief or a commitment is the orchestrator's own record, framed as
+    ///   data, so it runs on its own from a user turn.
     pub fn authority(&self) -> ActionAuthority {
         match self {
             Self::WorkstreamUpdate(UpdateWorkstream {
@@ -2218,6 +2227,24 @@ mod tests {
                     "{document}"
                 );
             }
+        }
+    }
+
+    /// A brief and a commitment are the orchestrator's own records: from a user turn they run on
+    /// their own, and a write from a turn with no user words is a card, as a learning's is.
+    #[test]
+    fn a_brief_and_a_commitment_run_on_their_own_only_from_a_user_turn() {
+        for document in ["brief", "commitment"] {
+            let write = action(&format!(
+                r#"{{"kind":"memory.set","document":"{document}","key":"goal","text":"Ship the plan."}}"#
+            ));
+            assert_eq!(write.authority(), ActionAuthority::Autonomous, "{document}");
+            assert_eq!(autonomy_check(&write, true, 0), Ok(()), "{document}");
+            assert_eq!(
+                autonomy_check(&write, false, 0),
+                Err(AutonomyRefusal::NoUserOrigin),
+                "{document}"
+            );
         }
     }
 
@@ -4648,5 +4675,31 @@ mod coordinator_tests {
             .actions()[0]
             .canonical(None);
         assert!(!canonical.json.contains("request"));
+    }
+
+    #[test]
+    fn a_task_propose_title_is_validated_and_omitted_when_absent() {
+        let without =
+            r#"{"kind":"task.propose","project":"p-3fa9c1d2","objective":"Fix the export."}"#;
+        let canonical_without = parse_block(&block(without), BlockScope::Global)
+            .unwrap()
+            .actions()[0]
+            .canonical(None);
+        assert!(!canonical_without.json.contains("\"title\""));
+
+        let with_valid = r#"{"kind":"task.propose","project":"p-3fa9c1d2","title":"Fix nightly export failure","objective":"Fix the export."}"#;
+        let canonical_with = parse_block(&block(with_valid), BlockScope::Global)
+            .unwrap()
+            .actions()[0]
+            .canonical(None);
+        assert!(canonical_with
+            .json
+            .contains(r#""title":"Fix nightly export failure""#));
+
+        let too_long = r#"{"kind":"task.propose","project":"p-3fa9c1d2","title":"one two three four five six","objective":"Fix the export."}"#;
+        assert_eq!(
+            sole_refusal(&block(too_long), BlockScope::Global).unwrap_err(),
+            BlockError::InvalidField("title")
+        );
     }
 }

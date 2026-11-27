@@ -202,21 +202,25 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
             settings: serde_json::json!({}),
         })
         .unwrap();
-    let contract = TaskContract { id: task_id.to_owned(),
-    project_id,
-    parent_id: None,
-    objective: "previous process".to_owned(),
-    kind: TaskKind::Implement,
-    agent: "codex".to_owned(),
-    dependencies: Vec::new(),
-    verification: VerificationPolicy::None,
-    delivery: DeliveryPolicy::LocalReview,
-    autonomy: AutonomyPolicy::WorkspaceWrites,
-    max_retries: 0,
-    max_repairs: 0,
-    model_selection: None,
-    permission: Default::default(),
-    work_item: None, execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local), };
+    let contract = TaskContract {
+        id: task_id.to_owned(),
+        project_id,
+        parent_id: None,
+        objective: "previous process".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
+    };
     let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
     store
         .create(&contract, &assignment_for(&contract, &base))

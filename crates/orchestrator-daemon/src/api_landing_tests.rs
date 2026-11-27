@@ -101,6 +101,7 @@ pub(super) fn succeeded_task(
         permission: PermissionLevel::Restricted,
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -163,6 +164,7 @@ pub(super) fn failed_pr_task(api: &DaemonApi, id: &str, project: &str) {
         permission: PermissionLevel::Restricted,
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))
@@ -466,6 +468,7 @@ pub(super) fn submit_pr_task_not_finished(api: &DaemonApi, project: &str) -> Str
         permission: PermissionLevel::Restricted,
         work_item: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     api.store
         .create(&contract, &crate::base_resolver::test_assignment(&contract))

@@ -1,4 +1,4 @@
-/** Settings (`#/settings?page=<id>`): seven pages behind a left menu, one shown at a time. Rendered inside the shell's `main` landmark, so it adds none. */
+/** Settings (`#/settings?page=<id>`): the pages in `PAGES` behind a left menu, one shown at a time. Rendered inside the shell's `main` landmark, so it adds none. */
 import { useId, useState, type KeyboardEvent } from "react";
 import { useServices, useStore } from "../../services";
 import { Badge } from "../../theme";

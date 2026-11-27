@@ -373,21 +373,25 @@ fn create_admitted_task(fixture: &Fixture, task_id: &str, project_id: &str, proj
             })
             .unwrap();
     }
-    let contract = TaskContract { id: task_id.to_owned(),
-    project_id,
-    parent_id: None,
-    objective: "previous process".to_owned(),
-    kind: TaskKind::Implement,
-    agent: "codex".to_owned(),
-    dependencies: Vec::new(),
-    verification: VerificationPolicy::None,
-    delivery: DeliveryPolicy::LocalReview,
-    autonomy: AutonomyPolicy::WorkspaceWrites,
-    max_retries: 0,
-    max_repairs: 0,
-    model_selection: None,
-    permission: Default::default(),
-    work_item: None, execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local), };
+    let contract = TaskContract {
+        id: task_id.to_owned(),
+        project_id,
+        parent_id: None,
+        objective: "previous process".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
+    };
     let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
     store
         .create(&contract, &assignment_for(&contract, &base))
@@ -964,21 +968,25 @@ fn planned_and_admitted_tasks_without_attempts_do_not_block_scheduling() {
     let project = project_id(&fixture);
     create_admitted_task(&fixture, "queued-admitted", &project, &project);
     // A task that was created but never admitted is just as harmless.
-    let contract = TaskContract { id: "queued-planned".to_owned(),
-    project_id: project.clone(),
-    parent_id: None,
-    objective: "queued".to_owned(),
-    kind: TaskKind::Implement,
-    agent: "codex".to_owned(),
-    dependencies: Vec::new(),
-    verification: VerificationPolicy::None,
-    delivery: DeliveryPolicy::LocalReview,
-    autonomy: AutonomyPolicy::WorkspaceWrites,
-    max_retries: 0,
-    max_repairs: 0,
-    model_selection: None,
-    permission: Default::default(),
-    work_item: None, execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local), };
+    let contract = TaskContract {
+        id: "queued-planned".to_owned(),
+        project_id: project.clone(),
+        parent_id: None,
+        objective: "queued".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
+    };
     let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
     open_store(&fixture)
         .create(&contract, &assignment_for(&contract, &base))

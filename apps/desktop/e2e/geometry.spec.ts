@@ -225,8 +225,8 @@ test("activity controls receive pointer input and activate at 760 CSS px", async
 
 const censusRoutes = [
   "#/workspace", "#/workstreams", "#/agents", "#/review", "#/projects",
-  "#/settings", "#/settings?page=limits", "#/settings?page=autonomy", "#/settings?page=repositories",
-  "#/settings?page=memory", "#/settings?page=notifications", "#/settings?page=appearance",
+  "#/settings", "#/settings?page=limits", "#/settings?page=permissions", "#/settings?page=orchestrator",
+  "#/settings?page=repositories", "#/settings?page=notifications", "#/settings?page=appearance",
   "#/project/fixture%3Aproject-alpha", "#/project/fixture%3Aproject-alpha/tasks/open",
   "#/project/fixture%3Aproject-alpha/task/fixture%3Atask-auth-1",
   "#/project/fixture%3Aproject-alpha/preview/fixture%3Atask-auth-1",

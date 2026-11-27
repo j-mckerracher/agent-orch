@@ -31,21 +31,25 @@ fn running_task_with_live_session() -> (TempDir, SqliteStore) {
             settings: json!({}),
         })
         .unwrap();
-    let contract = TaskContract { id: "task-1".into(),
-    project_id: "project-1".into(),
-    parent_id: None,
-    objective: "verify candidate".into(),
-    kind: TaskKind::Implement,
-    agent: "test-agent".into(),
-    dependencies: Vec::new(),
-    verification: VerificationPolicy::None,
-    delivery: DeliveryPolicy::LocalReview,
-    autonomy: AutonomyPolicy::WorkspaceWrites,
-    max_retries: 1,
-    max_repairs: 1,
-    model_selection: None,
-    permission: Default::default(),
-    work_item: None, execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local), };
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "verify candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 1,
+        max_repairs: 1,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
+    };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition("task-1", TaskEvent::Admit).unwrap();
     store
@@ -149,6 +153,7 @@ fn running_task_without_session(cloud: bool) -> (TempDir, SqliteStore) {
         permission: Default::default(),
         work_item: None,
         execution_target: Some(target),
+        title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition("task-1", TaskEvent::Admit).unwrap();

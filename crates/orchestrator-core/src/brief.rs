@@ -460,6 +460,7 @@ mod tests {
             permission: PermissionLevel::Restricted,
             work_item: None,
             execution_target: Some(crate::contract::ExecutionTarget::Local),
+            title: None,
         }
     }
 

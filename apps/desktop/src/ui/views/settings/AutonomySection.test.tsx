@@ -49,7 +49,7 @@ const toggle = (name: string) => screen.findByRole("switch", { name });
 describe("Autonomy switches", () => {
   it("autonomy_shows_three_labelled_switches_with_a_one_line_hint_and_the_long_text_under_details", async () => {
     const { services } = await connected(ALL);
-    renderSettingsPage(services, "autonomy");
+    renderSettingsPage(services, "permissions");
     expect(await toggle(AUTONOMOUS_LABEL)).toBeChecked();
     expect(screen.getByRole("switch", { name: CHAT_PR_LABEL })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: MCP_LABEL })).not.toBeChecked();
@@ -61,7 +61,7 @@ describe("Autonomy switches", () => {
 
   it("autonomy_has_no_save_button_of_its_own", async () => {
     const { services } = await connected(ALL);
-    renderSettingsPage(services, "autonomy");
+    renderSettingsPage(services, "permissions");
     await toggle(AUTONOMOUS_LABEL);
     expect(screen.queryByRole("button", { name: /^Save/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("settings-savebar")).not.toBeInTheDocument();
@@ -69,7 +69,7 @@ describe("Autonomy switches", () => {
 
   it("autonomy_leaves_out_a_switch_the_daemon_does_not_send", async () => {
     const { services } = await connected({ ...BASE, autonomous_actions: true });
-    renderSettingsPage(services, "autonomy");
+    renderSettingsPage(services, "permissions");
     await toggle(AUTONOMOUS_LABEL);
     expect(screen.queryByRole("switch", { name: CHAT_PR_LABEL })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: MCP_LABEL })).not.toBeInTheDocument();
@@ -82,7 +82,7 @@ describe("Autonomy switches", () => {
   ])("autonomy_saves_%s_the_moment_it_is_clicked, sending only that setting", async (label, sent) => {
     const user = userEvent.setup();
     const { fake, services } = await connected(ALL);
-    renderSettingsPage(services, "autonomy");
+    renderSettingsPage(services, "permissions");
     const box = await toggle(label);
     const row = box.closest<HTMLElement>(".settings-switch")!;
     const was = (box as HTMLInputElement).checked;
@@ -98,7 +98,7 @@ describe("Autonomy switches", () => {
     const user = userEvent.setup();
     const { fake, services } = await connected(ALL);
     fake.failNext("settings.set", { code: -32602, message: "invalid params" });
-    renderSettingsPage(services, "autonomy");
+    renderSettingsPage(services, "permissions");
     const row = (await toggle(AUTONOMOUS_LABEL)).closest<HTMLElement>(".settings-switch")!;
     await user.click(within(row).getByRole("switch"));
     const alert = await within(row).findByRole("alert");
@@ -114,7 +114,7 @@ describe("Autonomy switches", () => {
     const user = userEvent.setup();
     const { fake, services } = await connected(ALL);
     fake.delayNext("settings.set", 200);
-    renderSettingsPage(services, "autonomy");
+    renderSettingsPage(services, "permissions");
     const box = await toggle(AUTONOMOUS_LABEL);
     const row = box.closest<HTMLElement>(".settings-switch")!;
     await user.click(box);
@@ -130,14 +130,14 @@ describe("Autonomy switches", () => {
 
   it("autonomy_locks_the_switches_for_a_non_approver_and_says_why", async () => {
     const { services } = await connected(ALL, false);
-    renderSettingsPage(services, "autonomy");
+    renderSettingsPage(services, "permissions");
     for (const label of [AUTONOMOUS_LABEL, CHAT_PR_LABEL, MCP_LABEL]) expect(await toggle(label)).toBeDisabled();
     expect(screen.getAllByText(APPROVER_REQUIRED_NOTICE).length).toBeGreaterThan(0);
   });
 
   it("autonomy_fixture_switch_says_nothing_was_saved_and_stays_put", async () => {
     const user = userEvent.setup();
-    renderSettingsPage(createServices({ surfaces: createFixtureSurfaces() }), "autonomy");
+    renderSettingsPage(createServices({ surfaces: createFixtureSurfaces() }), "permissions");
     const box = await toggle(AUTONOMOUS_LABEL);
     expect(box).toBeChecked();
     await user.click(box);

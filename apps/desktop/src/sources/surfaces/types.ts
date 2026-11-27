@@ -73,6 +73,8 @@ export interface WorkstreamTask {
   projectId: string;
   /** The objective this task is linked under; null when linked to the workstream only. */
   objectiveId: string | null;
+  /** Optional short display title from the task contract. */
+  title?: string;
   /** Task contract objective text; empty when `tasks.list` no longer returns the linked task. */
   objective: string;
   state: TaskState;
@@ -388,6 +390,8 @@ export interface ConversationTranscript {
   coordinator?: CoordinatorState;
   /** Messages queued behind a running turn, oldest first (DPES-1133). Absent when none. */
   queued?: QueuedConversationMessage[];
+  /** Set only when retention removed some of this conversation's older messages (DPES-1220). Absent otherwise. */
+  retentionNotice?: RetentionNotice | null;
 }
 /** A project coordinator's state (DPES-1108). Lists are newest first. Ids, verbs and counts only, plus agent notes. */
 export interface CoordinatorState {
@@ -933,6 +937,8 @@ export interface GroupsPatch {
   dispatchDefaults?: DispatchDefaults;
   /** Global standing rules for every orchestrator turn. `null` clears them; omitted leaves them unchanged. */
   orchestratorRules?: string | null;
+  /** Record retention, sent whole (DPES-1220). */
+  retention?: RetentionSettings;
 }
 export interface DispatchDefaults {
   defaultAgent: string | null;
@@ -954,6 +960,8 @@ export interface SettingsSnapshot {
   dispatchDefaults?: DispatchDefaults;
   /** Global standing rules for every orchestrator turn; `null` while none are set. Absent from an older daemon. */
   orchestratorRules?: string | null;
+  /** How long each kind of record is kept (DPES-1220). Absent from a daemon that cannot change it. */
+  retention?: RetentionSettings;
   gate: { state: "open" | "closed"; hold: LoadHold | null; readings: Record<LoadMeterName, LoadReading> };
   /** `disabled_by_environment` only on a test daemon: no load check runs there, so tasks start whatever the load. */
   feed: "sampler" | "disabled_by_environment";
@@ -1471,7 +1479,7 @@ export interface CliPermissionsSurface {
 }
 
 // Preferences and learnings (DPES-1108 phase 6). Derived: memory.list / set / remove / restore (capability `standing_approvals`).
-export type MemoryKind = "preference" | "learning";
+export type MemoryKind = "preference" | "learning" | "brief" | "commitment";
 export type MemoryAuthor = "user" | "orchestrator";
 
 export interface MemoryEntry {
@@ -1543,6 +1551,105 @@ export interface MemorySource {
   restore(archiveId: number): Promise<MemoryReceipt<MemoryRestoreResult>>;
 }
 
+// Storage and record retention (DPES-1220). Derived: storage.usage, storage.usage.refresh, storage.preview and storage.cleanup (capability `settings`).
+/** How long each kind of record is kept. `null` is Forever, Off or Never, as each control's choices say. */
+export interface RetentionSettings {
+  transcriptDays: number | null;
+  activityDays: number;
+  decisionLogDays: number | null;
+  sessionHandoffsKeep: number;
+  briefVersionsKeep: number;
+  finishedTaskDays: number | null;
+  idleDepsDays: number | null;
+  idleWorktreeDays: number | null;
+  databaseCapMb: number | null;
+  maxLiveSessions: number;
+  sessionIdleMinutes: number;
+}
+/** A conversation's notice that retention removed some of its older messages. */
+export interface RetentionNotice {
+  prunedCount: number;
+  retentionDays: number | null;
+}
+export interface StorageKindUsage {
+  kind: string;
+  label: string;
+  bytes: number;
+  rows: number;
+}
+export interface StorageOrchestratorUsage {
+  targetKind: string;
+  targetId: string | null;
+  label: string;
+  bytes: number;
+  entries: number;
+}
+export interface StorageRepoUsage {
+  projectId: string;
+  projectName: string;
+  totalBytes: number;
+  depsBytes: number;
+  slotCount: number;
+  idleSlotCount: number;
+}
+/** What Motif keeps on this machine. Sizes are bytes. */
+export interface StorageUsage {
+  measuredAtMs: number;
+  databaseBytes: number;
+  taskStatusBytes: number;
+  worktreesBytes: number;
+  byKind: StorageKindUsage[];
+  byOrchestrator: StorageOrchestratorUsage[];
+  worktreesByRepo: StorageRepoUsage[];
+  /** Megabytes, or null when the database has no size limit. */
+  capMb: number | null;
+  /** True when decisions and handoffs alone exceed the limit, so the daemon removes nothing more. */
+  capExceededProtectedOnly: boolean;
+}
+export interface StoragePreviewItem {
+  kind: string;
+  label: string;
+  rowsToRemove: number;
+  estimatedBytes: number;
+  summary: string;
+}
+/** What the proposed retention would remove now. Changes nothing. */
+export interface StoragePreview {
+  totalEstimatedBytes: number;
+  items: StoragePreviewItem[];
+}
+/** What one pruning pass removed. */
+export interface StorageCleanup {
+  ranAtMs: number;
+  freedDatabaseBytes: number;
+  freedTaskStatusBytes: number;
+  freedWorktreeBytes: number;
+  transcriptRowsRemoved: number;
+  activityRowsRemoved: number;
+  decisionRowsRemoved: number;
+  handoffsRemoved: number;
+  briefVersionsRemoved: number;
+  tasksPruned: number;
+  depsDirsRemoved: number;
+  worktreeSlotsRemoved: number;
+  vacuumed: boolean;
+}
+/** A cleanup's answer. A fixture receipt removed nothing, and says so. */
+export type StorageReceipt<T> =
+  | { simulated: true; provenance: Provenance; notice: string }
+  | { simulated: false; provenance: Provenance; notice: null; result: T };
+export interface StorageSource {
+  readonly provenance: Provenance;
+  /** Derived: `storage.usage`. Fixture: sample figures. */
+  usage(): Promise<SurfaceResult<StorageUsage>>;
+  /** Derived: `storage.usage.refresh`, which measures again before it answers. */
+  refresh(): Promise<SurfaceResult<StorageUsage>>;
+  /** Derived: `storage.preview`. Changes nothing. */
+  preview(retention: RetentionSettings): Promise<SurfaceResult<StoragePreview>>;
+  /** Derived: `storage.cleanup`, one pass with the saved settings. It rejects on failure. Fixture: removes nothing. */
+  cleanup(): Promise<StorageReceipt<StorageCleanup>>;
+}
+
 export interface SurfaceSources {
   workstreams: WorkstreamSource;
   conversation: ConversationSource;
@@ -1562,4 +1669,5 @@ export interface SurfaceSources {
   grants: GrantsSource;
   cliPermissions: CliPermissionsSurface;
   memory: MemorySource;
+  storage: StorageSource;
 }

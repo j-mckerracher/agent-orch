@@ -13,7 +13,7 @@ Purpose: migrations 0064 to 0074 apply to a real older database and lose nothing
 **Real agent:** Sonnet (alias), medium, for the chat turns of both builds and two NO-CHANGE runs. Cost: medium.
 **Preconditions:** `sqlite3` is installed. Setup sections 1 to 3 done for this repository. The old build is the first parent of `8eff2599`, the merge that adds migrations 0064 to 0072 (`8eff2599^1`, `d9af1263`). Its migrations end at `0063`. Make a second checkout and build it there: `git worktree add ../mcao-before 8eff2599^1`, then build it as in setup section 1. Record its SHA in `ENVIRONMENT.md`. Both builds use the real agent of setup section 4.
 
-**Old-build labels (steps 1 to 5).** The old build has one **Settings** page that holds every section. Its sidebar reads **Orchestrator Workspace**, **Agents & Sessions**, **Review & Decisions** and **Settings**. It has no **Repositories** page, no **Autonomy** page and no "Let the orchestrator act on its own" switch. On the old build, use these labels, not the labels of setup section 6:
+**Old-build labels (steps 1 to 5).** The old build has one **Settings** page that holds every section. Its sidebar reads **Orchestrator Workspace**, **Agents & Sessions**, **Review & Decisions** and **Settings**. It has no **Repositories** page, no **Agent Permissions** page and no "Let the orchestrator act on its own" switch. On the old build, use these labels, not the labels of setup section 6:
 
 - **Agent dispatch defaults**: **Default provider**, **Claude Code model**, **Claude Code effort**, **Save dispatch defaults**. The result reads "Saved. New tasks use these defaults."
 - **Home directory**: **Save home directory**.
@@ -41,10 +41,10 @@ Purpose: migrations 0064 to 0074 apply to a real older database and lose nothing
 6. **Both builds.** Quit the app. Wait two minutes.
 7. **New build.** Start the new build from this repository with the command of setup section 4, run from the repository root, with the same `AGENT_ORCH_DATA_DIR`.
 8. **New build.** Run `sqlite3 "$HOME/agent-orch-manual-test-upgrade/store.sqlite" "SELECT version, success FROM _sqlx_migrations WHERE version >= 63 ORDER BY version"`.
-9. **New build.** Open **Settings > Memory**. In the **Preferences and learnings** section, read **Shared preferences**. Choose `Old stream` in "Preferences for".
+9. **New build.** Open **Settings > Orchestrator**. In the **Preferences and learnings** section, read **Shared preferences**. Choose `Old stream` in "Preferences for".
 10. **New build.** Open **Settings > Limits**. In **Automatic replies**, read the two caps.
 11. **New build.** In **Global orchestrator**, open the card of step 4 and click **Open task**. Read its **Attempts** tab. Then go back to **Global orchestrator** and find the card of step 5.
-12. **New build.** Open **Settings > Autonomy**.
+12. **New build.** Open **Settings > Agent Permissions**.
 
 **Expected:**
 

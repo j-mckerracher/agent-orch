@@ -133,6 +133,7 @@ fn make_task(store: &SqliteStore, id: &str, project_id: &str) {
         work_item: None,
         permission: Default::default(),
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition(id, TaskEvent::Admit).unwrap();

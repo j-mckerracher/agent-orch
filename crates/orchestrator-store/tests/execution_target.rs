@@ -51,6 +51,7 @@ fn cloud_contract(id: &str, target: Option<ExecutionTarget>) -> TaskContract {
         permission: PermissionLevel::Restricted,
         work_item: None,
         execution_target: target,
+        title: None,
     }
 }
 
