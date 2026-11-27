@@ -4,9 +4,12 @@
 //! query (`tasks_by_execution_target_state`) that stops at its limit, so its work does not grow with
 //! the number of tasks.
 
-use orchestrator_core::task::{AuditEvent, TaskEvent, TaskState};
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 
-use crate::sqlite_ops::{apply_task_event_with_fields_in, encode};
+use crate::sqlite_events::append_durable_event;
+use crate::sqlite_ops::{
+    apply_task_event_with_fields_in, bump_task_version, encode, update_attempt_state_in,
+};
 use crate::{SqliteStore, StoreError};
 
 /// Cloud-target tasks in one state, stopped at `cap + 1`: the `LIMIT` bounds the index visits.
@@ -64,6 +67,20 @@ impl SqliteStore {
             .bind(task_id)
             .fetch_optional(&pool)
             .await?)
+        })
+    }
+
+    /// The run id the task's cloud run was started as, or `None` before its start.
+    pub fn cloud_run_id(&self, task_id: &str) -> Result<Option<String>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, Option<String>>(
+                "SELECT run_id FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?
+            .flatten())
         })
     }
 
@@ -143,7 +160,8 @@ impl SqliteStore {
     }
 
     /// Starts a cloud task as `run_id`: `Queued -> Running`, journaled as `ExecutionStarted` with the
-    /// run id. The run id lands on the request row in the same transaction as the state change.
+    /// run id. The run id lands on the request row, and the task's cloud attempt is recorded as
+    /// `Running`, all in one transaction with the state change (DPES-882).
     pub fn start_cloud_run(&self, task_id: &str, run_id: &str) -> Result<AuditEvent, StoreError> {
         let task_id = task_id.to_owned();
         let run_id = run_id.to_owned();
@@ -160,6 +178,36 @@ impl SqliteStore {
                     id: task_id,
                 });
             }
+            let number = sqlx::query_scalar::<_, i64>(
+                "SELECT COALESCE(MAX(attempt_number), 0) + 1 FROM attempts WHERE task_id = ?",
+            )
+            .bind(task_id.clone())
+            .fetch_one(&mut *transaction)
+            .await?;
+            let attempt_id = format!("{task_id}-cloud-a{number}");
+            sqlx::query(
+                "INSERT INTO attempts (id, task_id, attempt_number, state) VALUES (?, ?, ?, ?)",
+            )
+            .bind(&attempt_id)
+            .bind(&task_id)
+            .bind(number)
+            .bind(encode(&AttemptState::Running)?)
+            .execute(&mut *transaction)
+            .await?;
+            bump_task_version(&mut transaction, &task_id).await?;
+            let payload = serde_json::json!({
+                "attempt_id": &attempt_id,
+                "attempt_number": number,
+                "state": AttemptState::Running,
+            });
+            append_durable_event(
+                &mut transaction,
+                &task_id,
+                None,
+                "attempt.created",
+                &payload,
+            )
+            .await?;
             let audit = apply_task_event_with_fields_in(
                 &mut transaction,
                 &task_id,
@@ -172,19 +220,108 @@ impl SqliteStore {
         })
     }
 
-    /// Fails a cloud task that never started: `Queued -> Failed`. The journal records the refusal
-    /// `reason` and, when one exists, the request uuid the task was submitted under (DPES-882).
+    /// Records a cloud run's imported candidate in one transaction: its running attempt becomes
+    /// `CandidateReady` and the task `Running -> Verifying`, journaled with `run_id` and
+    /// `candidate_commit`. It is refused unless `run_id` is the run the task started. Returns the
+    /// candidate attempt's id.
+    pub fn record_cloud_candidate(
+        &self,
+        task_id: &str,
+        run_id: &str,
+        sha: &str,
+    ) -> Result<String, StoreError> {
+        let task_id = task_id.to_owned();
+        let run_id = run_id.to_owned();
+        let sha = sha.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let started = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT run_id FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id.clone())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .flatten();
+            if started.as_deref() != Some(run_id.as_str()) {
+                return Err(StoreError::RecordNotFound {
+                    entity: "cloud_run",
+                    id: run_id,
+                });
+            }
+            let attempt_id = running_attempt_id(&mut transaction, &task_id)
+                .await?
+                .ok_or_else(|| StoreError::RecordNotFound {
+                    entity: "cloud_attempt",
+                    id: task_id.clone(),
+                })?;
+            update_attempt_state_in(
+                &mut transaction,
+                &task_id,
+                &attempt_id,
+                AttemptState::CandidateReady,
+            )
+            .await?;
+            apply_task_event_with_fields_in(
+                &mut transaction,
+                &task_id,
+                TaskEvent::CandidateReady,
+                &[
+                    ("run_id", run_id.as_str()),
+                    ("candidate_commit", sha.as_str()),
+                ],
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(attempt_id)
+        })
+    }
+
+    /// Fails a cloud task: `Queued -> Failed`, or `Running -> Failed` with its running attempt
+    /// settled `Failed` in the same transaction. The journal records the `reason` and, when one
+    /// exists, the request uuid the task was submitted under (DPES-882).
     pub fn fail_cloud_task(
         &self,
         task_id: &str,
         reason: &str,
         request_uuid: Option<&str>,
     ) -> Result<AuditEvent, StoreError> {
-        let mut fields = vec![("reason", reason.to_owned())];
+        let task_id = task_id.to_owned();
+        let reason = reason.to_owned();
+        let mut fields = vec![("reason", reason.clone())];
         if let Some(request_uuid) = request_uuid {
             fields.push(("request_uuid", request_uuid.to_owned()));
         }
-        self.transition_cloud(task_id, TaskEvent::ExecutionFailed, fields)
+        self.call(move |pool| async move {
+            let borrowed: Vec<(&str, &str)> = fields
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if let Some(attempt_id) = running_attempt_id(&mut transaction, &task_id).await? {
+                update_attempt_state_in(
+                    &mut transaction,
+                    &task_id,
+                    &attempt_id,
+                    AttemptState::Failed,
+                )
+                .await?;
+                sqlx::query("UPDATE attempts SET failure_reason = ? WHERE task_id = ? AND id = ?")
+                    .bind(&reason)
+                    .bind(&task_id)
+                    .bind(&attempt_id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            let audit = apply_task_event_with_fields_in(
+                &mut transaction,
+                &task_id,
+                TaskEvent::ExecutionFailed,
+                &borrowed,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
     }
 
     /// Cancels a queued cloud task whose grant was revoked: `Queued -> Cancelled`, journaled with the
@@ -224,6 +361,21 @@ impl SqliteStore {
             Ok(audit)
         })
     }
+}
+
+/// The id of the task's running attempt, if it has one: the newest attempt in `Running`.
+async fn running_attempt_id(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task_id: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(sqlx::query_scalar::<_, String>(
+        "SELECT id FROM attempts WHERE task_id = ? AND state = ? \
+         ORDER BY attempt_number DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(encode(&AttemptState::Running)?)
+    .fetch_optional(&mut **transaction)
+    .await?)
 }
 
 #[cfg(test)]

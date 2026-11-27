@@ -5522,3 +5522,53 @@ fn a_cloud_source_over_its_size_limit_fails_the_task_before_any_upload() {
     wait_state(&api, "cloud-oversize", "Failed");
     assert_no_cloud_call(&listener);
 }
+
+/// A cloud task reads as `Created` to the local scheduler whatever its state, so a cloud run is
+/// never started, counted, or interrupted on a local worker (DPES-882).
+#[test]
+fn a_running_cloud_task_reads_as_created_to_the_local_scheduler() {
+    let temp = TempDir::new().unwrap();
+    let store = SqliteStore::new(&temp.path().join("store.sqlite")).unwrap();
+    store
+        .register_project(&Project {
+            id: "project-1".into(),
+            root_path: "/repo".into(),
+            settings: json!({}),
+        })
+        .unwrap();
+    let contract = orchestrator_core::contract::TaskContract {
+        id: "task-cloud".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "verify candidate".into(),
+        kind: orchestrator_core::contract::TaskKind::Implement,
+        agent: "pi".into(),
+        dependencies: Vec::new(),
+        verification: orchestrator_core::contract::VerificationPolicy::None,
+        delivery: orchestrator_core::contract::DeliveryPolicy::LocalReview,
+        autonomy: orchestrator_core::contract::AutonomyPolicy::WorkspaceWrites,
+        max_retries: 1,
+        max_repairs: 1,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Cloud),
+    };
+    let assignment = TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        &contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .unwrap();
+    store.create(&contract, &assignment).unwrap();
+    store.transition("task-cloud", TaskEvent::Admit).unwrap();
+    store
+        .ensure_cloud_request("task-cloud", "request-1")
+        .unwrap();
+    store
+        .start_cloud_run("task-cloud", "run_0123456789abcdef0123456789abcdef")
+        .unwrap();
+    let task = store.get("task-cloud").unwrap();
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(local_scheduler_state(&task), TaskState::Created);
+}

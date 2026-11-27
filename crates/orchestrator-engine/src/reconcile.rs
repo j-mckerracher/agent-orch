@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use orchestrator_core::contract::ExecutionTarget;
 use orchestrator_core::identity::ProcessClassification;
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{AttemptState, AuditEvent, SessionState, TaskEvent, TaskState};
@@ -159,13 +160,17 @@ pub fn reconcile_before_scheduling_with(
                 task.contract.id
             ));
         }
+        // A cloud task runs with no local session, so the two no-session checks below skip it.
+        let local = task.contract.execution_target != Some(ExecutionTarget::Cloud);
         if task.state == TaskState::Running && unfinished.is_empty() {
-            other_records.push(ReconciliationResolution::Ambiguous);
-            blockers.push(format!(
-                "task {} is Running without an unfinished session",
-                task.contract.id
-            ));
-        } else {
+            if local {
+                other_records.push(ReconciliationResolution::Ambiguous);
+                blockers.push(format!(
+                    "task {} is Running without an unfinished session",
+                    task.contract.id
+                ));
+            }
+        } else if local {
             // An attempt that never finished (Pending or Running) must have an
             // unfinished session; otherwise nobody owns it and its owner cannot
             // be proven gone. A CandidateReady attempt is a settled candidate

@@ -26,6 +26,9 @@ use orchestrator_cloud::limits::{
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, TaskRecord};
 
+#[path = "api_cloud_reconcile.rs"]
+mod reconcile;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportParams {

@@ -541,11 +541,23 @@ pub(crate) struct Executor {
     scheduler: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// The cloud reconciler's pass state (DPES-882 D3): one pass at a time, spaced by its interval,
+/// the rowid the next pass starts after, and the import claims its workers hold.
+#[derive(Default)]
+pub(crate) struct CloudReconcile {
+    pub(crate) polling: AtomicBool,
+    pub(crate) last_started: Mutex<Option<Instant>>,
+    pub(crate) cursor: Mutex<i64>,
+    pub(crate) imports: Arc<Mutex<BTreeSet<String>>>,
+}
+
 pub(crate) struct Inner {
     pub(crate) store: Arc<SqliteStore>,
     pub(crate) config: ExecutorConfig,
     /// Cloud tasks an upload worker holds (DPES-882). A claim is released when its worker returns.
     pub(crate) cloud_uploads: Arc<Mutex<BTreeSet<String>>>,
+    /// Cloud reconciler state (DPES-882 D3).
+    pub(crate) cloud_reconcile: CloudReconcile,
     /// Leases every task worktree from the bundled pool.
     treehouse: Treehouse,
     /// True from a wake request until the next scheduling pass begins.
@@ -622,6 +634,7 @@ impl Executor {
             blocked: Mutex::new(None),
             cursor: Mutex::new(None),
             cloud_uploads: Arc::default(),
+            cloud_reconcile: CloudReconcile::default(),
             forced: Mutex::default(),
             board,
             output: Arc::default(),
@@ -876,7 +889,7 @@ impl Drop for VerificationSlot<'_> {
 }
 
 impl Inner {
-    fn request_pass(&self) {
+    pub(crate) fn request_pass(&self) {
         *lock(&self.dirty) = true;
         self.wake.notify_all();
     }
@@ -937,7 +950,7 @@ impl Inner {
 
     /// Runs and settles the verification of one candidate attempt. Blocks for
     /// as long as the checks run, so it is never called on the async runtime.
-    fn verify_candidate(&self, task_id: &str, attempt_id: &str) {
+    pub(crate) fn verify_candidate(&self, task_id: &str, attempt_id: &str) {
         let outcome = {
             let Some(slot) = self.claim_verification(task_id) else {
                 return;
@@ -1209,6 +1222,7 @@ impl Inner {
             }
         }
         self.dispatch_cloud_tasks();
+        self.reconcile_cloud_tasks();
         if deferred.is_empty() {
             *last_started_project = plan.last_started_project;
         } else if launched_project.is_some() {
@@ -1265,6 +1279,55 @@ impl Inner {
         }
     }
 
+    /// Provisions the worktree of `workspace_id` for `task`, branched from its pinned base, or from
+    /// its project's base branch when unpinned (DPES-763). A local launch and a cloud candidate
+    /// import share it.
+    pub(crate) fn provision_checkout(
+        &self,
+        task: &orchestrator_store::TaskRecord,
+        workspace_id: &str,
+        pinned_base: &Option<Option<String>>,
+    ) -> Result<Checkout, GitError> {
+        let store = &*self.store;
+        let task_id = task.contract.id.clone();
+        Repository::new(Path::new(&task.contract.project_id)).and_then(|repository| {
+            std::fs::create_dir_all(&self.config.worktrees_root).map_err(GitError::Io)?;
+            let root = std::fs::canonicalize(&self.config.worktrees_root).map_err(GitError::Io)?;
+            // A project's own base branch and prefix win over HEAD and the machine-wide
+            // prefix (DPES-1105). A task already running keeps the worktree it has.
+            let defaults = store
+                .project_defaults(&task.contract.project_id)
+                .map_err(|error| GitError::Io(std::io::Error::other(error.to_string())))?;
+            let prefix = match defaults
+                .as_ref()
+                .and_then(|row| row.branch_prefix.as_deref())
+            {
+                Some(value) => BranchPrefix::parse_for_project(value)?,
+                None => BranchPrefix::read(&self.config.data_dir)?,
+            };
+            // A pinned base is a full commit id checked at admission. Otherwise the project's
+            // base branch is checked again here, since the stored value passed a looser check.
+            let base_ref = match &pinned_base {
+                Some(Some(commit)) => commit.clone(),
+                _ => base_refspec(defaults.as_ref().and_then(|row| row.base_branch.as_deref()))?,
+            };
+            let worktree = create_task_worktree(
+                &repository,
+                &task_id,
+                &base_ref,
+                &root,
+                &prefix,
+                &self.treehouse,
+                workspace_id,
+            )?;
+            Ok(Checkout {
+                path: worktree.path().to_path_buf(),
+                branch: worktree.branch().to_string(),
+                base_commit: worktree.base_sha().to_string(),
+            })
+        })
+    }
+
     fn prepare(
         self: &Arc<Self>,
         task: &orchestrator_store::TaskRecord,
@@ -1301,45 +1364,7 @@ impl Inner {
         let checkout = if in_place {
             in_place_checkout(&task.contract.project_id)
         } else {
-            Repository::new(Path::new(&task.contract.project_id)).and_then(|repository| {
-                std::fs::create_dir_all(&self.config.worktrees_root).map_err(GitError::Io)?;
-                let root =
-                    std::fs::canonicalize(&self.config.worktrees_root).map_err(GitError::Io)?;
-                // A project's own base branch and prefix win over HEAD and the machine-wide
-                // prefix (DPES-1105). A task already running keeps the worktree it has.
-                let defaults = store
-                    .project_defaults(&task.contract.project_id)
-                    .map_err(|error| GitError::Io(std::io::Error::other(error.to_string())))?;
-                let prefix = match defaults
-                    .as_ref()
-                    .and_then(|row| row.branch_prefix.as_deref())
-                {
-                    Some(value) => BranchPrefix::parse_for_project(value)?,
-                    None => BranchPrefix::read(&self.config.data_dir)?,
-                };
-                // A pinned base is a full commit id checked at admission. Otherwise the project's
-                // base branch is checked again here, since the stored value passed a looser check.
-                let base_ref = match &pinned_base {
-                    Some(Some(commit)) => commit.clone(),
-                    _ => {
-                        base_refspec(defaults.as_ref().and_then(|row| row.base_branch.as_deref()))?
-                    }
-                };
-                let worktree = create_task_worktree(
-                    &repository,
-                    &task_id,
-                    &base_ref,
-                    &root,
-                    &prefix,
-                    &self.treehouse,
-                    &workspace_id,
-                )?;
-                Ok(Checkout {
-                    path: worktree.path().to_path_buf(),
-                    branch: worktree.branch().to_string(),
-                    base_commit: worktree.base_sha().to_string(),
-                })
-            })
+            self.provision_checkout(task, &workspace_id, &pinned_base)
         };
         store
             .add_attempt(
@@ -1695,10 +1720,10 @@ fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_co
 }
 
 /// Where a task runs: a fresh worktree, or (in place) the project directory itself.
-struct Checkout {
-    path: PathBuf,
-    branch: String,
-    base_commit: String,
+pub(crate) struct Checkout {
+    pub(crate) path: PathBuf,
+    pub(crate) branch: String,
+    pub(crate) base_commit: String,
 }
 
 /// The directory of an in-place project. No branch, no base commit, nothing created.
@@ -3697,10 +3722,12 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
         })
         .map(|owner| owner.task_id)
         .collect();
-    for task in tasks
-        .iter()
-        .filter(|task| task.state == TaskState::Running && !owned.contains(&task.contract.id))
-    {
+    for task in tasks.iter().filter(|task| {
+        // A cloud run has no local agent, so a cloud task never owns a process here.
+        task.state == TaskState::Running
+            && !owned.contains(&task.contract.id)
+            && task.contract.execution_target != Some(ExecutionTarget::Cloud)
+    }) {
         for session in task
             .sessions
             .iter()
