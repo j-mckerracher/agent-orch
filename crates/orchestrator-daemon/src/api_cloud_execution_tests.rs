@@ -108,6 +108,26 @@ fn parsed(target: Option<&str>) -> TaskSubmission {
     serde_json::from_value(submit_params(target)["contract"].clone()).unwrap()
 }
 
+/// A local `tasks.submit` body for a `codex` task on `PROJECT`, with no model selection.
+fn local_params() -> Value {
+    json!({"idempotency_key": "local-1", "contract": {
+        "execution_target": "local",
+        "project_id": PROJECT,
+        "parent_id": null,
+        "objective": "Add a unit test.",
+        "kind": "Implement",
+        "agent": "codex",
+        "dependencies": [],
+        "verification": "None",
+        "delivery": "ReportOnly",
+        "autonomy": "WorkspaceWrites",
+        "max_retries": 0,
+        "max_repairs": 0,
+        "profile": "standard",
+        "permission": "restricted"
+    }})
+}
+
 #[test]
 fn a_submission_that_names_no_target_is_refused_before_anything_is_written() {
     let (_directory, api) = daemon();
@@ -160,6 +180,19 @@ fn a_granted_cloud_submission_with_room_in_the_queue_passes_admission() {
     let (_directory, api) = daemon();
     project(&api, true);
     assert_eq!(api.cloud_admission(&parsed(Some("cloud"))), Ok(()));
+}
+
+#[test]
+fn a_local_submission_takes_the_unchanged_path_whatever_the_cloud_grant_and_queue() {
+    let (_directory, mut api) = daemon();
+    project(&api, false);
+    api.config.cloud_caps.max_queued = 0;
+    api.submit_task(local_params()).unwrap();
+    let tasks = api.store.list().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].contract.execution_target, Some(ExecutionTarget::Local));
+    let events = api.store.task_events_after(&tasks[0].contract.id, 0, 100).unwrap();
+    assert!(events.iter().all(|event| event.payload.get("guard").is_none()));
 }
 
 #[test]
