@@ -95,7 +95,7 @@ async fn apply_replacement(
         .count();
     if incoming > 0 {
         let queued = count_cloud_tasks_on(
-            &mut **transaction,
+            transaction,
             TaskState::Queued,
             replace.cloud_queue_limit,
         )

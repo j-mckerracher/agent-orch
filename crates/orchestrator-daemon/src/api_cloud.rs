@@ -593,10 +593,10 @@ fn launch<U: Uploader>(
     let settings = config.cloud_run.as_ref().map_err(|error| {
         LaunchFailure::Refused(match error {
             CloudRunSettingsError::Missing(setting) => {
-                CloudRefusal::MissingSetting { setting: *setting }
+                CloudRefusal::MissingSetting { setting }
             }
             CloudRunSettingsError::Invalid(setting) => {
-                CloudRefusal::InvalidSetting { setting: *setting }
+                CloudRefusal::InvalidSetting { setting }
             }
         })
     })?;

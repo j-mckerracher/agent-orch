@@ -232,19 +232,26 @@ fn only_a_retryable_refusal_is_the_transient_capacity_error() {
 #[test]
 fn a_cloud_submission_is_not_refused_by_a_host_cli_it_never_launches() {
     use std::os::unix::fs::PermissionsExt;
-    // The host CLI cannot be confirmed here; a cloud task never launches it, so it is admitted.
+    // Each host CLI exits nonzero. A cloud task never launches one, so it is admitted.
     let directory = tempfile::tempdir().unwrap();
-    let broken = directory.path().join("codex");
-    std::fs::write(&broken, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let broken = |name: &str| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
     let mut config = ExecutorConfig::for_data_dir(directory.path());
-    config.codex_program = Some(broken);
-    let api = DaemonApi::with_executor(directory.path(), config).unwrap();
-    project(&api, true);
-    assert!(api.submit_task(submit_params(Some("cloud"))).is_ok());
+    config.codex_program = Some(broken("codex"));
+    config.pi_program = Some(broken("pi"));
+    let mut api = DaemonApi::with_executor(directory.path(), config).unwrap();
+    let (repository, base) = one_commit_repository();
+    api.base_resolver = Arc::new(PinnedBase(base));
+    project_at(&api, &repository.path().display().to_string(), true);
+    let submitted = api.submit_task(submit_params(Some("cloud")));
+    assert!(submitted.is_ok(), "{submitted:?}");
     assert_eq!(api.store.list().unwrap().len(), 1);
-    // The probe refuses a local submission on this CLI, so only the cloud path skips it.
-    assert_eq!(api.submit_task(submit_params(Some("local"))), Err(RpcError::Conflict));
+    // The local codex task hits its broken CLI probe; the cloud pi task never probes.
+    assert_eq!(api.submit_task(local_params()), Err(RpcError::Conflict));
     assert_eq!(api.store.list().unwrap().len(), 1);
 }
 
@@ -368,8 +375,8 @@ impl BaseResolver for PinnedBase {
     }
 }
 
-/// A granted GitHub project on a repository with one commit, whose admission pins that commit.
-fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
+/// A repository with one commit and a GitHub origin, and the id of that commit as its base.
+fn one_commit_repository() -> (tempfile::TempDir, String) {
     let repository = tempfile::tempdir().unwrap();
     git(repository.path(), &["init", "-q"]);
     git(
@@ -396,6 +403,12 @@ fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
         .unwrap()
         .resolve_base_ref("HEAD")
         .unwrap();
+    (repository, base)
+}
+
+/// A granted GitHub project on a repository with one commit, whose admission pins that commit.
+fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
+    let (repository, base) = one_commit_repository();
     let (directory, mut api) = daemon();
     api.base_resolver = Arc::new(PinnedBase(base));
     api.config.cloud_run = Ok(CloudRunSettings {
@@ -456,11 +469,14 @@ fn a_source_within_the_limit_is_uploaded_once_and_starts_the_run() {
     assert_eq!(uploader.sent.borrow().len(), 1);
 }
 
+/// The upload requests a test upload has received: (request id, archive digest).
+type Sent = Rc<RefCell<Vec<(Option<String>, String)>>>;
+
 /// A test upload: records each request as (request id, archive digest) and answers with `answer`. It
 /// never sleeps, so a retry runs at once.
 #[derive(Clone)]
 struct Recorder {
-    sent: Rc<RefCell<Vec<(Option<String>, String)>>>,
+    sent: Sent,
     answer: fn() -> Result<Value, CloudError>,
 }
 

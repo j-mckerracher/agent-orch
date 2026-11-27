@@ -340,11 +340,11 @@ fn queued_to_reconciling_and_unknown_runs_keep_their_tasks_running() {
         "reconciling",
         "unknown",
     ];
-    for (index, state) in states.iter().enumerate() {
+    for (index, &state) in states.iter().enumerate() {
         let id = format!("task-{index}");
         let run = format!("run-{index}");
         start_cloud_task(&store, &id, &run, BASE);
-        fake.reply(&run, Reply::State(*state));
+        fake.reply(&run, Reply::State(state));
     }
     let mut cursor = 0;
     assert!(pass(&store, &fake, &mut cursor).is_empty());
