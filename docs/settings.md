@@ -52,7 +52,7 @@ Open commitments are things the orchestrator promised and has not done yet. Each
 
 ## Storage
 
-Storage shows what Motif keeps on this machine and how long it keeps each kind of record. Saving removes nothing by itself. A cleanup pass applies the saved settings when the daemon starts, and once a day after that.
+Storage shows what MCAO keeps on this machine and how long it keeps each kind of record. Saving removes nothing by itself. A cleanup pass applies the saved settings when the daemon starts, and once a day after that.
 
 ### Current use
 

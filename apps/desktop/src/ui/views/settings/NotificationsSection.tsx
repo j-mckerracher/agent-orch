@@ -24,7 +24,7 @@ function choiceFor(interval: number | null): IntervalChoice {
 }
 
 const RANGE_TEXT = "Enter a whole number from 5 to 1440 minutes.";
-const BLOCKED_TEXT = "Notifications are blocked for Motif. Allow them in System Settings → Notifications, then try again.";
+const BLOCKED_TEXT = "Notifications are blocked for MCAO. Allow them in System Settings → Notifications, then try again.";
 
 function every(minutes: number): string {
   if (minutes % 60 !== 0) return `every ${minutes} minutes`;
@@ -208,7 +208,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
           {liveUpdatesUnavailable && <p>Live status updates are unavailable; reopen Settings to refresh.</p>}
           {snapshot.error &&<p role={unavailable ? undefined : "alert"}>{snapshot.error}</p>}
           {unavailable && <p>Reminders cannot be changed while notifications are unavailable. Reopen Settings to check again.</p>}
-          {retryPermission && !permission.pending && <p>Notifications are blocked for Motif. Allow them in System Settings → Notifications, then choose Retry permission.</p>}
+          {retryPermission && !permission.pending && <p>Notifications are blocked for MCAO. Allow them in System Settings → Notifications, then choose Retry permission.</p>}
           {!unavailable && (
             <div className="settings-notification-controls">
               <label>

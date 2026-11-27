@@ -1,5 +1,5 @@
 /**
- * The Storage section of Settings (DPES-1220): what Motif keeps on this machine, how long each kind of record is kept,
+ * The Storage section of Settings (DPES-1220): what MCAO keeps on this machine, how long each kind of record is kept,
  * and one cleanup pass. A save that shortens what is kept shows what it would remove first, and saves only once the
  * person confirms. Saving removes nothing by itself.
  */
@@ -71,7 +71,7 @@ export function StorageSection({ model }: { model: SettingsModel }) {
   );
 }
 
-/** What Motif keeps now. Zero reads the figures; each refresh measures again first. */
+/** What MCAO keeps now. Zero reads the figures; each refresh measures again first. */
 function UsageFigures() {
   const { surfaces } = useServices();
   const source = surfaces.storage;
