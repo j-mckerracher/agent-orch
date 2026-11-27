@@ -78,6 +78,8 @@ impl DaemonApi {
     /// SHA-1: the cloud crate refuses any other form before it reads the repository.
     pub(super) fn cloud_source_export(&self, params: Value) -> Result<Value, RpcError> {
         let params: ExportParams = parse_params(params)?;
+        // Refused like every cloud.* call when unset, though it sends nothing.
+        origin_and_invoker(&self.config.cloud)?;
         fs::create_dir_all(&params.out_dir).map_err(|error| internal("cloud", &error))?;
         let exported = source::export(
             &params.repo,
@@ -175,10 +177,17 @@ impl DaemonApi {
 /// The client for one call. With no configured origin or invoker the call is refused before any
 /// credential is read, and `Client::new` checks the origin before it reads the credential file.
 fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
-    let origin = cloud.origin.as_deref().ok_or_else(not_configured)?;
-    let invoker = cloud.invoker.as_deref().ok_or_else(not_configured)?;
+    let (origin, invoker) = origin_and_invoker(cloud)?;
     let adc = auth::default_adc_path().map_err(cloud_error)?;
     Client::new(origin, invoker, cloud.bucket.as_deref(), &adc).map_err(cloud_error)
+}
+
+/// The control origin and invoker that every `cloud.*` call needs. Either one being unset
+/// refuses the call before anything is read or sent.
+fn origin_and_invoker(cloud: &CloudConfig) -> Result<(&str, &str), RpcError> {
+    let origin = cloud.origin.as_deref().ok_or_else(not_configured)?;
+    let invoker = cloud.invoker.as_deref().ok_or_else(not_configured)?;
+    Ok((origin, invoker))
 }
 
 /// The code for a daemon with no cloud origin, invoker or bucket configured. It is the whole detail, so a client
@@ -383,6 +392,16 @@ mod tests {
                     "cloud.{name} gave {error:?}"
                 );
             }
+            let export = json!({
+                "repo": directory.path().display().to_string(),
+                "commit": "0123456789abcdef0123456789abcdef01234567",
+                "task_file": directory.path().join("task.md").display().to_string(),
+                "out_dir": directory.path().join("export").display().to_string(),
+            });
+            assert_eq!(
+                api.cloud_source_export(export).unwrap_err(),
+                RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
+            );
         }
     }
 
@@ -449,7 +468,7 @@ mod tests {
 
     #[test]
     fn source_export_refuses_a_branch_name_as_the_commit() {
-        let (directory, api) = new_api(CloudConfig::default());
+        let (directory, api) = new_api(configured("https://control.example.invalid"));
         let task_file = directory.path().join("task.txt");
         fs::write(&task_file, "task").unwrap();
         let error = api
@@ -460,7 +479,10 @@ mod tests {
                 "out_dir": directory.path().join("out").display().to_string(),
             }))
             .unwrap_err();
-        assert!(matches!(error, RpcError::InvalidParamsDetail(_)));
+        assert!(
+            matches!(&error, RpcError::InvalidParamsDetail(detail) if detail != NOT_CONFIGURED),
+            "{error:?}"
+        );
     }
 
     #[test]
