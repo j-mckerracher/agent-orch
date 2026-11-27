@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { PullWire } from "../../daemon/types";
+import type { PullRequestFeedbackItemWire, PullWire } from "../../daemon/types";
 import { FakeDaemon, until } from "../../test/fakeDaemon";
 import { ConnectionManager } from "../../daemon/connection";
-import { createFixturePulls, createLivePulls, mapPull, mapPullFacts } from "./pulls";
+import { createFixturePulls, createLivePulls, mapPull, mapPullFacts, mapPullFeedback } from "./pulls";
 import { clock } from "./testkit";
 
 const WIRE: PullWire = {
@@ -103,6 +103,7 @@ describe("pull request sources", () => {
     expect(read.status === "ok" && read.data).toEqual([
       {
         taskId: "t-1",
+        projectId: "/p",
         number: 42,
         url: null,
         fault: { kind: "rate_limited", resetAtMs: null },
@@ -119,5 +120,21 @@ describe("pull request sources", () => {
     const empty = await createFixturePulls("empty", clock).feedback();
     expect(empty.status === "ok" && empty.data).toEqual([]);
     expect((await createFixturePulls("unsupported", clock).feedback()).status).toBe("unsupported");
+  });
+
+  it("mapping_a_feedback_item_keeps_the_project_it_belongs_to", () => {
+    const wire: PullRequestFeedbackItemWire = {
+      task_id: "t-9",
+      project_id: "/repos/alpha",
+      number: 9,
+      url: null,
+      fetched_at_ms: null,
+      next_poll_at_ms: 0,
+      observed_at_ms: null,
+      fault: null,
+      feedback: { reviews: [], comments: [], threads: [], complete: true },
+      new_keys: [],
+    };
+    expect(mapPullFeedback(wire).projectId).toBe("/repos/alpha");
   });
 });

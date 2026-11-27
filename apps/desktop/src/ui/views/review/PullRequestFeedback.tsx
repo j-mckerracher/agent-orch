@@ -142,10 +142,12 @@ function FeedbackBlock({ item }: { item: PullFeedbackItem }) {
   );
 }
 
-export function PullRequestFeedback() {
+export function PullRequestFeedback({ projectId }: { projectId?: string | null }) {
   const model = usePullFeedback();
   if (!model.supported) return null;
-  const { items, loading, unavailable } = model;
+  const { loading, unavailable } = model;
+  // Both null ("All projects" in the queue) and undefined (no route scope) show every project's feedback.
+  const items = projectId == null ? model.items : model.items.filter((item) => item.projectId === projectId);
   return (
     <section className="rf" aria-labelledby="rf-heading">
       <h2 id="rf-heading">Pull request feedback</h2>

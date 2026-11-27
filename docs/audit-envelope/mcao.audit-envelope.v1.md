@@ -89,7 +89,9 @@ are explicitly synthetic test inputs. This is store integration evidence. It doe
 DPES-738. Migration `0088_audit_hash_chain.sql` chains every `durable_events` row appended
 through `append_durable_event`. Each row stores `prev_hash` and `record_hash`, and the
 single-row `audit_chain_anchor` table records the boundary and the pinned head. The hash covers
-the stored sanitized payload text, never the raw input. These are store-local journal hashes. They
+the stored sanitized payload text, never the raw input, and the writer fields `event_id` and
+`observed_at` that the SIEM spool projects into each exported event's id and time (canonical form
+`mcao.durable_events.chain.v2`). These are store-local journal hashes. They
 are not the writer-supplied source `prev_hash` above, and the mapper does not read them.
 
 `SqliteStore::verify_audit_chain` detects sequence gaps, broken links, hash mismatches, and a

@@ -1254,6 +1254,7 @@ export interface PullFeedbackView {
 /** One watched pull request's feedback. `newKeys` are the keys first seen on the latest successful read. */
 export interface PullFeedbackItem {
   taskId: string;
+  projectId: string;
   number: number;
   url: string | null;
   fault: PullFeedbackFault | null;

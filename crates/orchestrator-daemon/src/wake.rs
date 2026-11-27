@@ -383,6 +383,7 @@ impl WakeService {
                 dedupe_key: format!("start:{}", self.boot_ms),
                 notice: "The daemon restarted. Checking what changed.".to_owned(),
                 needs_model: true,
+                stalled_task_id: None,
             };
             self.record(&settings, &[candidate], now)?;
         }
@@ -726,6 +727,7 @@ impl WakeService {
                 dedupe_key: candidate.dedupe_key,
                 notice: candidate.notice,
                 needs_model: candidate.kind.needs_model(),
+                stalled_task_id: candidate.stalled_task_id,
             });
             return;
         }
@@ -737,6 +739,7 @@ impl WakeService {
             notice: candidate.notice.clone(),
             needs_model: candidate.kind.needs_model()
                 && (candidate.kind != WakeKind::ScoutReportReady || scope == GLOBAL_SCOPE),
+            stalled_task_id: candidate.stalled_task_id,
         });
         if scope != GLOBAL_SCOPE {
             out.push(NewWakeRecord {
@@ -746,6 +749,8 @@ impl WakeService {
                 dedupe_key: format!("up:{}", candidate.dedupe_key),
                 notice: candidate.notice,
                 needs_model: candidate.kind == WakeKind::ScoutReportReady,
+                // The workstream record journals the stall; this copy is a notice only.
+                stalled_task_id: None,
             });
         }
     }
@@ -849,6 +854,7 @@ impl WakeService {
                 dedupe_key: format!("routed:{}", request.id),
                 notice: routed_request_notice(&request.id),
                 needs_model: true,
+                stalled_task_id: None,
             })
             .collect();
         records.extend(reports.iter().map(|report| NewWakeRecord {
@@ -861,6 +867,7 @@ impl WakeService {
                 report,
             ),
             needs_model: report_needs_model(&report.author, &report.verb),
+            stalled_task_id: None,
         }));
         let recorded = self.record(settings, &records, now)?;
         let report_ids: Vec<String> = reports.into_iter().map(|report| report.id).collect();
@@ -933,6 +940,7 @@ impl WakeService {
                         dedupe_key: format!("check:{now}"),
                         notice: work_check_notice(load.work_units),
                         needs_model: true,
+                        stalled_task_id: None,
                     });
                 }
             }
@@ -953,7 +961,10 @@ impl WakeService {
         let mut board = HashMap::new();
         for attempt in &running {
             let activity = self.activity(attempt);
-            let window = windows.get(&attempt.scope).copied().unwrap_or(Duration::MAX);
+            let window = windows
+                .get(&attempt.scope)
+                .copied()
+                .unwrap_or(Duration::MAX);
             let mut stalls = Vec::new();
             stalls.extend(
                 stalled(&activity, now, window, wall)
@@ -962,13 +973,11 @@ impl WakeService {
             if let Some(quiet @ Stall::NoEvents { quiet_ms }) =
                 stalled(&activity, now, window, Duration::MAX)
             {
-                let check_now =
-                    due.contains(&attempt.scope) || retry.contains(&attempt.task_id);
-                let (mark, checked) = advance_worktree(
-                    previous.get(&attempt.task_id).copied(),
-                    check_now,
-                    || self.worktree_fingerprint(&attempt.task_id),
-                );
+                let check_now = due.contains(&attempt.scope) || retry.contains(&attempt.task_id);
+                let (mark, checked) =
+                    advance_worktree(previous.get(&attempt.task_id).copied(), check_now, || {
+                        self.worktree_fingerprint(&attempt.task_id)
+                    });
                 if check_now && !checked {
                     unread.insert(attempt.task_id.clone());
                 }
@@ -1058,6 +1067,7 @@ impl WakeService {
                 dedupe_key: format!("proposal:{}", proposal.id),
                 notice: proposal_notice(&proposal.kind),
                 needs_model: false,
+                stalled_task_id: None,
             })
             .collect();
         self.record(settings, &records, now)
@@ -1337,6 +1347,7 @@ impl WakeService {
                 dedupe_key: format!("agent_failing:{}:{}", pause.runtime, pause.turn_id),
                 notice: pause_notice(pause),
                 needs_model: false,
+                stalled_task_id: None,
             })
             .collect();
         self.record(&settings, &notices, now)?;
