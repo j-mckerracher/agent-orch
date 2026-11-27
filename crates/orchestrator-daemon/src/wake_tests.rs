@@ -3262,3 +3262,21 @@ fn a_mixed_window_runs_its_first_route_and_defers_the_other() {
         WakeState::Running
     );
 }
+
+#[test]
+fn a_workstream_stall_journals_from_its_own_record_and_not_from_the_global_copy() {
+    let stall = stall_candidate("t-12ab", "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);
+    let mut records = Vec::new();
+    WakeService::expand(stall, "conversation:workstream:alpha", &mut records);
+    let journaled: Vec<(&str, Option<&str>)> = records
+        .iter()
+        .map(|record| (record.scope.as_str(), record.stalled_task_id.as_deref()))
+        .collect();
+    assert_eq!(
+        journaled,
+        vec![
+            ("conversation:workstream:alpha", Some("t-12ab")),
+            ("conversation:global", None),
+        ]
+    );
+}

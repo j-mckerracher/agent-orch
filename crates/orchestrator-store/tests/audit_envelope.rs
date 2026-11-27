@@ -849,6 +849,7 @@ fn stall_wake_record(task: &str) -> NewWakeRecord {
         dedupe_key: format!("stall:{task}-attempt-1:wall_time"),
         notice: format!("{task} has run for 3 minutes, over its time limit."),
         needs_model: false,
+        stalled_task_id: Some(task.into()),
     }
 }
 
@@ -916,6 +917,7 @@ fn a_stall_journals_one_task_row_across_replays_and_ignores_other_wake_kinds() {
     let other = NewWakeRecord {
         kind: WakeKind::WorkerBlocked,
         dedupe_key: format!("blocked:{TASK}"),
+        stalled_task_id: None,
         ..stall_wake_record(TASK)
     };
     store
@@ -934,6 +936,51 @@ fn a_stall_journals_one_task_row_across_replays_and_ignores_other_wake_kinds() {
         stalls,
         vec![json!({"dedupe_key": format!("stall:{TASK}-attempt-1:wall_time")})]
     );
+}
+
+#[test]
+fn a_stall_for_a_task_id_longer_than_the_wake_subject_limit_journals_under_the_full_id() {
+    let (_directory, store) = new_store();
+    let long_task = "t".repeat(200);
+    drive_lifecycle(&store, &long_task, &[TaskEvent::Admit]);
+    let record = NewWakeRecord {
+        subject: long_task[..64].to_owned(),
+        dedupe_key: "stall:attempt-1:wall_time".to_owned(),
+        ..stall_wake_record(&long_task)
+    };
+    let recorded = store
+        .record_wake_events(&[record], MonitoringMode::On, 1)
+        .expect("record stall for a long task id");
+    assert_eq!(recorded.len(), 1);
+    let stalls = store
+        .task_events_after(&long_task, 0, 100)
+        .expect("query task journal")
+        .into_iter()
+        .filter(|row| row.kind == "task.stalled")
+        .count();
+    assert_eq!(stalls, 1);
+}
+
+#[test]
+fn a_stall_notice_copy_without_a_stalled_task_id_writes_no_journal_row() {
+    let (_directory, store) = new_store();
+    drive_lifecycle(&store, TASK, &[TaskEvent::Admit]);
+    let copy = NewWakeRecord {
+        dedupe_key: format!("up:stall:{TASK}-attempt-1:wall_time"),
+        stalled_task_id: None,
+        ..stall_wake_record(TASK)
+    };
+    let recorded = store
+        .record_wake_events(&[copy], MonitoringMode::On, 1)
+        .expect("record stall notice copy");
+    assert_eq!(recorded.len(), 1);
+    let stalls = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task journal")
+        .into_iter()
+        .filter(|row| row.kind == "task.stalled")
+        .count();
+    assert_eq!(stalls, 0);
 }
 
 #[test]

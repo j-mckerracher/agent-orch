@@ -224,6 +224,11 @@ pub struct NewWakeRecord {
     /// Normally `kind.needs_model()`. False for the notice-only copy that a workstream event
     /// leaves in Global.
     pub needs_model: bool,
+    /// The full id of the stalled task, set only on the one record per stall that journals
+    /// `task.stalled`. Kept apart from `subject`, which the wake table caps at 128 characters while
+    /// task ids have no length limit, and left unset on the Global notice copy so a stall journals
+    /// once.
+    pub stalled_task_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -475,10 +480,10 @@ impl SqliteStore {
                 .execute(&mut *transaction)
                 .await?;
                 if added.rows_affected() == 1 {
-                    if record.kind == WakeKind::TaskStalled {
+                    if let Some(task_id) = &record.stalled_task_id {
                         append_durable_event(
                             &mut transaction,
-                            &record.subject,
+                            task_id,
                             None,
                             "task.stalled",
                             &serde_json::json!({"dedupe_key": record.dedupe_key}),
@@ -930,6 +935,7 @@ mod tests {
             dedupe_key: key.to_owned(),
             notice: "Task task-1 failed.".to_owned(),
             needs_model: kind.needs_model(),
+            stalled_task_id: None,
         }
     }
 

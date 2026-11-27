@@ -711,7 +711,16 @@ fn write_event_error(
 }
 
 fn write_rpc_error(stream: &mut Box<dyn IpcStream>, id: RpcId, error: RpcError) -> bool {
-    write_error(stream, id, error.code(), error.message()).is_ok()
+    write_failure(
+        stream,
+        id,
+        RpcFailure {
+            code: error.code(),
+            message: error.message().into(),
+            data: error.data(),
+        },
+    )
+    .is_ok()
 }
 
 fn write_result(stream: &mut Box<dyn IpcStream>, id: RpcId, result: Value) -> Result<(), IpcError> {
@@ -738,16 +747,29 @@ fn write_error(
     code: i32,
     message: &str,
 ) -> io::Result<()> {
+    write_failure(
+        stream,
+        id,
+        RpcFailure {
+            code,
+            message: message.into(),
+            data: None,
+        },
+    )
+}
+
+fn write_failure(
+    stream: &mut Box<dyn IpcStream>,
+    id: RpcId,
+    failure: RpcFailure,
+) -> io::Result<()> {
     protocol::write(
         stream,
         &RpcResponse {
             jsonrpc: "2.0".into(),
             id,
             result: None,
-            error: Some(RpcFailure {
-                code,
-                message: message.into(),
-            }),
+            error: Some(failure),
         },
     )
     .map_err(|_| io::Error::other("IPC response failed"))

@@ -36,6 +36,21 @@ const submission = (project: string, parent: string | null, deps: string[]) => (
   max_repairs: 1,
 });
 
+const cloudSubmission = (taskId: string) => ({
+  repo: "/repo",
+  commit: "0".repeat(40),
+  task_file: "task.md",
+  target: "target",
+  harness: "codex",
+  model: "model",
+  thinking: "high",
+  toolchain_profile: "standard",
+  max_runtime_seconds: 600,
+  task_id: taskId,
+  workflow_correlation: "corr",
+  origin_repository: "origin",
+});
+
 const ROWS: Row[] = [
   row("tasksGet", "tasks.get", (a) => a.tasksGet(FX), (a) => a.tasksGet(REAL)),
   row("tasksSubmit", "tasks.submit", (a) => a.tasksSubmit("k", submission(FX, null, [])), (a) => a.tasksSubmit("k", submission("/p", null, []))),
@@ -154,6 +169,12 @@ const ROWS: Row[] = [
   row("settingsWorkClassesSet", "settings.workClasses.set", (a) => a.settingsWorkClassesSet([{ name: "review", agent: FX }]), (a) => a.settingsWorkClassesSet([{ name: "review", agent: "codex" }])),
   row("agentsHarnessCheck", "agents.harness_check", (a) => a.agentsHarnessCheck(FX), (a) => a.agentsHarnessCheck("codex")),
   row("agentsHarnessCheckStatus", "agents.harness_check_status", (a) => a.agentsHarnessCheckStatus(FX), (a) => a.agentsHarnessCheckStatus("codex")),
+  row("cloudSubmit", "cloud.submit", (a) => a.cloudSubmit(cloudSubmission(FX)), (a) => a.cloudSubmit(cloudSubmission(REAL))),
+  row("cloudStatus", "cloud.status", (a) => a.cloudStatus(FX), (a) => a.cloudStatus(REAL)),
+  row("cloudLogs", "cloud.logs", (a) => a.cloudLogs(FX), (a) => a.cloudLogs(REAL)),
+  row("cloudCancel", "cloud.cancel", (a) => a.cloudCancel(FX), (a) => a.cloudCancel(REAL)),
+  row("cloudFetch", "cloud.fetch", (a) => a.cloudFetch(FX, "/out"), (a) => a.cloudFetch(REAL, "/out")),
+  row("cloudResultImport", "cloud.result_import", (a) => a.cloudResultImport(FX, "/repo"), (a) => a.cloudResultImport(REAL, "/repo")),
 ];
 
 /** Methods that take no id (or only free text / a path), so there is nothing to guard. */
@@ -192,6 +213,7 @@ const NO_ID_METHODS = new Set<string>([
   "memoryRestore",
   "settingsWorkClassesGet",
   "intakeNormalize",
+  "cloudSourceExport",
   "storageUsage",
   "storageUsageRefresh",
   "storagePreview",

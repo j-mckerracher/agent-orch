@@ -144,6 +144,13 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "cli_permissions.list": "cli_permissions",
   "cli_permissions.grant": "cli_permissions",
   "cli_permissions.revoke": "cli_permissions",
+  "cloud.submit": "cloud",
+  "cloud.status": "cloud",
+  "cloud.logs": "cloud",
+  "cloud.cancel": "cloud",
+  "cloud.source_export": "cloud",
+  "cloud.fetch": "cloud",
+  "cloud.result_import": "cloud",
 };
 
 interface Pending {
@@ -272,10 +279,14 @@ export class DaemonSession {
     if (!pending) return;
     this.pending.delete(frame.id);
     clearTimeout(pending.timer);
-    const failure = frame.error as { code?: unknown; message?: unknown } | undefined;
+    const failure = frame.error as { code?: unknown; message?: unknown; data?: unknown } | undefined;
     if (failure) {
       pending.reject(
-        DaemonError.fromRpc(Number(failure.code), typeof failure.message === "string" ? failure.message : ""),
+        DaemonError.fromRpc(
+          Number(failure.code),
+          typeof failure.message === "string" ? failure.message : "",
+          failure.data,
+        ),
       );
       return;
     }

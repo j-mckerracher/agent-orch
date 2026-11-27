@@ -695,6 +695,7 @@ impl RpcHandler for DaemonApi {
             let level = match error {
                 RpcError::InvalidParams
                 | RpcError::InvalidParamsDetail(_)
+                | RpcError::InvalidParamsNewRequestId(_)
                 | RpcError::NotFound
                 | RpcError::ParentNotFound => None,
                 RpcError::Internal => Some(Level::Error),
@@ -2776,12 +2777,18 @@ fn map_delivery_error(error: orchestrator_git::delivery::DeliveryError) -> RpcEr
 /// is queued here and written by [`DaemonApi::report_internal`] to the injected
 /// diagnostics sink (redacted) or it would be lost.
 pub(crate) fn internal(source: &str, cause: &dyn std::fmt::Display) -> RpcError {
+    record_internal_cause(source, cause);
+    RpcError::Internal
+}
+
+/// Queues `cause` for [`DaemonApi::report_internal`], for a failure whose cause
+/// the client does not see in full.
+pub(crate) fn record_internal_cause(source: &str, cause: &dyn std::fmt::Display) {
     INTERNAL_CAUSES.with(|causes| {
         causes
             .borrow_mut()
             .push((source.to_owned(), cause.to_string()));
     });
-    RpcError::Internal
 }
 
 thread_local! {

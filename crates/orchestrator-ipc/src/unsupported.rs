@@ -101,6 +101,38 @@ impl Client {
     pub fn tasks_cancel(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
+    pub fn cloud_submit(&mut self, _: Value) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_status(&mut self, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_logs(
+        &mut self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<u32>,
+    ) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_cancel(&mut self, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_fetch(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_source_export(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_result_import(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
     pub fn sessions_list(&mut self, _: Option<&str>) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }

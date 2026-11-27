@@ -201,6 +201,9 @@ pub(crate) enum IncomingMessage {
 pub(crate) struct RpcFailure {
     pub(crate) code: i32,
     pub(crate) message: String,
+    /// Machine-readable detail a client acts on; left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) data: Option<Value>,
 }
 
 /// No `Debug`: `token` and `approver` are secrets.

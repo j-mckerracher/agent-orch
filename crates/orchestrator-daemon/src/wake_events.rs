@@ -13,6 +13,8 @@ use super::conversation_agent::sanitize;
 
 /// Longest id kept in a notice or a dedupe key, in bytes.
 const ID_BYTES: usize = 64;
+/// `wake_records.subject` holds at most this many characters (migration 0070).
+const WAKE_SUBJECT_CHARS: usize = 128;
 /// A run of this many id characters looks like a token and is not shown.
 const TOKEN_LIKE_CHARS: usize = 32;
 /// Stable failure code an attempt may carry when the agent needs a sign-in. Deferred: the
@@ -27,6 +29,8 @@ pub(crate) struct Candidate {
     pub subject: String,
     pub dedupe_key: String,
     pub notice: String,
+    /// The raw id of a stalled task, for its `task.stalled` journal row. Only stalls set it.
+    pub stalled_task_id: Option<String>,
 }
 
 /// Keeps a daemon-made id short and plain.
@@ -144,6 +148,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
             notice: format!("{task} has a report ready. Relay its findings and any decisions."),
             task_id,
             kind: WakeKind::ScoutReportReady,
+            stalled_task_id: None,
         }),
         "task.transition" => match event.payload.get("state")?.as_str()? {
             // The worker ended its turn to wait (DPES-1108 phase 4). The audit says why.
@@ -167,6 +172,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
                 notice: candidate_notice(&task, facts),
                 task_id,
                 kind: WakeKind::CandidateReady,
+                stalled_task_id: None,
             }),
             _ => None,
         },
@@ -181,6 +187,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
                 notice: format!("{task} is ready for your approval."),
                 task_id,
                 kind: WakeKind::DeliveryWaiting,
+                stalled_task_id: None,
             })
         }
         "attempt.state_changed" => {
@@ -199,6 +206,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
                 notice: format!("{task} needs you to sign in to its agent."),
                 task_id,
                 kind: WakeKind::SignInNeeded,
+                stalled_task_id: None,
             })
         }
         _ => None,
@@ -239,6 +247,7 @@ fn wait(
         notice,
         task_id,
         kind,
+        stalled_task_id: None,
     })
 }
 
@@ -264,6 +273,7 @@ fn failure(
         notice,
         task_id,
         kind: WakeKind::TaskFailed,
+        stalled_task_id: None,
     }
 }
 
@@ -391,11 +401,17 @@ pub(crate) fn stall_candidate(
     Candidate {
         task_id: safe_id(task_id),
         kind: WakeKind::TaskStalled,
-        // The raw id, as the other task records carry it: the stall's journal row takes it as
-        // its task id, and `safe_id` cuts past 64 bytes, which would fail the task foreign key.
-        subject: task_id.to_owned(),
+        // The whole id when it fits, because wake notices and the brief look the task up by
+        // subject. The wake table caps `subject` at 128 characters and task ids have no length
+        // limit, so a longer id is cut; the journal row takes the raw id from `stalled_task_id`.
+        subject: if task_id.len() <= WAKE_SUBJECT_CHARS {
+            task_id.to_owned()
+        } else {
+            safe_id(task_id)
+        },
         dedupe_key: format!("stall:{attempt}:{rule}"),
         notice,
+        stalled_task_id: Some(task_id.to_owned()),
     }
 }
 
@@ -621,6 +637,26 @@ mod tests {
             None,
         );
         assert_eq!(wall.dedupe_key, "stall:a-1:wall_time");
+    }
+
+    #[test]
+    fn a_stall_for_a_long_task_id_keeps_its_subject_short_and_journals_the_full_id() {
+        let long_task = "t".repeat(200);
+        let stall = stall_candidate(
+            &long_task,
+            "a-1",
+            Stall::NoEvents { quiet_ms: 600_000 },
+            None,
+        );
+        assert!(stall.subject.len() <= 128);
+        assert_eq!(stall.stalled_task_id.as_deref(), Some(long_task.as_str()));
+    }
+
+    #[test]
+    fn a_stall_keeps_the_whole_task_id_as_its_subject_when_it_fits_the_wake_table() {
+        let task = "t".repeat(128);
+        let stall = stall_candidate(&task, "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);
+        assert_eq!(stall.subject, task);
     }
 
     #[test]

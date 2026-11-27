@@ -297,6 +297,8 @@ pub(crate) async fn append_durable_event(
             kind,
             payload: stored.as_str(),
             created_at: created_at.as_str(),
+            event_id: Some(event_id.as_str()),
+            observed_at: Some(observed_at.as_str()),
         },
     )
     .await

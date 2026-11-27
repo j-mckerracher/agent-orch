@@ -75,16 +75,20 @@ const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
 export class DaemonError extends Error {
   readonly kind: DaemonErrorKind;
   readonly code: number | null;
+  /** The daemon refused this request id for good (`data.new_request_id`), so a retry needs a new one. */
+  readonly newRequestId: boolean;
 
-  constructor(kind: DaemonErrorKind, message: string, code: number | null = null) {
+  constructor(kind: DaemonErrorKind, message: string, code: number | null = null, newRequestId = false) {
     super(message);
     this.name = "DaemonError";
     this.kind = kind;
     this.code = code;
+    this.newRequestId = newRequestId;
   }
 
-  static fromRpc(code: number, message: string): DaemonError {
-    return new DaemonError(KIND_BY_CODE[code] ?? "protocol", message, code);
+  static fromRpc(code: number, message: string, data?: unknown): DaemonError {
+    const flagged = (data as { new_request_id?: unknown } | null | undefined)?.new_request_id === true;
+    return new DaemonError(KIND_BY_CODE[code] ?? "protocol", message, code, flagged);
   }
 
   /**
