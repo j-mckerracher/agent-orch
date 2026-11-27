@@ -79,7 +79,7 @@ The daemon never stores or asks for a GitHub token. It runs `gh` with the sign-i
 
 Review feedback needs read access to the repository (its pull requests, reviews, review threads, and comments) and nothing more. The daemon reads each open pull request of a delivered task about every five minutes. A failed read backs off for up to 15 minutes, and a rate limit holds reads until its reset time. Cloud agents do not poll for feedback.
 
-When `gh` is missing, not signed in, or lacks access, Review & Decisions shows the reason on that pull request instead of an empty list.
+When `gh` is missing, not signed in, or lacks access, Review & Decisions shows the reason on that pull request instead of an empty list. The Review view lists the feedback of the project chosen in its Project filter, and of every project under All projects.
 
 ## Cloud runs
 

@@ -77,6 +77,7 @@ function mapFault(wire: PullRequestFeedbackFaultWire | null): PullFeedbackFault 
 export function mapPullFeedback(wire: PullRequestFeedbackItemWire): PullFeedbackItem {
   return {
     taskId: wire.task_id,
+    projectId: wire.project_id,
     number: wire.number,
     url: wire.url,
     fault: mapFault(wire.fault),
@@ -173,6 +174,7 @@ const FIXTURE_PULLS: readonly PullItem[] = [
 const FIXTURE_FEEDBACK: PullFeedbackItem[] = [
   {
     taskId: "fixture:task-api-2",
+    projectId: "fixture:project-alpha",
     number: 43,
     url: "https://github.com/example/sample/pull/43",
     fault: null,

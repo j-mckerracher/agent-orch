@@ -28,7 +28,7 @@ function item(overrides: Partial<PullRequestFeedbackItemWire> = {}): PullRequest
   };
 }
 
-async function setup(items: PullRequestFeedbackItemWire[]) {
+async function setup(items: PullRequestFeedbackItemWire[], projectId?: string | null) {
   const fake = new FakeDaemon();
   fake.stub("pulls.feedback", { items });
   const services = createServices({ connector: fake, connection: { backoffMs: [5], requestTimeoutMs: 250 }, data: { coalesceMs: 10 } });
@@ -40,7 +40,7 @@ async function setup(items: PullRequestFeedbackItemWire[]) {
   await until(() => services.connection.getSnapshot().status === "connected", "connected");
   render(
     <ServicesProvider services={services}>
-      <PullRequestFeedback />
+      <PullRequestFeedback projectId={projectId} />
     </ServicesProvider>,
   );
   return fake;
@@ -204,5 +204,29 @@ describe("Pull request feedback", () => {
     await setup([item({ number: 9 })]);
     expect(await screen.findByText("No review feedback on this pull request.")).toBeTruthy();
     expect(screen.queryByText("No pull request feedback yet.")).toBeNull();
+  });
+
+  it("shows only the pull requests of the project it is scoped to", async () => {
+    await setup(
+      [item({ task_id: "t1", number: 1, project_id: "/repos/alpha" }), item({ task_id: "t2", number: 2, project_id: "/repos/beta" })],
+      "/repos/alpha",
+    );
+    expect(await block(1)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "PR #2" })).toBeNull();
+  });
+
+  it("shows the pull requests of every project when no project is scoped", async () => {
+    await setup(
+      [item({ task_id: "t1", number: 1, project_id: "/repos/alpha" }), item({ task_id: "t2", number: 2, project_id: "/repos/beta" })],
+      null,
+    );
+    expect(await block(1)).toBeTruthy();
+    expect(await block(2)).toBeTruthy();
+  });
+
+  it("says there is no pull request feedback yet when the scoped project has none", async () => {
+    await setup([item({ task_id: "t2", number: 2, project_id: "/repos/beta" })], "/repos/alpha");
+    expect(await screen.findByText("No pull request feedback yet.")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "PR #2" })).toBeNull();
   });
 });

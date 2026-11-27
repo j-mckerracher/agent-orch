@@ -3,7 +3,9 @@
 //! `append_durable_event` stores two columns on each record: `prev_hash`, the previous chained
 //! record's `record_hash` (NULL at the chain start), and `record_hash`, which is `sha256:` plus the
 //! SHA-256 of a canonical JSON array of the record's fields. The hash covers the stored payload
-//! text, so it covers the sanitized payload, never the raw input.
+//! text, so it covers the sanitized payload, never the raw input. It also covers the writer fields
+//! `event_id` and `observed_at`, which the SIEM spool projects into the exported event's id and
+//! time, so an edit to either fails verification instead of reaching a signed export.
 //!
 //! `audit_chain_anchor` names the boundary. Records at or below `anchor_sequence` sit outside the
 //! chain: legacy rows written before migration 0088, and rows removed by rotation. Verification
@@ -22,7 +24,8 @@ use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use crate::{SqliteStore, StoreError};
 
 /// Domain tag hashed into every record. A change to the canonical form needs a new tag.
-const DOMAIN: &str = "mcao.durable_events.chain.v1";
+/// v2 added `event_id` and `observed_at`. No release shipped v1, so no store holds v1 hashes.
+const DOMAIN: &str = "mcao.durable_events.chain.v2";
 /// Records read per page, so a long chain never loads whole.
 const PAGE: i64 = 1024;
 
@@ -58,6 +61,8 @@ pub(crate) struct ChainedRecord<'a> {
     pub kind: &'a str,
     pub payload: &'a str,
     pub created_at: &'a str,
+    pub event_id: Option<&'a str>,
+    pub observed_at: Option<&'a str>,
 }
 
 fn record_hash(
@@ -73,6 +78,8 @@ fn record_hash(
         record.kind,
         record.payload,
         record.created_at,
+        record.event_id,
+        record.observed_at,
     ]))?;
     Ok(format!("sha256:{:x}", Sha256::digest(canonical)))
 }
@@ -119,8 +126,8 @@ async fn verify_chain(connection: &mut SqliteConnection) -> Result<AuditChainRep
     let mut expected = anchor_sequence + 1;
     loop {
         let rows = sqlx::query(
-            "SELECT sequence, task_id, session_id, kind, payload, created_at, prev_hash, record_hash \
-             FROM durable_events WHERE sequence > ? ORDER BY sequence LIMIT ?",
+            "SELECT sequence, task_id, session_id, kind, payload, created_at, event_id, observed_at, \
+             prev_hash, record_hash FROM durable_events WHERE sequence > ? ORDER BY sequence LIMIT ?",
         )
         .bind(cursor)
         .bind(PAGE)
@@ -142,6 +149,8 @@ async fn verify_chain(connection: &mut SqliteConnection) -> Result<AuditChainRep
             let kind: String = row.try_get("kind")?;
             let payload: String = row.try_get("payload")?;
             let created_at: String = row.try_get("created_at")?;
+            let event_id: Option<String> = row.try_get("event_id")?;
+            let observed_at: Option<String> = row.try_get("observed_at")?;
             let record = ChainedRecord {
                 sequence,
                 task_id: &task_id,
@@ -149,6 +158,8 @@ async fn verify_chain(connection: &mut SqliteConnection) -> Result<AuditChainRep
                 kind: &kind,
                 payload: &payload,
                 created_at: &created_at,
+                event_id: event_id.as_deref(),
+                observed_at: observed_at.as_deref(),
             };
             if row.try_get::<Option<String>, _>("prev_hash")? != prev_hash {
                 return Err(StoreError::AuditChain(AuditChainBreak::Link { sequence }));
@@ -248,10 +259,12 @@ mod tests {
             kind: "task.archived",
             payload: "{}",
             created_at: "2026-11-21 10:00:00",
+            event_id: Some("018f0000-0000-7000-8000-000000000001"),
+            observed_at: Some("2026-11-21T10:00:00.000Z"),
         };
         assert_eq!(
             record_hash(None, &record).unwrap(),
-            "sha256:77d7aed108240b93bb2c7d5d01e2dfcdcab2a7030b7fe6b0860617662afb65f3"
+            "sha256:bdadb36b336b6ac881ada45d275eff99ebc683b9e3d077b807b016849a975a73"
         );
     }
 

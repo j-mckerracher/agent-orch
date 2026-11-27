@@ -165,6 +165,41 @@ fn backdated_created_at_is_detected() {
 }
 
 #[test]
+fn edited_event_id_is_detected_at_the_edited_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_tasks(dir.path(), &["t1", "t2", "t3"]);
+    archive(&store, &["t1", "t2", "t3"]);
+
+    edit(
+        &path,
+        "UPDATE durable_events SET event_id = '00000000-0000-7000-8000-000000000000' \
+         WHERE sequence = 2",
+    );
+
+    assert_eq!(
+        break_of(store.verify_audit_chain()),
+        AuditChainBreak::Hash { sequence: 2 }
+    );
+}
+
+#[test]
+fn backdated_observed_at_is_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_tasks(dir.path(), &["t1", "t2"]);
+    archive(&store, &["t1", "t2"]);
+
+    edit(
+        &path,
+        "UPDATE durable_events SET observed_at = '2000-01-01T00:00:00.000Z' WHERE sequence = 1",
+    );
+
+    assert_eq!(
+        break_of(store.verify_audit_chain()),
+        AuditChainBreak::Hash { sequence: 1 }
+    );
+}
+
+#[test]
 fn deleted_middle_record_is_a_sequence_gap() {
     let dir = tempfile::tempdir().unwrap();
     let (store, path) = store_with_tasks(dir.path(), &["t1", "t2", "t3"]);
