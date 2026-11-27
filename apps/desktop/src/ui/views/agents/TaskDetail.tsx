@@ -10,6 +10,7 @@ import { ActionMenu } from "../workstreams/ActionMenu";
 import { WsTabs } from "../workstreams/WsTabs";
 import { StatePill } from "./common";
 import { OutputTail } from "./OutputTail";
+import { SteerPanel, type SteerActions } from "./SteerPanel";
 import { isRunningSession, rowFromTask, type WorkRow } from "./model";
 import { TaskConversation } from "../../TaskConversation";
 import { useTaskActions } from "./TaskActions";
@@ -27,8 +28,9 @@ function uniqueKinds(entries: ReadonlyArray<{ kind: string }>): string[] {
 }
 
 export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: boolean; onBack: () => void }) {
-  const { data, sources } = useServices();
+  const { data, sources, connection } = useServices();
   const snapshot = useStore(data);
+  const { generation } = useStore(connection);
   const [chosen, setChosen] = useState<string | null>(null);
   const [kind, setKind] = useState("");
   const sessionPickId = useId();
@@ -44,6 +46,15 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
   const session = sessions.find((s) => s.id === chosen) ?? sessions[sessions.length - 1] ?? null;
   const running = session !== null && isRunningSession(session.state);
   const actions = useTaskActions(row, live);
+  // Steering needs a real selected session on a live daemon; a fixture row never reaches a mutation.
+  const steerActions: SteerActions | null =
+    real && session
+      ? {
+          attach: () => data.attachSession(row.id, session.id),
+          detach: () => data.detachSession(row.id, session.id),
+          steer: (message) => data.steerSession(row.id, session.id, message),
+        }
+      : null;
 
   useEffect(() => {
     if (!real || !session) return;
@@ -95,6 +106,14 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
             ))}
           </select>
         </div>
+      )}
+
+      {session && (
+        <SteerPanel
+          key={`${session.id}:${generation}`}
+          target={{ taskId: row.id, sessionId: session.id, adapter: session.adapter ?? "unknown", running }}
+          actions={steerActions}
+        />
       )}
 
       <WsTabs

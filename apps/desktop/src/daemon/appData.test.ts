@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppData, PROPOSALS_REFRESH_MS, timelineKey } from "./appData";
 import { ConnectionManager } from "./connection";
 import { DaemonError } from "./errors";
-import { OPTIONAL_CAPABILITIES, type TaskSubmission } from "./types";
+import { OPTIONAL_CAPABILITIES, type OutputLine, type TaskSubmission } from "./types";
 import { FakeDaemon, mkEvent, mkSession, mkTask, until } from "../test/fakeDaemon";
 
 const submission: TaskSubmission = {
@@ -10,6 +10,7 @@ const submission: TaskSubmission = {
   parent_id: null,
   objective: "do it",
   kind: "Implement",
+  profile: "standard",
   agent: "fake-agent",
   dependencies: [],
   verification: "None",
@@ -815,5 +816,25 @@ describe("AppData holds", () => {
     reads[0]!({ holds: [holdWire("h1", "t1"), holdWire("h2", "t2")] });
     await older;
     expect(heldTasks(data)).toEqual(["t2"]);
+  });
+});
+
+describe("AppData output tail", () => {
+  it("applies the newest started read even when an older read answers last", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("t1", "/repo", { sessions: [mkSession("s1")] })];
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    const oldLine: OutputLine = { sequence: 1, stream: "stdout", text: "old", line_truncated: false };
+    const newLine: OutputLine = { sequence: 2, stream: "stdout", text: "new", line_truncated: false };
+    fake.outputs.set("s1", { lines: [oldLine] });
+    fake.delayNext("sessions.output_tail", 50);
+    const older = data.loadOutputTail("t1", "s1", "reset");
+    await until(() => fake.callsTo("sessions.output_tail").length === 1);
+    fake.outputs.set("s1", { lines: [oldLine, newLine] });
+    await data.loadOutputTail("t1", "s1", "reset");
+    await older;
+    expect(data.getSnapshot().outputTails[timelineKey("t1", "s1")]!.lines.map((line) => line.text)).toEqual(["old", "new"]);
   });
 });

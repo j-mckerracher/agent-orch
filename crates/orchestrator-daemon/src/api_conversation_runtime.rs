@@ -385,6 +385,9 @@ struct Shared {
     on_drain: OnceLock<Box<dyn Fn(ConversationTarget) + Send + Sync>>,
     /// What each running turn is doing, keyed by turn id.
     board: Arc<ActivityBoard>,
+    /// When each running tool began and its name, keyed by turn id and tool id. A turn's entries
+    /// go when it finishes.
+    tool_clock: Mutex<HashMap<(String, String), (String, Instant)>>,
 }
 
 /// Most turns the autonomy queue holds. A turn past it is not queued and its cards stay pending.
@@ -405,6 +408,12 @@ impl Shared {
             .unwrap_or_else(|error| error.into_inner())
     }
 
+    fn tool_clock(&self) -> MutexGuard<'_, HashMap<(String, String), (String, Instant)>> {
+        self.tool_clock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
     /// Close a running turn, then release its control. Returns the control
     /// only when this call ended the turn. `detail` is the terminal entry's body
     /// (see [`RuntimeFailure::detail`]), empty when the outcome has none.
@@ -414,6 +423,8 @@ impl Shared {
         outcome: &TurnOutcome,
         detail: &str,
     ) -> Option<Box<dyn TurnControl>> {
+        // A turn's running tools end with it, so their start clocks go too.
+        self.tool_clock().retain(|(turn, _), _| turn != turn_id);
         match self
             .store
             .finish_conversation_turn_with_detail(turn_id, outcome, detail)
@@ -679,6 +690,10 @@ impl ReplySink {
             &tool.name,
             &tool.summary,
         );
+        self.shared.tool_clock().insert(
+            (self.turn_id.clone(), tool.id.clone()),
+            (tool.name.clone(), Instant::now()),
+        );
         self.shared.board.tool_started(&self.turn_id, tool);
     }
 
@@ -689,6 +704,24 @@ impl ReplySink {
                 .store
                 .append_tool_finished(&self.turn_id, &end.id, end.ok, &end.summary);
         self.shared.board.tool_finished(&self.turn_id, &end.id);
+        // Only the name, outcome and duration are journaled, and only for a call this run began.
+        let started = self
+            .shared
+            .tool_clock()
+            .remove(&(self.turn_id.clone(), end.id.clone()));
+        if let Some((name, began)) = started {
+            let duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let outcome = self
+                .shared
+                .store
+                .record_tool_call_outcome(&name, end.ok, duration_ms);
+            if let Err(error) = outcome {
+                eprintln!(
+                    "orchestrator-daemon: cannot record tool call outcome for turn {}: {error}",
+                    self.turn_id
+                );
+            }
+        }
     }
 
     /// Stores already shown text as reply chunks. Held text never reaches here.
@@ -1042,6 +1075,7 @@ impl ConversationService {
             on_completed: OnceLock::new(),
             on_drain: OnceLock::new(),
             board: Arc::default(),
+            tool_clock: Mutex::default(),
         });
         let service = Self {
             shared: shared.clone(),
@@ -1841,13 +1875,15 @@ mod mcp_gate_tests {
             work_item: None,
             title: None,
         };
-        store.create(&make_task("task-1", &a)).unwrap();
+        let task_1 = make_task("task-1", &a);
+        store.create(&task_1, &crate::base_resolver::test_assignment(&task_1)).unwrap();
         store.link_task(&ws.id, "task-1", None).unwrap();
         assert_eq!(
             full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id.clone())),
             Some(repo_a.clone())
         );
-        store.create(&make_task("task-2", &b)).unwrap();
+        let task_2 = make_task("task-2", &b);
+        store.create(&task_2, &crate::base_resolver::test_assignment(&task_2)).unwrap();
         store.link_task(&ws.id, "task-2", None).unwrap();
         assert_eq!(
             full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id)),

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { createLayoutSettings, LAYOUT_STORAGE_KEY, type LayoutStorage } from "../layout/layoutSettings";
@@ -24,7 +24,9 @@ function memoryStorage(initial: Record<string, string> = {}): LayoutStorage & { 
 
 /** Same `matchMedia` stub as `AppShell.test.tsx`: parses `max-width` only. */
 const realMatchMedia = window.matchMedia;
+const realInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
 function setViewport(width: number): void {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
   window.matchMedia = ((query: string) => {
     const max = /max-width:\s*(\d+)px/.exec(query);
     return {
@@ -34,6 +36,11 @@ function setViewport(width: number): void {
       removeEventListener: () => {},
     } as unknown as MediaQueryList;
   }) as typeof window.matchMedia;
+}
+
+function resizeViewport(width: number): void {
+  setViewport(width);
+  fireEvent(window, new Event("resize"));
 }
 
 function mount(storage: LayoutStorage) {
@@ -49,6 +56,7 @@ function mount(storage: LayoutStorage) {
 
 afterEach(() => {
   window.matchMedia = realMatchMedia;
+  if (realInnerWidth) Object.defineProperty(window, "innerWidth", realInnerWidth);
 });
 
 describe("AppShell sidebar layout", () => {
@@ -66,6 +74,27 @@ describe("AppShell sidebar layout", () => {
 
     mount(storage);
     expect(document.querySelector<HTMLElement>(".shell-body")!.style.getPropertyValue("--shell-sidebar-width")).toBe("480px");
+  });
+
+  it("keeps saved width across passive viewport clamps", () => {
+    setViewport(1280);
+    const storage = memoryStorage({
+      [LAYOUT_STORAGE_KEY]: JSON.stringify({ sidebarWidth: 480, sidebarCollapsed: false }),
+    });
+    mount(storage);
+    const separator = screen.getByRole("separator", { name: "Resize sidebar" });
+    expect(separator).toHaveAttribute("aria-valuenow", "480");
+    expect(separator).toHaveAttribute("aria-valuemax", "480");
+
+    resizeViewport(960);
+    expect(separator).toHaveAttribute("aria-valuenow", "384");
+    expect(separator).toHaveAttribute("aria-valuemax", "384");
+    expect(JSON.parse(storage.data[LAYOUT_STORAGE_KEY]!)).toMatchObject({ sidebarWidth: 480 });
+
+    resizeViewport(1280);
+    expect(separator).toHaveAttribute("aria-valuenow", "480");
+    expect(separator).toHaveAttribute("aria-valuemax", "480");
+    expect(JSON.parse(storage.data[LAYOUT_STORAGE_KEY]!)).toMatchObject({ sidebarWidth: 480 });
   });
 
   it("collapses and expands with the toggle, keeping the controls reachable", async () => {

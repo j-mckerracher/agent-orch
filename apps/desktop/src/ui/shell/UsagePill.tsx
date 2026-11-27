@@ -74,6 +74,7 @@ function TokenWarnings({ summary }: { summary: UsageSummary }) {
           <li key={`${rule.provider}:${rule.metric}`}>
             {agentDisplayName(rule.provider)}: {rule.exceeded ? "threshold exceeded, " : ""}
             {rule.observed === null ? "count unavailable" : `${BigInt(rule.observed).toLocaleString()} ${labels[rule.metric]} recorded`}
+            {rule.exceeded === null && rule.observed !== null ? ", threshold status unknown" : ""}
             {`; daily ${labels[rule.metric]} warning threshold ${BigInt(rule.limit).toLocaleString()}.`}
           </li>
         ))}

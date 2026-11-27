@@ -19,6 +19,19 @@ const tasks = [
 describe("agents model", () => {
   const rows = rowsFromDaemon(tasks, [], []);
 
+  it("maps a daemon stall onto the row, and null when the task is not stalled", () => {
+    const [stalled, plain] = rowsFromDaemon(
+      [
+        mkTask("st", REPO, { state: "Running", stalled: { for_ms: 3_600_000 } }),
+        mkTask("ok", REPO, { state: "Running", stalled: null }),
+      ],
+      [],
+      [],
+    );
+    expect(stalled?.stalled).toEqual({ forMs: 3_600_000 });
+    expect(plain?.stalled).toBeNull();
+  });
+
   it("has five tabs, and Running is Running and Verifying only", () => {
     expect(TABS.map((tab) => tab.label)).toEqual(["Running", "Waiting", "Queued", "Failed", "Finished"]);
     expect(tabRows("running", rows).map((r) => r.id)).toEqual(["run", "ver"]);

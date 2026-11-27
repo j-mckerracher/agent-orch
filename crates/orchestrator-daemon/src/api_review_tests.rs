@@ -1,3 +1,4 @@
+use super::review::verification_markdown;
 use super::*;
 use orchestrator_core::contract::{AutonomyPolicy, DeliveryPolicy, TaskKind, VerificationPolicy};
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
@@ -107,12 +108,9 @@ fn fixture() -> Fixture {
         })
         .unwrap();
     api.store.restore_coordinator("project-1").unwrap();
+    let task = contract("task-1", "project-1", DeliveryPolicy::LocalReview);
     api.store
-        .create(&contract(
-            "task-1",
-            "project-1",
-            DeliveryPolicy::LocalReview,
-        ))
+        .create(&task, &crate::base_resolver::test_assignment(&task))
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     api.store
@@ -125,13 +123,18 @@ fn fixture() -> Fixture {
         })
         .unwrap();
     api.store
-        .add_verification_run(&VerificationRun {
-            id: "verification-1".into(),
-            task_id: "task-1".into(),
-            commit: candidate_sha.clone(),
-            status: "passed".into(),
-            log_path: None,
-        })
+        .record_verification_result(
+            &VerificationRun {
+                id: "verification-1".into(),
+                task_id: "task-1".into(),
+                commit: candidate_sha.clone(),
+                status: "passed".into(),
+                log_path: None,
+            },
+            100,
+            200,
+            &json!({"commands": [["cargo", "test"]]}),
+        )
         .unwrap();
     Fixture {
         _directory: directory,
@@ -1127,7 +1130,9 @@ fn attempts_api(
         .unwrap();
     let mut task = contract("task-1", "project-1", DeliveryPolicy::LocalReview);
     task.model_selection = selection;
-    api.store.create(&task).unwrap();
+    api.store
+        .create(&task, &crate::base_resolver::test_assignment(&task))
+        .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     for (index, id) in sessions.iter().enumerate() {
         let attempt_id = format!("attempt-{index}");
@@ -1272,4 +1277,67 @@ fn evidence_marks_a_partly_reported_attempt_partial() {
     assert_eq!(rows[0]["usage"]["input_tokens"], 7);
     assert_eq!(rows[0]["usage"]["output_tokens"], Value::Null);
     assert_eq!(rows[0]["cost"], Value::Null);
+}
+
+fn markdown_run() -> VerificationRun {
+    VerificationRun {
+        id: "verification-1".into(),
+        task_id: "task-1".into(),
+        commit: "candidate".into(),
+        status: "passed".into(),
+        log_path: None,
+    }
+}
+
+#[test]
+fn docs_only_pr_section_names_no_run_and_its_admitted_decision() {
+    let details = json!({
+        "commands": [],
+        "selection": {
+            "commands": [],
+            "reason": "tests not required",
+            "decision": {"profile": "docs-only", "policy_version": "v1", "digest": "sha256:abc"},
+        },
+    });
+    let markdown = verification_markdown(&markdown_run(), &details, true);
+    assert!(markdown.contains("- Required: none\n"), "{markdown}");
+    assert!(markdown.contains("- Ran: none\n"), "{markdown}");
+    assert!(
+        markdown.contains("- Reason: tests not required\n"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- Decision: `docs-only` under `v1`, digest `sha256:abc`\n"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("- Delivery: admitted\n"), "{markdown}");
+}
+
+#[test]
+fn code_task_pr_section_with_no_command_run_is_refused() {
+    let details = json!({
+        "commands": [],
+        "selection": {"commands": [], "reason": "no verification gate configured", "decision": null},
+    });
+    let markdown = verification_markdown(&markdown_run(), &details, false);
+    assert!(markdown.contains("- Ran: none\n"), "{markdown}");
+    assert!(markdown.contains("- Decision: none\n"), "{markdown}");
+    assert!(markdown.contains("- Delivery: refused\n"), "{markdown}");
+}
+
+#[test]
+fn pr_section_pairs_each_required_command_with_its_status() {
+    let details = json!({
+        "commands": [{"status": "Passed"}, {"status": "Failed"}],
+        "selection": {
+            "commands": [["cargo", "test"], ["npm", "test"]],
+            "reason": "full command set",
+            "decision": null,
+        },
+    });
+    let markdown = verification_markdown(&markdown_run(), &details, false);
+    assert!(
+        markdown.contains("- Ran: `cargo test` (Passed), `npm test` (Failed)\n"),
+        "{markdown}"
+    );
 }

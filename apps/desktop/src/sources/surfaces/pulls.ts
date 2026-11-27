@@ -1,5 +1,5 @@
 /**
- * Watched pull requests (DPES-1105 Phase 4c): `pulls.list` and `pulls.refresh`, both reads.
+ * Watched pull requests (DPES-1105 Phase 4c): `pulls.list` and `pulls.refresh`; review feedback (DPES-852): `pulls.feedback`. All reads.
  *
  * Rules:
  * - The live source never imports fixtures. A failed read is `unavailable`, and `unsupported` when the daemon has
@@ -11,13 +11,13 @@
  */
 import type { ConnectionManager } from "../../daemon/connection";
 import { DaemonError } from "../../daemon/errors";
-import type { PullFactsWire, PullWire } from "../../daemon/types";
+import type { PullFactsWire, PullRequestFeedbackFaultWire, PullRequestFeedbackItemWire, PullWire } from "../../daemon/types";
 import type { SurfaceFixtureScenario } from "./fixtures";
 import { liveRead } from "./liveSupport";
 import { notOk, observation, okResult } from "./result";
-import type { PullFacts, PullItem, PullsSource, Provenance } from "./types";
+import type { PullFacts, PullFeedbackFault, PullFeedbackItem, PullItem, PullsSource, Provenance } from "./types";
 
-export const PULLS_METHODS = ["pulls.list", "pulls.refresh"] as const;
+export const PULLS_METHODS = ["pulls.list", "pulls.refresh", "pulls.feedback"] as const;
 
 /** The daemon allows one fresh read per task every 10 seconds; the Refresh button waits as long. */
 export const PULL_REFRESH_COOLDOWN_MS = 10_000;
@@ -65,6 +65,57 @@ export function mapPull(wire: PullWire): PullItem {
   };
 }
 
+/** The daemon's fault, as the view reads it. */
+function mapFault(wire: PullRequestFeedbackFaultWire | null): PullFeedbackFault | null {
+  if (wire === null) return null;
+  if (wire.kind === "rate_limited") return { kind: "rate_limited", resetAtMs: wire.reset_at_ms };
+  if (wire.kind === "other") return { kind: "other", message: wire.message };
+  return { kind: wire.kind };
+}
+
+/** One `pulls.feedback` item. Unresolved threads only; the daemon has already dropped resolved ones and its own author's text. */
+export function mapPullFeedback(wire: PullRequestFeedbackItemWire): PullFeedbackItem {
+  return {
+    taskId: wire.task_id,
+    number: wire.number,
+    url: wire.url,
+    fault: mapFault(wire.fault),
+    feedback: {
+      reviews: wire.feedback.reviews.map((review) => ({
+        id: review.id,
+        reviewer: review.reviewer,
+        state: review.state,
+        body: review.body,
+        url: review.url,
+        submittedAt: review.submitted_at,
+      })),
+      comments: wire.feedback.comments.map((item) => ({
+        id: item.id,
+        author: item.author,
+        body: item.body,
+        url: item.url,
+        createdAt: item.created_at,
+      })),
+      threads: wire.feedback.threads.map((thread) => ({
+        id: thread.id,
+        path: thread.path,
+        line: thread.line,
+        isOutdated: thread.is_outdated,
+        url: thread.url,
+        comments: thread.comments.map((item) => ({
+          id: item.id,
+          author: item.author,
+          body: item.body,
+          url: item.url,
+          createdAt: item.created_at,
+        })),
+      })),
+      complete: wire.feedback.complete,
+    },
+    newKeys: wire.new_keys,
+  };
+}
+
 export function createLivePulls(connection: ConnectionManager, provenance: Provenance, now: () => number): PullsSource {
   return {
     provenance,
@@ -72,6 +123,7 @@ export function createLivePulls(connection: ConnectionManager, provenance: Prove
     async refresh(taskId) {
       return mapPull(await connection.api().pullsRefresh(taskId));
     },
+    feedback: () => liveRead(provenance, now, async () => (await connection.api().pullsFeedback()).items.map(mapPullFeedback)),
   };
 }
 
@@ -117,6 +169,57 @@ const FIXTURE_PULLS: readonly PullItem[] = [
   },
 ];
 
+/** One sample item: a change request, a bot comment, and an unresolved thread. */
+const FIXTURE_FEEDBACK: PullFeedbackItem[] = [
+  {
+    taskId: "fixture:task-api-2",
+    number: 43,
+    url: "https://github.com/example/sample/pull/43",
+    fault: null,
+    feedback: {
+      reviews: [
+        {
+          id: "fixture-review-1",
+          reviewer: "sample-reviewer",
+          state: "changes_requested",
+          body: "Feedback sample: retry the sync call on timeout.",
+          url: "https://github.com/example/sample/pull/43#pullrequestreview-1",
+          submittedAt: "2026-11-24T10:00:00Z",
+        },
+      ],
+      comments: [
+        {
+          id: "fixture-comment-1",
+          author: "github-actions[bot]",
+          body: "Feedback sample: build artifacts are ready.",
+          url: "https://github.com/example/sample/pull/43#issuecomment-1",
+          createdAt: "2026-11-24T10:05:00Z",
+        },
+      ],
+      threads: [
+        {
+          id: "fixture-thread-1",
+          path: "src/sync.ts",
+          line: 12,
+          isOutdated: false,
+          url: "https://github.com/example/sample/pull/43#discussion_r1",
+          comments: [
+            {
+              id: "fixture-thread-comment-1",
+              author: "sample-reviewer",
+              body: "Feedback sample: handle the error here.",
+              url: "https://github.com/example/sample/pull/43#discussion_r1",
+              createdAt: "2026-11-24T10:01:00Z",
+            },
+          ],
+        },
+      ],
+      complete: true,
+    },
+    newKeys: ["review:fixture-review-1"],
+  },
+];
+
 export function createFixturePulls(scenario: SurfaceFixtureScenario, now: () => number): PullsSource {
   const provenance: Provenance = { kind: "fixture", id: "D16", fixture: "pulls" };
   return {
@@ -134,6 +237,13 @@ export function createFixturePulls(scenario: SurfaceFixtureScenario, now: () => 
       return pull === undefined
         ? Promise.reject(new DaemonError("not-found", "Fixture data has no such pull request."))
         : Promise.resolve({ ...pull, observedAgeSecs: 0 });
+    },
+    feedback() {
+      if (scenario === "loading") return new Promise(() => undefined);
+      if (scenario === "unavailable" || scenario === "unsupported" || scenario === "unknown") {
+        return Promise.resolve(notOk(provenance, scenario, `Fixture scenario: pull request feedback is ${scenario}.`, observation(now())));
+      }
+      return Promise.resolve(okResult(provenance, scenario === "empty" ? [] : FIXTURE_FEEDBACK, observation(now())));
     },
   };
 }

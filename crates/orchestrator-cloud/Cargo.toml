@@ -1,0 +1,23 @@
+[package]
+name = "orchestrator-cloud"
+description = "Client for the motif-mcao-cloud v1 control API: Application Default Credentials, admission, status, logs, cancel, source export, and result import into a local review branch."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Git calls reuse the hardened command builder: hooks off, fsmonitor off, long paths, no console window.
+orchestrator-git = { path = "../orchestrator-git" }
+# Scans the task text for secret shapes in-process; same pin and features as orchestrator-daemon.
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+thiserror = "=2.0.21"
+# ureq (sync, rustls) carries every HTTPS call; uuid mints the RFC 9562 v7 request id.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+uuid = { version = "=1.18.1", features = ["v7"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

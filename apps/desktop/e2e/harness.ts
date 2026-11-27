@@ -7,7 +7,7 @@
  */
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -250,6 +250,10 @@ async function launch(
   dataDir: string,
   env: Record<string, string>,
 ): Promise<{ child: ChildProcess; stderr: () => string }> {
+  // The daemon seeds the claude-code dispatch default (DPES-776) only when it creates the store. Tests
+  // drive fake agents and name their own, so each start finds a store already there (an empty file is one).
+  const store = join(dataDir, "store.sqlite");
+  if (!existsSync(store)) writeFileSync(store, "", { mode: 0o600 });
   // The daemon takes its approver secret on stdin, as the desktop host gives it (DPES-1105); a new one per start.
   const secret = randomBytes(32).toString("hex");
   const child = spawn(daemonBinary(), ["--data-dir", dataDir, "--approver-stdin"], {

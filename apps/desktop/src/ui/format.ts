@@ -1,6 +1,8 @@
-import type { Approval, Session, SessionEntry, TaskRecord, TaskState } from "../daemon/types";
+import type { Approval, Session, SessionEntry, TaskAssignmentWire, TaskRecord, TaskState, VerificationPolicy } from "../daemon/types";
 import { NO_HELD, type HeldSets } from "../sources/surfaces/holds";
+import type { TaskStall } from "../sources/surfaces/types";
 import type { TaskFilter } from "./router";
+import type { VerificationEscalation } from "../review/sources";
 
 /** Local-only match for the top bar, the Agents view and the project list: not the project list's three filters. */
 export type TaskMatch = "all" | "queued" | "running" | "blocked" | "review" | "terminal" | `state:${string}`;
@@ -9,6 +11,49 @@ export type TaskMatch = "all" | "queued" | "running" | "blocked" | "review" | "t
 export function basename(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
+}
+
+/**
+ * Fleet and Activity wording for a daemon stall; minutes are whole, floored from `forMs`. The
+ * daemon only proves the files stayed unchanged between its last two checks, so the text claims no more.
+ */
+export function stallText(stall: TaskStall): string {
+  return `No events for ${Math.floor(stall.forMs / 60_000)} min; files unchanged since the last check`;
+}
+
+/** How a task's verification reads: `None`, or its commands, one per line. */
+export function verificationText(verification: VerificationPolicy): string {
+  return verification === "None" ? "None" : `Commands: ${verification.Commands.commands.map((argv) => argv.join(" ")).join("; ")}`;
+}
+
+/** The stored assignment on one line. The base commit is shortened to 12 characters; an in-place task has none. */
+export function assignmentText(assignment: TaskAssignmentWire): string {
+  const reasons = assignment.reason_codes.length === 0 ? "none" : assignment.reason_codes.join(", ");
+  const base = assignment.base_commit === null ? "in place, no base" : `base ${assignment.base_commit.slice(0, 12)}`;
+  return `${assignment.profile} · ${assignment.stage} · reasons: ${reasons} · ${base}`;
+}
+
+/** The verifier's escalation on one line: `none` when the run raised nothing; a record this view cannot read is shown as unreadable. */
+export function escalationText(escalation: VerificationEscalation | "unreadable" | null): string {
+  if (escalation === null) return "none";
+  if (escalation === "unreadable") return "recorded but unreadable";
+  const change = escalation.status === "unresolved" ? "unresolved change set, every check runs" : "raised";
+  const from = escalation.from ?? "no stored profile";
+  const reasons = escalation.reasonCodes.length === 0 ? "none" : escalation.reasonCodes.join(", ");
+  const paths = escalation.paths.length === 0 ? "none" : escalation.paths.join(", ");
+  const more = escalation.pathsTotal > escalation.paths.length ? ` (+${escalation.pathsTotal - escalation.paths.length} more)` : "";
+  return `${change}: ${from} -> ${escalation.to} · reasons: ${reasons} · paths: ${paths}${more}`;
+}
+
+/** The evidence kinds the stored decision obliges, comma separated. */
+export function evidenceText(assignment: TaskAssignmentWire): string {
+  return assignment.evidence_obligations.length === 0 ? "none" : assignment.evidence_obligations.join(", ");
+}
+
+/** `sha256:` and the first 12 hex characters of a digest; the full value belongs in a title. */
+export function shortDigest(digest: string): string {
+  const [algorithm, hex] = digest.split(":");
+  return hex === undefined ? digest : `${algorithm}:${hex.slice(0, 12)}`;
 }
 
 export const TASK_STATES: readonly TaskState[] = [

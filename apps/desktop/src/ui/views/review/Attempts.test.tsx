@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { ReviewAttemptWire } from "../../../daemon/types";
 import { Attempts, AttemptsList } from "./Attempts";
@@ -58,9 +58,10 @@ describe("Attempts", () => {
     expect(screen.getByText("Usage partly reported")).toBeInTheDocument();
   });
 
-  it("says so when the task has no sessions", () => {
-    render(<AttemptsList attempts={[]} />);
-    expect(screen.getByText("This task has no sessions.")).toBeInTheDocument();
+  it("omits the block when the task has no sessions", async () => {
+    render(<Attempts taskId="t" approvalId="a" load={async () => []} />);
+    await act(async () => {});
+    expect(screen.queryByTestId("review-attempts")).toBeNull();
   });
 
   it("loads the attempts for the approval and renders nothing when the daemon fails", async () => {

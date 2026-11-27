@@ -148,6 +148,81 @@ test("System Usage and agent slots stay reachable and unclipped on the Settings 
   }
 });
 
+test("System Usage stays reachable and unclipped in the activity card at 960 CSS px", async ({ page }) => {
+  await openFixture(page, viewport.width);
+
+  const activity = page.getByTestId("workspace-activity");
+  await expect(activity.getByRole("button", { name: /^Workspace activity/ })).toHaveAttribute("aria-expanded", "true");
+  const usage = activity.getByTestId("resource-strip");
+  await expect(usage).toHaveAttribute("open", "");
+  for (const section of ["activity-queue", "activity-attention", "activity-slots"]) {
+    await expect(activity.getByTestId(section)).not.toHaveAttribute("open");
+  }
+
+  for (const name of resourceLabels) {
+    await expect(usage.getByText(name, { exact: true })).toBeVisible();
+  }
+
+  await usage.scrollIntoViewIfNeeded();
+  const geometry = await usage.evaluate((element) => {
+    const card = element.closest<HTMLElement>(".activity-card");
+    if (!card) throw new Error("System Usage is not inside the activity card");
+    const bounds = card.getBoundingClientRect();
+    return {
+      clip: {
+        left: Math.max(0, bounds.left),
+        top: Math.max(0, bounds.top),
+        right: Math.min(innerWidth, bounds.right),
+        bottom: Math.min(innerHeight, bounds.bottom),
+      },
+      content: Array.from(element.querySelectorAll<HTMLElement>(".rs-item"), (item) => {
+        const rect = item.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+      }),
+    };
+  });
+
+  expect(geometry.content).toHaveLength(resourceLabels.length);
+  for (const rect of geometry.content) {
+    expect(rect.left).toBeGreaterThanOrEqual(geometry.clip.left - 1);
+    expect(rect.top).toBeGreaterThanOrEqual(geometry.clip.top - 1);
+    expect(rect.right).toBeLessThanOrEqual(geometry.clip.right + 1);
+    expect(rect.bottom).toBeLessThanOrEqual(geometry.clip.bottom + 1);
+  }
+});
+
+test("activity controls receive pointer input and activate at 760 CSS px", async ({ page }) => {
+  await openFixture(page, 760);
+
+  const activity = page.getByTestId("workspace-activity");
+  await expect(activity.getByRole("button", { name: /^Workspace activity/ })).toHaveAttribute("aria-expanded", "true");
+  const slots = activity.getByTestId("activity-slots");
+  await slots.locator("summary").click();
+  await expect(slots).toHaveAttribute("open", "");
+
+  for (const name of ["Pause new dispatch", "Stop menu", "Queue settings"]) {
+    await expect(activity.getByRole("button", { name, exact: true })).toBeVisible();
+  }
+
+  const pause = activity.getByRole("button", { name: "Pause new dispatch", exact: true });
+  await expect(pause).toBeEnabled();
+  await pause.scrollIntoViewIfNeeded();
+  const point = await pause.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    return {
+      x,
+      y,
+      inViewport: x >= 0 && x <= innerWidth && y >= 0 && y <= innerHeight,
+    };
+  });
+
+  expect(point.inViewport).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect(activity.getByTestId("simulated-receipt")).toHaveCount(1);
+});
+
 const censusRoutes = [
   "#/workspace", "#/workstreams", "#/agents", "#/review", "#/projects",
   "#/settings", "#/settings?page=limits", "#/settings?page=permissions", "#/settings?page=orchestrator",
@@ -591,6 +666,54 @@ test.describe("connection strip collapse (DPES-1105)", () => {
     expect(sidebar.y, "sidebar top").toBeCloseTo(0, 0);
     expect(sidebar.y + sidebar.height, "sidebar bottom").toBeCloseTo(900, 0);
   });
+});
+
+test("splitter and toggle colors resolve from theme tokens in light and dark", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/?fixture=1#/workspace");
+  await expect(page.getByTestId("fixture-banner")).toBeVisible();
+  const splitter = page.getByRole("separator", { name: "Resize sidebar" });
+
+  async function colors(theme: "light" | "dark") {
+    await page.evaluate((value) => document.documentElement.setAttribute("data-theme", value), theme);
+    await splitter.focus();
+    return page.evaluate(() => {
+      const token = (name: string) => {
+        const probe = document.createElement("span");
+        probe.style.color = `var(${name})`;
+        document.body.append(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      };
+      const handle = document.querySelector<HTMLElement>(".shell-splitter")!;
+      const toggle = getComputedStyle(document.querySelector<HTMLElement>(".shell-splitter-toggle")!);
+      return {
+        actual: {
+          toggleBorder: toggle.borderTopColor,
+          toggleBackground: toggle.backgroundColor,
+          toggleText: toggle.color,
+          handleOutline: getComputedStyle(handle).outlineColor,
+          handleBar: getComputedStyle(handle, "::after").backgroundColor,
+        },
+        expected: {
+          toggleBorder: token("--line"),
+          toggleBackground: token("--panel"),
+          toggleText: token("--muted"),
+          handleOutline: token("--blue"),
+          handleBar: token("--blue"),
+        },
+      };
+    });
+  }
+
+  const light = await colors("light");
+  const dark = await colors("dark");
+  expect(light.actual).toEqual(light.expected);
+  expect(dark.actual).toEqual(dark.expected);
+  for (const key of Object.keys(light.actual) as Array<keyof typeof light.actual>) {
+    expect(dark.actual[key], key).not.toBe(light.actual[key]);
+  }
 });
 
 test("app version stays visible in the bottom-left corner across expanded, collapsed, and narrow layouts", async ({ page }) => {

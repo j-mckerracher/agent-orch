@@ -65,6 +65,14 @@ describe("usage pill daily token warning badge", () => {
     expect(screen.getByLabelText("Daily token warnings")).toHaveTextContent("count unavailable");
   });
 
+  it("keeps a count below the threshold unknown while coverage is partial", async () => {
+    renderPill({ schema_version: 1, state: "ok", rules: [rule("codex", "output_tokens", "20", "19", null)] });
+    expect(await screen.findByLabelText("Daily token warnings")).toHaveTextContent(
+      "19 output tokens recorded, threshold status unknown; daily output tokens warning threshold 20.",
+    );
+    expect(screen.queryByTestId("top-token-warning")).toBeNull();
+  });
+
   it("shows no badge when warnings are off", async () => {
     renderPill({ schema_version: 1, state: "off", rules: [] });
     await waitFor(() => expect(screen.getByTestId("top-usage-value")).toBeInTheDocument());

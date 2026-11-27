@@ -25,6 +25,7 @@
             "digestHex": "1d4293dccf466bbd2fbde58f212086823d96e75c6f89fa02eb2454ac3e9258ff"
           },
           "verification": {
+            "escalation": null,
             "runId": "fixture-verification-1",
             "commit": "1111111111111111111111111111111111111111",
             "outcome": "passed",
@@ -67,6 +68,7 @@
             "digestHex": "1d4293dccf466bbd2fbde58f212086823d96e75c6f89fa02eb2454ac3e9258ff"
           },
           "verification": {
+            "escalation": null,
             "runId": "fixture-verification-1",
             "commit": "1111111111111111111111111111111111111111",
             "outcome": "passed",

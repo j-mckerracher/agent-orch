@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -20,6 +21,15 @@ use sqlx::migrate::Migrator;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 const NOW: u64 = 1_794_901_798_000;
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 #[test]
 fn migration_0072_moves_the_old_default_wake_caps_and_keeps_chosen_ones() {
@@ -126,7 +136,9 @@ fn seeded(directory: &Path, tasks: &[Seed<'_>]) -> SqliteStore {
         })
         .unwrap();
     for (task, number, repo) in tasks {
-        store.create(&contract(task)).unwrap();
+        store
+            .create(&contract(task), &assignment_for(&contract(task)))
+            .unwrap();
         if let Some(number) = number {
             store
                 .observe_pull_request(

@@ -123,9 +123,10 @@ export function ChatComposer({
     }
     event.preventDefault();
   };
-  // Enter sends (or queues while running). Shift+Enter keeps newline; Ctrl/Cmd+Shift+Enter steers while running.
-  // Up/Down cycles sent history when the caret is on the first/last line, restoring the live draft on return.
-  // Esc interrupts a running turn. IME confirmation is left to the IME.
+  // Enter sends (or queues while running). Shift+Enter keeps the default newline; Ctrl/Cmd+Enter also sends; Ctrl/Cmd+Shift+Enter
+  // steers while running. Up/Down cycles sent history when the caret is on the first/last line, restoring the live draft on return.
+  // Esc interrupts a running turn. Enter that confirms an IME composition is left to the IME. A send that is not allowed does nothing,
+  // and the newline is still suppressed, so Enter never adds a line the user did not ask for.
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
 

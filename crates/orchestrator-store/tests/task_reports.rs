@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -19,6 +20,15 @@ use serde_json::json;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -91,7 +101,12 @@ fn seeded(directory: &Path) -> (SqliteStore, std::path::PathBuf) {
             .unwrap();
     }
     for (task, project) in [("t1", "p1"), ("t2", "p1"), ("t3", "p2")] {
-        store.create(&contract(task, project)).unwrap();
+        store
+            .create(
+                &contract(task, project),
+                &assignment_for(&contract(task, project)),
+            )
+            .unwrap();
     }
     (store, path)
 }

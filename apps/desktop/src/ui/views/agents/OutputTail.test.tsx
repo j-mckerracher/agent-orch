@@ -1,11 +1,12 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutputLine } from "../../../daemon/types";
+import { OUTPUT_UI_LINES } from "../../../daemon/appData";
 import { FakeDaemon, mkSession, mkTask } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
 import { ServicesProvider, type Services } from "../../services";
 import { OutputTail } from "./OutputTail";
-import { OUTPUT_POLL_MS, OUTPUT_UI_LINES } from "./useOutputTail";
+import { OUTPUT_POLL_MS } from "./useOutputTail";
 
 const REPO = "/work/repo";
 const line = (sequence: number, text: string, extra: Partial<OutputLine> = {}): OutputLine => ({
@@ -57,9 +58,17 @@ describe("OutputTail", () => {
     expect(within(log).getByText("building")).toBeInTheDocument();
     expect(within(log).getByText("<b>warn</b> **x**")).toBeInTheDocument();
     expect(log.querySelector("b")).toBeNull();
-    expect(panel).toHaveTextContent(/may contain secrets/);
+    expect(panel).toHaveTextContent(/best-effort redacted.*may still contain secrets/);
     expect(within(panel).queryByRole("button")).toBeNull();
     expect(within(panel).queryByRole("textbox")).toBeNull();
+  });
+
+  it("tags each stream label with its stream, so stderr has a hook of its own", async () => {
+    const { fake, services } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "building"), line(2, "careful", { stream: "stderr" })] });
+    await start(services);
+    expect(screen.getByText("stdout")).toHaveClass("agents-output-stream-stdout");
+    expect(screen.getByText("stderr")).toHaveClass("agents-output-stream-stderr");
   });
 
   it("marks truncated lines and dropped older lines", async () => {
@@ -76,6 +85,14 @@ describe("OutputTail", () => {
     expect(screen.getByText(/No output is available for this session/)).toBeInTheDocument();
     expect(screen.getByText(/daemon restarted/)).toBeInTheDocument();
     expect(screen.queryByRole("log")).toBeNull();
+  });
+
+  it("shows only the error when the first read fails, not the unavailable note", async () => {
+    const { fake, services } = setup();
+    fake.failNext("sessions.output_tail", { code: -32010, message: "session not found" });
+    await start(services);
+    expect(screen.getByRole("alert")).toHaveTextContent("Refreshing recent output failed");
+    expect(screen.queryByText(/No output is available for this session/)).toBeNull();
   });
 
   it("explains ended:true, with and without output", async () => {
@@ -189,5 +206,42 @@ describe("OutputTail", () => {
     expect(rows[0]).toHaveTextContent("row-101");
     expect(rows[rows.length - 1]).toHaveTextContent("row-300");
     expect(screen.getByText("Older lines were dropped and are not shown.")).toBeInTheDocument();
+  });
+
+  it("sends no second read while one is in flight, even on a visibility change", async () => {
+    const { fake, services } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "one")] });
+    fake.delayNext("sessions.output_tail", 100);
+    await start(services);
+    expect(tailCalls(fake)).toHaveLength(1);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(tailCalls(fake)).toHaveLength(1);
+    await settle(100);
+    expect(screen.getByText("one")).toBeInTheDocument();
+    await settle(OUTPUT_POLL_MS);
+    expect(tailCalls(fake)).toHaveLength(2);
+  });
+
+  it("applies the newest read when a slower earlier read answers last", async () => {
+    const { fake, services, view, ui } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "one")] });
+    fake.delayNext("sessions.output_tail", 150);
+    await start(services);
+    fake.outputs.set("s1", { lines: [line(1, "one"), line(2, "two")] });
+    view.rerender(ui(false));
+    await settle(200);
+    expect(screen.getAllByText(/^(one|two)$/).map((n) => n.textContent)).toEqual(["one", "two"]);
+  });
+
+  it("sets no state when the panel unmounts while a read is in flight", async () => {
+    const { fake, services, view } = setup();
+    fake.outputs.set("s1", { lines: [line(1, "late")] });
+    fake.delayNext("sessions.output_tail", 150);
+    await start(services);
+    view.unmount();
+    await settle(200);
+    expect(services.data.getSnapshot().outputTails).toEqual({});
   });
 });

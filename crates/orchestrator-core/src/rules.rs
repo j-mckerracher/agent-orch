@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-/// Longest rules text, in bytes. Migration 0084 enforces the same upper bound in characters.
+/// Longest rules text, in bytes. Migration 0085 enforces the same upper bound in characters.
 pub const MAX_RULES_BYTES: usize = 4096;
 
 /// The first line of the rendered user rules block.

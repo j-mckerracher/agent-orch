@@ -17,6 +17,7 @@ mod support;
 use support::leased_worktree;
 
 use orchestrator_core::approval::{ApprovalAction, ApprovalActionKind, ParameterDigest};
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -355,6 +356,11 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
 
 /// Registers the project if needed, then records `task_id` and admits it. No
 /// attempt or session exists yet.
+fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
+    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
+        .expect("provisional standard assignment")
+}
+
 fn create_admitted_task(fixture: &Fixture, task_id: &str, project_id: &str, project_root: &str) {
     let store = open_store(fixture);
     let project_id = project_id.to_owned();
@@ -367,25 +373,27 @@ fn create_admitted_task(fixture: &Fixture, task_id: &str, project_id: &str, proj
             })
             .unwrap();
     }
+    let contract = TaskContract {
+        id: task_id.to_owned(),
+        project_id,
+        parent_id: None,
+        objective: "previous process".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
+    let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
     store
-        .create(&TaskContract {
-            id: task_id.to_owned(),
-            project_id,
-            parent_id: None,
-            objective: "previous process".to_owned(),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &assignment_for(&contract, &base))
         .unwrap();
     store.transition(task_id, TaskEvent::Admit).unwrap();
 }
@@ -959,25 +967,27 @@ fn planned_and_admitted_tasks_without_attempts_do_not_block_scheduling() {
     let project = project_id(&fixture);
     create_admitted_task(&fixture, "queued-admitted", &project, &project);
     // A task that was created but never admitted is just as harmless.
+    let contract = TaskContract {
+        id: "queued-planned".to_owned(),
+        project_id: project.clone(),
+        parent_id: None,
+        objective: "queued".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
+    let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
     open_store(&fixture)
-        .create(&TaskContract {
-            id: "queued-planned".to_owned(),
-            project_id: project.clone(),
-            parent_id: None,
-            objective: "queued".to_owned(),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &assignment_for(&contract, &base))
         .unwrap();
 
     let run = run_command(&fixture, "after-queued", "edit")

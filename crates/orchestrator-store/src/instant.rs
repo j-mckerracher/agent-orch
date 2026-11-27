@@ -25,9 +25,17 @@ pub(crate) fn opt_instant(row: &SqliteRow, column: &str) -> Result<Option<String
     Ok(row.try_get::<Option<String>, _>(column)?.map(utc_instant))
 }
 
+/// The append instant a journal row is stamped with: RFC 3339 UTC, exactly three fractional
+/// digits. `created_at` is whole-second write time and is never used for this.
+pub(crate) fn observed_now() -> String {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::utc_instant;
+    use super::{observed_now, utc_instant};
 
     #[test]
     fn a_legacy_sqlite_time_is_read_as_utc() {
@@ -42,5 +50,13 @@ mod tests {
         for already in ["2026-11-20T06:41:00Z", "2026-11-20T06:41:00+00:00", ""] {
             assert_eq!(utc_instant(already.to_owned()), already);
         }
+    }
+
+    #[test]
+    fn observed_now_is_rfc_3339_utc_with_three_fractional_digits() {
+        let text = observed_now();
+        assert_eq!(text.len(), 24);
+        assert!(text.ends_with('Z'));
+        assert_eq!(text.as_bytes()[19], b'.');
     }
 }

@@ -1,5 +1,5 @@
 /** Small shared pieces of the Agents view and Settings > Agents. Tokens only; no color is the sole cue. */
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { stateLabel } from "../../format";
 import { Button, EmptyState, Pill, type Tone } from "../../theme";
 import type { Load } from "./useAgentsData";
@@ -27,6 +27,50 @@ const SPACED: Record<string, string> = { VerificationFailed: "Verification faile
 
 export function StatePill({ state }: { state: string }) {
   return <Pill tone={stateTone(state)}>{SPACED[state] ?? stateLabel(state)}</Pill>;
+}
+
+/** A live or simulated action. Its reason sits beside it whenever it explains something: always when disabled. */
+export function Control({
+  label,
+  disabled,
+  reason,
+  variant,
+  onClick,
+}: {
+  label: string;
+  disabled: boolean;
+  reason: string | null;
+  variant?: "danger" | "primary" | "secondary";
+  onClick: () => void;
+}) {
+  const id = useId();
+  return (
+    <div className="agents-action">
+      <Button variant={variant} disabled={disabled} aria-describedby={reason ? id : undefined} onClick={onClick}>
+        {label}
+      </Button>
+      {reason && (
+        <span id={id} className="agents-reason">
+          {reason}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** A control the daemon cannot honor: disabled, with the reason always visible and linked. */
+export function DisabledAction({ label, reason }: { label: string; reason: string }) {
+  const id = useId();
+  return (
+    <div className="agents-action">
+      <Button disabled aria-describedby={id}>
+        {label}
+      </Button>
+      <span id={id} className="agents-reason">
+        {reason}
+      </span>
+    </div>
+  );
 }
 
 export function LoadRegion<T>({

@@ -3434,25 +3434,29 @@ fn seed_idle_task(layout: &Layout, task_id: &str) {
             })
             .unwrap();
     }
+    let contract = TaskContract {
+        id: task_id.into(),
+        project_id: "seed-project".into(),
+        parent_id: None,
+        objective: "Seeded task".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
     store
-        .create(&TaskContract {
-            id: task_id.into(),
-            project_id: "seed-project".into(),
-            parent_id: None,
-            objective: "Seeded task".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(
+            &contract,
+            &seed::assignment_for(&contract, seed::NO_REPO_BASE),
+        )
         .unwrap();
 }
 
@@ -4522,25 +4526,29 @@ fn seed_merge_target(layout: &Layout) {
             settings: json!({}),
         })
         .unwrap();
+    let contract = TaskContract {
+        id: SEEDED_TASK.into(),
+        project_id: "seed-project".into(),
+        parent_id: None,
+        objective: "Seeded task".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::PullRequest,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
     store
-        .create(&TaskContract {
-            id: SEEDED_TASK.into(),
-            project_id: "seed-project".into(),
-            parent_id: None,
-            objective: "Seeded task".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::PullRequest,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(
+            &contract,
+            &seed::assignment_for(&contract, seed::NO_REPO_BASE),
+        )
         .unwrap();
     store.transition(SEEDED_TASK, TaskEvent::Admit).unwrap();
     store
@@ -4579,7 +4587,9 @@ fn seed_merge_target(layout: &Layout) {
             base_branch: None,
             branch_prefix: None,
             checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
+            agent: None,
             rules: None,
             updated_at: String::new(),
         })

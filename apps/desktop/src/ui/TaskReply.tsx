@@ -1,4 +1,4 @@
-/** Reply box on the task window (DPES-1106): answers the agent's open question, or sends it a message unless it is working or being verified. */
+/** Reply box on the task window (DPES-1106, DPES-1133): answers the agent's open question, or sends it a message. A message sent while the agent works is queued or steered; not offered while verification runs. */
 import { useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, type DaemonError } from "../daemon/errors";
 import type { TaskState } from "../daemon/types";

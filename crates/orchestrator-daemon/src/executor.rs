@@ -5,8 +5,8 @@
 //! then repeatedly asks the core [`Scheduler`] which `Queued` tasks may start
 //! and launches them. Each launched task gets its own supervisor thread that
 //! owns the agent handle until the process is reaped, so a client disconnect
-//! never affects running work: no request or connection state reaches these
-//! threads.
+//! never affects running work. An operator steer reaches a session only as a message on
+//! its steer route, which the thread that owns the agent answers (DPES-1095).
 //!
 //! Every state change goes through a store operation, and each of those
 //! operations appends its durable journal event in the same transaction, so
@@ -29,24 +29,28 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
+use crate::health_audit::HealthBeat;
+use crate::steer::{bounded_reason, SteerAnswer, SteerRequest, SteerRoutes, STEER_ANSWER_TIMEOUT};
+use crate::tool_audit::ToolAudit;
 use orchestrator_agents::cli_compat::{
     CliHelp, CompatibilityCache, CompatibilityError, Executable,
 };
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
 use orchestrator_agents::{
     locate_program, pi_catalog, resume_refusal, task_session, AgentAdapter, AgentCatalog,
-    AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter, CodexAdapter,
-    CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
+    AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter,
+    CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
 };
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection};
 use orchestrator_core::contract::{ModelSelection, TaskKind};
-use orchestrator_core::permission::PermissionLevel;
+use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{
@@ -59,8 +63,8 @@ use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::verify::{pending_verifications, verify_attempt, Verified};
 use orchestrator_git::{
-    create_task_worktree, is_safe_branch_name, release_task_worktree, reopen_task_worktree,
-    slot_attached_to, BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
+    create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
+    BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
 };
 use orchestrator_runtime::reconcile::{capture_exact_process_identity, capture_process_identity};
 use orchestrator_store::{
@@ -70,9 +74,12 @@ use orchestrator_store::{
 use output_ring::{EndOnDrop, OutputStore, Stream};
 use worker_status::StatusTail;
 
+use crate::api::harness_check::Scratch;
 use crate::api::load::LoadHandle;
+use crate::base_resolver::base_refspec;
 use crate::turn_command::TurnCommand;
 use orchestrator_ipc::RpcError;
+
 const CODEX_AGENT: &str = "codex";
 
 /// How long shutdown waits for interrupted verification runs to unregister.
@@ -114,6 +121,10 @@ pub(crate) struct ExecutorConfig {
     pub(crate) wait_for_exit_before_identity: bool,
     /// Upper bound for one `agents.capabilities` probe of an agent binary.
     pub(crate) probe_timeout: Duration,
+    /// Upper bound for one harness check's run. Its agent is cancelled when this passes.
+    pub(crate) harness_check_timeout: Duration,
+    /// Parent of each harness check's scratch directory. The check removes it before it reports.
+    pub(crate) harness_check_scratch_root: PathBuf,
     /// Where failures and recovery actions are reported (stderr in the daemon).
     pub(crate) diagnostics: Diagnostics,
     /// Upper bound for each CLI probe of a catalog read. Reads run in the
@@ -137,10 +148,40 @@ pub(crate) struct ExecutorConfig {
     /// Finds the pstack workflow agent each attempt runs as. Called per launch, so a
     /// plugin installed after the daemon starts is picked up. Tests inject a fixture.
     pub(crate) locate_workflow_agent: fn() -> Option<WorkflowAgent>,
+    /// Steer routes of the running sessions. The API takes their writer claims and sends steers;
+    /// each session's monitor answers them (DPES-1095).
+    pub(crate) steer: Arc<SteerRoutes>,
+    /// The one motif-mcao-cloud service the `cloud.*` methods may reach (DPES-881).
+    pub(crate) cloud: CloudConfig,
+}
+
+/// The cloud control origin, the invoker service account, and the storage bucket, each read once
+/// from the daemon's own environment, which an agent process cannot set. An unset origin or invoker
+/// refuses every `cloud.*` call. An unset bucket refuses every signed upload and download.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CloudConfig {
+    pub(crate) origin: Option<String>,
+    pub(crate) invoker: Option<String>,
+    pub(crate) bucket: Option<String>,
+}
+
+impl CloudConfig {
+    fn from_env() -> Self {
+        let read = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        Self {
+            origin: read("AGENT_ORCH_CLOUD_ORIGIN"),
+            invoker: read("AGENT_ORCH_CLOUD_INVOKER"),
+            bucket: read("AGENT_ORCH_CLOUD_BUCKET"),
+        }
+    }
 }
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
 const LAUNCH_CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A harness check's run is cancelled after this long. A trivial task finishes in minutes, so
+/// this only bounds a stuck run.
+pub(crate) const HARNESS_CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Replaces control characters in text taken from a request so it cannot
 /// forge or hide log lines.
@@ -295,13 +336,16 @@ impl ExecutorConfig {
                 == Ok("1"),
             copilot_sign_in: Arc::default(),
             limits: SchedulerLimits::default(),
-            admission: AdmissionConfig::from_env(),
+            // The daemon sets this from the validated environment at startup (main.rs).
+            admission: AdmissionConfig::default(),
             poll: Duration::from_millis(500),
             compatibility: Arc::default(),
             #[cfg(test)]
             wait_for_exit_before_identity: false,
             // Leaves headroom under the 2 s client I/O timeout.
             probe_timeout: Duration::from_millis(1500),
+            harness_check_timeout: HARNESS_CHECK_TIMEOUT,
+            harness_check_scratch_root: std::env::temp_dir(),
             diagnostics,
             catalog_timeout: LAUNCH_CATALOG_TIMEOUT,
             catalog_wait: Duration::from_millis(1100),
@@ -309,6 +353,8 @@ impl ExecutorConfig {
             load: Arc::default(),
             load_feed,
             locate_workflow_agent: workflow_agent::locate,
+            steer: Arc::default(),
+            cloud: CloudConfig::from_env(),
         }
     }
 }
@@ -455,7 +501,11 @@ impl Executor {
         board: Arc<ActivityBoard>,
         slot_gate: SlotGate,
     ) -> Result<Self, String> {
-        let admission = AdmissionGate::new(config.admission.clone(), config.data_dir.clone());
+        let admission = AdmissionGate::new(
+            config.admission.clone(),
+            config.data_dir.clone(),
+            config.diagnostics.clone(),
+        );
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)
             .map_err(|error| format!("cannot prepare treehouse: {error}"))?;
         let inner = Arc::new(Inner {
@@ -704,7 +754,7 @@ fn join_or_unknown(ids: Option<&[String]>) -> String {
     ids.map_or_else(|| "unknown".to_owned(), |ids| ids.join(","))
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -855,6 +905,7 @@ impl Inner {
         let diag = &self.config.diagnostics;
         let mut gate_open = false;
         let mut last_started_project = None;
+        let mut daemon_beat = HealthBeat::default();
         while !self.stop.load(Ordering::SeqCst) {
             *lock(&self.dirty) = false;
             // Held for the whole pass but not for the wait below.
@@ -898,6 +949,18 @@ impl Inner {
                 self.schedule_pass(&mut last_started_project);
                 *lock(&self.cursor) = last_started_project.clone();
             }
+            if pass_guard.is_some() {
+                let recovery = if gate_open {
+                    Some(orchestrator_store::DaemonHealth::Open)
+                } else if lock(&self.blocked).is_some() {
+                    Some(orchestrator_store::DaemonHealth::Blocked)
+                } else {
+                    None
+                };
+                if let Some(state) = recovery {
+                    self.journal_daemon_health(&mut daemon_beat, state);
+                }
+            }
             let wait = if gate_open {
                 self.config.poll
             } else {
@@ -912,6 +975,25 @@ impl Inner {
                         .unwrap_or_else(|error| error.into_inner()),
                 );
             }
+        }
+    }
+
+    /// Journals the recovery gate's state on change and once per heartbeat interval. A failed
+    /// write is logged, and the run goes on.
+    fn journal_daemon_health(
+        &self,
+        beat: &mut HealthBeat<orchestrator_store::DaemonHealth>,
+        state: orchestrator_store::DaemonHealth,
+    ) {
+        let Some(cause) = beat.observe(state, unix_now_ms()) else {
+            return;
+        };
+        if let Err(error) = self.store.record_daemon_health(state, cause) {
+            self.config.diagnostics.warn(
+                LOG,
+                "cannot_record_daemon_health",
+                &[("error", &error.to_string())],
+            );
         }
     }
 
@@ -999,6 +1081,7 @@ impl Inner {
             .count();
         let mut deferred = Vec::new();
         let mut last_decision = None;
+        let mut deferred_decision = None;
         let mut launched_project = None;
         for task_id in &plan.started {
             let Some(task) = tasks.iter().find(|task| &task.contract.id == task_id) else {
@@ -1006,12 +1089,13 @@ impl Inner {
             };
             if !forced.contains(task_id) {
                 let decision = self.admission.check(running);
-                let admitted = decision.admitted;
-                last_decision = Some(decision);
-                if !admitted {
+                if !decision.admitted {
                     deferred.push(task_id.clone());
+                    deferred_decision = Some(decision.clone());
+                    last_decision = Some(decision);
                     continue;
                 }
+                last_decision = Some(decision);
                 launched_project = Some(task.contract.project_id.clone());
             }
             running += 1;
@@ -1026,9 +1110,11 @@ impl Inner {
         } else if launched_project.is_some() {
             *last_started_project = launched_project;
         }
-        let changed = self
-            .admission
-            .record(last_decision.as_ref(), deferred.clone());
+        let changed = self.admission.record(
+            last_decision.as_ref(),
+            deferred_decision.as_ref(),
+            deferred.clone(),
+        );
         if let (true, Some(decision)) = (changed, &last_decision) {
             if !decision.admitted {
                 diag.warn(
@@ -1085,11 +1171,22 @@ impl Inner {
         let task_id = job.task_id.clone();
         // The lease holder of this attempt's worktree, and the workspace record that names it.
         let workspace_id = format!("{task_id}-workspace-{number}");
-        // The home directory is a project whose tasks run in the directory itself, unless the
-        // directory has since become a Git repository: then it gets a worktree like any other.
-        let mut in_place = store
-            .get_project(&task.contract.project_id)
-            .is_ok_and(|project| project.is_in_place());
+        // DPES-763: the admitted decision pins where the task runs. Admitted in place, it pinned
+        // no base and runs in its directory. Admitted on a base, it branches from the commit it
+        // pinned, however the branch has moved since. A task admitted before decisions were
+        // recorded pins nothing, so it follows the project as it always did.
+        let pinned_base = task
+            .assignment
+            .as_ref()
+            .map(|assignment| assignment.base_commit.clone());
+        let mut in_place = match &pinned_base {
+            Some(base) => base.is_none(),
+            None => store
+                .get_project(&task.contract.project_id)
+                .is_ok_and(|project| project.is_in_place()),
+        };
+        // An in-place pin records no commit, so a home that has since become a repository
+        // still gets its worktree here, as an unpinned task does (DPES-763).
         if in_place && Repository::new(Path::new(&task.contract.project_id)).is_ok() {
             store
                 .clear_in_place(&task.contract.project_id)
@@ -1116,17 +1213,13 @@ impl Inner {
                     Some(value) => BranchPrefix::parse_for_project(value)?,
                     None => BranchPrefix::read(&self.config.data_dir)?,
                 };
-                // The stored value passed a looser database check, so it is re-checked here, and
-                // named under `refs/heads/` so a tag of the same name cannot decide the base.
-                let base_ref = match defaults.as_ref().and_then(|row| row.base_branch.as_deref()) {
-                    Some(branch) if is_safe_branch_name(branch) => format!("refs/heads/{branch}"),
-                    Some(branch) => {
-                        return Err(GitError::InvalidBaseRef {
-                            refspec: branch.to_owned(),
-                            detail: "not a safe branch name".to_owned(),
-                        });
+                // A pinned base is a full commit id checked at admission. Otherwise the project's
+                // base branch is checked again here, since the stored value passed a looser check.
+                let base_ref = match &pinned_base {
+                    Some(Some(commit)) => commit.clone(),
+                    _ => {
+                        base_refspec(defaults.as_ref().and_then(|row| row.base_branch.as_deref()))?
                     }
-                    None => "HEAD".to_owned(),
                 };
                 // The slot gate keeps a cleanup from removing the slot between lease and record.
                 let _slot = lock(&self.slot_gate);
@@ -1161,6 +1254,15 @@ impl Inner {
                 },
             )
             .map_err(|error| format!("cannot record attempt: {error}"))?;
+        // DPES-764: only the stored profile picks the worker's brief; the attempt records which.
+        let template = orchestrator_core::brief::template_for(
+            task.assignment
+                .as_ref()
+                .map(|assignment| assignment.profile()),
+        );
+        store
+            .record_attempt_worker_template(&task_id, &job.attempt_id, template.id())
+            .map_err(|error| format!("cannot record worker template: {error}"))?;
         // The status file is the worker's only channel back (DPES-1108 phase 4).
         let prepared = checkout
             .map_err(|error| {
@@ -1236,6 +1338,7 @@ impl Inner {
                 cli_guard_enforced: job.agent != CODEX_AGENT,
             },
             &status_file,
+            template,
         );
         job.objective
             .push_str(&orchestrator_core::brief::render_launch_messages(&early));
@@ -1987,13 +2090,12 @@ fn warn_unsupported_channel(job: &Job, support: ChannelSupport) {
 
 /// The channel one launch uses, and the refusal of a resume the CLI cannot run.
 async fn launch_channel(
-    inner: &Inner,
+    config: &ExecutorConfig,
     job: &Job,
     program: &Path,
     executable: &Executable,
 ) -> Result<ChannelSupport, LaunchFailure> {
-    let support = inner
-        .config
+    let support = config
         .offered_channel(&job.agent, program, executable)
         .await;
     if matches!(job.session, JobSession::Resume(_)) && !support.session {
@@ -2005,12 +2107,11 @@ async fn launch_channel(
 
 /// Checks a launch's model selection against a fresh catalog read. The catalog may have changed
 /// since submission (signed out, CLI replaced), so this runs before any CLI is started.
-async fn check_launch_selection(inner: &Inner, job: &Job) -> Result<(), String> {
+async fn check_launch_selection(config: &ExecutorConfig, job: &Job) -> Result<(), String> {
     let Some(selection) = job.model_selection.as_ref() else {
         return Ok(());
     };
-    inner
-        .config
+    config
         .read_catalog(&job.agent, &job.worktree, LAUNCH_CATALOG_TIMEOUT)
         .await
         .validate(selection.model.as_deref(), selection.effort.as_deref())
@@ -2020,42 +2121,37 @@ async fn check_launch_selection(inner: &Inner, job: &Job) -> Result<(), String> 
 /// Launches a Copilot task. The run directory lives in the handle, so it is
 /// removed when the run ends. A model or effort choice goes on the command line.
 async fn spawn_copilot(
-    inner: &Inner,
+    config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
+    cli_guard: &CliGuardProjection,
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     let mut adapter = CopilotAdapter::new();
-    if let Some(program) = &inner.config.copilot_program {
+    if let Some(program) = &config.copilot_program {
         adapter = adapter.with_program(program);
     }
     let program = adapter
         .locate()
         .ok_or("the copilot executable was not found")?;
     let executable = Executable::read(&program).map_err(|_| CompatibilityError::Unconfirmed)?;
-    check_launch_selection(inner, job).await?;
-    let (workflow_agent, missing) = inner
-        .config
+    check_launch_selection(config, job).await?;
+    let (workflow_agent, missing) = config
         .offered_workflow_agent(&job.agent, &program, &executable, workflow_agent)
         .await;
     if let Some(flag) = missing {
         warn_unsupported_workflow_agent(job, flag);
     }
-    let support = launch_channel(inner, job, &program, &executable).await?;
-    let run = CopilotRun::create(&inner.config.data_dir.join(COPILOT_RUNS_DIR))
+    let support = launch_channel(config, job, &program, &executable).await?;
+    let run = CopilotRun::create(&config.data_dir.join(COPILOT_RUNS_DIR))
         .map_err(|error| format!("cannot create the Copilot run directory: {error}"))?;
-    let cli_guard = cli_guard_for_launch(
-        &inner.store,
-        job.permission,
-        Some(&crate::api::project_code(&job.project_id)),
-    );
     let mut args = CopilotAdapter::task_args(
         &job.objective,
         &run.usage_file(),
         &job.worktree,
         job.permission,
-        inner.config.copilot_credit_cap,
+        config.copilot_credit_cap,
         workflow_agent.as_ref(),
-        &cli_guard,
+        cli_guard,
     );
     let selection = job.model_selection.as_ref();
     args.extend(CopilotAdapter::selection_args(
@@ -2063,8 +2159,7 @@ async fn spawn_copilot(
         selection.and_then(|s| s.effort.as_deref()),
     ));
     extend_copilot_channel(&mut args, job.permission, job.channel(support));
-    inner
-        .config
+    config
         .check_launch(&job.agent, &program, &executable, &args)
         .await?;
     let request = AgentLaunchRequest {
@@ -2122,41 +2217,35 @@ fn warn_unsupported_workflow_agent(job: &Job, flag: &str) {
 }
 
 async fn spawn_agent(
-    inner: &Inner,
+    config: &ExecutorConfig,
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
+    cli_guard: &CliGuardProjection,
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     if job.agent == COPILOT_AGENT {
-        return spawn_copilot(inner, job, workflow_agent).await;
+        return spawn_copilot(config, job, workflow_agent, cli_guard).await;
     }
     let selection = job.model_selection.as_ref();
-    let program = inner
-        .config
+    let program = config
         .locate_agent(&job.agent)
         .ok_or("the agent executable was not found")?;
     let executable = Executable::read(&program).map_err(|_| CompatibilityError::Unconfirmed)?;
-    let (workflow_agent, missing) = inner
-        .config
+    let (workflow_agent, missing) = config
         .offered_workflow_agent(&job.agent, &program, &executable, workflow_agent)
         .await;
     if let Some(flag) = missing {
         warn_unsupported_workflow_agent(job, flag);
     }
-    let support = launch_channel(inner, job, &program, &executable).await?;
-    let cli_guard = cli_guard_for_launch(
-        &inner.store,
-        job.permission,
-        Some(&crate::api::project_code(&job.project_id)),
-    );
+    let support = launch_channel(config, job, &program, &executable).await?;
     let Some((_, args)) = agent_command(
-        &inner.config,
+        config,
         &job.agent,
         &job.objective,
         selection,
         job.permission,
         workflow_agent.as_ref(),
         job.channel(support),
-        &cli_guard,
+        cli_guard,
     ) else {
         return Err(format!(
             "agent {:?} has no daemon launcher for this run at {} permission",
@@ -2165,7 +2254,7 @@ async fn spawn_agent(
         )
         .into());
     };
-    check_launch_selection(inner, job).await?;
+    check_launch_selection(config, job).await?;
     let detect = match job.agent.as_str() {
         CODEX_AGENT => {
             let adapter = CodexAdapter::new().with_program(program.clone());
@@ -2181,8 +2270,7 @@ async fn spawn_agent(
             AdapterChoice::Claude(adapter)
         }
     };
-    inner
-        .config
+    config
         .check_launch(&job.agent, &program, &executable, &args)
         .await?;
     let request = AgentLaunchRequest {
@@ -2200,6 +2288,41 @@ async fn spawn_agent(
         .map_err(|error| error.to_string().into())
 }
 
+/// Launches one harness check's task. It is a real launch: the same probes, argv, channel and
+/// adapter as a task, in the scratch worktree, with no store, project or pool slot behind it.
+pub(crate) async fn launch_harness_check(
+    config: &ExecutorConfig,
+    agent: &str,
+    objective: &str,
+    scratch: &Scratch,
+    cli_guard: &CliGuardProjection,
+) -> Result<Box<dyn AgentHandle>, String> {
+    let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
+    let job = Job {
+        task_id: "harness-check".to_owned(),
+        project_id: String::new(),
+        attempt_id: session_id.clone(),
+        session_id: session_id.clone(),
+        agent: agent.to_owned(),
+        objective: objective.to_owned(),
+        model_selection: None,
+        permission: TASK_DEFAULT_PERMISSION,
+        worktree: scratch.worktree.clone(),
+        base_commit: scratch.base_commit.clone(),
+        slot: Some(scratch.slot.clone()),
+        in_place: false,
+        status_dir: scratch.status_dir.clone(),
+        session: JobSession::New(session_id),
+        diag: config.diagnostics.clone(),
+        output: Arc::new(OutputStore::default()),
+    };
+    match spawn_agent(config, &job, None, cli_guard).await {
+        Ok((handle, _support)) => Ok(handle),
+        Err(LaunchFailure::Compatibility(error)) => Err(error.to_string()),
+        Err(LaunchFailure::Other(detail)) => Err(detail),
+    }
+}
+
 enum AdapterChoice {
     Codex(CodexAdapter),
     Claude(ClaudeCodeAdapter),
@@ -2211,7 +2334,14 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
         return Ok(());
     };
-    let (mut handle, support) = match spawn_agent(inner, job, Some(workflow)).await {
+    let cli_guard = cli_guard_for_launch(
+        store,
+        job.permission,
+        Some(&crate::api::project_code(&job.project_id)),
+    );
+    let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow), &cli_guard)
+        .await
+    {
         Ok(spawned) => spawned,
         Err(error) => {
             let (reason, detail) = match error {
@@ -2352,6 +2482,10 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(4);
     lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx);
     let board = Some(inner.board.as_ref());
+    let steers = inner
+        .config
+        .steer
+        .register(&job.session_id, &job.agent, handle.accepts_steer());
     let monitored = monitor_agent_with(
         handle,
         store,
@@ -2359,9 +2493,11 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         job,
         board,
         Some(&mut tail),
+        Some(steers),
         Some(&mut cmd_rx),
     )
     .await;
+    inner.config.steer.forget(&job.session_id);
     lock(&inner.turn_commands).remove(&job.task_id);
     inner.board.forget(&job.session_id);
     tail.drain(store, job);
@@ -2476,11 +2612,12 @@ async fn monitor_agent(
     owner: &CancellationOwner,
     job: &Job,
 ) -> Result<MonitorOutcome, String> {
-    monitor_agent_with(handle, store, owner, job, None, None, None).await
+    monitor_agent_with(handle, store, owner, job, None, None, None, None).await
 }
 
 /// `board`, when given, is touched at the start and updated on every agent event. `tail`, when given,
 /// reads the worker's status file about once a second and learns the agent's session id.
+/// `steers`, when given, receives operator steers and answers each one.
 async fn monitor_agent_with(
     mut handle: Box<dyn AgentHandle>,
     store: &SqliteStore,
@@ -2488,6 +2625,7 @@ async fn monitor_agent_with(
     job: &Job,
     board: Option<&ActivityBoard>,
     mut tail: Option<&mut StatusTail>,
+    steers: Option<Receiver<SteerRequest>>,
     mut cmd_rx: Option<&mut tokio::sync::mpsc::Receiver<TurnCommand>>,
 ) -> Result<MonitorOutcome, String> {
     let requested_model = requested_codex_model(job);
@@ -2503,6 +2641,7 @@ async fn monitor_agent_with(
         board.begin(&job.session_id);
     }
     let mut thinking = Coalescer::default();
+    let mut tool_audit = ToolAudit::default();
 
     loop {
         if !attempted {
@@ -2562,6 +2701,59 @@ async fn monitor_agent_with(
                 }
             }
         }
+        // Operator steers are answered on the thread that owns the handle. Each waits at most
+        // STEER_ANSWER_TIMEOUT; a silent agent is reported unconfirmed, and the loop keeps
+        // running so that cancellation still gets through.
+        let pending: Vec<SteerRequest> = steers
+            .as_ref()
+            .map(|inbox| inbox.try_iter().collect())
+            .unwrap_or_default();
+        for request in pending {
+            let steer = handle.steer(&request.message);
+            let answer = match tokio::time::timeout(STEER_ANSWER_TIMEOUT, steer).await {
+                Ok(Ok(disposition)) => {
+                    job.diag.info(
+                        LOG,
+                        "steer_delivered",
+                        &job.event_fields(&[("disposition", &format!("{disposition:?}"))]),
+                    );
+                    SteerAnswer::Delivered(disposition)
+                }
+                Ok(Err(AgentError::SteerRefused(reason))) => {
+                    let reason = bounded_reason(&reason);
+                    job.diag.warn(
+                        LOG,
+                        "steer_refused",
+                        &job.event_fields(&[("reason", &reason)]),
+                    );
+                    SteerAnswer::Refused(reason)
+                }
+                Ok(Err(AgentError::SteerUnsupported)) => {
+                    job.diag.warn(
+                        LOG,
+                        "steer_refused",
+                        &job.event_fields(&[("reason", "unsupported")]),
+                    );
+                    SteerAnswer::Refused("the agent does not accept steering".to_owned())
+                }
+                Ok(Err(error)) => {
+                    let error = bounded_reason(&error.to_string());
+                    job.diag.error(
+                        LOG,
+                        "steer_unconfirmed",
+                        &job.event_fields(&[("error", &error)]),
+                    );
+                    SteerAnswer::Unconfirmed
+                }
+                Err(_elapsed) => {
+                    job.diag
+                        .error(LOG, "steer_unanswered", &job.event_fields(&[]));
+                    SteerAnswer::Unconfirmed
+                }
+            };
+            // The requester may have stopped waiting; then nobody reads this answer.
+            let _ = request.reply.send(answer);
+        }
         enum Step {
             Event(orchestrator_agents::Result<Option<AgentEvent>>),
             Command(TurnCommand),
@@ -2584,6 +2776,13 @@ async fn monitor_agent_with(
             _ = tokio::time::sleep(Duration::from_millis(100)) => Step::Tick,
         };
         if let Step::Command(TurnCommand::Interrupt | TurnCommand::Steer(_)) = step {
+            // A steer still queued was never delivered: refuse it so its requester is not
+            // left waiting on a reply that will never come.
+            for request in steers.iter().flat_map(|inbox| inbox.try_iter()) {
+                let _ = request.reply.send(SteerAnswer::Refused(
+                    "the turn was interrupted before the steer was delivered".to_owned(),
+                ));
+            }
             flush_thinking(store, job, &mut thinking);
             let _ = handle.cancel().await;
             let exit = handle.wait().await;
@@ -2637,8 +2836,14 @@ async fn monitor_agent_with(
                     user_interrupted: false,
                 });
             }
+            Some(Ok(Some(event @ AgentEvent::StderrLine { .. }))) => {
+                // Diagnostic output: only the output tail keeps it. Touching the
+                // pulse or draining usage here would change stall and usage accounting.
+                record_output(job, &event);
+            }
             Some(Ok(Some(event))) => {
                 record_output(job, &event);
+                tool_audit.record(store, &job.task_id, &job.session_id, &event);
                 record_activity(store, board, job, &event, &mut thinking);
                 record_usage(&mut *handle, store, owner, started_ms, requested_model)
             }
@@ -2797,12 +3002,15 @@ fn note_agent_session(store: &SqliteStore, job: &Job, tail: &mut StatusTail, rep
 fn record_output(job: &Job, event: &AgentEvent) {
     match event {
         AgentEvent::MessageDelta { text } => job.output.push(&job.session_id, Stream::Stdout, text),
-        AgentEvent::ProtocolError { message } => {
-            job.output.push(&job.session_id, Stream::Stderr, message);
-            job.output.push(&job.session_id, Stream::Stderr, "\n");
-        }
+        AgentEvent::ProtocolError { message } => record_stderr_line(job, message),
+        AgentEvent::StderrLine { text } => record_stderr_line(job, &text.0),
         _ => {}
     }
+}
+
+fn record_stderr_line(job: &Job, line: &str) {
+    job.output.push(&job.session_id, Stream::Stderr, line);
+    job.output.push(&job.session_id, Stream::Stderr, "\n");
 }
 
 fn describe_exit(exit: &AgentExit) -> (&'static str, String, String) {
@@ -3515,6 +3723,8 @@ mod running_listing_tests {
     }
 }
 
+#[path = "output_redact.rs"]
+pub(crate) mod output_redact;
 #[path = "output_ring.rs"]
 pub(crate) mod output_ring;
 
@@ -3529,4 +3739,4 @@ pub(crate) mod session_transcript;
 
 #[cfg(all(test, unix))]
 #[path = "executor_tests.rs"]
-mod tests;
+pub(crate) mod tests;

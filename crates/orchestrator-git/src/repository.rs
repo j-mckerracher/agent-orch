@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::Error;
@@ -87,6 +89,48 @@ impl Repository {
         &self.git_common_dir
     }
 
+    /// An in-process change marker for this work tree: a hash of `HEAD`, of `git status`, and of
+    /// each listed file's size and mtime. `HEAD` is in it so a commit that leaves the tree clean
+    /// still counts as a change. The status read takes no optional locks, so it cannot make a
+    /// running agent's own git command fail on `index.lock`. It answers only whether anything changed since the last
+    /// call, so compare values within one process; they are not stable across Rust releases.
+    pub fn worktree_fingerprint(&self) -> Result<u64, Error> {
+        let status = git_bytes(
+            "read worktree status",
+            &self.path,
+            [
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
+        )?;
+        let head = git_bytes("read worktree head", &self.path, ["rev-parse", "HEAD"])?;
+        let mut hasher = DefaultHasher::new();
+        head.hash(&mut hasher);
+        let mut fields = status.split(|byte| *byte == 0).filter(|field| !field.is_empty());
+        while let Some(field) = fields.next() {
+            field.hash(&mut hasher);
+            // A rename or copy carries its source path as the next NUL-separated field.
+            if field.iter().take(2).any(|code| matches!(*code, b'R' | b'C')) {
+                if let Some(source) = fields.next() {
+                    source.hash(&mut hasher);
+                }
+            }
+            let relative = String::from_utf8_lossy(field.get(3..).unwrap_or_default());
+            match std::fs::metadata(self.path.join(&*relative)) {
+                Ok(meta) => {
+                    meta.len().hash(&mut hasher);
+                    meta.modified().ok().hash(&mut hasher);
+                }
+                // A removed file is already recorded by its status line.
+                Err(_) => 0_u8.hash(&mut hasher),
+            }
+        }
+        Ok(hasher.finish())
+    }
+
     /// Resolve a base ref to its commit. A dirty primary checkout is
     /// allowed: `git worktree add` never reads or writes the primary work
     /// tree, so the user's uncommitted changes are preserved and are not
@@ -171,6 +215,52 @@ impl Repository {
     ) -> Result<Vec<String>, Error> {
         self.require_commit_pair(base_sha, candidate_sha)?;
         self.list_changed_files(base_sha, candidate_sha)
+    }
+
+    /// Lists the paths a work tree changes beyond its commits: edited, staged and deleted files,
+    /// and untracked files. A rename lists both of its names. Ignored files are not changes.
+    pub fn uncommitted_paths(&self, slot: &Path) -> Result<Vec<String>, Error> {
+        let output = crate::git::slot_git_bytes(
+            "list uncommitted files",
+            slot,
+            [
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
+        )?;
+        Self::parse_porcelain_z(&output)
+    }
+
+    /// Parses `git status --porcelain=v1 -z`: entries are `XY path`, NUL-terminated. A rename or
+    /// copy is followed by its source path as another field, and that path is a change too.
+    fn parse_porcelain_z(output: &[u8]) -> Result<Vec<String>, Error> {
+        let malformed = |field: &[u8]| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "unexpected git status entry {:?}",
+                    String::from_utf8_lossy(field)
+                ),
+            ))
+        };
+        let mut paths = Vec::new();
+        let mut fields = output
+            .split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty());
+        while let Some(field) = fields.next() {
+            let [index, _, b' ', path @ ..] = field else {
+                return Err(malformed(field));
+            };
+            paths.push(String::from_utf8_lossy(path).into_owned());
+            if matches!(*index, b'R' | b'C') {
+                let source = fields.next().ok_or_else(|| malformed(field))?;
+                paths.push(String::from_utf8_lossy(source).into_owned());
+            }
+        }
+        Ok(paths)
     }
 
     /// Reads a diff between two commits, restricted to one relative path.

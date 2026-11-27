@@ -33,9 +33,42 @@ cargo test --locked
 npm test
 ```
 
+A task's assignment profile decides which checks it runs. `standard` and `high-risk` tasks run all of them, and `docs-only` tasks run none. A `small` task runs only the checks marked focused, or all of them when none is marked. Set the marks with `focused_checks` in `projects.set_defaults`; each must be one of `checks`. A save without `focused_checks` keeps the marks whose checks are still configured.
+
+A `docs-only` task's agent gets the lightweight brief: a short read, edit and read-back loop, with no plan file, sub-tasks or subagents. Every other profile gets the full brief, unchanged. The stored profile alone picks the brief, and the attempt records which template was selected.
+
 ## Merge method
 
 Squash, Merge commit, or Rebase. This is the method used when a pull request is merged.
+
+## Agent
+
+The agent that runs a task that names none. Choose Codex, Claude Code, or GitHub Copilot, or leave it on Machine default to use the default provider under [Agent dispatch defaults](settings.md#agent-dispatch-defaults). Other agents cannot run tasks, and the daemon refuses to save them.
+
+## Which default a task gets
+
+A task's own choice comes first. A field the task leaves on Inherit takes the first layer that sets it:
+
+1. The task's choice in the New task form.
+2. This project's delivery mode, checks, and agent, if the project has saved defaults.
+3. The machine-wide default, if one is saved. Without one, a task is review only, with no checks. For the agent, this is the default provider in Settings.
+
+A project with no saved defaults also lands by the machine-wide default: its pull requests are watched and merged as the machine's delivery mode says, with the default merge method. A project's saved defaults replace the machine-wide default in full, landing included.
+
+A task in the [home directory](#the-home-directory) only reports: an inherited delivery there is ReportOnly with no checks, and an explicit delivery other than ReportOnly, or any verification command, is refused.
+
+A work class that sets an agent counts as the task's own choice.
+
+The daemon refuses to save project defaults that are invalid, and says which rule failed. It never repeats back the branch prefix you entered.
+
+The New task form shows the delivery, verification, and agent a task would get, and the layer that decides each. The task page shows the delivery, verification, and agent the task was given, under "Effective policy". The app does not edit the machine-wide default yet; it is saved by the daemon's `settings.set` (`policy_defaults`).
+
+## Remaining
+
+DPES-692 stays In Progress. Two items are not in this slice:
+
+- The pstack playbook toggle (excluded).
+- Editing the machine-wide layer in the app. It is not in the board text.
 
 ## The home directory
 

@@ -373,27 +373,28 @@ mod tests {
     }
 
     fn make_task(store: &SqliteStore, id: &str, objective: &str) {
+        let contract = TaskContract {
+            id: id.into(),
+            project_id: "p".into(),
+            parent_id: None,
+            objective: objective.into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::Commands {
+                commands: vec![vec!["true".into()]],
+            },
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 1,
+            max_repairs: 1,
+            model_selection: None,
+            work_item: None,
+            permission: Default::default(),
+            title: None,
+        };
         store
-            .create(&TaskContract {
-                id: id.into(),
-                project_id: "p".into(),
-                parent_id: None,
-                objective: objective.into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::Commands {
-                    commands: vec![vec!["true".into()]],
-                },
-                delivery: DeliveryPolicy::LocalReview,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 1,
-                max_repairs: 1,
-                model_selection: None,
-                work_item: None,
-                permission: Default::default(),
-                title: None,
-            })
+            .create(&contract, &crate::test_assignment(&contract))
             .unwrap();
         store.transition(id, TaskEvent::Admit).unwrap();
     }
@@ -687,27 +688,28 @@ mod tests {
             })
             .unwrap();
         let create = |id: &str, project: &str, kind: TaskKind, delivery: DeliveryPolicy| {
+            let contract = TaskContract {
+                id: id.into(),
+                project_id: project.into(),
+                parent_id: None,
+                objective: id.into(),
+                kind,
+                agent: "codex".into(),
+                dependencies: Vec::new(),
+                verification: VerificationPolicy::Commands {
+                    commands: vec![vec!["true".into()]],
+                },
+                delivery,
+                autonomy: AutonomyPolicy::WorkspaceWrites,
+                max_retries: 1,
+                max_repairs: 1,
+                model_selection: None,
+                work_item: None,
+                permission: Default::default(),
+                title: None,
+            };
             store
-                .create(&TaskContract {
-                    id: id.into(),
-                    project_id: project.into(),
-                    parent_id: None,
-                    objective: id.into(),
-                    kind,
-                    agent: "codex".into(),
-                    dependencies: Vec::new(),
-                    verification: VerificationPolicy::Commands {
-                        commands: vec![vec!["true".into()]],
-                    },
-                    delivery,
-                    autonomy: AutonomyPolicy::WorkspaceWrites,
-                    max_retries: 1,
-                    max_repairs: 1,
-                    model_selection: None,
-                    work_item: None,
-                    permission: Default::default(),
-                    title: None,
-                })
+                .create(&contract, &crate::test_assignment(&contract))
                 .unwrap();
         };
         create(

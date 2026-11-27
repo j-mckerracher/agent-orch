@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::thread;
 
-use orchestrator_store::{LoadPatch, SettingsPatch, SqliteStore, StoreError};
+use orchestrator_store::{DispatchDefaults, LoadPatch, SettingsPatch, SqliteStore, StoreError};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
@@ -590,5 +590,79 @@ fn the_home_directory_is_unset_by_default_and_changes_only_by_a_patch_that_names
             .unwrap()
             .home_directory,
         None
+    );
+}
+
+/// What a store created by the first-run opener holds in its dispatch defaults.
+fn first_run_defaults() -> DispatchDefaults {
+    claude_defaults("haiku")
+}
+
+fn claude_defaults(model: &str) -> DispatchDefaults {
+    serde_json::from_value(serde_json::json!({
+        "default_agent": "claude-code",
+        "providers": {"claude-code": {"model": model}}
+    }))
+    .unwrap()
+}
+
+fn open_first_run(directory: &Path) -> SqliteStore {
+    SqliteStore::open_with_first_run_defaults(&directory.join("store.sqlite")).unwrap()
+}
+
+#[test]
+fn a_new_data_directory_gets_the_first_run_dispatch_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_first_run(directory.path());
+    assert_eq!(
+        store.orchestrator_settings().unwrap().dispatch_defaults,
+        first_run_defaults()
+    );
+}
+
+#[test]
+fn an_existing_store_keeps_its_empty_dispatch_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(open(directory.path()));
+    let store = open_first_run(directory.path());
+    assert_eq!(
+        store.orchestrator_settings().unwrap().dispatch_defaults,
+        Default::default()
+    );
+}
+
+#[test]
+fn an_explicitly_saved_empty_choice_is_not_replaced_on_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_first_run(directory.path());
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(Default::default()),
+            ..Default::default()
+        })
+        .unwrap();
+    drop(store);
+    let store = open_first_run(directory.path());
+    assert_eq!(
+        store.orchestrator_settings().unwrap().dispatch_defaults,
+        Default::default()
+    );
+}
+
+#[test]
+fn an_explicitly_saved_model_choice_is_kept_on_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_first_run(directory.path());
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(claude_defaults("sonnet")),
+            ..Default::default()
+        })
+        .unwrap();
+    drop(store);
+    let store = open_first_run(directory.path());
+    assert_eq!(
+        store.orchestrator_settings().unwrap().dispatch_defaults,
+        claude_defaults("sonnet")
     );
 }

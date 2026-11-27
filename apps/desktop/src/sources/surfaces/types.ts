@@ -38,7 +38,7 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
+import type { ApprovalState, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
@@ -542,6 +542,10 @@ export interface QueueWait {
   detail: string;
   nextStep?: string;
 }
+/** The daemon's stall view of a running attempt. `forMs` is the figure the daemon reported. */
+export interface TaskStall {
+  forMs: number;
+}
 export interface QueueEntry {
   taskId: string;
   projectId: string;
@@ -550,6 +554,8 @@ export interface QueueEntry {
   state: TaskState;
   /** Null for entries that are not waiting (running). `unknown` means the daemon reports no reason. */
   waiting: QueueWait | null;
+  /** Absent or null when the task is not stalled. */
+  stalled?: TaskStall | null;
 }
 export type AttentionPriority = "P1" | "P2" | "unknown";
 export interface AttentionItem {
@@ -732,7 +738,27 @@ export interface SystemMetrics {
   disk: Measured<MeterValue>;
   /** No cross-platform source: expect `unsupported`, never zero. */
   gpu: Measured<MeterValue>;
+  /** Absent when the daemon predates the start gate; then no deferral is shown. */
+  admission?: LaunchAdmission;
 }
+
+/** The host's start gate: queued tasks it holds back, and the check that held them. */
+export interface LaunchAdmission {
+  /** Queued tasks the last start pass held back; 0 when none wait. */
+  deferredTasks: number;
+  /** `null` when no decision was recorded or the daemon sent a code this app does not know. */
+  reason: AdmissionReason | null;
+}
+
+/** `reason_code` of a start-gate decision; mirrors `ReasonCode` in `crates/orchestrator-host-metrics/src/admission.rs`. */
+export type AdmissionReason =
+  | "admitted"
+  | "admitted_metric_unknown"
+  | "running_agents_at_limit"
+  | "cpu_over_threshold"
+  | "memory_over_threshold"
+  | "disk_over_threshold";
+
 export interface SystemMetricsSource {
   readonly provenance: Provenance;
   metrics(): Promise<SurfaceResult<SystemMetrics>>;
@@ -869,7 +895,7 @@ export interface DecisionQueueSource {
   simulateDismiss(id: string): Promise<SurfaceReceipt>;
 }
 
-// D17 -- SettingsSource. Derived: settings.get / settings.set (capability `settings`), the machine load limits and the gate they feed.
+// D17 -- SettingsSource. Derived: settings.get / settings.set (capability `settings`), the machine load limits and the gate they feed; settings.workClasses.get / set (capability `agents`), the named work classes.
 /** The three limits as whole percents from 50 to 100; 100 turns that meter's check off. */
 export type LoadLimits = Record<LoadMeterName, number>;
 /** What the gate knows of one meter: a 60 second mean, nothing yet, or a check that is off. */
@@ -947,6 +973,34 @@ export interface SettingsReceipt {
   /** What the daemon holds after the change; for a simulated receipt, the fixture as it was. */
   snapshot: SettingsSnapshot;
 }
+/** DPES-677. One named work class. A `null` field is unset: the task's own choice or the agent's default applies. */
+export interface WorkClass {
+  name: string;
+  agent: string | null;
+  model: string | null;
+  effort: string | null;
+}
+/** DPES-677. `off`: no classes file yet. `invalid_configuration` and `unavailable`: no class applies. */
+export type WorkClassesState = "off" | "ok" | "invalid_configuration" | "unavailable";
+export interface WorkClassesSnapshot {
+  state: WorkClassesState;
+  classes: WorkClass[];
+  /** The most classes one set may hold. */
+  maxClasses: number;
+}
+/** DPES-677. A refused set, which writes nothing. `class` is null when the set as a whole is at fault. */
+export interface WorkClassRefusal {
+  class: string | null;
+  field: "classes" | "name" | "agent" | "model" | "effort";
+  /** The daemon's reason code, such as `unknown_model`. */
+  reason: string;
+  /** The daemon's sentence about the refused value. */
+  detail: string;
+}
+export type WorkClassesReceipt =
+  | { kind: "fixture" }
+  | { kind: "saved"; snapshot: WorkClassesSnapshot }
+  | { kind: "refused"; refusal: WorkClassRefusal };
 export interface SettingsSource {
   readonly provenance: Provenance;
   get(): Promise<SurfaceResult<SettingsSnapshot>>;
@@ -954,6 +1008,10 @@ export interface SettingsSource {
   set(patch: Partial<LoadLimits>): Promise<SettingsReceipt>;
   /** Phase 3: sends only the supervision and wake-limit fields in `patch`. Same rules as `set`. */
   setGroups(patch: GroupsPatch): Promise<SettingsReceipt>;
+  /** DPES-677. `settings.workClasses.get` (capability `agents`). A failed read is `unsupported` or `unavailable`, never fixture data. */
+  workClasses(): Promise<SurfaceResult<WorkClassesSnapshot>>;
+  /** DPES-677. `settings.workClasses.set` replaces the whole set. A refusal comes back as `refused`, not thrown. Fixture: saves nothing. */
+  setWorkClasses(classes: WorkClass[]): Promise<WorkClassesReceipt>;
 }
 
 // Monitoring (DPES-1105 Phase 3). Derived: monitoring.get / monitoring.set / monitoring.ack (capability `monitoring`).
@@ -1144,6 +1202,63 @@ export interface PullsSource {
   list(): Promise<SurfaceResult<PullItem[]>>;
   /** Derived: `pulls.refresh`, a read the daemon rate limits per task; it rejects on failure. Fixture: the row as it was. */
   refresh(taskId: string): Promise<PullItem>;
+  /** Derived: `pulls.feedback`, a read the daemon answers from its last reads; the daemon runs `gh`. Fixture: sample items. */
+  feedback(): Promise<SurfaceResult<PullFeedbackItem[]>>;
+}
+
+/** A feedback item's fault: why `gh` could not read the pull request. `message` is `gh`'s text: plain text only. */
+export type PullFeedbackFault =
+  | { kind: "not_installed" }
+  | { kind: "not_authenticated" }
+  | { kind: "forbidden" }
+  | { kind: "rate_limited"; resetAtMs: number | null }
+  | { kind: "other"; message: string };
+
+/** A review. `reviewer`, `body` and `path` are remote text: plain text only. */
+export interface PullFeedbackReview {
+  id: string;
+  reviewer: string | null;
+  state: "changes_requested" | "commented";
+  body: string;
+  url: string;
+  submittedAt: string | null;
+}
+
+/** A conversation comment, or a comment in a review thread. `author` and `body` are remote text: plain text only. */
+export interface PullFeedbackComment {
+  id: string;
+  author: string | null;
+  body: string;
+  url: string;
+  createdAt: string;
+}
+
+/** An unresolved review thread (the daemon drops resolved ones). */
+export interface PullFeedbackThread {
+  id: string;
+  path: string;
+  line: number | null;
+  isOutdated: boolean;
+  url: string;
+  comments: PullFeedbackComment[];
+}
+
+/** The last successful read. `complete: false` means a limit was reached, or nothing was read yet: the lists are partial. */
+export interface PullFeedbackView {
+  reviews: PullFeedbackReview[];
+  comments: PullFeedbackComment[];
+  threads: PullFeedbackThread[];
+  complete: boolean;
+}
+
+/** One watched pull request's feedback. `newKeys` are the keys first seen on the latest successful read. */
+export interface PullFeedbackItem {
+  taskId: string;
+  number: number;
+  url: string | null;
+  fault: PullFeedbackFault | null;
+  feedback: PullFeedbackView;
+  newKeys: string[];
 }
 
 export interface HoldsSource {
@@ -1199,6 +1314,8 @@ export interface ProjectDefaults {
   checks: string[][];
   /** `merge`, `squash` or `rebase`. */
   mergeMethod: string;
+  /** Canonical agent id; null means the machine default agent. */
+  agent: string | null;
   /** Per-project standing rules injected into orchestrator turns; `null` when none are set. */
   rules: string | null;
 }
@@ -1214,6 +1331,8 @@ export interface ProjectDefaultsSource {
   get(projectId: string): Promise<SurfaceResult<ProjectDefaults>>;
   /** Derived: `projects.set_defaults`, a user-only method; it rejects on failure. Fixture: saves nothing. */
   set(projectId: string, defaults: ProjectDefaults): Promise<ProjectDefaultsReceipt>;
+  /** Derived: `projects.effective_policy`, read-only. Fixture: unsupported, since fixture data cannot resolve the layers. */
+  effectivePolicy(projectId: string, choice: EffectivePolicyChoice): Promise<SurfaceResult<EffectivePolicyResult>>;
 }
 
 // Standing approvals (DPES-1105 Phase 5). Derived: grants.list / grants.create / grants.revoke (capability `standing_approvals`).

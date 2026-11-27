@@ -23,25 +23,26 @@ fn register_project(api: &DaemonApi, id: &str) {
 }
 
 fn create_task(api: &DaemonApi, project: &str, id: &str) {
+    let contract = TaskContract {
+        id: id.into(),
+        project_id: project.into(),
+        parent_id: None,
+        objective: "Workstream-linked task".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.into(),
-            project_id: project.into(),
-            parent_id: None,
-            objective: "Workstream-linked task".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
 }
 
@@ -501,7 +502,8 @@ fn task_submission_is_unchanged_by_the_workstream_model() {
             "delivery": "ReportOnly",
             "autonomy": "WorkspaceWrites",
             "max_retries": 0,
-            "max_repairs": 0
+            "max_repairs": 0,
+            "profile": "standard"
         }
     });
     let submitted = call(&api, "tasks.submit", params).unwrap();

@@ -4,8 +4,9 @@ Read-only daemon method that reports host CPU, memory, disk and GPU meters for
 the operator console. Board item M7-04; plan:
 `/Users/mckerracher.joshua/Code/agent-orch-worktrees/mckerracher-joshua-mclm-friendly-guide/docs/technical-implementation-plan.md`.
 
-Code: crate `crates/orchestrator-host-metrics` (sampling, cache, wire types),
-`crates/orchestrator-daemon/src/api_host.rs` (method), and the `host`
+Code: crate `crates/orchestrator-host-metrics` (sampling, cache, wire types, and
+the pure start decision in `src/admission.rs`), `crates/orchestrator-daemon`
+(`src/api_host.rs` method; `src/admission.rs` start gate), and the `host`
 capability in `crates/orchestrator-ipc`.
 
 ## Contract
@@ -57,6 +58,86 @@ Result (`schema_version` 1):
   the sample is stale).
 - All four resources are always listed, in the order cpu, memory, disk, gpu
   (gpu can have several entries).
+- `admission` is a second object beside `meters`; see [Admission](#admission).
+
+## Admission
+
+`host.metrics` also returns `admission`: the state of the start gate that holds
+agent launches back while a host limit is exceeded. It is additive;
+`schema_version` stays 1. A held task stays `Queued` and is reconsidered on the
+next scheduling pass. Running agents are never touched.
+
+```json
+{
+  "enabled": true,
+  "thresholds": {
+    "max_cpu_percent": 90.0,
+    "max_memory_percent": null,
+    "max_disk_percent": null,
+    "max_running_agents": 3
+  },
+  "decision": {
+    "admitted": false,
+    "reason_code": "cpu_over_threshold",
+    "breaches": [{ "reason_code": "cpu_over_threshold", "observed": 96.1, "threshold": 90.0 }],
+    "unknown": []
+  },
+  "deferred_task_ids": ["task-id"],
+  "deferred_decision": {
+    "admitted": false,
+    "reason_code": "cpu_over_threshold",
+    "breaches": [{ "reason_code": "cpu_over_threshold", "observed": 96.1, "threshold": 90.0 }],
+    "unknown": []
+  }
+}
+```
+
+| Field | Value |
+| --- | --- |
+| `enabled` | `true` when at least one threshold is set; `false` otherwise, and when the daemon has no executor. |
+| `thresholds` | `max_cpu_percent`, `max_memory_percent` and `max_disk_percent` (0 to 100), `max_running_agents` (0 or more). Each is a number or `null` (off). Without an executor it is `{}`. |
+| `decision` | `null` until a start was considered. Otherwise the last check made by the latest pass that considered a start; a pass with no start candidate keeps it. |
+| `deferred_task_ids` | Tasks the latest scheduling pass held back. `[]` when none. |
+| `deferred_decision` | The last check that held back `deferred_task_ids`. Same shape as `decision`, with `admitted` false. `null` exactly when `deferred_task_ids` is empty. |
+
+`decision` and `deferred_decision` are `{admitted, reason_code, breaches, unknown}`:
+
+- `admitted`: `true` when `breaches` is empty.
+- `reason_code`: the first breach when held back. Otherwise `admitted_metric_unknown` when a metric with a threshold had no usable reading, else `admitted`.
+- `breaches`: every exceeded limit as `{reason_code, observed, threshold}`, in the order running agents, cpu, memory, disk. Running-agent values are counts, the others percentages. CPU, memory and disk breach only when strictly above their threshold.
+- `unknown`: metrics with a threshold and no usable reading (`cpu`, `memory`, `disk`). A meter is unusable when its state is not `ok`, it has no finite value, or, for memory and disk, it has no positive total. Unknown never holds a start back.
+
+| `reason_code` | `admitted` | Meaning |
+| --- | --- | --- |
+| `admitted` | true | Start allowed. No breach and no unknown metric; also the result when no limit is set. |
+| `admitted_metric_unknown` | true | Start allowed (fails open) because a metric with a threshold had no usable reading. |
+| `running_agents_at_limit` | false | Running agents at or above `max_running_agents`. `0` holds back every start. |
+| `cpu_over_threshold` | false | CPU utilization above `max_cpu_percent`. |
+| `memory_over_threshold` | false | Used memory percent above `max_memory_percent`. |
+| `disk_over_threshold` | false | Used disk percent above `max_disk_percent`. |
+
+A later start in the same pass can be admitted after an earlier one was held back,
+for example when a new sample lands between the two checks. `decision` then reads
+`admitted`, and `deferred_decision` is the only place the reason remains.
+
+Limits come from the daemon environment and are validated at startup. An unset name leaves
+that limit off; with none set, the gate reads no host meter. A value that is not a valid limit
+refuses the daemon start: it exits with `daemon_failed` naming the variable, before it creates
+anything in the data directory.
+
+- `AGENT_ORCH_ADMISSION_MAX_CPU_PERCENT`, `AGENT_ORCH_ADMISSION_MAX_MEMORY_PERCENT`, `AGENT_ORCH_ADMISSION_MAX_DISK_PERCENT`: 0 to 100.
+- `AGENT_ORCH_ADMISSION_MAX_RUNNING_AGENTS`: 0 or more.
+
+The gate has its own sampler, started by its first check that needs a metric, so its
+readings can differ slightly from `meters` taken at the same moment. That first check
+waits up to two sample intervals (4 s at the default interval) for the first sample, so
+a start is judged on data rather than an empty cache. If no sample arrives in that time,
+the daemon logs `first_sample_missing` (`warn`) and the check fails open as usual. Later
+checks never wait; they read the sampler's cache.
+
+The first sample has no CPU baseline, so `cpu` is `unavailable` until the second sample
+(one interval later). A first start with a CPU limit therefore still fails open on CPU;
+memory and disk are judged on the first sample.
 
 ## Sampling
 

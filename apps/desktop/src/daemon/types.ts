@@ -169,6 +169,11 @@ export interface Session {
   state: SessionState;
 }
 
+/** Stall the daemon reports for a running attempt, as of its last check. Absent when not stalled. */
+export interface TaskStallWire {
+  for_ms: number;
+}
+
 export interface TaskRecord {
   contract: TaskContract;
   state: TaskState;
@@ -177,16 +182,39 @@ export interface TaskRecord {
   /** Audit transitions in order; unit variants such as "TaskAdmitted". */
   events: string[];
   version: number;
+  /** Present only while the daemon sees the running attempt as stalled; absent or null otherwise. */
+  stalled?: TaskStallWire | null;
   /** DPES-1126. The level the agent actually ran with. Absent from older daemons; read it with `taskPermissionLevel`. */
   permission_level?: string;
   /** DPES-1126. Tools the worker lacked during the run. Absent or null when there were none. */
   tools_notice?: ToolsNoticeWire | null;
+  /** Stored when the task was admitted; null for a task admitted before profiles existed, absent from older daemons. */
+  assignment?: TaskAssignmentWire | null;
+}
+
+/** Assignment profiles the New task form and the daemon share; the daemon rejects a missing or unknown value. */
+export const ASSIGNMENT_PROFILES = ["docs-only", "small", "standard", "high-risk"] as const;
+export type AssignmentProfile = (typeof ASSIGNMENT_PROFILES)[number];
+
+export const isAssignmentProfile = (value: unknown): value is AssignmentProfile => ASSIGNMENT_PROFILES.some((profile) => profile === value);
+
+/** The provisional assignment decision the daemon stored at admission (`TaskRecord.assignment`). */
+export interface TaskAssignmentWire {
+  profile: AssignmentProfile;
+  stage: "provisional";
+  reason_codes: string[];
+  evidence_obligations: string[];
+  policy_version: "assignment-profile-policy-v1";
+  policy_source: "docs/assignment-profile-policy-v1.md";
+  policy_digest: `sha256:${string}`;
+  contract_digest: `sha256:${string}`;
+  base_commit: string | null;
 }
 
 /** `tasks.message` delivery mode: queue for next turn (default) or steer active turn (DPES-1133). */
 export type TaskMessageDelivery = "queue" | "steer";
 
-/** `tasks.message` result: the message is queued or steered (DPES-1106, DPES-1133). */
+/** `tasks.message` result: the message is queued for the worker's next resume (DPES-1106). A steer (DPES-1133) answers `steered` instead, with no `queued`. */
 export interface TaskMessageWire {
   task_id: string;
   queued?: boolean;
@@ -234,6 +262,10 @@ export interface ProjectDefaultsWire {
   checks: string[][];
   /** `merge`, `squash` or `rebase`. */
   merge_method: string;
+  /** Canonical agent id; null inherits the machine default agent. */
+  agent: string | null;
+  /** The checks a `small` task runs; a save without it keeps the stored marks. Absent from older daemons. */
+  focused_checks?: string[][];
   /** Per-project standing rules injected into orchestrator turns; `null` when none are set. Absent from older daemons. */
   rules?: string | null;
 }
@@ -275,7 +307,7 @@ export interface OutputLine {
   line_truncated: boolean;
 }
 
-/** `sessions.output_tail`: a bounded, read-only, unredacted view of a session's recent output. */
+/** `sessions.output_tail`: a bounded, read-only view of a session's recent output, best-effort redacted by the daemon. */
 export interface SessionOutputTail {
   task_id: string;
   session_id: string;
@@ -547,6 +579,20 @@ export interface ReviewEvidenceWire {
   } | null;
   change_request: ChangeRequestRecord | null;
   attempts?: ReviewAttemptWire[];
+  /** The verification record a delivery would cite, with its PR-body Markdown; absent on an older daemon. */
+  test_evidence?: ReviewTestEvidenceWire | null;
+}
+
+/** The verification record a delivery would cite. `ran` lists the status of each command that ran. */
+export interface ReviewTestEvidenceWire {
+  run_id: string;
+  status: string;
+  required: string[][] | null;
+  ran: string[];
+  reason: string | null;
+  decision: { task_id: string; policy_version: string; profile: string; digest: string } | null;
+  admitted: boolean;
+  markdown: string;
 }
 
 export interface ReviewChangesResult {
@@ -653,16 +699,16 @@ export interface WorkstreamTaskPolicyPatch {
 }
 
 /** Body of `tasks.submit` `contract`; the daemon assigns the task id. */
-export interface TaskSubmission {
+export interface TaskSubmission extends TaskPolicyChoice {
   project_id: string;
   parent_id?: string | null;
   objective: string;
   kind: TaskKind;
+  /** Required: the daemon rejects a missing or unknown profile with InvalidParams. */
+  profile: AssignmentProfile;
   /** Required unless `work_class` names a class that sets the agent. */
   agent?: string;
   dependencies: string[];
-  verification: VerificationPolicy;
-  delivery: DeliveryPolicy;
   autonomy: AutonomyPolicy;
   max_retries: number;
   max_repairs: number;
@@ -682,6 +728,34 @@ export interface TaskSubmission {
    * created. It is stored on the task and returned in `contract.work_item`.
    */
   work_item?: WorkItemWire;
+}
+
+/** DPES-692. Which layer decided a policy: the task's own choice, the project's saved defaults, or the machine-wide default. */
+export type PolicyLayer = "task" | "project" | "machine";
+
+/** DPES-692. What a task explicitly chose for delivery and verification. An absent field inherits: the project's saved defaults, then the machine's. */
+export interface TaskPolicyChoice {
+  delivery?: DeliveryPolicy;
+  verification?: VerificationPolicy;
+}
+
+/** DPES-692. What a task asks for: each field left out inherits. `agent` and `work_class` are the task's own choices. */
+export interface EffectivePolicyChoice extends TaskPolicyChoice {
+  agent?: string;
+  work_class?: string;
+}
+
+/** DPES-692. Params of `projects.effective_policy`: the project and the task's own choices, if it made any. */
+export interface EffectivePolicyParams extends EffectivePolicyChoice {
+  project_id: string;
+}
+
+/** DPES-692. Result of `projects.effective_policy`: the value a task gets and the layer that decides it. `agent` is null when none is configured anywhere. */
+export interface EffectivePolicyResult {
+  delivery: { value: DeliveryPolicy; layer: PolicyLayer };
+  verification: { value: VerificationPolicy; layer: PolicyLayer };
+  /** Null when no agent is configured anywhere. */
+  agent: { value: string; layer: PolicyLayer } | null;
 }
 
 /** DPES-673. Where a work item came from; `reference` is a Jira key or `owner/repo#N`, recorded and never fetched. */
@@ -828,6 +902,17 @@ export interface CopilotSignInRecord {
   ai_credits: number | null;
   /** A sanitized error a user hook reported during a completed run. Shown as a warning, never a blocker. */
   warning: string | null;
+}
+
+/** Harness check state (DPES-696). `running` is a background check in flight; `idle` means none has run. */
+export type HarnessCheckState = "idle" | "running" | "passed" | "failed";
+
+/** `agents.harness_check` and `agents.harness_check_status` result. `reason` is daemon-authored text, shown verbatim. */
+export interface HarnessCheckRecord {
+  agent: string;
+  state: HarnessCheckState;
+  reason: string | null;
+  checked_at_ms: number | null;
 }
 
 /** Project targets require the `project_conversations` capability. */
@@ -1438,6 +1523,70 @@ export interface PullsListWire {
 
 /** `pulls.refresh` result: the one row, after a fresh read. */
 export type PullsRefreshWire = PullWire;
+
+/** Why `pulls.feedback` could not read a pull request. `message` is text from `gh`: show it as plain text. */
+export type PullRequestFeedbackFaultWire =
+  | { kind: "not_installed" }
+  | { kind: "not_authenticated" }
+  | { kind: "forbidden" }
+  | { kind: "rate_limited"; reset_at_ms: number | null }
+  | { kind: "other"; message: string };
+
+/** A review of a pull request. `reviewer` and `body` are remote text. */
+export interface PullRequestReviewWire {
+  id: string;
+  reviewer: string | null;
+  state: "changes_requested" | "commented";
+  body: string;
+  url: string;
+  submitted_at: string | null;
+}
+
+/** A conversation comment, or a comment inside a review thread. `author` and `body` are remote text. */
+export interface PullRequestCommentWire {
+  id: string;
+  author: string | null;
+  body: string;
+  url: string;
+  created_at: string;
+}
+
+/** An unresolved review thread (the daemon drops resolved ones). `path` is remote text. */
+export interface PullRequestThreadWire {
+  id: string;
+  path: string;
+  line: number | null;
+  is_outdated: boolean;
+  url: string;
+  comments: PullRequestCommentWire[];
+}
+
+/** The last successful read of a pull request's feedback. `complete: false` means a limit was reached and the lists are partial. */
+export interface PullRequestFeedbackViewWire {
+  reviews: PullRequestReviewWire[];
+  comments: PullRequestCommentWire[];
+  threads: PullRequestThreadWire[];
+  complete: boolean;
+}
+
+/** One watched pull request's feedback. `new_keys` are `review:<id>`, `comment:<id>`, `thread:<id>` and `thread_comment:<id>`; always empty on the first read. */
+export interface PullRequestFeedbackItemWire {
+  task_id: string;
+  project_id: string;
+  number: number;
+  url: string | null;
+  fetched_at_ms: number | null;
+  next_poll_at_ms: number;
+  observed_at_ms: number | null;
+  fault: PullRequestFeedbackFaultWire | null;
+  feedback: PullRequestFeedbackViewWire;
+  new_keys: string[];
+}
+
+/** `pulls.feedback` result (capability `landing`). A read; the daemon runs the operator's own `gh`. */
+export interface PullsFeedbackWire {
+  items: PullRequestFeedbackItemWire[];
+}
 
 /** What a standing approval is bound to: one project (by its short code) or one workstream. `label` is a folder name or a title, never a path. */
 export interface GrantScopeWire {

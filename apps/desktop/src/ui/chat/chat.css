@@ -141,6 +141,11 @@
   line-height: 1;
 }
 
+/* A composer with no controls beside it keeps the send button at the right edge. */
+.ws-composer .ws-send:only-child {
+  margin-left: auto;
+}
+
 .ws-composer-actions {
   display: flex;
   align-items: center;

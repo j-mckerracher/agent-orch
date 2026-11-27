@@ -13,6 +13,9 @@ const AGENT_DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["pi", "Pi"],
 ]);
 
+/** Agent ids a project default can name: the ones the daemon can run a task on, in display order. */
+export const TASK_AGENT_IDS: readonly string[] = ["codex", "claude-code", "github-copilot"];
+
 /** The label a user reads for an agent or provider wire id. */
 export function agentDisplayName(id: string): string {
   return AGENT_DISPLAY_NAMES.get(id) ?? id;

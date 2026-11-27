@@ -136,25 +136,26 @@ fn make_task(api: &DaemonApi, id: &str, kind: TaskKind, project: &str) -> String
     {
         register_project(api, project);
     }
+    let contract = TaskContract {
+        id: id.to_owned(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: format!("Find the slow query ({id})"),
+        kind,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+        title: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.to_owned(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: format!("Find the slow query ({id})"),
-            kind,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::ApprovalRequired,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: PermissionLevel::Restricted,
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     id.to_owned()
 }

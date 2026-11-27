@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -36,6 +37,15 @@ const RETRY_TASK: &str = r#"{"kind": "task.retry", "task_id": "task-aaaa0002"}"#
 const LINK_TASK: &str = r#"{"kind": "workstream.link_task", "workstream_id": "workstream-1", "task_id": "task-aaaa0003"}"#;
 const NEW_KINDS: [&str; 4] = [PROPOSE_TASK, CANCEL_TASK, RETRY_TASK, LINK_TASK];
 const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn open(directory: &Path) -> SqliteStore {
     SqliteStore::new(&directory.join("store.sqlite")).unwrap()
@@ -1926,26 +1936,25 @@ fn link(store: &SqliteStore, workstream_id: &str, task_id: &str) {
         &Workstream::new(workstream_id, "Title", "").unwrap(),
         "user",
     );
-    store
-        .create(&TaskContract {
-            id: task_id.into(),
-            project_id: "p-route".into(),
-            parent_id: None,
-            objective: format!("work for {task_id}"),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
-        .unwrap();
+    let contract = TaskContract {
+        id: task_id.into(),
+        project_id: "p-route".into(),
+        parent_id: None,
+        objective: format!("work for {task_id}"),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
+    store.create(&contract, &assignment_for(&contract)).unwrap();
     store.link_task(workstream_id, task_id, None).unwrap();
 }
 

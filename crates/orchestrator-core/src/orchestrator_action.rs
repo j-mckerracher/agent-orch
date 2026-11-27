@@ -12,6 +12,7 @@
 //! Design: `docs/design/orchestrator-actions.md`.
 
 use crate::approval::ParameterDigest;
+use crate::assignment_profile::AssignmentProfile;
 use crate::authorization::Authorization;
 use crate::contract::{limits, ContractError, DeliveryPolicy, ModelSelection, TaskKind};
 use crate::permission::PermissionLevel;
@@ -446,7 +447,8 @@ fn default_delivery() -> DeliveryPolicy {
 /// `objective_id` needs `workstream_id`. Both defaults are written into the
 /// canonical form, so the card shows what would run. A proposal never names
 /// autonomy or verification: the envelope fixes them. It may name a permission,
-/// dependencies, a parent and attempt limits, each checked by the contract.
+/// dependencies, a parent and attempt limits, each checked by the contract. It may also
+/// name the verification profile, which approval admits the task under (DPES-763).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProposeTask {
@@ -510,6 +512,11 @@ pub struct ProposeTask {
     /// Repairs after failed verification, at most [`crate::contract::limits::MAX_REPAIRS`]. Left out when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_repairs: Option<u32>,
+    /// The verification profile the task is admitted under (DPES-763). Left out of the
+    /// canonical form when absent, so a stored digest stays valid. Absent, approval admits the
+    /// task as the provisional `standard` profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<AssignmentProfile>,
 }
 
 /// A work item a `task.propose` carries. Its criteria are plain text, so a proposal cannot mark

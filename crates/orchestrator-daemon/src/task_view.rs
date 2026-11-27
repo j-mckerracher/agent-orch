@@ -77,6 +77,7 @@ mod tests {
                 work_item: None,
                 title: None,
             },
+            assignment: None,
             state: TaskState::Created,
             attempts: Vec::new(),
             sessions: Vec::new(),

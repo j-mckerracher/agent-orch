@@ -1,3 +1,4 @@
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -9,6 +10,15 @@ use orchestrator_store::{Settlement, SqliteStore, Store, StoreError};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
+
 fn create_task(store: &SqliteStore) {
     store
         .register_project(&Project {
@@ -17,28 +27,27 @@ fn create_task(store: &SqliteStore) {
             settings: json!({}),
         })
         .unwrap();
-    store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "verify candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "test-agent".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::Commands {
-                commands: vec![vec!["cargo".into(), "test".into()]],
-            },
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 1,
-            max_repairs: 1,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
-        .unwrap();
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "verify candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::Commands {
+            commands: vec![vec!["cargo".into(), "test".into()]],
+        },
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 1,
+        max_repairs: 1,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
+    store.create(&contract, &assignment_for(&contract)).unwrap();
 }
 
 fn run(id: &str, commit: &str, status: &str) -> VerificationRun {

@@ -1,5 +1,6 @@
 /** S2: a project's page: its task list first, with Coordinator and Defaults one tab away. */
 import { useState } from "react";
+import type { WorkItemWire } from "../daemon/types";
 import { Coordinator } from "./Coordinator";
 import { Crumbs } from "./ConnectionStrip";
 import { basename, pendingApprovals, taskBucket } from "./format";
@@ -21,6 +22,8 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
   const { data, router, surfaces } = useServices();
   const { projects, tasks, approvals } = useStore(data);
   const [creating, setCreating] = useState(false);
+  // Kept here so an intake read survives closing and reopening the New task dialog.
+  const [workItem, setWorkItem] = useState<WorkItemWire | null>(null);
   const defaults = useSurface(
     () => surfaces.projectDefaults.get(projectId),
     `project-defaults:${projectId}`,
@@ -112,7 +115,15 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
           </>
         )}
       </div>
-      {creating && <NewTaskDialog projectId={projectId} inPlace={inPlace} onClose={() => setCreating(false)} />}
+      {creating && (
+        <NewTaskDialog
+          projectId={projectId}
+          inPlace={inPlace}
+          workItem={workItem}
+          onWorkItemChange={setWorkItem}
+          onClose={() => setCreating(false)}
+        />
+      )}
     </main>
   );
 }

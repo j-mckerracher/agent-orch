@@ -89,9 +89,15 @@ fn seeded() -> (tempfile::TempDir, Arc<SqliteStore>) {
             settings: json!({}),
         })
         .unwrap();
-    store.create(&contract("t1", "Fix the login bug")).unwrap();
-    store.create(&contract("t2", "Other work")).unwrap();
-    store.create(&contract("t3", "Loose work")).unwrap();
+    for task in [
+        contract("t1", "Fix the login bug"),
+        contract("t2", "Other work"),
+        contract("t3", "Loose work"),
+    ] {
+        store
+            .create(&task, &crate::base_resolver::test_assignment(&task))
+            .unwrap();
+    }
     for (id, title) in [("w1", "One"), ("w2", "Two")] {
         store
             .create_workstream(&Workstream::new(id, title, "").unwrap(), "user")
@@ -236,6 +242,25 @@ fn code_and_message(reply: &Value) -> (i64, String) {
 
 fn refuses_connections(port: u16) -> bool {
     TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err()
+}
+
+/// Whether anything on `port` still serves this turn's secret. A freed port can be taken by a
+/// listener of a parallel test or answered by a loopback self-connect, so a bare connect says
+/// nothing about our server; only a valid `ping` reply does.
+fn still_serves_turn(port: u16, secret: &str) -> bool {
+    let Ok(stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
+        return false;
+    };
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let mut client = Client {
+        writer: stream.try_clone().unwrap(),
+        reader: BufReader::new(stream),
+    };
+    client.hello(secret);
+    client.send_raw(&json!({"jsonrpc": "2.0", "id": 7, "method": "ping"}).to_string());
+    client
+        .recv()
+        .is_some_and(|reply| reply["result"] == json!({}))
 }
 
 #[test]
@@ -506,14 +531,15 @@ fn task_detail_returns_only_the_allowed_fields() {
 #[test]
 fn the_objective_is_short_with_credentials_masked() {
     let (_directory, store) = seeded();
+    let task = contract(
+        "t4",
+        &format!(
+            "Line one password=hunter2secretvalue {}",
+            "word ".repeat(40)
+        ),
+    );
     store
-        .create(&contract(
-            "t4",
-            &format!(
-                "Line one password=hunter2secretvalue {}",
-                "word ".repeat(40)
-            ),
-        ))
+        .create(&task, &crate::base_resolver::test_assignment(&task))
         .unwrap();
     let server = start(&store, ConversationTarget::Global);
     let mut client = authed(&server);
@@ -775,7 +801,10 @@ fn a_credential_at_the_cut_point_of_an_objective_is_masked() {
     // The 40-character secret starts at byte 60 and so straddles the 80-byte cut.
     let secret = "Zq9".repeat(13) + "x";
     let objective = format!("{}{secret} tail words", "ab ".repeat(20));
-    store.create(&contract("t4", &objective)).unwrap();
+    let task = contract("t4", &objective);
+    store
+        .create(&task, &crate::base_resolver::test_assignment(&task))
+        .unwrap();
     let server = start(&store, ConversationTarget::Global);
     let mut client = authed(&server);
 
@@ -968,6 +997,7 @@ fn dropping_the_server_closes_the_port() {
     let (_directory, store) = seeded();
     let server = start(&store, ConversationTarget::Global);
     let port = server.port();
+    let secret = server.secret.0.clone();
     let mut client = authed(&server);
     assert_eq!(client.call("ping", json!({}))["result"], json!({}));
     assert!(!refuses_connections(port));
@@ -975,7 +1005,7 @@ fn dropping_the_server_closes_the_port() {
 
     drop(server);
 
-    assert!(refuses_connections(port));
+    assert!(!still_serves_turn(port, &secret));
 }
 
 #[test]
@@ -1268,8 +1298,9 @@ fn projects_list_leaves_out_an_archived_project_as_projects_list_does() {
 fn a_list_over_the_sixteen_kib_cap_is_cut_whole_and_says_so() {
     let (_directory, store) = seeded();
     for index in 0..400 {
+        let task = contract(&format!("bulk-{index:04}"), "Filler");
         store
-            .create(&contract(&format!("bulk-{index:04}"), "Filler"))
+            .create(&task, &crate::base_resolver::test_assignment(&task))
             .unwrap();
     }
     let server = start(&store, ConversationTarget::Global);

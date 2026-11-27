@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::assignment_profile::AssignmentProfile;
 use crate::contract::{TaskContract, TaskKind};
 use crate::permission::PermissionLevel;
 
@@ -37,6 +38,13 @@ irreversible), report `needs-decision` with the question and end your turn.
 A project's AGENTS.md or CLAUDE.md is read by every agent session in that project. Edit one \
 only to correct text that is wrong, including text your own change made wrong. Never add to \
 it because something is missing.";
+
+/// The approach a docs-only task's brief names in place of planning and delegation (DPES-764).
+const LIGHTWEIGHT_APPROACH: &str = "\
+## Approach
+This task is docs-only: any change it makes is prose, so keep the loop short. Read the files \
+the task names, do what it asks, read any edited text back, and report. Do not write a plan \
+file, split the work into sub-tasks, or start other agents or subagents.";
 
 /// The status protocol. The path is the only place outside the working copy the worker may
 /// write. The verbs and limits are `worker_status`'s, which parses what the worker writes.
@@ -106,7 +114,7 @@ pub struct Environment<'a> {
 /// with the candidate afterwards. The daemon commits the candidate itself (`commit_candidate`),
 /// so a worker that commits leaves nothing to commit, and an Implement task that changes
 /// nothing fails as "no changes", whatever its delivery policy.
-fn definition_of_done(kind: TaskKind, shell: ShellAccess) -> String {
+fn definition_of_done(kind: TaskKind, shell: ShellAccess, template: WorkerTemplate) -> String {
     let checks = match shell {
         ShellAccess::None | ShellAccess::ReadOnlyGit => {
             "You cannot run the project's tests at this level; say so in your summary."
@@ -121,13 +129,37 @@ fn definition_of_done(kind: TaskKind, shell: ShellAccess) -> String {
              evidence (files, commands, output), and what remains uncertain. Change no files. \
              Never push, open a pull request or merge."
             .to_owned(),
-        TaskKind::Implement => format!(
-            "## Definition of done\n\
-             Make your changes in the working directory. You may commit locally as you like; \
-             MCAO commits any changes you leave, runs the project's checks and asks the user to \
-             review. Never push, open a pull request or merge. {checks} End with a short \
-             summary: what changed, how you checked it, and anything left undone."
-        ),
+        TaskKind::Implement => match template {
+            WorkerTemplate::Full => format!(
+                "## Definition of done\n\
+                 Make your changes in the working directory. You may commit locally as you like; \
+                 MCAO commits any changes you leave, runs the project's checks and asks the user to \
+                 review. Never push, open a pull request or merge. {checks} End with a short \
+                 summary: what changed, how you checked it, and anything left undone."
+            ),
+            WorkerTemplate::Lightweight => format!(
+                "## Definition of done\n\
+                 Make your changes in the working directory. You may commit locally as you like; \
+                 MCAO commits any changes you leave and asks the user to review. Never push, open a \
+                 pull request or merge. {} End with a short summary: what changed, how you checked \
+                 it, and anything left undone.",
+                docs_checks(shell)
+            ),
+        },
+    }
+}
+
+/// What a docs-only change checks itself with. A docs-only profile needs no functional tests, so
+/// the worker reads its edit back instead.
+fn docs_checks(shell: ShellAccess) -> &'static str {
+    match shell {
+        ShellAccess::None | ShellAccess::ReadOnlyGit => {
+            "You cannot run commands at this level; read your edited text back and say so in your \
+             summary."
+        }
+        ShellAccess::Checked | ShellAccess::Unchecked => {
+            "A docs-only change needs no functional tests; read your edited text back to check it."
+        }
     }
 }
 
@@ -205,9 +237,47 @@ fn environment_section(env: &Environment<'_>) -> String {
     section
 }
 
+/// Which brief a task's agent launches with. `Full` is the brief every task gets; `Lightweight`
+/// is the docs-only brief, which names a short loop in place of planning and delegation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerTemplate {
+    Full,
+    Lightweight,
+}
+
+impl WorkerTemplate {
+    /// The id the attempt record stores.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Lightweight => "lightweight",
+        }
+    }
+}
+
+/// The template a task's stored assignment profile selects. Only the profile decides; the agent
+/// cannot choose or lower it. Docs-only gets the lightweight brief. Small has no trimmed brief
+/// that adds no behavior, so it keeps the full one, as do standard, high-risk, and a task with no
+/// recorded profile (provisional standard).
+pub fn template_for(profile: Option<AssignmentProfile>) -> WorkerTemplate {
+    match profile {
+        Some(AssignmentProfile::DocsOnly) => WorkerTemplate::Lightweight,
+        Some(AssignmentProfile::Small)
+        | Some(AssignmentProfile::Standard)
+        | Some(AssignmentProfile::HighRisk)
+        | None => WorkerTemplate::Full,
+    }
+}
+
 /// Renders the brief for `contract` in `env`. `status_file` is the attempt's status file, in the
-/// daemon's data directory.
-pub fn render(contract: &TaskContract, env: &Environment<'_>, status_file: &Path) -> String {
+/// daemon's data directory. `template` picks the approach and definition of done; see
+/// [`template_for`].
+pub fn render(
+    contract: &TaskContract,
+    env: &Environment<'_>,
+    status_file: &Path,
+    template: WorkerTemplate,
+) -> String {
     let mut brief = format!("{BRIEF_MARKER}\n\n{ROLE}\n\n## User's intent\n");
     match &contract.work_item {
         Some(item) => {
@@ -257,7 +327,11 @@ pub fn render(contract: &TaskContract, env: &Environment<'_>, status_file: &Path
     brief.push_str("\n\n");
     brief.push_str(&status_section(status_file));
     brief.push_str("\n\n");
-    brief.push_str(&definition_of_done(contract.kind, env.shell));
+    if template == WorkerTemplate::Lightweight {
+        brief.push_str(LIGHTWEIGHT_APPROACH);
+        brief.push_str("\n\n");
+    }
+    brief.push_str(&definition_of_done(contract.kind, env.shell, template));
     brief.push('\n');
     brief
 }
@@ -390,11 +464,113 @@ mod tests {
     }
 
     #[test]
+    fn only_a_docs_only_profile_gets_the_lightweight_template() {
+        let table = [
+            (None, WorkerTemplate::Full),
+            (
+                Some(AssignmentProfile::DocsOnly),
+                WorkerTemplate::Lightweight,
+            ),
+            (Some(AssignmentProfile::Small), WorkerTemplate::Full),
+            (Some(AssignmentProfile::Standard), WorkerTemplate::Full),
+            (Some(AssignmentProfile::HighRisk), WorkerTemplate::Full),
+        ];
+        for (profile, template) in table {
+            assert_eq!(template_for(profile), template, "{profile:?}");
+        }
+    }
+
+    /// Each golden input's full brief must match the brief the daemon rendered before templates
+    /// existed (DPES-764), except the denial sentence DPES-1126 made data-driven. The fixtures
+    /// were captured from that rendering.
+    #[test]
+    fn the_full_brief_is_byte_identical_to_the_pre_template_brief() {
+        let status = Path::new("/data/tasks/t-1/1/status");
+        assert_eq!(
+            render(
+                &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+                &checked(Some(Path::new("/wt/slot-1"))),
+                status,
+                WorkerTemplate::Full,
+            ),
+            include_str!("../tests/fixtures/brief/implement-checked.txt"),
+        );
+        let inputs = [StagedInput {
+            original: "/Users/me/notes/spec.md".into(),
+            copy: "/data/task-status/t-1/1/inputs/spec.md".into(),
+        }];
+        let unchecked = Environment {
+            level: PermissionLevel::Restricted,
+            shell: ShellAccess::Unchecked,
+            worktree: None,
+            plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
+            inputs: &inputs,
+            denied_clis: &[],
+            cli_guard_enforced: false,
+        };
+        assert_eq!(
+            render(
+                &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+                &unchecked,
+                status,
+                WorkerTemplate::Full,
+            ),
+            include_str!("../tests/fixtures/brief/implement-unchecked-plugin-inputs.txt"),
+        );
+        let mut intake = contract(TaskKind::Implement, DeliveryPolicy::PullRequest);
+        intake.work_item = Some(WorkItem {
+            source: WorkSource {
+                kind: SourceKind::Text,
+                reference: None,
+            },
+            title: "Parser test".into(),
+            ask: "please make sure the parser handles empty input".into(),
+            acceptance_criteria: vec![Criterion {
+                text: "empty input returns an error".into(),
+                drafted: false,
+                confirmed: true,
+            }],
+        });
+        let readonly = Environment {
+            level: PermissionLevel::Auto,
+            shell: ShellAccess::ReadOnlyGit,
+            worktree: Some(Path::new("/wt/slot-1")),
+            plugin_dir: None,
+            inputs: &[],
+            denied_clis: &[],
+            cli_guard_enforced: false,
+        };
+        assert_eq!(
+            render(&intake, &readonly, status, WorkerTemplate::Full),
+            include_str!("../tests/fixtures/brief/intake-readonly-git.txt"),
+        );
+        let none = Environment {
+            level: PermissionLevel::Restricted,
+            shell: ShellAccess::None,
+            worktree: None,
+            plugin_dir: None,
+            inputs: &[],
+            denied_clis: &[],
+            cli_guard_enforced: false,
+        };
+        assert_eq!(
+            render(
+                &contract(TaskKind::Investigate, DeliveryPolicy::LocalReview),
+                &none,
+                status,
+                WorkerTemplate::Full,
+            ),
+            include_str!("../tests/fixtures/brief/investigate-none.txt"),
+        );
+    }
+
+    #[test]
     fn the_role_comes_first_and_the_objective_is_the_users_intent_without_an_intake_record() {
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
             &checked(Some(Path::new("/wt/slot-1"))),
             Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
         );
         assert!(brief.starts_with(BRIEF_MARKER));
         let role = brief.find("## Your role").unwrap();
@@ -424,7 +600,12 @@ mod tests {
                 confirmed: true,
             }],
         });
-        let brief = render(&c, &checked(None), Path::new("/data/tasks/t-1/1/status"));
+        let brief = render(
+            &c,
+            &checked(None),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
         let intent = brief
             .find("## User's intent\nplease make sure the parser handles empty input")
             .unwrap();
@@ -455,6 +636,7 @@ mod tests {
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
             &env,
             Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
         );
         let section = brief.find("## Environment").unwrap();
         assert!(brief.find("## Setup").unwrap() < section);
@@ -478,6 +660,7 @@ mod tests {
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
             &checked(Some(Path::new("/wt/slot-1"))),
             Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
         );
         assert!(brief.contains("run `pwd -P` and `git rev-parse --show-toplevel`"));
         assert!(brief.contains("Run the relevant tests before you finish."));
@@ -502,6 +685,7 @@ mod tests {
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
             &enforced,
             Path::new("/s"),
+            WorkerTemplate::Full,
         );
         assert!(enforced_brief
             .contains("These CLIs are denied until the user approves them: `gh`, `kubectl`."));
@@ -514,6 +698,7 @@ mod tests {
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
             &policy_only,
             Path::new("/s"),
+            WorkerTemplate::Full,
         );
         assert!(policy_brief.contains(
             "These CLIs are restricted by policy and must not be run without user approval: `gh`, `kubectl`."
@@ -527,6 +712,7 @@ mod tests {
                 &contract(TaskKind::Investigate, delivery),
                 &checked(None),
                 Path::new("/s"),
+                WorkerTemplate::Full,
             );
             assert!(brief.contains("Change no files"), "{delivery:?}");
         }
@@ -541,6 +727,7 @@ mod tests {
                 &contract(TaskKind::Implement, delivery),
                 &checked(None),
                 Path::new("/s"),
+                WorkerTemplate::Full,
             );
             assert!(!brief.contains("Change no files"), "{delivery:?}");
             assert!(
@@ -556,6 +743,7 @@ mod tests {
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
             &checked(Some(Path::new("/wt/slot-1"))),
             Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
         );
         let status = brief.find("## Status").unwrap();
         assert!(brief.find("## Rules").unwrap() < status);

@@ -1,0 +1,732 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:motif:audit-event-contracts:siem-event:v1",
+  "title": "MCAO SIEM event v1",
+  "description": "Producer structure; cross-field semantics are in spec/siem-event-v1.md. Receiver support is a separate compatibility concern.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/finding"
+    },
+    {
+      "$ref": "#/$defs/overview"
+    },
+    {
+      "$ref": "#/$defs/recommendation"
+    },
+    {
+      "$ref": "#/$defs/selection"
+    },
+    {
+      "$ref": "#/$defs/activity"
+    }
+  ],
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "event_type",
+        "event_id",
+        "occurred_at_utc",
+        "source_route",
+        "data",
+        "lineage"
+      ],
+      "properties": {
+        "schema": {
+          "const": "mcao.siem.event/v1"
+        },
+        "event_type": {
+          "const": "audit.finding"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^audit\\.finding:.+$"
+        },
+        "occurred_at_utc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "source_route": {
+          "const": "GET /v1/audits"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "audit_id",
+            "run_id",
+            "workflow_key",
+            "audit_type",
+            "finding_severity",
+            "finding_summary",
+            "audited_at_utc",
+            "source_envelope_id",
+            "source_payload_sha256",
+            "row_sha256"
+          ],
+          "properties": {
+            "audit_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "workflow_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "audit_type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "finding_severity": {
+              "enum": [
+                "info",
+                "warning",
+                "critical",
+                "unknown"
+              ]
+            },
+            "finding_summary": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "audited_at_utc": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            "source_envelope_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source_payload_sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "row_sha256": {
+              "type": "string"
+            }
+          }
+        },
+        "lineage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source_envelope_id",
+            "source_payload_sha256",
+            "row_sha256"
+          ],
+          "properties": {
+            "source_envelope_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_payload_sha256": {
+              "type": "string",
+              "minLength": 1
+            },
+            "row_sha256": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "event_type",
+        "event_id",
+        "occurred_at_utc",
+        "source_route",
+        "data",
+        "lineage"
+      ],
+      "properties": {
+        "schema": {
+          "const": "mcao.siem.event/v1"
+        },
+        "event_type": {
+          "const": "audit.overview"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^audit\\.overview:.+$"
+        },
+        "occurred_at_utc": {
+          "type": "null"
+        },
+        "source_route": {
+          "const": "GET /v1/audit-overview"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "audit_id",
+            "run_id",
+            "no_ops",
+            "missing_tools_count",
+            "mcp_failures",
+            "policy_summary",
+            "classification",
+            "source_envelope_id",
+            "row_sha256"
+          ],
+          "properties": {
+            "audit_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "no_ops": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "missing_tools_count": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mcp_failures": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "policy_summary": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true
+            },
+            "classification": {
+              "const": "restricted"
+            },
+            "source_envelope_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "row_sha256": {
+              "type": "string"
+            }
+          }
+        },
+        "lineage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source_envelope_id",
+            "row_sha256"
+          ],
+          "properties": {
+            "source_envelope_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "row_sha256": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "event_type",
+        "event_id",
+        "occurred_at_utc",
+        "source_route",
+        "data",
+        "lineage"
+      ],
+      "properties": {
+        "schema": {
+          "const": "mcao.siem.event/v1"
+        },
+        "event_type": {
+          "const": "audit.recommendation"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^audit\\.recommendation:.+$"
+        },
+        "occurred_at_utc": {
+          "type": "null"
+        },
+        "source_route": {
+          "const": "GET /v1/audit-recommendations"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "row_sha256",
+            "audit_id",
+            "rec_index",
+            "run_id",
+            "summary_sanitized",
+            "priority",
+            "source_envelope_id",
+            "recommendation_ref"
+          ],
+          "properties": {
+            "row_sha256": {
+              "type": "string"
+            },
+            "audit_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rec_index": {
+              "type": "integer"
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "summary_sanitized": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "priority": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source_envelope_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "recommendation_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "lineage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source_envelope_id",
+            "row_sha256"
+          ],
+          "properties": {
+            "source_envelope_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "row_sha256": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "event_type",
+        "event_id",
+        "occurred_at_utc",
+        "source_route",
+        "data"
+      ],
+      "properties": {
+        "schema": {
+          "const": "mcao.siem.event/v1"
+        },
+        "event_type": {
+          "const": "audit.selection"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^audit\\.selection:.+$"
+        },
+        "occurred_at_utc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "source_route": {
+          "const": "GET /v1/audit-selections"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "selection_id",
+            "run_id",
+            "repo_id",
+            "workflow_key",
+            "reasons",
+            "priority",
+            "status",
+            "budget_dimension",
+            "selection_day",
+            "requested_at_utc",
+            "collected_audit_id"
+          ],
+          "properties": {
+            "selection_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "repo_id": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "workflow_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reasons": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "enum": [
+                  "failure",
+                  "anomaly",
+                  "version_change",
+                  "manual",
+                  "success_sample"
+                ]
+              }
+            },
+            "priority": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status": {
+              "enum": [
+                "selected",
+                "skipped_budget",
+                "collected",
+                null
+              ]
+            },
+            "budget_dimension": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "selection_day": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "requested_at_utc": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            "collected_audit_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "lineage": {
+          "type": "null"
+        }
+      }
+    },
+    "activity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "event_type",
+        "event_id",
+        "occurred_at_utc",
+        "source_route",
+        "data",
+        "lineage"
+      ],
+      "properties": {
+        "schema": {
+          "const": "mcao.siem.event/v1"
+        },
+        "event_type": {
+          "const": "audit.activity"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^audit\\.activity:.+$"
+        },
+        "occurred_at_utc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "source_route": {
+          "const": "mcao.audit-envelope.v1"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "category",
+            "outcome",
+            "platform",
+            "home_id",
+            "day_key",
+            "session_id",
+            "agent",
+            "actor",
+            "repo",
+            "pr",
+            "commit",
+            "task_id",
+            "user"
+          ],
+          "properties": {
+            "event": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+            },
+            "category": {
+              "enum": [
+                "lifecycle",
+                "delivery",
+                "status",
+                "supervision",
+                "identity"
+              ]
+            },
+            "outcome": {
+              "enum": [
+                "success",
+                "failure",
+                "rejected",
+                "not_applicable"
+              ]
+            },
+            "platform": {
+              "const": "mcao"
+            },
+            "home_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "day_key": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "session_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "agent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "role",
+                "harness",
+                "model"
+              ],
+              "properties": {
+                "role": {
+                  "enum": [
+                    "firstmate",
+                    "secondmate",
+                    "ship",
+                    "scout"
+                  ]
+                },
+                "harness": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                }
+              }
+            },
+            "actor": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "enum": [
+                    "user",
+                    "agent",
+                    "system"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "repo": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+            },
+            "pr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^https://[^ \\n]+$"
+            },
+            "commit": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "user": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "identity_source"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^hmac-sha256:[0-9a-f]{64}$"
+                },
+                "identity_source": {
+                  "enum": [
+                    "github_login",
+                    "git_email",
+                    "local_account"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "lineage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event_id",
+            "seq",
+            "prev_hash"
+          ],
+          "properties": {
+            "event_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "prev_hash": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "seq": {
+                    "const": 0
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "prev_hash": {
+                    "type": "null"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "prev_hash": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

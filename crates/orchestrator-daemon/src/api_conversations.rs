@@ -443,6 +443,7 @@ impl DaemonApi {
             "wake_records_more": wake_records_more,
             "epoch": epoch
         });
+        // The live snapshot of a running latest turn (DPES-1044). Absent otherwise.
         if let Some(turn) = page
             .latest_turn
             .as_ref()

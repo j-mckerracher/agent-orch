@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { emptySubmitDraft, type SubmitDraft } from "./drafts";
-import { TASK_STATES, canArchive, canCancel, decisionCountText, matchesFilter, pendingDecisionCount, pendingProposals, taskBucket } from "./format";
+import { TASK_STATES, assignmentText, canArchive, canCancel, decisionCountText, evidenceText, matchesFilter, pendingDecisionCount, pendingProposals, shortDigest, taskBucket } from "./format";
 import { RouterStore, formatRoute, parseRoute, type Route } from "./router";
 import { buildSubmission } from "./submission";
 import { NO_HELD } from "../sources/surfaces/holds";
 import { mkApproval, mkTask } from "../test/fakeDaemon";
+import type { TaskAssignmentWire } from "../daemon/types";
 
 const draft = (patch: Partial<SubmitDraft> = {}): SubmitDraft => ({
   ...emptySubmitDraft(),
@@ -23,10 +24,9 @@ describe("buildSubmission", () => {
         parent_id: null,
         objective: "Fix it",
         kind: "Implement",
+        profile: "standard",
         agent: "codex",
         dependencies: [],
-        verification: "None",
-        delivery: "LocalReview",
         autonomy: "ApprovalRequired",
         max_retries: 1,
         max_repairs: 1,
@@ -193,5 +193,57 @@ describe("pendingDecisionCount", () => {
     expect(decisionCountText(3, false)).toBe("3");
     expect(decisionCountText(0, false)).toBe("0");
     expect(decisionCountText(101, true)).toBe("101+");
+  });
+});
+
+describe("assignmentText", () => {
+  const assignment = (base_commit: string | null): TaskAssignmentWire => ({
+    profile: "standard",
+    stage: "provisional",
+    reason_codes: [],
+    evidence_obligations: [],
+    policy_version: "assignment-profile-policy-v1",
+    policy_source: "docs/assignment-profile-policy-v1.md",
+    policy_digest: "sha256:0",
+    contract_digest: "sha256:0",
+    base_commit,
+  });
+
+  it("shortens the base commit to 12 characters", () => {
+    expect(assignmentText(assignment("0123456789abcdef0123"))).toBe("standard · provisional · reasons: none · base 0123456789ab");
+  });
+
+  it("shows an in-place task as having no base", () => {
+    expect(assignmentText(assignment(null))).toBe("standard · provisional · reasons: none · in place, no base");
+  });
+});
+
+describe("evidenceText and shortDigest", () => {
+  const assignment = (evidence_obligations: string[]): TaskAssignmentWire => ({
+    profile: "standard",
+    stage: "provisional",
+    reason_codes: [],
+    evidence_obligations,
+    policy_version: "assignment-profile-policy-v1",
+    policy_source: "docs/assignment-profile-policy-v1.md",
+    policy_digest: "sha256:0",
+    contract_digest: "sha256:0",
+    base_commit: null,
+  });
+
+  it("lists the obliged evidence kinds", () => {
+    expect(evidenceText(assignment(["task-contract", "policy-source"]))).toBe("task-contract, policy-source");
+  });
+
+  it("says none when no evidence is obliged", () => {
+    expect(evidenceText(assignment([]))).toBe("none");
+  });
+
+  it("keeps the algorithm and the first 12 hex characters of a digest", () => {
+    expect(shortDigest(`sha256:${"ab".repeat(32)}`)).toBe("sha256:abababababab");
+  });
+
+  it("leaves a value without an algorithm prefix whole", () => {
+    expect(shortDigest("abcdef")).toBe("abcdef");
   });
 });

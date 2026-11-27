@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::charter::ReportVerb;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -23,6 +24,15 @@ use sqlx::Connection;
 
 const GLOBAL: &str = "conversation:global";
 const PROJECT_SCOPE: &str = "conversation:project:p";
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -106,26 +116,25 @@ fn approved(path: &Path, id: &str, scope: &str, kind: &str, idx: u32) {
 }
 
 fn make_task(store: &SqliteStore, id: &str, project_id: &str) {
-    store
-        .create(&TaskContract {
-            id: id.into(),
-            project_id: project_id.into(),
-            parent_id: None,
-            objective: "Fix the export".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            work_item: None,
-            permission: Default::default(),
-            title: None,
-        })
-        .unwrap();
+    let contract = TaskContract {
+        id: id.into(),
+        project_id: project_id.into(),
+        parent_id: None,
+        objective: "Fix the export".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        work_item: None,
+        permission: Default::default(),
+        title: None,
+    };
+    store.create(&contract, &assignment_for(&contract)).unwrap();
     store.transition(id, TaskEvent::Admit).unwrap();
 }
 

@@ -45,6 +45,7 @@ use std::time::Instant;
 use orchestrator_core::load_gate::{
     LoadLimits, LoadMeter, LoadStatus, Reading, Unknown, MIN_LIMIT, OFF,
 };
+use orchestrator_core::policy_layers::PolicyDefaults;
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_store::{
     DispatchDefaults, LoadPatch, McpPatch, OrchestratorSettings, SettingsPatch, SupervisionPatch,
@@ -94,6 +95,10 @@ struct SetParams {
     home_directory: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dispatch_defaults: Option<DispatchDefaults>,
+    /// The machine-wide task policy (DPES-692): what a task gets when neither it nor its project
+    /// chose. A loosening, so only this user-only method sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_defaults: Option<PolicyDefaults>,
     /// The orchestrator runs autonomous-class actions on its own (DPES-1108 phase 5). On by
     /// default; off makes every action a card. User-only, like every field of this method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,6 +353,7 @@ impl DaemonApi {
             && request.mcp.is_none()
             && request.home_directory.is_none()
             && request.dispatch_defaults.is_none()
+            && request.policy_defaults.is_none()
             && request.autonomous_actions.is_none()
             && request.orchestrator_rules.is_none()
             && request.retention.is_none()
@@ -388,6 +394,7 @@ impl DaemonApi {
                 .filter(|agent| !defaults.providers.contains_key(*agent))
             {
                 self.check_selection(
+                    None,
                     &self.catalog(agent),
                     &ModelSelection {
                         model: None,
@@ -396,7 +403,7 @@ impl DaemonApi {
                 )?;
             }
             for (agent, selection) in &defaults.providers {
-                self.check_selection(&self.catalog(agent), selection)?;
+                self.check_selection(None, &self.catalog(agent), selection)?;
             }
         }
         // Resolved before the key is claimed, so a path that does not exist yet does not
@@ -456,6 +463,7 @@ impl DaemonApi {
                         .unwrap_or_default(),
                     home_directory: home_directory.clone(),
                     dispatch_defaults: request.dispatch_defaults.clone(),
+                    policy_defaults: request.policy_defaults.clone(),
                     autonomous_actions: request.autonomous_actions,
                     orchestrator_rules: orchestrator_rules.clone(),
                     retention,
@@ -497,6 +505,9 @@ impl DaemonApi {
                 }
                 if request.dispatch_defaults.is_some() {
                     fields.push(("dispatch_defaults", "updated".to_owned()));
+                }
+                if request.policy_defaults.is_some() {
+                    fields.push(("policy_defaults", "updated".to_owned()));
                 }
                 if request.retention.is_some() {
                     fields.push(("retention", "updated".to_owned()));
@@ -586,6 +597,7 @@ impl DaemonApi {
             "mcp": { "enabled": settings.mcp.enabled },
             "home_directory": settings.home_directory,
             "dispatch_defaults": settings.dispatch_defaults,
+            "policy_defaults": settings.policy_defaults,
             "autonomous_actions": settings.autonomous_actions,
             "orchestrator_rules": settings.orchestrator_rules,
             "retention": settings.retention,

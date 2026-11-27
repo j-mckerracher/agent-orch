@@ -8,6 +8,7 @@
  * trusted (M5-02 D3).
  */
 import type { ConnectionManager } from "./connection";
+import type { SessionClaim, SessionSteer } from "./api";
 import { DaemonError, asDaemonError, isMissingFeature } from "./errors";
 import { mapHold } from "../sources/surfaces/holds";
 import type { HoldItem } from "../sources/surfaces/types";
@@ -17,11 +18,14 @@ import type {
   ActionsPendingWire,
   Approval,
   DaemonEvent,
+  OutputLine,
   ProjectRow,
   SessionEntry,
+  SessionOutputTail,
   TaskMessageDelivery,
   TaskRecord,
   TaskSubmission,
+  WorkItemWire,
 } from "./types";
 
 export interface Loadable<T> {
@@ -72,6 +76,8 @@ export interface AppDataSnapshot {
   taskSessions: Record<string, Loadable<SessionEntry[]>>;
   /** `sessions.get` keyed by `timelineKey`. */
   sessionDetails: Record<string, Loadable<SessionEntry>>;
+  /** `sessions.output_tail` per session, keyed by `timelineKey`: the recent output the operator panel shows. */
+  outputTails: Record<string, OutputTailState>;
 }
 
 type Api = ReturnType<ConnectionManager["api"]>;
@@ -89,6 +95,62 @@ export const PROPOSALS_REFRESH_MS = 30_000;
 
 export const timelineKey = (taskId: string, sessionId: string): string => `${taskId}/${sessionId}`;
 
+/** Recent output of one session (DPES-883). `cursor` is the last sequence applied; the next poll asks for lines after it. */
+export interface OutputTailState {
+  /** False until the first answer (or failure) arrives. */
+  loaded: boolean;
+  available: boolean;
+  ended: boolean;
+  /** Newest lines, oldest first, never more than `OUTPUT_UI_LINES`. */
+  lines: OutputLine[];
+  /** Some older lines were never shown: dropped by the daemon ring, beyond one read, or beyond the UI cap. */
+  olderDropped: boolean;
+  error: DaemonError | null;
+  cursor: number;
+  /** ISO instant of the last successful read. The daemon's output lines carry no times of their own. */
+  readAt: string | null;
+}
+
+/** Lines kept per session output tail. */
+export const OUTPUT_UI_LINES = 200;
+/** Most lines one `sessions.output_tail` read asks for; the daemon clamps to 100 as well. */
+const OUTPUT_FETCH_LIMIT = 100;
+
+export const EMPTY_OUTPUT_TAIL: OutputTailState = {
+  loaded: false,
+  available: false,
+  ended: false,
+  lines: [],
+  olderDropped: false,
+  error: null,
+  cursor: 0,
+  readAt: null,
+};
+
+/** Folds one `sessions.output_tail` answer into the state the read continued from. */
+function mergeOutputTail(base: OutputTailState, page: SessionOutputTail): OutputTailState {
+  const readAt = new Date().toISOString();
+  if (!page.available) {
+    return { loaded: true, available: false, ended: page.ended, lines: [], olderDropped: false, error: null, cursor: 0, readAt };
+  }
+  // A cursor ahead of the daemon's means its output restarted: drop what is shown.
+  const restarted = page.last_sequence < base.cursor;
+  const kept = restarted ? [] : base.lines;
+  const known = kept.length > 0 ? kept[kept.length - 1]!.sequence : 0;
+  const merged = [...kept, ...page.lines.filter((line) => line.sequence > known)];
+  const lines = merged.slice(-OUTPUT_UI_LINES);
+  return {
+    loaded: true,
+    available: true,
+    ended: page.ended,
+    lines,
+    olderDropped: (!restarted && base.olderDropped) || page.truncated_lines || lines.length < merged.length,
+    error: null,
+    cursor: page.last_sequence,
+    readAt,
+  };
+}
+
 export interface AppDataOptions {
   coalesceMs?: number;
   tracker?: IdempotencyTracker;
@@ -104,6 +166,7 @@ export class AppData extends Store<AppDataSnapshot> {
   private readonly detach: Array<() => void> = [];
   private readonly watched = new Map<string, () => Promise<void>>();
   private readonly timelineLoads = new Map<string, number>();
+  private readonly outputLoads = new Map<string, number>();
   private proposalsLoads = 0;
   private holdsLoads = 0;
 
@@ -123,6 +186,7 @@ export class AppData extends Store<AppDataSnapshot> {
       taskDetails: {},
       taskSessions: {},
       sessionDetails: {},
+      outputTails: {},
     });
     this.coalesceMs = options.coalesceMs ?? 150;
     this.tracker = options.tracker ?? new IdempotencyTracker();
@@ -343,6 +407,37 @@ export class AppData extends Store<AppDataSnapshot> {
     this.update({ timelines: { ...this.getSnapshot().timelines, [key]: timeline } });
   }
 
+  /**
+   * Reads a session's recent output into `outputTails`. `reset` reads the tail from the start; `more` continues
+   * after the saved cursor. Last request wins: an answer is applied only if no newer read started for the session
+   * since, and `stopOutputTail` drops the read in flight.
+   */
+  async loadOutputTail(taskId: string, sessionId: string, mode: "reset" | "more"): Promise<void> {
+    const key = timelineKey(taskId, sessionId);
+    const request = (this.outputLoads.get(key) ?? 0) + 1;
+    this.outputLoads.set(key, request);
+    const previous = this.getSnapshot().outputTails[key] ?? EMPTY_OUTPUT_TAIL;
+    const base = mode === "more" ? previous : EMPTY_OUTPUT_TAIL;
+    let entry: OutputTailState;
+    try {
+      const page = await this.connection.api().sessionsOutputTail(taskId, sessionId, {
+        limit: OUTPUT_FETCH_LIMIT,
+        ...(base.cursor > 0 ? { afterSequence: base.cursor } : {}),
+      });
+      entry = mergeOutputTail(base, page);
+    } catch (error) {
+      entry = { ...previous, loaded: true, error: asDaemonError(error) };
+    }
+    if (this.outputLoads.get(key) !== request) return;
+    this.update({ outputTails: { ...this.getSnapshot().outputTails, [key]: entry } });
+  }
+
+  /** Drops the read in flight for one session so its answer is never applied; the lines already shown stay. */
+  stopOutputTail(taskId: string, sessionId: string): void {
+    const key = timelineKey(taskId, sessionId);
+    this.outputLoads.set(key, (this.outputLoads.get(key) ?? 0) + 1);
+  }
+
   async registerProject(path: string): Promise<MutationResult<ProjectRow>> {
     try {
       const value = await this.connection.api().projectsRegister(path);
@@ -383,6 +478,16 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
+  /** DPES-673. Read-only: the daemon normalizes the text and stores nothing; the user confirms the criteria. */
+  async normalizeWorkItem(input: string): Promise<MutationResult<WorkItemWire>> {
+    try {
+      const { work_item } = await this.connection.api().intakeNormalize(input);
+      return { ok: true, value: work_item };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
+    }
+  }
+
   /** The daemon acknowledges the cancel; it does not report process termination. */
   async cancelTask(taskId: string): Promise<MutationResult<TaskRecord>> {
     const scope = `cancel:${taskId}`;
@@ -396,6 +501,36 @@ export class AppData extends Store<AppDataSnapshot> {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
       return { ok: false, error: failure };
+    }
+  }
+
+  /** Takes the single steer claim for this connection. Attach is a claim, not a change: no tracker or key. */
+  async attachSession(taskId: string, sessionId: string): Promise<MutationResult<SessionClaim>> {
+    try {
+      const value = await this.connection.api().sessionsAttach(taskId, sessionId);
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
+    }
+  }
+
+  /** Releases the steer claim. A no-op on the daemon when this connection does not hold it. */
+  async detachSession(taskId: string, sessionId: string): Promise<MutationResult<SessionClaim>> {
+    try {
+      const value = await this.connection.api().sessionsDetach(taskId, sessionId);
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
+    }
+  }
+
+  /** Not idempotent: a steer is never auto-retried, so no tracker or key. An unknown outcome comes back as an error. */
+  async steerSession(taskId: string, sessionId: string, message: string): Promise<MutationResult<SessionSteer>> {
+    try {
+      const value = await this.connection.api().sessionsSteer(taskId, sessionId, message);
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: asDaemonError(error) };
     }
   }
 
@@ -430,7 +565,7 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
-  /** Sends the user's message to a task; queues while Running/Waiting/Queued/Created or steers when delivery="steer" (DPES-1106, DPES-1133). */
+  /** Sends the user's message to a task: queued for its next run (a finished task is reopened), or steered when delivery="steer" (DPES-1106, DPES-1133). User-only; the key is reused only while the outcome is unknown. */
   async messageTask(taskId: string, text: string, delivery?: TaskMessageDelivery): Promise<MutationResult<boolean>> {
     const scope = `message:${taskId}`;
     const key = this.tracker.keyFor(scope, delivery ? `${delivery}\0${text}` : text);

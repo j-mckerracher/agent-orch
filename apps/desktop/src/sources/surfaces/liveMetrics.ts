@@ -17,10 +17,10 @@
  */
 import type { ConnectionManager } from "../../daemon/connection";
 import { DaemonError, asDaemonError, isMissingFeature, presentError } from "../../daemon/errors";
-import type { HostMeterWire, HostMetricsWire } from "../../daemon/hostMetrics";
+import type { HostAdmissionWire, HostMeterWire, HostMetricsWire } from "../../daemon/hostMetrics";
 import { measured, notOk, observation, okResult, oldest } from "./result";
 import { parseInstant } from "./instant";
-import type { Measured, MeterValue, Observation, Provenance, SurfaceResult, SystemMetrics, SystemMetricsSource } from "./types";
+import type { AdmissionReason, LaunchAdmission, Measured, MeterValue, Observation, Provenance, SurfaceResult, SystemMetrics, SystemMetricsSource } from "./types";
 
 const SCHEMA_VERSION = 1;
 /** The daemon samples at most every 500 ms; polling faster only re-reads the cache. */
@@ -113,6 +113,29 @@ function mapGpu(meters: readonly HostMeterWire[], nowMs: number): Measured<Meter
   return failed.find((item) => item.status === "unavailable") ?? failed.find((item) => item.status === "unknown") ?? failed[0];
 }
 
+/** Every start-gate reason this app knows; the `Record` stops compiling until a new code is listed. */
+const KNOWN_ADMISSION_REASONS: Record<AdmissionReason, true> = {
+  admitted: true,
+  admitted_metric_unknown: true,
+  running_agents_at_limit: true,
+  cpu_over_threshold: true,
+  memory_over_threshold: true,
+  disk_over_threshold: true,
+};
+const isAdmissionReason = (code: unknown): code is AdmissionReason =>
+  typeof code === "string" && Object.hasOwn(KNOWN_ADMISSION_REASONS, code);
+
+/** The start gate. An older daemon omits it, and a malformed object is treated the same way. */
+function mapAdmission(admission: HostAdmissionWire | undefined): LaunchAdmission | undefined {
+  if (!admission || !Array.isArray(admission.deferred_task_ids)) return undefined;
+  const deferredTasks = admission.deferred_task_ids.length;
+  // While tasks wait, the check that held them back: a later admitted check overwrites `decision`.
+  const held = deferredTasks > 0 ? admission.deferred_decision : null;
+  // Older daemons omit deferred_decision; for them the last decision is the only reason available.
+  const code = (held ?? admission.decision)?.reason_code;
+  return { deferredTasks, reason: isAdmissionReason(code) ? code : null };
+}
+
 /** Maps one `host.metrics` result. Exported for tests. */
 export function mapHostMetrics(wire: HostMetricsWire, nowMs: number): SurfaceResult<SystemMetrics> {
   if (typeof wire !== "object" || wire === null || !Array.isArray(wire.meters)) {
@@ -123,13 +146,14 @@ export function mapHostMetrics(wire: HostMetricsWire, nowMs: number): SurfaceRes
   }
   // A null or non-object entry is treated as a meter the daemon did not list.
   const meters = wire.meters.filter((item): item is HostMeterWire => typeof item === "object" && item !== null);
-  const data: SystemMetrics = {
+  const readings = {
     cpu: mapSingle(meters, "cpu", nowMs),
     memory: mapSingle(meters, "memory", nowMs),
     disk: mapSingle(meters, "disk", nowMs),
     gpu: mapGpu(meters, nowMs),
   };
-  const observed = Object.values(data).flatMap((item) => (item.status === "ok" ? [{ observedAt: item.observedAt, ageMs: item.ageMs }] : []));
+  const observed = Object.values(readings).flatMap((item) => (item.status === "ok" ? [{ observedAt: item.observedAt, ageMs: item.ageMs }] : []));
+  const data: SystemMetrics = { ...readings, admission: mapAdmission(wire.admission) };
   return okResult(PROVENANCE, data, oldest(observed) ?? observation(nowMs));
 }
 

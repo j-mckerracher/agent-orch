@@ -26,25 +26,26 @@ fn task_with_sessions(api: &DaemonApi, sessions: &[(&str, &str)]) {
     };
     use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
 
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "Usage".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "Usage".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::ReportOnly,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition("task-1", TaskEvent::Admit).unwrap();
     api.store
@@ -145,7 +146,10 @@ fn token_warning_uses_deduplicated_receipts_and_the_requested_day() {
     assert_eq!(first["token_warnings"]["state"], "ok");
     let rules = &first["token_warnings"]["rules"];
     assert_eq!(rules[0]["observed"], "20");
-    assert_eq!(rules[0]["exceeded"], false, "equality does not exceed");
+    assert!(
+        rules[0]["exceeded"].is_null(),
+        "equality does not exceed, and the silent session keeps the count a lower bound"
+    );
     assert!(
         rules[1]["observed"].is_null(),
         "missing cache count stays unknown"
@@ -175,9 +179,10 @@ fn token_warning_uses_deduplicated_receipts_and_the_requested_day() {
         api.usage_summary(around_now()).unwrap()["token_warnings"]["rules"][0]["observed"],
         "19"
     );
-    assert_eq!(
-        api.usage_summary(around_now()).unwrap()["token_warnings"]["rules"][0]["exceeded"],
-        false
+    assert!(
+        api.usage_summary(around_now()).unwrap()["token_warnings"]["rules"][0]["exceeded"]
+            .is_null(),
+        "the silent session keeps usage partial, so a count below the limit is unknown"
     );
     let tomorrow = json!({
         "timezone": "UTC", "utc_offset_seconds": 0,
@@ -223,6 +228,46 @@ fn non_file_token_warning_configuration_is_disclosed_and_usage_still_records() {
     assert_eq!(summary["token_warnings"]["state"], "invalid_configuration");
     assert_eq!(summary["token_warnings"]["rules"], json!([]));
     assert_eq!(provider(&summary, "codex")["reported"]["output_tokens"], 20);
+}
+
+#[test]
+fn a_receipt_without_the_metric_keeps_its_provider_unknown_below_the_limit() {
+    let (directory, api) = new_api();
+    task_with_sessions(&api, &[("s-codex", "codex"), ("s-pi", "pi")]);
+    std::fs::write(
+        directory.path().join("usage-token-warnings.json"),
+        r#"{"schema_version":1,"rules":[
+          {"provider":"codex","metric":"output_tokens","limit":100},
+          {"provider":"pi","metric":"output_tokens","limit":100}
+        ]}"#,
+    )
+    .unwrap();
+    let now = now_ms();
+    let mut without_output = receipt("s-codex", "turn:1", now);
+    without_output.output_tokens = None;
+    api.store.record_usage_receipt(&without_output).unwrap();
+    api.store
+        .record_usage_receipt(&receipt("s-codex", "turn:2", now))
+        .unwrap();
+    api.store
+        .record_usage_receipt(&receipt("s-pi", "turn:1", now))
+        .unwrap();
+    api.store
+        .record_usage_receipt(&receipt("s-pi", "turn:2", now))
+        .unwrap();
+
+    let summary = api.usage_summary(around_now()).unwrap();
+    let rules = &summary["token_warnings"]["rules"];
+    assert_eq!(rules[0]["observed"], "20");
+    assert!(
+        rules[0]["exceeded"].is_null(),
+        "one codex receipt lacks output, so 20 is only a lower bound"
+    );
+    assert_eq!(rules[1]["observed"], "40");
+    assert_eq!(
+        rules[1]["exceeded"], false,
+        "every pi receipt reports output"
+    );
 }
 
 #[test]

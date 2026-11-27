@@ -61,6 +61,8 @@ export interface DefaultsDraft {
   branchPrefix: string;
   checks: string[];
   mergeMethod: string;
+  /** Canonical agent id; empty means the machine default agent. */
+  agent: string;
   rules: string;
 }
 
@@ -79,6 +81,7 @@ export function draftOf(defaults: ProjectDefaults): DefaultsDraft {
     branchPrefix: defaults.branchPrefix ?? "",
     checks: defaults.checks.map((command) => command.join(" ")),
     mergeMethod: defaults.mergeMethod,
+    agent: defaults.agent ?? "",
     rules: defaults.rules ?? "",
   };
 }
@@ -159,6 +162,7 @@ export function defaultsOf(draft: DefaultsDraft): ProjectDefaults {
     branchPrefix: draft.branchPrefix.trim() === "" ? null : draft.branchPrefix.trim(),
     checks: commandsOf(draft),
     mergeMethod: draft.mergeMethod,
+    agent: draft.agent === "" ? null : draft.agent,
     rules: normalizeRules(draft.rules),
   };
 }
@@ -170,8 +174,11 @@ export function sameDefaults(a: ProjectDefaults, b: ProjectDefaults): boolean {
 /** Plain words for a failed save. The daemon is the authority, so its refusal is explained, not second-guessed. */
 export function saveFailureText(error: DaemonError): string {
   switch (error.kind) {
-    case "invalid-params":
-      return "The daemon refused these values. The base branch may not exist in this repository, the prefix may use orchestrator/, or full verification may have no checks. Nothing was changed.";
+    case "invalid-params": {
+      const detail = error.message.trim();
+      const refusal = "The daemon refused these values. The base branch may not exist in this repository, the prefix may use orchestrator/, or full verification may have no checks.";
+      return detail === "" ? `${refusal} Nothing was changed.` : `${refusal} ${detail} Nothing was changed.`;
+    }
     case "forbidden":
       return "Only the app that started the service can change project defaults. Nothing was changed.";
     case "timeout":
@@ -190,6 +197,7 @@ export function mapDefaults(wire: ProjectDefaultsWire): ProjectDefaults {
     branchPrefix: wire.branch_prefix,
     checks: wire.checks,
     mergeMethod: wire.merge_method,
+    agent: wire.agent,
     rules: wire.rules ?? null,
   };
 }
@@ -201,6 +209,7 @@ function wireOf(defaults: ProjectDefaults): ProjectDefaultsWire {
     branch_prefix: defaults.branchPrefix,
     checks: defaults.checks,
     merge_method: defaults.mergeMethod,
+    agent: defaults.agent,
     rules: defaults.rules,
   };
 }
@@ -227,5 +236,7 @@ export function createLiveProjectDefaults(
         throw error;
       }
     },
+    effectivePolicy: (projectId, choice) =>
+      liveRead(provenance, now, () => connection.api().projectsEffectivePolicy({ project_id: projectId, ...choice })),
   };
 }

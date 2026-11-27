@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -21,6 +22,15 @@ use orchestrator_store::{SqliteStore, Store};
 use serde_json::{json, Value};
 
 pub const PROJECT_ID: &str = "e2e-project";
+
+/// Base for seeded tasks no executor launches from; a launching repo passes its real HEAD.
+pub const NO_REPO_BASE: &str = "1111111111111111111111111111111111111111";
+
+/// Standard assignment for a seeded task, as `tasks.submit` records one by default.
+pub fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
+    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
+        .expect("provisional standard assignment")
+}
 
 /// The treehouse binary the seeded worktrees are leased from, from `AGENT_ORCH_TREEHOUSE_PROGRAM`.
 pub fn bundled_treehouse(data_dir: &Path) -> Treehouse {
@@ -125,25 +135,26 @@ pub fn seed_review(data_dir: &Path, repo: &Path, worktrees: &Path, task_id: &str
             })
             .expect("project");
     }
+    let contract = TaskContract {
+        id: task_id.into(),
+        project_id: PROJECT_ID.into(),
+        parent_id: None,
+        objective: "Review one candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
     store
-        .create(&TaskContract {
-            id: task_id.into(),
-            project_id: PROJECT_ID.into(),
-            parent_id: None,
-            objective: "Review one candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "codex".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &assignment_for(&contract, &base))
         .expect("task");
     for event in [
         TaskEvent::Admit,
@@ -163,14 +174,37 @@ pub fn seed_review(data_dir: &Path, repo: &Path, worktrees: &Path, task_id: &str
         })
         .expect("workspace");
     let run_id = format!("{task_id}-verification");
+    // A real check runs in the candidate worktree and must pass; the run records that command.
+    let check = ["diff", "--check", base.as_str(), candidate.as_str()];
+    git(&worktree_path, &check);
+    let reference = assignment_for(&contract, &base).reference(task_id);
     store
-        .add_verification_run(&VerificationRun {
-            id: run_id.clone(),
-            task_id: task_id.into(),
-            commit: candidate.clone(),
-            status: "passed".into(),
-            log_path: None,
-        })
+        .record_verification_result(
+            &VerificationRun {
+                id: run_id.clone(),
+                task_id: task_id.into(),
+                commit: candidate.clone(),
+                status: "passed".into(),
+                log_path: None,
+            },
+            100,
+            200,
+            &json!({
+                "gate": "commands",
+                "status": "passed",
+                "selection": {
+                    "commands": [["git", "diff", "--check", base, candidate]],
+                    "reason": "full command set",
+                    "decision": reference,
+                },
+                "commands": [{
+                    "program": "git",
+                    "args": ["diff", "--check", base, candidate],
+                    "status": "Passed",
+                    "exit_code": 0,
+                }],
+            }),
+        )
         .expect("verification");
 
     json!({

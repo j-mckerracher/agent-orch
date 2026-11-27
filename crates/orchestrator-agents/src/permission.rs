@@ -7,6 +7,9 @@
 
 use orchestrator_core::permission::PermissionLevel;
 
+/// The agents a task can run on: those with a task mapping above Restricted.
+pub const TASK_AGENTS: [&str; 3] = ["codex", "claude-code", "github-copilot"];
+
 /// The name of the argument mapping a task launch runs with, recorded on its
 /// launch event. `None` when the agent has no task mapping for the level, which
 /// submission refuses (Extended on Codex).
@@ -50,5 +53,16 @@ mod tests {
             assert!(task_profile(agent, PermissionLevel::Extended).is_some());
         }
         assert_eq!(task_profile("pi", PermissionLevel::Restricted), None);
+    }
+
+    #[test]
+    fn task_agents_are_exactly_the_agents_with_a_task_mapping() {
+        for agent in ["codex", "claude-code", "github-copilot", "pi"] {
+            assert_eq!(
+                TASK_AGENTS.contains(&agent),
+                task_profile(agent, PermissionLevel::Auto).is_some(),
+                "{agent}"
+            );
+        }
     }
 }

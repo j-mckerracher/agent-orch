@@ -187,7 +187,8 @@ fn submit(client: &mut Rpc, project: &str, key: &str, work_item: Option<Value>) 
         "delivery": "ReportOnly",
         "autonomy": "WorkspaceWrites",
         "max_retries": 0,
-        "max_repairs": 0
+        "max_repairs": 0,
+        "profile": "standard"
     });
     if let Some(item) = work_item {
         contract["work_item"] = item;

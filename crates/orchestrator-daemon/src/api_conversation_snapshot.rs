@@ -20,6 +20,7 @@ use orchestrator_core::memory::{budget, is_stale, MemoryKind, MemoryScope, MAX_T
 use orchestrator_core::orchestrator_action::{
     ActionAuthority, ActionKind, MAX_AUTONOMOUS_PER_TURN, TASK_AGENTS,
 };
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::workstream::{AcceptanceGate, GateState, Objective, Workstream};
 use orchestrator_store::{
@@ -29,6 +30,7 @@ use orchestrator_store::{
 use super::actions::decision_scope;
 use super::conversation_agent::sanitize;
 use super::conversation_runtime::Choice;
+use super::landing_api::landing_of;
 use super::load::LoadReading;
 use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 
@@ -1158,11 +1160,8 @@ fn pull_requests(store: &SqliteStore) -> Option<Block> {
         .iter()
         .filter(|row| {
             *aimed.entry(row.project_id.clone()).or_insert_with(|| {
-                store
-                    .project_defaults(&row.project_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|defaults| defaults.mode != "local-only")
+                landing_of(store, &row.project_id)
+                    .is_ok_and(|(mode, _)| mode != ProjectMode::LocalOnly)
             })
         })
         .map(|row| {
@@ -1903,25 +1902,26 @@ mod tests {
     }
 
     fn make_task_in(store: &SqliteStore, project_id: &str, id: &str, objective: &str) {
+        let contract = TaskContract {
+            id: id.into(),
+            project_id: project_id.into(),
+            parent_id: None,
+            objective: objective.into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::ReportOnly,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            title: None,
+        };
         store
-            .create(&TaskContract {
-                id: id.into(),
-                project_id: project_id.into(),
-                parent_id: None,
-                objective: objective.into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::None,
-                delivery: DeliveryPolicy::ReportOnly,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 0,
-                max_repairs: 0,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-                title: None,
-            })
+            .create(&contract, &crate::base_resolver::test_assignment(&contract))
             .unwrap();
     }
 
@@ -2052,7 +2052,9 @@ mod tests {
                 base_branch: Some("release-canary-9z".to_owned()),
                 branch_prefix: Some("canary-prefix/".to_owned()),
                 checks: vec![vec!["cargo".to_owned(), "--token-canary-77".to_owned()]],
+                focused_checks: Vec::new(),
                 merge_method: "squash".to_owned(),
+                agent: None,
                 rules: None,
                 updated_at: String::new(),
             })

@@ -166,6 +166,7 @@ describe("DaemonApi placeholder-id guard", () => {
         project_id: "/p",
         objective: "o",
         kind: "Implement",
+        profile: "standard",
         agent: "a",
         dependencies: ["fixture:task-queued"],
         verification: "None",

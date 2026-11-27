@@ -108,6 +108,22 @@ pub enum AgentEvent {
     ProtocolError {
         message: String,
     },
+    /// One raw stderr line. Diagnostic only: never a turn outcome, and not
+    /// agent liveness or usage.
+    StderrLine {
+        text: StderrText,
+    },
+}
+
+/// One line of an agent's raw stderr, kept for the output tail. It may hold
+/// secrets, so Debug never prints the text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StderrText(pub String);
+
+impl std::fmt::Debug for StderrText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StderrText(<redacted {} bytes>)", self.0.len())
+    }
 }
 
 /// The caller's answer to an `ApprovalRequested` or `PlanProposed` event.
@@ -167,6 +183,15 @@ pub enum AgentExit {
     },
 }
 
+/// What Pi did with one steering message, as Pi reported it (DPES-1095).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerDisposition {
+    /// An input handler consumed the message.
+    Handled,
+    /// Pi queued the message for a later model call.
+    Queued,
+}
+
 #[derive(Debug, Error)]
 pub enum AgentError {
     #[error("agent binary not found: {0}")]
@@ -179,6 +204,12 @@ pub enum AgentError {
     /// pin refused it. No process was started.
     #[error("agent unavailable: {0}")]
     Unavailable(String),
+    /// The agent runs but takes no operator input (DPES-1095).
+    #[error("agent does not accept steering input")]
+    SteerUnsupported,
+    /// The agent refused an operator steer, so the message was not delivered (DPES-1095).
+    #[error("agent refused steering: {0}")]
+    SteerRefused(String),
 }
 
 #[async_trait]
@@ -213,6 +244,32 @@ pub trait AgentHandle: Send {
     /// Consume the stream until the process has exited and return the
     /// terminal outcome.
     async fn wait(&mut self) -> Result<AgentExit>;
+    /// Whether this handle takes operator steering input. Only Pi does; every other
+    /// harness keeps this default, so a steer to it is refused, never faked.
+    fn accepts_steer(&self) -> bool {
+        false
+    }
+    /// Delivers one operator message to a running agent. Called only when
+    /// [`AgentHandle::accepts_steer`] is true.
+    async fn steer(&mut self, message: &str) -> Result<SteerDisposition> {
+        let _ = message;
+        Err(AgentError::SteerUnsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_never_prints_raw_stderr_text() {
+        let event = AgentEvent::StderrLine {
+            text: StderrText("top-secret-line".to_owned()),
+        };
+        let debug = format!("{event:?}");
+        assert!(!debug.contains("top-secret-line"));
+        assert!(debug.contains("<redacted 15 bytes>"));
+    }
 }
 
 #[async_trait]

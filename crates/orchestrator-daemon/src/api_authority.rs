@@ -36,7 +36,7 @@ use orchestrator_store::{
 
 use super::actions::map_resolve_error;
 use super::conversation_runtime::level_may_act_unattended;
-use super::projects_defaults::{envelope_for, project_id_for_code, typed};
+use super::projects_defaults::{envelope_for, project_id_for_code};
 use super::*;
 
 /// The approver an autonomous run records: the orchestrator agent itself. Its proposal names the
@@ -303,20 +303,22 @@ impl DaemonApi {
     }
 
     /// The one-task override a task proposed from the user turn `turn_id` carries: its delivery
-    /// when that departs from the project's default, with the user's `words`. `None` when it
-    /// does not depart, or the default cannot be read. Nothing reads it for another task.
+    /// when that departs from the project's default, with the user's `words`. `None` when the
+    /// task inherits its delivery, when it does not depart, or the default cannot be read.
+    /// Nothing reads it for another task.
     pub(super) fn delivery_override(
         &self,
         contract: &TaskSubmission,
         words: &str,
         turn_id: &str,
     ) -> Option<TaskOverride> {
+        let chosen = contract.delivery?;
         let default = self.project_default_delivery(&contract.project_id, contract.kind)?;
-        (contract.delivery != default).then(|| TaskOverride {
+        (chosen != default).then(|| TaskOverride {
             task_id: String::new(),
             field: "delivery".to_owned(),
             project_default: delivery_name(default).to_owned(),
-            chosen: delivery_name(contract.delivery).to_owned(),
+            chosen: delivery_name(chosen).to_owned(),
             user_words: words.to_owned(),
             turn_id: turn_id.to_owned(),
             created_at: String::new(),
@@ -332,7 +334,7 @@ impl DaemonApi {
             .store
             .project_defaults(project_id)
             .ok()?
-            .map(|row| typed(&row).mode.delivery());
+            .map(|row| row.typed().mode.delivery());
         let preferred = match (kind, mode) {
             (TaskKind::Investigate, _) => DeliveryPolicy::ReportOnly,
             (TaskKind::Implement, Some(delivery)) => delivery,

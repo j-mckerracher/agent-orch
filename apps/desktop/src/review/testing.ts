@@ -1,6 +1,6 @@
 // Test doubles for the ReviewClient and ReviewEvidenceSource interfaces.
 import { DaemonError, type DaemonErrorKind } from "../daemon/errors";
-import type { Approval, TaskRecord } from "../daemon/types";
+import type { Approval, AssignmentProfile, TaskAssignmentWire, TaskRecord } from "../daemon/types";
 import { digestHex } from "./binding";
 import type { ReviewClient, ReviewConnection, ReviewNotice } from "./client";
 import type { ReviewEvidence, ReviewEvidenceResult, ReviewEvidenceSource } from "./sources";
@@ -21,7 +21,7 @@ export function approval(overrides: Partial<Approval> & { taskId?: string; commi
   };
 }
 
-export function taskRecord(id = "task-1", project = "project-1", delivery: "LocalReview" | "ReportOnly" = "LocalReview"): TaskRecord {
+export function taskRecord(id = "task-1", project = "project-1", delivery: "LocalReview" | "ReportOnly" = "LocalReview", assignment: TaskAssignmentWire | null = null): TaskRecord {
   return {
     contract: {
       id,
@@ -42,6 +42,22 @@ export function taskRecord(id = "task-1", project = "project-1", delivery: "Loca
     sessions: [],
     events: [],
     version: 2,
+    assignment,
+  };
+}
+
+/** The assignment the daemon stores at admission; `base_commit` is the fixture base. */
+export function assignmentFixture(profile: AssignmentProfile = "standard"): TaskAssignmentWire {
+  return {
+    profile,
+    stage: "provisional",
+    reason_codes: ["PROVISIONAL_ASSIGNMENT"],
+    evidence_obligations: ["verification-run"],
+    policy_version: "assignment-profile-policy-v1",
+    policy_source: "docs/assignment-profile-policy-v1.md",
+    policy_digest: `sha256:${"c".repeat(64)}`,
+    contract_digest: `sha256:${"d".repeat(64)}`,
+    base_commit: BASE,
   };
 }
 
@@ -81,6 +97,7 @@ export function evidenceFor(a: Approval, overrides: Partial<ReviewEvidence> = {}
       outcome: "passed",
       summary: "ok",
       checks: [{ name: "tests", outcome: "passed" }],
+      escalation: null,
     },
     ...overrides,
   };

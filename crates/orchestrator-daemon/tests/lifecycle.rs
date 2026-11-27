@@ -13,6 +13,8 @@
 //! availability or a surviving client alone proves nothing, and nothing here
 //! uses fixtures.
 
+mod support;
+
 use orchestrator_ipc::{Capability, Client, CloseReason, Relay, RelayEvent};
 use serde_json::{json, Value};
 use std::fs;
@@ -22,6 +24,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
+use support::process::clear_admission_env;
 
 const WAIT: Duration = Duration::from_secs(30);
 /// A client call may span slow daemon work on a slow host; the production
@@ -393,24 +396,23 @@ fn scenario(base: &Path) {
             task_id: None,
         });
     });
-    let mut daemon = Daemon(
-        Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"))
-            .arg("--data-dir")
-            .arg(&data)
-            // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
-            .env("AGENT_ORCH_LOAD_GATE", "off")
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("AGENT_ORCH_CODEX_PROGRAM", &agent)
-            .env("AGENT_ORCH_CLAUDE_PROGRAM", &nonexistent)
-            .env("AGENT_ORCH_PI_PROGRAM", &nonexistent)
-            .env(AGENT_ROLE, &pid_file)
-            .env("AGENT_ORCH_ENV_PASSTHROUGH", AGENT_ROLE)
-            .stdout(Stdio::from(log.try_clone().unwrap()))
-            .stderr(Stdio::from(log))
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
+    command
+        .arg("--data-dir")
+        .arg(&data)
+        // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
+        .env("AGENT_ORCH_LOAD_GATE", "off")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("AGENT_ORCH_CODEX_PROGRAM", &agent)
+        .env("AGENT_ORCH_CLAUDE_PROGRAM", &nonexistent)
+        .env("AGENT_ORCH_PI_PROGRAM", &nonexistent)
+        .env(AGENT_ROLE, &pid_file)
+        .env("AGENT_ORCH_ENV_PASSTHROUGH", AGENT_ROLE)
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log));
+    clear_admission_env(&mut command);
+    let mut daemon = Daemon(command.spawn().unwrap());
     let project = call(&data, "projects.register", |client| {
         client.projects_register(&repo.display().to_string()).ok()
     });
@@ -440,7 +442,8 @@ fn scenario(base: &Path) {
                     "delivery": "ReportOnly",
                     "autonomy": "WorkspaceWrites",
                     "max_retries": 0,
-                    "max_repairs": 0
+                    "max_repairs": 0,
+                    "profile": "standard"
                 }
             }))
             .ok()

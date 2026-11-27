@@ -5,7 +5,8 @@
 use orchestrator_store::LineageRelation;
 
 use super::actions_task_tests::{
-    failed_task, register_project, running_task, submit_queued, task_count, verifying_task, ALPHA,
+    assert_provisional_standard, clear_assignment, failed_task, register_project, running_task,
+    submit_queued, task_count, verifying_task, ALPHA,
 };
 use super::actions_tests::{call, create_workstream, new_api};
 use super::*;
@@ -99,6 +100,7 @@ fn add_task_admits_and_links_one_task_and_a_replay_returns_the_same_task() {
             "autonomy": "WorkspaceWrites",
             "max_retries": 0,
             "max_repairs": 0,
+            "profile": "standard",
         },
         "idempotency_key": "add-1",
     });
@@ -136,6 +138,7 @@ fn add_task_to_a_foreign_objective_or_an_archived_workstream_creates_no_task() {
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 0,
                 "max_repairs": 0,
+                "profile": "standard",
             },
             "idempotency_key": key,
         })
@@ -274,6 +277,7 @@ fn split_refuses_a_task_an_unfinished_task_depends_on() {
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 0,
                 "max_repairs": 0,
+                "profile": "standard",
             },
         }),
     )
@@ -306,6 +310,7 @@ fn combine_merges_tasks_into_one_with_their_outside_dependencies() {
                 "autonomy": "WorkspaceWrites",
                 "max_retries": 0,
                 "max_repairs": 0,
+                "profile": "standard",
             },
         }),
     )
@@ -477,5 +482,162 @@ fn set_task_policy_replaces_the_task_and_refuses_an_empty_or_unchanged_patch() {
     assert_eq!(record.contract.max_repairs, 3);
     assert_eq!(record.contract.max_retries, 1);
     assert_eq!(api.store.get(&task).unwrap().state, TaskState::Cancelled);
+    let journal = api.store.task_events_after(&task, 0, 100).unwrap();
+    assert!(journal.iter().any(|row| {
+        row.kind == "policy.changed" && row.payload["replacement_task_id"] == created[0]
+    }));
     assert_eq!(task_count(&api), 2);
+}
+
+fn submit_with_profile(api: &DaemonApi, key: &str, profile: &str) -> String {
+    let submitted = call(
+        api,
+        "tasks.submit",
+        json!({
+            "idempotency_key": key,
+            "contract": {
+                "project_id": ALPHA,
+                "objective": format!("Work {key}"),
+                "kind": "Implement",
+                "agent": "codex",
+                "dependencies": [],
+                "verification": "None",
+                "delivery": "ReportOnly",
+                "autonomy": "WorkspaceWrites",
+                "max_retries": 0,
+                "max_repairs": 0,
+                "profile": profile,
+            },
+        }),
+    )
+    .unwrap();
+    submitted["contract"]["id"].as_str().unwrap().to_owned()
+}
+
+fn combined_profile(
+    first: &str,
+    second: &str,
+) -> orchestrator_core::assignment_profile::AssignmentProfile {
+    let (_directory, api) = new_api();
+    let (workstream, _, _) = plan(&api);
+    let tasks = [
+        submit_with_profile(&api, "p-first", first),
+        submit_with_profile(&api, "p-second", second),
+    ];
+    for task in &tasks {
+        link(&api, &workstream, task, None);
+    }
+    let result = call(
+        &api,
+        "workstreams.combine_tasks",
+        json!({
+            "workstream_id": workstream,
+            "task_ids": tasks,
+            "objective": "Both at once",
+            "idempotency_key": "c-profile",
+        }),
+    )
+    .unwrap();
+    let created = ids(&result["created"]);
+    api.store
+        .get(&created[0])
+        .unwrap()
+        .assignment
+        .unwrap()
+        .profile()
+}
+
+#[test]
+fn combine_admits_the_strictest_profile_of_its_sources_in_either_order() {
+    use orchestrator_core::assignment_profile::AssignmentProfile::HighRisk;
+    assert_eq!(combined_profile("docs-only", "high-risk"), HighRisk);
+    assert_eq!(combined_profile("high-risk", "docs-only"), HighRisk);
+}
+
+#[test]
+fn combine_counts_a_task_admitted_before_decisions_as_standard() {
+    use orchestrator_core::assignment_profile::AssignmentProfile::Standard;
+    let (directory, api) = new_api();
+    let (workstream, _, legacy) = plan(&api);
+    let small = submit_with_profile(&api, "p-small", "small");
+    link(&api, &workstream, &small, None);
+    clear_assignment(directory.path(), &legacy);
+
+    let result = call(
+        &api,
+        "workstreams.combine_tasks",
+        json!({
+            "workstream_id": workstream,
+            "task_ids": [small, legacy],
+            "objective": "Both at once",
+            "idempotency_key": "c-legacy",
+        }),
+    )
+    .unwrap();
+
+    let created = ids(&result["created"]);
+    assert_eq!(
+        api.store
+            .get(&created[0])
+            .unwrap()
+            .assignment
+            .unwrap()
+            .profile(),
+        Standard
+    );
+}
+
+#[test]
+fn split_of_a_task_admitted_before_decisions_admits_standard_copies() {
+    let (directory, api) = new_api();
+    let (workstream, _, task) = plan(&api);
+    clear_assignment(directory.path(), &task);
+
+    let result = split(&api, &workstream, &task, "k-legacy").unwrap();
+
+    for created in ids(&result["created"]) {
+        assert_provisional_standard(&api, &created);
+    }
+}
+
+#[test]
+fn reassign_of_a_task_admitted_before_decisions_admits_a_standard_copy() {
+    let (directory, api) = new_api();
+    let (workstream, _, task) = plan(&api);
+    clear_assignment(directory.path(), &task);
+
+    let result = call(
+        &api,
+        "workstreams.reassign_task",
+        json!({
+            "workstream_id": workstream,
+            "task_id": task,
+            "agent": "claude-code",
+            "idempotency_key": "re-legacy",
+        }),
+    )
+    .unwrap();
+
+    assert_provisional_standard(&api, &ids(&result["created"])[0]);
+}
+
+#[test]
+fn set_task_policy_of_a_task_admitted_before_decisions_admits_a_standard_copy() {
+    let (directory, api) = new_api();
+    let (workstream, _, task) = plan(&api);
+    clear_assignment(directory.path(), &task);
+
+    let result = call(
+        &api,
+        "workstreams.set_task_policy",
+        json!({
+            "workstream_id": workstream,
+            "task_id": task,
+            "max_repairs": 3,
+            "idempotency_key": "p-legacy",
+        }),
+    )
+    .unwrap();
+
+    assert_provisional_standard(&api, &ids(&result["created"])[0]);
 }

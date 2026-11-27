@@ -17,7 +17,9 @@ use orchestrator_core::approval::{
     ActionMismatch, Actor, Approval, ApprovalAction, ApprovalActionKind, ApprovalError,
     ApprovalEvent, ApproverAllowlist, ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
+use orchestrator_core::contract::TaskContract;
 use orchestrator_core::decomposition::{validate_proposal, ValidatedPlan};
 use orchestrator_core::records::{Project, VerificationRun};
 use orchestrator_core::scheduler::{
@@ -262,6 +264,11 @@ fn candidate(workspace: &TestWorkspace, task_id: &str, path: &str, contents: &st
     Candidate { worktree, sha }
 }
 
+fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
+    TaskAssignment::provisional(AssignmentProfile::Standard, contract, base)
+        .expect("provisional standard assignment")
+}
+
 fn register_plan(store: &SqliteStore, plan: &ValidatedPlan, repository_path: &Path) {
     store
         .register_project(&Project {
@@ -270,9 +277,10 @@ fn register_plan(store: &SqliteStore, plan: &ValidatedPlan, repository_path: &Pa
             settings: json!({}),
         })
         .expect("register project");
+    let base = git(repository_path, &["rev-parse", "HEAD"]);
     for task in plan.tasks() {
         store
-            .create(task.contract())
+            .create(task.contract(), &assignment_for(task.contract(), &base))
             .expect("persist task contract");
     }
     for task in plan.tasks() {
@@ -316,6 +324,29 @@ fn verify_candidate(
             cancel: None,
         },
     )
+}
+
+/// A policy whose one trusted command passes, so the run executes a real check. Delivery refuses a
+/// run that executed no command unless an admitted docs-only decision covers it.
+fn passing_policy(repository: &Repository) -> GitVerificationPolicy {
+    let command = CommandSpec {
+        program: "git".into(),
+        args: ["rev-parse", "--verify", "--quiet", "HEAD"]
+            .map(Into::into)
+            .into(),
+    };
+    let mut execution_trust = ExecutionTrustPolicy::default();
+    execution_trust
+        .trust_command(repository, command.clone())
+        .expect("trust exact validation command");
+    GitVerificationPolicy {
+        validation_commands: vec![ValidationCommand {
+            command,
+            timeout: Duration::from_secs(5),
+        }],
+        execution_trust,
+        ..GitVerificationPolicy::default()
+    }
 }
 
 fn persist_verification(store: &SqliteStore, result: &VerificationResult) -> VerificationRun {
@@ -684,13 +715,13 @@ fn delivery_requires_exact_approval_and_reapproval_after_candidate_change() {
     let mut store = SqliteStore::new(&workspace.database_path).expect("open test database");
     register_plan(&store, &plan, &workspace.primary_path);
     let mut candidate = candidate(&workspace, &ids[0], "candidate-a.txt", "first\n");
-    let default_policy = GitVerificationPolicy::default();
+    let policy = passing_policy(&workspace.repository);
     let first_result = verify_candidate(
         &workspace.repository,
         &ids[0],
         &candidate,
         "verification-first-candidate",
-        &default_policy,
+        &policy,
     );
     assert_eq!(first_result.status, VerificationStatus::Passed);
     let first_run = persist_verification(&store, &first_result);
@@ -769,7 +800,7 @@ fn delivery_requires_exact_approval_and_reapproval_after_candidate_change() {
         &ids[0],
         &candidate,
         "verification-changed-candidate",
-        &default_policy,
+        &policy,
     );
     assert_eq!(changed_result.status, VerificationStatus::Passed);
     let changed_run = persist_verification(&store, &changed_result);
@@ -941,7 +972,7 @@ fn run_restarting_workflow() -> WorkflowEvidence {
 
     let candidate_a = candidate(&workspace, &ids[0], "task-a.txt", "A\n");
     let candidate_b = candidate(&workspace, &ids[1], "task-b.txt", "B\n");
-    let policy = GitVerificationPolicy::default();
+    let policy = passing_policy(&workspace.repository);
     let result_a = verify_candidate(
         &workspace.repository,
         &ids[0],

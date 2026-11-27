@@ -10,10 +10,13 @@
 //!   or more meters for each of `cpu`, `memory`, `disk` and `gpu`. `state` is
 //!   `ok`, `unavailable` or `unsupported`; `value` is null unless `ok`.
 //! - Result also carries `admission`: `{enabled, thresholds, decision,
-//!   deferred_task_ids}`. `decision` is null until a start was considered, else
-//!   `{admitted, reason_code, breaches, unknown}`; `reason_code` is one of
-//!   `admitted`, `admitted_metric_unknown`, `running_agents_at_limit`,
-//!   `cpu_over_threshold`, `memory_over_threshold`, `disk_over_threshold`.
+//!   deferred_task_ids, deferred_decision}`. `decision` is null until a start
+//!   was considered, else `{admitted, reason_code, breaches, unknown}`;
+//!   `reason_code` is one of `admitted`, `admitted_metric_unknown`,
+//!   `running_agents_at_limit`, `cpu_over_threshold`, `memory_over_threshold`,
+//!   `disk_over_threshold`. `deferred_decision` has the same shape: the check
+//!   that deferred `deferred_task_ids`, kept when a later start in the same
+//!   pass was admitted; null when nothing is deferred.
 //!   Thresholds default off (`enabled` false); see `admission.rs`.
 //! - Never blocks: the handler copies a cache that a background thread fills.
 //!   The sampler starts with the executor, or on first use when there is none.
@@ -76,11 +79,20 @@ impl DaemonApi {
     }
 
     /// Start-admission state: thresholds, last decision and deferred tasks.
-    /// Not enabled (and no decision) when no threshold is configured or the
-    /// daemon has no executor.
+    /// `enabled` is false when no threshold is configured, but a start that was
+    /// considered is still recorded (as `admitted`). Without an executor `enabled`
+    /// is false and the rest are empty or null.
     fn admission_json(&self) -> Value {
         self.executor.as_ref().map_or_else(
-            || json!({"enabled": false, "thresholds": {}, "decision": null, "deferred_task_ids": []}),
+            || {
+                json!({
+                    "enabled": false,
+                    "thresholds": {},
+                    "decision": null,
+                    "deferred_task_ids": [],
+                    "deferred_decision": null,
+                })
+            },
             Executor::admission_json,
         )
     }

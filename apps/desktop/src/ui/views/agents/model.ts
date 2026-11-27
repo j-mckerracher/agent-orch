@@ -1,7 +1,7 @@
 /** Pure derivations for the Agents view (M7-14). No React, no I/O. */
 import { taskDisplayTitle, type Approval, type SessionEntry, type TaskRecord, type TaskState, type ToolsNoticeWire } from "../../../daemon/types";
 import type { PreviewTask, TaskRef } from "../../../sources/types";
-import type { PermissionLevel } from "../../../sources/surfaces/types";
+import type { PermissionLevel, TaskStall } from "../../../sources/surfaces/types";
 import { basename, matchesFilter } from "../../format";
 import { taskPermissionLevel } from "../workspace/permissionLevel";
 
@@ -43,6 +43,8 @@ export interface WorkRow {
   /** Null until the daemon's session list has loaded: session counts and rows are then unknown, never zero. */
   sessions: WorkSession[] | null;
   blocked: boolean;
+  /** The daemon's stall view of a running task; null when not stalled. */
+  stalled: TaskStall | null;
   /** The level the task ran with; null for a preview task, which has none. */
   permission: PermissionLevel | null;
   /** Tools the worker lacked; null when there were none, and always null for a preview task. */
@@ -88,6 +90,7 @@ export function rowFromTask(task: TaskRecord, entries: readonly SessionEntry[] |
     attempts: task.attempts.map((a) => ({ id: a.id, state: a.state, number: a.attempt_number })),
     sessions: entries === null ? null : [...sessions.values()],
     blocked,
+    stalled: task.stalled ? { forMs: task.stalled.for_ms } : null,
     permission: taskPermissionLevel(task),
     toolsNotice: task.tools_notice ?? null,
     timeline: [],
@@ -114,6 +117,7 @@ export function rowsFromPreview(previews: readonly PreviewTask[]): WorkRow[] {
     attempts: task.attempts.map((a, index) => ({ id: a.id, state: a.state, number: index + 1 })),
     sessions: task.sessions.map((s) => ({ id: s.id, state: s.state, adapter: null, attemptId: null })),
     blocked: false,
+    stalled: null,
     permission: null,
     toolsNotice: null,
     timeline: task.timeline,

@@ -31,6 +31,7 @@
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
+import { stallText } from "../format";
 import type { DaemonError } from "../../daemon/errors";
 import type {
   ActivitySnapshot,
@@ -153,13 +154,15 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
           <span className="activity-row-meta">
             {basename(entry.projectId)} · {agentDisplayName(entry.agent)} · {entry.taskId}
           </span>
-          {(isNext || waiting) && (
+          {(isNext || waiting || entry.stalled) && (
             <span className="activity-row-pills">
               {isNext && <Pill tone="info">First in queue</Pill>}
               {waiting && <Pill tone={waiting.tone}>{waiting.text}</Pill>}
+              {entry.stalled && <Pill tone="warn">Stalled</Pill>}
             </span>
           )}
           {entry.waiting && <span className="activity-row-meta">{entry.waiting.detail}</span>}
+          {entry.stalled && <span className="activity-row-meta">{stallText(entry.stalled)}</span>}
           {entry.waiting?.nextStep && <span className="activity-row-meta">Next step: {entry.waiting.nextStep}</span>}
           {cancelReason && <span id={reasonId} className="activity-row-meta">{cancelReason}</span>}
           {confirming ? (

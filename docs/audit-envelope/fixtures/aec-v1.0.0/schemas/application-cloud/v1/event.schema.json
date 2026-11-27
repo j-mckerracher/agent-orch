@@ -1,0 +1,651 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:motif:audit-event-contracts:application-cloud-event:v1",
+  "title": "Motif application/cloud audit event v1",
+  "description": "Closed application/cloud event structure. Trusted registry authorization and cross-event semantics are specified separately.",
+  "allOf": [
+    {"$ref": "#/$defs/base"},
+    {
+      "oneOf": [
+        {"$ref": "#/$defs/variants/authentication.accepted"},
+        {"$ref": "#/$defs/variants/authentication.rejected"},
+        {"$ref": "#/$defs/variants/authorization.accepted"},
+        {"$ref": "#/$defs/variants/authorization.rejected"},
+        {"$ref": "#/$defs/variants/task.admitted"},
+        {"$ref": "#/$defs/variants/task.rejected"},
+        {"$ref": "#/$defs/variants/run.dispatch.requested"},
+        {"$ref": "#/$defs/variants/run.dispatch.completed"},
+        {"$ref": "#/$defs/variants/run.dispatch.rejected"},
+        {"$ref": "#/$defs/variants/attempt.started"},
+        {"$ref": "#/$defs/variants/attempt.completed"},
+        {"$ref": "#/$defs/variants/agent.started"},
+        {"$ref": "#/$defs/variants/agent.completed"},
+        {"$ref": "#/$defs/variants/model.completed"},
+        {"$ref": "#/$defs/variants/tool.started"},
+        {"$ref": "#/$defs/variants/tool.completed"},
+        {"$ref": "#/$defs/variants/tool.rejected"},
+        {"$ref": "#/$defs/variants/command.started"},
+        {"$ref": "#/$defs/variants/command.completed"},
+        {"$ref": "#/$defs/variants/command.rejected"},
+        {"$ref": "#/$defs/variants/checkpoint.committed"},
+        {"$ref": "#/$defs/variants/checkpoint.restored"},
+        {"$ref": "#/$defs/variants/checkpoint.rejected"},
+        {"$ref": "#/$defs/variants/continuation.requested"},
+        {"$ref": "#/$defs/variants/continuation.committed"},
+        {"$ref": "#/$defs/variants/continuation.rejected"},
+        {"$ref": "#/$defs/variants/helper.requested"},
+        {"$ref": "#/$defs/variants/helper.admitted"},
+        {"$ref": "#/$defs/variants/helper.rejected"},
+        {"$ref": "#/$defs/variants/helper.started"},
+        {"$ref": "#/$defs/variants/helper.completed"},
+        {"$ref": "#/$defs/variants/helper.result.applied"},
+        {"$ref": "#/$defs/variants/helper.result.rejected"},
+        {"$ref": "#/$defs/variants/control.accepted"},
+        {"$ref": "#/$defs/variants/control.delivered"},
+        {"$ref": "#/$defs/variants/control.applied"},
+        {"$ref": "#/$defs/variants/control.withdrawn"},
+        {"$ref": "#/$defs/variants/control.rejected"},
+        {"$ref": "#/$defs/variants/cancellation.requested"},
+        {"$ref": "#/$defs/variants/cancellation.completed"},
+        {"$ref": "#/$defs/variants/result.publication.requested"},
+        {"$ref": "#/$defs/variants/result.publication.completed"},
+        {"$ref": "#/$defs/variants/result.publication.rejected"}
+      ]
+    }
+  ],
+  "$defs": {
+    "uuid7": {
+      "type": "string",
+      "maxLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "nullableUuid7": {
+      "anyOf": [
+        {"$ref": "#/$defs/uuid7"},
+        {"type": "null"}
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nullableSha256": {
+      "anyOf": [
+        {"$ref": "#/$defs/sha256"},
+        {"type": "null"}
+      ]
+    },
+    "token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "resultId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9._:-]*$"
+    },
+    "serviceId": {
+      "type": "string",
+      "maxLength": 72,
+      "pattern": "^service:[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "requesterId": {
+      "type": "string",
+      "maxLength": 111,
+      "pattern": "^requester:[a-z0-9][a-z0-9._-]{0,31}:[0-9a-f]{64}$"
+    },
+    "agentId": {
+      "type": "string",
+      "maxLength": 42,
+      "pattern": "^agent:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "requester": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {"const": "application-principal"},
+        "id": {"$ref": "#/$defs/requesterId"}
+      }
+    },
+    "actor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": {"const": "application-principal"},
+            "id": {"$ref": "#/$defs/requesterId"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": {"const": "service"},
+            "id": {"$ref": "#/$defs/serviceId"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": {"const": "agent"},
+            "id": {"$ref": "#/$defs/agentId"}
+          }
+        }
+      ]
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {"const": "service"},
+        "id": {"$ref": "#/$defs/serviceId"}
+      }
+    },
+    "correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "run_id",
+        "root_run_id",
+        "attempt_id",
+        "fence_id",
+        "execution_id",
+        "parent_run_id",
+        "child_run_id",
+        "tool_invocation_id",
+        "checkpoint_id",
+        "control_command_id",
+        "publication_id"
+      ],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/nullableUuid7"},
+        "run_id": {"$ref": "#/$defs/nullableUuid7"},
+        "root_run_id": {"$ref": "#/$defs/nullableUuid7"},
+        "attempt_id": {"$ref": "#/$defs/nullableUuid7"},
+        "fence_id": {"$ref": "#/$defs/nullableUuid7"},
+        "execution_id": {"$ref": "#/$defs/nullableUuid7"},
+        "parent_run_id": {"$ref": "#/$defs/nullableUuid7"},
+        "child_run_id": {"$ref": "#/$defs/nullableUuid7"},
+        "tool_invocation_id": {"$ref": "#/$defs/nullableUuid7"},
+        "checkpoint_id": {"$ref": "#/$defs/nullableUuid7"},
+        "control_command_id": {"$ref": "#/$defs/nullableUuid7"},
+        "publication_id": {"$ref": "#/$defs/nullableUuid7"}
+      }
+    },
+    "nullableDuration": {
+      "anyOf": [
+        {"type": "integer", "minimum": 0, "maximum": 604800000},
+        {"type": "null"}
+      ]
+    },
+    "nullableTokens": {
+      "anyOf": [
+        {"type": "integer", "minimum": 0, "maximum": 1000000000},
+        {"type": "null"}
+      ]
+    },
+    "reasonCode": {
+      "type": "string",
+      "enum": [
+        "identity_verified",
+        "credentials_missing",
+        "credentials_invalid",
+        "issuer_untrusted",
+        "audience_mismatch",
+        "token_expired",
+        "key_unavailable",
+        "policy_allowed",
+        "policy_denied",
+        "target_not_found",
+        "principal_unauthorized",
+        "invalid_request",
+        "resource_limit",
+        "capacity_unavailable",
+        "unsupported_profile",
+        "idempotency_conflict",
+        "dispatch_completed",
+        "dispatch_failed",
+        "attempt_completed",
+        "attempt_failed",
+        "agent_completed",
+        "agent_failed",
+        "model_completed",
+        "model_failed",
+        "tool_completed",
+        "tool_failed",
+        "command_completed",
+        "command_failed",
+        "checkpoint_completed",
+        "checkpoint_failed",
+        "continuation_accepted",
+        "continuation_failed",
+        "helper_completed",
+        "helper_failed",
+        "result_applied",
+        "result_rejected",
+        "control_accepted",
+        "control_delivered",
+        "control_applied",
+        "control_withdrawn",
+        "control_rejected",
+        "cancelled",
+        "execution_unavailable",
+        "process_unconfirmed",
+        "publication_completed",
+        "publication_failed",
+        "internal_error"
+      ]
+    },
+    "errorClass": {
+      "type": "string",
+      "enum": [
+        "authentication",
+        "authorization",
+        "capacity",
+        "dispatch",
+        "execution",
+        "model",
+        "tool",
+        "command",
+        "checkpoint",
+        "continuation",
+        "helper",
+        "control",
+        "cancellation",
+        "publication",
+        "transport",
+        "storage",
+        "internal"
+      ]
+    },
+    "nullableErrorClass": {
+      "anyOf": [
+        {"$ref": "#/$defs/errorClass"},
+        {"type": "null"}
+      ]
+    },
+    "emptyDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "maxProperties": 0
+    },
+    "authenticationAccepted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {"reason_code": {"const": "identity_verified"}}
+    },
+    "authenticationRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {
+        "reason_code": {
+          "enum": ["credentials_missing", "credentials_invalid", "issuer_untrusted", "audience_mismatch", "token_expired", "key_unavailable"]
+        }
+      }
+    },
+    "authorizationAccepted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "reason_code"],
+      "properties": {
+        "action": {"enum": ["create_task", "start_run", "read_status", "read_messages", "send_control", "withdraw_control", "cancel_run", "read_result", "upload_source", "read_children"]},
+        "reason_code": {"const": "policy_allowed"}
+      }
+    },
+    "authorizationRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "reason_code"],
+      "properties": {
+        "action": {"enum": ["create_task", "start_run", "read_status", "read_messages", "send_control", "withdraw_control", "cancel_run", "read_result", "upload_source", "read_children"]},
+        "reason_code": {"enum": ["policy_denied", "target_not_found", "principal_unauthorized"]}
+      }
+    },
+    "taskAdmitted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resource_profile_id"],
+      "properties": {"resource_profile_id": {"$ref": "#/$defs/token"}}
+    },
+    "taskRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {
+        "reason_code": {"enum": ["invalid_request", "policy_denied", "resource_limit", "capacity_unavailable", "unsupported_profile", "idempotency_conflict"]}
+      }
+    },
+    "dispatchCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration_ms", "reason_code", "error_class"],
+      "properties": {
+        "duration_ms": {"$ref": "#/$defs/nullableDuration"},
+        "reason_code": {"enum": ["dispatch_completed", "dispatch_failed"]},
+        "error_class": {"$ref": "#/$defs/nullableErrorClass"}
+      }
+    },
+    "dispatchRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {"reason_code": {"enum": ["dispatch_failed", "capacity_unavailable", "resource_limit", "unsupported_profile"]}}
+    },
+    "attemptCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration_ms", "reason_code"],
+      "properties": {
+        "duration_ms": {"$ref": "#/$defs/nullableDuration"},
+        "reason_code": {"enum": ["attempt_completed", "attempt_failed", "cancelled", "execution_unavailable"]}
+      }
+    },
+    "agentStarted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent_profile_id"],
+      "properties": {"agent_profile_id": {"$ref": "#/$defs/token"}}
+    },
+    "agentCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent_profile_id", "duration_ms", "reason_code", "error_class"],
+      "properties": {
+        "agent_profile_id": {"$ref": "#/$defs/token"},
+        "duration_ms": {"$ref": "#/$defs/nullableDuration"},
+        "reason_code": {"enum": ["agent_completed", "agent_failed", "cancelled", "execution_unavailable"]},
+        "error_class": {"$ref": "#/$defs/nullableErrorClass"}
+      }
+    },
+    "modelCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "duration_ms", "input_tokens", "output_tokens", "reason_code", "error_class"],
+      "properties": {
+        "model_id": {"$ref": "#/$defs/token"},
+        "duration_ms": {"$ref": "#/$defs/nullableDuration"},
+        "input_tokens": {"$ref": "#/$defs/nullableTokens"},
+        "output_tokens": {"$ref": "#/$defs/nullableTokens"},
+        "reason_code": {"enum": ["model_completed", "model_failed", "cancelled", "execution_unavailable"]},
+        "error_class": {"$ref": "#/$defs/nullableErrorClass"}
+      }
+    },
+    "toolStarted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool_id"],
+      "properties": {"tool_id": {"$ref": "#/$defs/token"}}
+    },
+    "toolCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool_id", "duration_ms", "exit_class", "reason_code", "error_class"],
+      "properties": {
+        "tool_id": {"$ref": "#/$defs/token"},
+        "duration_ms": {"$ref": "#/$defs/nullableDuration"},
+        "exit_class": {"enum": ["zero", "nonzero", "not_applicable", "unavailable"]},
+        "reason_code": {"enum": ["tool_completed", "tool_failed", "cancelled", "execution_unavailable"]},
+        "error_class": {"$ref": "#/$defs/nullableErrorClass"}
+      }
+    },
+    "toolRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool_id", "reason_code"],
+      "properties": {
+        "tool_id": {"$ref": "#/$defs/token"},
+        "reason_code": {"enum": ["policy_denied", "resource_limit", "tool_failed", "idempotency_conflict"]}
+      }
+    },
+    "commandStarted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command_class"],
+      "properties": {"command_class": {"enum": ["build", "test", "lint", "inspect", "other"]}}
+    },
+    "commandCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration_ms", "exit_class", "reason_code", "error_class"],
+      "properties": {
+        "duration_ms": {"$ref": "#/$defs/nullableDuration"},
+        "exit_class": {"enum": ["zero", "nonzero", "not_applicable", "unavailable"]},
+        "reason_code": {"enum": ["command_completed", "command_failed", "cancelled", "execution_unavailable"]},
+        "error_class": {"$ref": "#/$defs/nullableErrorClass"}
+      }
+    },
+    "commandRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {
+        "reason_code": {"enum": ["policy_denied", "resource_limit", "command_failed", "idempotency_conflict"]}
+      }
+    },
+    "checkpointPair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkpoint_version", "workspace_version", "checkpoint_sha256", "workspace_sha256"],
+      "properties": {
+        "checkpoint_version": {"$ref": "#/$defs/token"},
+        "workspace_version": {"$ref": "#/$defs/token"},
+        "checkpoint_sha256": {"$ref": "#/$defs/sha256"},
+        "workspace_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "checkpointRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {
+        "reason_code": {"enum": ["checkpoint_failed", "resource_limit", "execution_unavailable", "internal_error"]}
+      }
+    },
+    "continuationRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {
+        "reason_code": {"enum": ["continuation_failed", "checkpoint_failed", "resource_limit", "execution_unavailable"]}
+      }
+    },
+    "helperClass": {
+      "type": "string",
+      "enum": ["read_only_checks", "isolated_scratch"]
+    },
+    "helperDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["helper_class"],
+      "properties": {"helper_class": {"$ref": "#/$defs/helperClass"}}
+    },
+    "helperRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["helper_class", "reason_code"],
+      "properties": {
+        "helper_class": {"$ref": "#/$defs/helperClass"},
+        "reason_code": {"enum": ["helper_failed", "policy_denied", "resource_limit", "capacity_unavailable", "idempotency_conflict"]}
+      }
+    },
+    "helperCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["helper_class", "duration_ms", "reason_code", "error_class"],
+      "properties": {
+        "helper_class": {"$ref": "#/$defs/helperClass"},
+        "duration_ms": {"$ref": "#/$defs/nullableDuration"},
+        "reason_code": {"enum": ["helper_completed", "helper_failed", "cancelled", "execution_unavailable"]},
+        "error_class": {"$ref": "#/$defs/nullableErrorClass"}
+      }
+    },
+    "helperResultApplied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result_id"],
+      "properties": {"result_id": {"$ref": "#/$defs/resultId"}}
+    },
+    "helperResultRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result_id", "reason_code"],
+      "properties": {
+        "result_id": {"$ref": "#/$defs/resultId"},
+        "reason_code": {"enum": ["result_rejected", "policy_denied", "target_not_found", "idempotency_conflict"]}
+      }
+    },
+    "controlDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command_kind"],
+      "properties": {"command_kind": {"enum": ["steer", "queue_message", "withdraw_message", "cancel"]}}
+    },
+    "controlRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command_kind", "reason_code"],
+      "properties": {
+        "command_kind": {"enum": ["steer", "queue_message", "withdraw_message", "cancel"]},
+        "reason_code": {"enum": ["control_rejected", "policy_denied", "target_not_found", "resource_limit", "idempotency_conflict"]}
+      }
+    },
+    "cancellationCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["termination_state", "stopped_descendants", "reason_code"],
+      "properties": {
+        "termination_state": {"enum": ["confirmed", "unavailable"]},
+        "stopped_descendants": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 1000},
+            {"type": "null"}
+          ]
+        },
+        "reason_code": {"enum": ["cancelled", "process_unconfirmed"]}
+      }
+    },
+    "publicationCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result_id", "result_sha256", "reason_code", "error_class"],
+      "properties": {
+        "result_id": {"anyOf": [{"$ref": "#/$defs/resultId"}, {"type": "null"}]},
+        "result_sha256": {"$ref": "#/$defs/nullableSha256"},
+        "reason_code": {"enum": ["publication_completed", "publication_failed"]},
+        "error_class": {"$ref": "#/$defs/nullableErrorClass"}
+      }
+    },
+    "publicationRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code"],
+      "properties": {
+        "reason_code": {"enum": ["publication_failed", "policy_denied", "target_not_found", "idempotency_conflict"]}
+      }
+    },
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile_version", "event_type", "category", "event_id", "stream_id", "sequence",
+        "previous_event_hash", "operation_id", "supersedes_event_id", "occurred_at_utc",
+        "source_day", "requester", "actor", "producer", "correlation", "outcome", "detail"
+      ],
+      "properties": {
+        "profile_version": {"const": "motif.audit.application-cloud/v1"},
+        "event_type": {
+          "enum": [
+            "authentication.accepted", "authentication.rejected", "authorization.accepted", "authorization.rejected",
+            "task.admitted", "task.rejected", "run.dispatch.requested", "run.dispatch.completed", "run.dispatch.rejected",
+            "attempt.started", "attempt.completed", "agent.started", "agent.completed", "model.completed",
+            "tool.started", "tool.completed", "tool.rejected", "command.started", "command.completed", "command.rejected",
+            "checkpoint.committed", "checkpoint.restored", "checkpoint.rejected", "continuation.requested",
+            "continuation.committed", "continuation.rejected", "helper.requested", "helper.admitted", "helper.rejected",
+            "helper.started", "helper.completed", "helper.result.applied", "helper.result.rejected", "control.accepted",
+            "control.delivered", "control.applied", "control.withdrawn", "control.rejected", "cancellation.requested",
+            "cancellation.completed", "result.publication.requested", "result.publication.completed", "result.publication.rejected"
+          ]
+        },
+        "category": {"enum": ["identity", "admission", "lifecycle", "execution", "tool", "checkpoint", "continuation", "delegation", "control", "delivery"]},
+        "event_id": {"$ref": "#/$defs/uuid7"},
+        "stream_id": {"$ref": "#/$defs/uuid7"},
+        "sequence": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "previous_event_hash": {"$ref": "#/$defs/nullableSha256"},
+        "operation_id": {"$ref": "#/$defs/nullableUuid7"},
+        "supersedes_event_id": {"$ref": "#/$defs/nullableUuid7"},
+        "occurred_at_utc": {
+          "type": "string",
+          "maxLength": 35,
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$"
+        },
+        "source_day": {"type": "string", "maxLength": 10, "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+        "requester": {"anyOf": [{"$ref": "#/$defs/requester"}, {"type": "null"}]},
+        "actor": {"$ref": "#/$defs/actor"},
+        "producer": {"$ref": "#/$defs/producer"},
+        "correlation": {"$ref": "#/$defs/correlation"},
+        "outcome": {"enum": ["success", "failure", "rejected", "accepted", "cancelled", "unavailable", "not_applicable"]},
+        "detail": {"type": "object"}
+      }
+    },
+    "variants": {
+      "authentication.accepted": {"properties": {"event_type": {"const": "authentication.accepted"}, "category": {"const": "identity"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/authenticationAccepted"}}},
+      "authentication.rejected": {"properties": {"event_type": {"const": "authentication.rejected"}, "category": {"const": "identity"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/authenticationRejected"}}},
+      "authorization.accepted": {"properties": {"event_type": {"const": "authorization.accepted"}, "category": {"const": "identity"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/authorizationAccepted"}}},
+      "authorization.rejected": {"properties": {"event_type": {"const": "authorization.rejected"}, "category": {"const": "identity"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/authorizationRejected"}}},
+      "task.admitted": {"properties": {"event_type": {"const": "task.admitted"}, "category": {"const": "admission"}, "outcome": {"const": "accepted"}, "detail": {"$ref": "#/$defs/taskAdmitted"}}},
+      "task.rejected": {"properties": {"event_type": {"const": "task.rejected"}, "category": {"const": "admission"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/taskRejected"}}},
+      "run.dispatch.requested": {"properties": {"event_type": {"const": "run.dispatch.requested"}, "category": {"const": "lifecycle"}, "outcome": {"const": "accepted"}, "detail": {"$ref": "#/$defs/emptyDetail"}}},
+      "run.dispatch.completed": {"properties": {"event_type": {"const": "run.dispatch.completed"}, "category": {"const": "lifecycle"}, "outcome": {"enum": ["success", "failure"]}, "detail": {"$ref": "#/$defs/dispatchCompleted"}}},
+      "run.dispatch.rejected": {"properties": {"event_type": {"const": "run.dispatch.rejected"}, "category": {"const": "lifecycle"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/dispatchRejected"}}},
+      "attempt.started": {"properties": {"event_type": {"const": "attempt.started"}, "category": {"const": "execution"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/emptyDetail"}}},
+      "attempt.completed": {"properties": {"event_type": {"const": "attempt.completed"}, "category": {"const": "execution"}, "outcome": {"enum": ["success", "failure", "cancelled", "unavailable"]}, "detail": {"$ref": "#/$defs/attemptCompleted"}}},
+      "agent.started": {"properties": {"event_type": {"const": "agent.started"}, "category": {"const": "execution"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/agentStarted"}}},
+      "agent.completed": {"properties": {"event_type": {"const": "agent.completed"}, "category": {"const": "execution"}, "outcome": {"enum": ["success", "failure", "cancelled", "unavailable"]}, "detail": {"$ref": "#/$defs/agentCompleted"}}},
+      "model.completed": {"properties": {"event_type": {"const": "model.completed"}, "category": {"const": "execution"}, "outcome": {"enum": ["success", "failure", "cancelled", "unavailable"]}, "detail": {"$ref": "#/$defs/modelCompleted"}}},
+      "tool.started": {"properties": {"event_type": {"const": "tool.started"}, "category": {"const": "tool"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/toolStarted"}}},
+      "tool.completed": {"properties": {"event_type": {"const": "tool.completed"}, "category": {"const": "tool"}, "outcome": {"enum": ["success", "failure", "cancelled", "unavailable"]}, "detail": {"$ref": "#/$defs/toolCompleted"}}},
+      "tool.rejected": {"properties": {"event_type": {"const": "tool.rejected"}, "category": {"const": "tool"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/toolRejected"}}},
+      "command.started": {"properties": {"event_type": {"const": "command.started"}, "category": {"const": "tool"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/commandStarted"}}},
+      "command.completed": {"properties": {"event_type": {"const": "command.completed"}, "category": {"const": "tool"}, "outcome": {"enum": ["success", "failure", "cancelled", "unavailable"]}, "detail": {"$ref": "#/$defs/commandCompleted"}}},
+      "command.rejected": {"properties": {"event_type": {"const": "command.rejected"}, "category": {"const": "tool"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/commandRejected"}}},
+      "checkpoint.committed": {"properties": {"event_type": {"const": "checkpoint.committed"}, "category": {"const": "checkpoint"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/checkpointPair"}}},
+      "checkpoint.restored": {"properties": {"event_type": {"const": "checkpoint.restored"}, "category": {"const": "checkpoint"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/checkpointPair"}}},
+      "checkpoint.rejected": {"properties": {"event_type": {"const": "checkpoint.rejected"}, "category": {"const": "checkpoint"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/checkpointRejected"}}},
+      "continuation.requested": {"properties": {"event_type": {"const": "continuation.requested"}, "category": {"const": "continuation"}, "outcome": {"const": "accepted"}, "detail": {"$ref": "#/$defs/emptyDetail"}}},
+      "continuation.committed": {"properties": {"event_type": {"const": "continuation.committed"}, "category": {"const": "continuation"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/emptyDetail"}}},
+      "continuation.rejected": {"properties": {"event_type": {"const": "continuation.rejected"}, "category": {"const": "continuation"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/continuationRejected"}}},
+      "helper.requested": {"properties": {"event_type": {"const": "helper.requested"}, "category": {"const": "delegation"}, "outcome": {"const": "accepted"}, "detail": {"$ref": "#/$defs/helperDetail"}}},
+      "helper.admitted": {"properties": {"event_type": {"const": "helper.admitted"}, "category": {"const": "delegation"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/helperDetail"}}},
+      "helper.rejected": {"properties": {"event_type": {"const": "helper.rejected"}, "category": {"const": "delegation"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/helperRejected"}}},
+      "helper.started": {"properties": {"event_type": {"const": "helper.started"}, "category": {"const": "delegation"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/helperDetail"}}},
+      "helper.completed": {"properties": {"event_type": {"const": "helper.completed"}, "category": {"const": "delegation"}, "outcome": {"enum": ["success", "failure", "cancelled", "unavailable"]}, "detail": {"$ref": "#/$defs/helperCompleted"}}},
+      "helper.result.applied": {"properties": {"event_type": {"const": "helper.result.applied"}, "category": {"const": "delegation"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/helperResultApplied"}}},
+      "helper.result.rejected": {"properties": {"event_type": {"const": "helper.result.rejected"}, "category": {"const": "delegation"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/helperResultRejected"}}},
+      "control.accepted": {"properties": {"event_type": {"const": "control.accepted"}, "category": {"const": "control"}, "outcome": {"const": "accepted"}, "detail": {"$ref": "#/$defs/controlDetail"}}},
+      "control.delivered": {"properties": {"event_type": {"const": "control.delivered"}, "category": {"const": "control"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/controlDetail"}}},
+      "control.applied": {"properties": {"event_type": {"const": "control.applied"}, "category": {"const": "control"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/controlDetail"}}},
+      "control.withdrawn": {"properties": {"event_type": {"const": "control.withdrawn"}, "category": {"const": "control"}, "outcome": {"const": "success"}, "detail": {"$ref": "#/$defs/controlDetail"}}},
+      "control.rejected": {"properties": {"event_type": {"const": "control.rejected"}, "category": {"const": "control"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/controlRejected"}}},
+      "cancellation.requested": {"properties": {"event_type": {"const": "cancellation.requested"}, "category": {"const": "control"}, "outcome": {"const": "accepted"}, "detail": {"$ref": "#/$defs/emptyDetail"}}},
+      "cancellation.completed": {"properties": {"event_type": {"const": "cancellation.completed"}, "category": {"const": "control"}, "outcome": {"enum": ["cancelled", "unavailable"]}, "detail": {"$ref": "#/$defs/cancellationCompleted"}}},
+      "result.publication.requested": {"properties": {"event_type": {"const": "result.publication.requested"}, "category": {"const": "delivery"}, "outcome": {"const": "accepted"}, "detail": {"$ref": "#/$defs/emptyDetail"}}},
+      "result.publication.completed": {"properties": {"event_type": {"const": "result.publication.completed"}, "category": {"const": "delivery"}, "outcome": {"enum": ["success", "failure"]}, "detail": {"$ref": "#/$defs/publicationCompleted"}}},
+      "result.publication.rejected": {"properties": {"event_type": {"const": "result.publication.rejected"}, "category": {"const": "delivery"}, "outcome": {"const": "rejected"}, "detail": {"$ref": "#/$defs/publicationRejected"}}}
+    }
+  }
+}

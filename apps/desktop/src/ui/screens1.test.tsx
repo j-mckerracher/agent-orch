@@ -209,6 +209,17 @@ describe("S2 project page and new task", () => {
     expect(await screen.findByTestId("task-total")).toHaveTextContent("3 tasks · 1 awaiting review");
   });
 
+  it("counts each filter for this project only and links to a filtered list", async () => {
+    const { user } = await mount(seeded(), { route });
+    expect(await screen.findByRole("button", { name: "Open 1" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Awaiting review 1" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Done 1" }));
+    const table = await screen.findByRole("table", { name: "Tasks" });
+    expect(within(table).getByText("objective of t-d")).toBeInTheDocument();
+    expect(within(table).queryByText("objective of t-q")).not.toBeInTheDocument();
+    expect(within(table).queryByText("objective of t-other")).not.toBeInTheDocument();
+  });
+
   it("offers Pending review in the actions menu, counted for this project only", async () => {
     const { user } = await mount(seeded(), { route });
     await screen.findByRole("table", { name: "Tasks" });
@@ -235,12 +246,23 @@ describe("S2 project page and new task", () => {
     expect(screen.queryByRole("menuitem", { name: /\(0\)/ })).not.toBeInTheDocument();
   });
 
+  it("reads pending review without a count, not loading, when the approvals list fails while connected", async () => {
+    const fake = seeded();
+    fake.failNext("approvals.list", { code: -32603, message: "boom" }, 5);
+    const { services, user } = await mount(fake, { route });
+    await waitFor(() => expect(services.data.getSnapshot().approvals.status).toBe("error"));
+    await user.click(screen.getByRole("button", { name: "Project actions" }));
+    expect(screen.getByRole("menuitem", { name: "Pending review" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /\(\d/ })).not.toBeInTheDocument();
+  });
+
   it("opens the New task form in a dialog with kind, agent and delivery up front and More options collapsed", async () => {
     const { user } = await mount(seeded(), { route });
     const dialog = await openDialog(user);
     expect(within(dialog).getByLabelText("Objective")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Kind")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Agent")).toHaveValue("");
+    expect(within(dialog).getByLabelText("Profile")).toHaveValue("standard");
     expect(within(dialog).getByLabelText("Delivery")).toBeInTheDocument();
     const more = within(dialog).getByText("More options").closest("details")!;
     expect(more).not.toHaveAttribute("open");
@@ -253,6 +275,17 @@ describe("S2 project page and new task", () => {
     }
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("submits the profile the user picked", async () => {
+    const fake = seeded();
+    const { user } = await mount(fake, { route });
+    await openDialog(user);
+    await user.type(screen.getByLabelText("Objective"), "Tighten the docs");
+    await user.selectOptions(screen.getByLabelText("Profile"), "High risk");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await until(() => fake.callsTo("tasks.submit").length === 1, "submitted");
+    expect(fake.callsTo("tasks.submit")[0]!.params).toMatchObject({ contract: { profile: "high-risk" } });
   });
 
   it("submits a task, navigates to its detail and states that no agent was launched", async () => {
@@ -270,12 +303,13 @@ describe("S2 project page and new task", () => {
       project_id: REPO,
       objective: "Add a login page",
       agent: "codex",
+      profile: "standard",
       autonomy: "ApprovalRequired",
-      delivery: "LocalReview",
       max_retries: 1,
       max_repairs: 1,
     });
     expect(params.contract).not.toHaveProperty("id");
+    expect(params.contract).not.toHaveProperty("delivery");
     expect(params.idempotency_key).toBeTruthy();
   });
 
@@ -425,5 +459,12 @@ describe("S2 project page and new task", () => {
     expect(screen.queryByLabelText(/Verification commands/)).not.toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Verification"), "Commands");
     expect(screen.getByLabelText(/Verification commands/)).toBeInTheDocument();
+  });
+});
+
+describe("shell", () => {
+  it("falls back to a placeholder for the review view when no screen is supplied", async () => {
+    await mount(new FakeDaemon(), { route: { name: "global", view: "review" } });
+    expect(await screen.findByTestId("global-view-review")).toHaveTextContent("This view is not part of this build yet.");
   });
 });

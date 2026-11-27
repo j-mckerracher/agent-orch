@@ -26,7 +26,7 @@ const FIXED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Every capability a user-only method needs, so a refusal can only come from the approver gate.
 /// `ConversationHistory` routes `coordinator.set_scope` (DPES-1108 phase 7).
-const NEGOTIATED: [Capability; 13] = [
+const NEGOTIATED: [Capability; 14] = [
     Capability::Health,
     Capability::Tasks,
     Capability::OrchestratorActions,
@@ -39,6 +39,7 @@ const NEGOTIATED: [Capability; 13] = [
     Capability::StandingApprovals,
     Capability::Coordinator,
     Capability::ConversationHistory,
+    Capability::Sessions,
     Capability::CliPermissions,
 ];
 
@@ -546,9 +547,11 @@ fn a_second_handshake_cannot_upgrade_a_session() {
     let secret = approver.to_wire();
     let daemon = serve(dir.path(), &recorder, Some(&approver));
 
-    let (mut stream, welcome) = raw_session(dir.path(), &NEGOTIATED, None);
+    // Cloud is negotiated too, so its methods reach the approver gate.
+    let negotiated: Vec<Capability> = NEGOTIATED.into_iter().chain([Capability::Cloud]).collect();
+    let (mut stream, welcome) = raw_session(dir.path(), &negotiated, None);
     assert_eq!(welcome["approver"], json!(false));
-    let params = handshake_params(dir.path(), &NEGOTIATED, Some(&secret));
+    let params = handshake_params(dir.path(), &negotiated, Some(&secret));
     let second = raw_call(&mut stream, 2, "handshake", params);
     // `handshake` is not a routed method after the first one.
     assert_eq!(refusal_code(&second), -32601);
@@ -619,6 +622,16 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "tasks.message",
             "tasks.force_start",
             "coordinator.set_scope",
+            "sessions.attach",
+            "sessions.detach",
+            "sessions.steer",
+            "cloud.submit",
+            "cloud.status",
+            "cloud.logs",
+            "cloud.cancel",
+            "cloud.fetch",
+            "cloud.source_export",
+            "cloud.result_import",
             "cli_permissions.grant",
             "cli_permissions.revoke",
             "storage.cleanup",

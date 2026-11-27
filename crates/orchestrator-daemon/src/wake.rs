@@ -13,22 +13,25 @@
 //! Nothing here logs a path, a token or an environment value: log fields are counts and words.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::supervision::{
-    admit, admits_heartbeat, stalled, Activity, Admission, Clock, Debounce, MonitoringMode,
-    PauseReason, Stall, HOUR_MS, STALL_QUIET_FLOOR,
+    admit, admits_heartbeat, advance_worktree, stalled, Activity, Admission, Clock, Debounce,
+    MonitoringMode, PauseReason, Stall, WorktreeMark, HOUR_MS, STALL_QUIET_FLOOR,
 };
 use orchestrator_core::task::TaskState;
 use orchestrator_diagnostics::Diagnostics;
+use orchestrator_git::Repository;
 use orchestrator_store::{
     ConversationError, ConversationTarget, CoordinatorFact, NewCoordinatorFact, NewWakeRecord,
     OrchestratorSettings, Settle, SkipReason, SqliteStore, Store, StreamEvent, TaskWakeFacts,
     TurnState, WakeKind, WakeOutcome, WakeRecord, WakeState,
 };
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::conversation_runtime::{ConversationService, Evidence, WakeBrief, QUIET_TOKEN};
@@ -209,6 +212,11 @@ struct State {
     agent_pause_announced: Option<String>,
     /// Set by a settings change: the next wake turn runs even inside a pause.
     agent_pause_lifted: bool,
+    /// Each quiet task's worktree mark at its last due check; see `worktree_mark`.
+    worktree_marks: HashMap<String, WorktreeMark>,
+    /// Quiet tasks whose worktree read failed at their last check; the next tick reads again
+    /// instead of waiting out an interval.
+    unread_worktrees: BTreeSet<String>,
 }
 
 /// What one pass did.
@@ -220,6 +228,28 @@ pub(crate) struct TickReport {
     pub settled: usize,
 }
 
+/// A running task whose worktree held still while its session was quiet (design N10). Serializes
+/// as `{"for_ms": ...}`, where `for_ms` is how long the task has had no session events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct TaskStall {
+    pub(crate) for_ms: u64,
+}
+
+/// The stall verdicts for running tasks. The supervision scan replaces them each tick; the API
+/// reads them, so both must share one board.
+#[derive(Default)]
+pub(crate) struct StallBoard(Mutex<HashMap<String, TaskStall>>);
+
+impl StallBoard {
+    pub(crate) fn get(&self, task_id: &str) -> Option<TaskStall> {
+        lock(&self.0).get(task_id).copied()
+    }
+
+    fn replace(&self, verdicts: HashMap<String, TaskStall>) {
+        *lock(&self.0) = verdicts;
+    }
+}
+
 pub(crate) struct WakeService {
     store: Arc<SqliteStore>,
     conversations: ConversationService,
@@ -227,6 +257,7 @@ pub(crate) struct WakeService {
     clock: Arc<dyn Clock>,
     load: Arc<LoadHandle>,
     diagnostics: Diagnostics,
+    stalls: Arc<StallBoard>,
     boot_ms: u64,
     state: Mutex<State>,
     stop: Arc<(Mutex<bool>, Condvar)>,
@@ -247,6 +278,7 @@ impl WakeService {
         clock: Arc<dyn Clock>,
         load: Arc<LoadHandle>,
         diagnostics: Diagnostics,
+        stalls: Arc<StallBoard>,
     ) -> Self {
         let boot_ms = clock.now_ms();
         Self {
@@ -256,6 +288,7 @@ impl WakeService {
             clock,
             load,
             diagnostics,
+            stalls,
             boot_ms,
             state: Mutex::new(State::default()),
             stop: Arc::new((Mutex::new(false), Condvar::new())),
@@ -861,22 +894,9 @@ impl WakeService {
             .map(|record| record.scope)
             .collect();
 
-        // Over wall time: every tick, not delayed by the interval.
-        for attempt in &running {
-            let activity = self.activity(attempt);
-            if let Some(stall @ Stall::OverWallTime { .. }) =
-                stalled(&activity, now, Duration::MAX, wall)
-            {
-                found.push((
-                    attempt.scope.clone(),
-                    attempt.task_id.clone(),
-                    attempt.attempt_id.clone(),
-                    stall,
-                ));
-            }
-        }
-
-        // No events: once per effective interval per scope that holds work.
+        // Each scope holding work: its stall window, and whether its check is due now.
+        let mut windows: HashMap<String, Duration> = HashMap::new();
+        let mut due: BTreeSet<String> = BTreeSet::new();
         {
             let mut state = self.state();
             state
@@ -884,15 +904,17 @@ impl WakeService {
                 .retain(|scope, _| loads.iter().any(|l| &l.scope == scope && l.work_units >= 1));
             for load in loads.iter().filter(|load| load.work_units >= 1) {
                 let previous = *state.last_check_ms.entry(load.scope.clone()).or_insert(now);
-                let (Some(due), Some(interval)) = (
+                let (Some(due_ms), Some(interval)) = (
                     policy.due_ms(previous, load.work_units),
                     policy.interval(load.work_units),
                 ) else {
                     continue;
                 };
-                if now < due {
+                windows.insert(load.scope.clone(), interval.max(STALL_QUIET_FLOOR));
+                if now < due_ms {
                     continue;
                 }
+                due.insert(load.scope.clone());
                 state.last_check_ms.insert(load.scope.clone(), now);
                 // A work check past its share of the caps is not recorded at all, so it leaves
                 // no skipped line behind; the next one is an interval later (DPES-1108 phase 8).
@@ -913,22 +935,65 @@ impl WakeService {
                         needs_model: true,
                     });
                 }
-                let quiet_for = interval.max(STALL_QUIET_FLOOR);
-                for attempt in running.iter().filter(|a| a.scope == load.scope) {
-                    let activity = self.activity(attempt);
-                    if let Some(stall @ Stall::NoEvents { .. }) =
-                        stalled(&activity, now, quiet_for, Duration::MAX)
-                    {
-                        found.push((
-                            attempt.scope.clone(),
-                            attempt.task_id.clone(),
-                            attempt.attempt_id.clone(),
-                            stall,
-                        ));
+            }
+        }
+
+        // The board holds each quiet task whose worktree held still (design N10), whether or not
+        // it is also past its wall time. Each stall is journaled once per attempt: the store
+        // dedupes on the stall's dedupe key.
+        let (previous, retry) = {
+            let mut state = self.state();
+            (
+                std::mem::take(&mut state.worktree_marks),
+                std::mem::take(&mut state.unread_worktrees),
+            )
+        };
+        let mut marks = HashMap::new();
+        let mut unread = BTreeSet::new();
+        let mut board = HashMap::new();
+        for attempt in &running {
+            let activity = self.activity(attempt);
+            let window = windows.get(&attempt.scope).copied().unwrap_or(Duration::MAX);
+            let mut stalls = Vec::new();
+            stalls.extend(
+                stalled(&activity, now, window, wall)
+                    .filter(|stall| matches!(stall, Stall::OverWallTime { .. })),
+            );
+            if let Some(quiet @ Stall::NoEvents { quiet_ms }) =
+                stalled(&activity, now, window, Duration::MAX)
+            {
+                let check_now =
+                    due.contains(&attempt.scope) || retry.contains(&attempt.task_id);
+                let (mark, checked) = advance_worktree(
+                    previous.get(&attempt.task_id).copied(),
+                    check_now,
+                    || self.worktree_fingerprint(&attempt.task_id),
+                );
+                if check_now && !checked {
+                    unread.insert(attempt.task_id.clone());
+                }
+                if let Some(mark) = mark {
+                    marks.insert(attempt.task_id.clone(), mark);
+                    if mark.held_still {
+                        board.insert(attempt.task_id.clone(), TaskStall { for_ms: quiet_ms });
+                        if checked {
+                            stalls.push(quiet);
+                        }
                     }
                 }
             }
+            for stall in stalls {
+                found.push((
+                    attempt.scope.clone(),
+                    attempt.task_id.clone(),
+                    attempt.attempt_id.clone(),
+                    stall,
+                ));
+            }
         }
+        self.state().unread_worktrees = unread;
+        self.state().worktree_marks = marks;
+        self.stalls.replace(board);
 
         for (scope, task_id, attempt_id, stall) in found {
             let facts = self
@@ -956,6 +1021,23 @@ impl WakeService {
                 .last_event_ms(&attempt.session_id)
                 .unwrap_or(attempt.started_ms),
         }
+    }
+
+    /// The fingerprint of the task's running worktree, its newest workspace, or `None` when the
+    /// task has no workspace: its stall then rests on events alone. A worktree that exists but
+    /// cannot be read is an error, not a stall, so the caller keeps the task's last mark.
+    fn worktree_fingerprint(&self, task_id: &str) -> Result<Option<u64>, String> {
+        let workspace = self
+            .store
+            .latest_workspace_for_task(task_id)
+            .map_err(|_| "cannot read task workspace".to_owned())?;
+        let Some(workspace) = workspace else {
+            return Ok(None);
+        };
+        Repository::new(Path::new(&workspace.path))
+            .and_then(|repository| repository.worktree_fingerprint())
+            .map(Some)
+            .map_err(|_| "cannot read task worktree".to_owned())
     }
 
     /// A reminder for each proposal that has waited too long.

@@ -223,6 +223,7 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
       agent: entry.agent,
       state: "Running",
       waiting: null,
+      ...(entry.stalled ? { stalled: { forMs: entry.stalled.for_ms } } : {}),
     };
   });
   // Verifying tasks hold no slot, so the snapshot omits them; they are still active work.

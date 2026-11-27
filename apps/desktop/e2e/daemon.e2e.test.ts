@@ -20,6 +20,7 @@ const submission = (overrides: Partial<TaskSubmission> = {}): TaskSubmission => 
   objective: "e2e objective",
   kind: "Implement",
   agent: "codex",
+  profile: "standard",
   dependencies: [],
   verification: "None",
   delivery: "LocalReview",

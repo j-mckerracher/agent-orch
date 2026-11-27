@@ -264,6 +264,25 @@ describe("S4 task and session detail", () => {
     expect(screen.getByText("Worker lacked tools: Bash, Edit (denied 2×)")).toBeInTheDocument();
   });
 
+  it("shows the effective policy beside the task, outside the collapsed Technical details", async () => {
+    const fake = seeded();
+    fake.tasks = [
+      mkTask("t-q", REPO, {
+        contract: {
+          agent: "claude-code",
+          delivery: "PullRequest",
+          verification: { Commands: { commands: [["cargo", "test"], ["cargo", "clippy"]] } },
+        },
+      }),
+    ];
+    await mount(fake, { route: taskRoute("t-q") });
+    const policy = await screen.findByRole("region", { name: "Effective policy" });
+    expect(policy.closest("details")).toBeNull();
+    expect(within(policy).getByText("PullRequest")).toBeInTheDocument();
+    expect(within(policy).getByText("Commands: cargo test; cargo clippy")).toBeInTheDocument();
+    expect(within(policy).getByText("Claude Code")).toBeInTheDocument();
+  });
+
   it("explains a queued task's launch blocker on the task page", async () => {
     const fake = seeded();
     fake.tasks = [mkTask("t-q", REPO, { contract: { kind: "Investigate", agent: "codex" } })];
@@ -744,7 +763,7 @@ describe("S4 task and session detail", () => {
     // Worker stderr output stays plain text: markup stays literal and the stream is named.
     expect(thread.getByText("<b>warn</b> **x**")).toBeInTheDocument();
     expect(thread.getByText("stderr")).toBeInTheDocument();
-    expect(thread.getByText(/not redacted/)).toBeInTheDocument();
+    expect(thread.getByText(/best-effort redacted for common credential patterns/)).toBeInTheDocument();
     // Output lines have no times, so the bubble says when the app read them.
     expect(thread.getByText(/^as of/).closest("article")!.querySelector("time")).toHaveAttribute("datetime", expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/));
     expect(await thread.findByText("Thinking")).toBeInTheDocument();

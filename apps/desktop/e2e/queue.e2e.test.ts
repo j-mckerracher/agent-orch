@@ -17,6 +17,7 @@ const submission = (objective: string, dependencies: string[] = []): TaskSubmiss
   objective,
   kind: "Implement",
   agent: "codex",
+  profile: "standard",
   dependencies,
   verification: "None",
   delivery: "LocalReview",

@@ -12,7 +12,7 @@ use orchestrator_runtime::{ChildSupervisor, LaunchRequest, SupervisionEvent, Sup
 use crate::codex_parser::Parser;
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, Result,
+    AgentLaunchRequest, Result, StderrText,
 };
 use crate::routing::RoutableAdapter;
 use crate::usage::UsageReport;
@@ -149,8 +149,12 @@ impl AgentHandle for CodexHandle {
                     }
                     // No canonical mapping; keep pulling.
                 }
-                // Stderr is diagnostic; it does not fail the protocol.
-                SupervisionEvent::StderrLine(_) => {}
+                // Stderr is surfaced as its own event and never fails the protocol.
+                SupervisionEvent::StderrLine(line) => {
+                    return Ok(Some(AgentEvent::StderrLine {
+                        text: StderrText(line),
+                    }));
+                }
                 SupervisionEvent::Exited { code, .. } => {
                     self.code = code;
                     self.exited = true;

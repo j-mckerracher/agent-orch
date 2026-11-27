@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CODE_FLOOR, RANK, RISK_FLOOR, SURFACE_CODE, UNCERTAINTY_FLOOR, UNRESOLVED_CODES, highest, isNonPortable } from '../../scripts/ci/assignment-profile.mjs';
 
 const docsDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const schemaFile = join(docsDir, 'assignment-profile-decision-v1.schema.json');
@@ -17,44 +18,7 @@ const POLICY_SOURCE = 'docs/assignment-profile-policy-v1.md';
 const POLICY_VERSION = 'assignment-profile-policy-v1';
 const AJV = ['exec', '--yes', '--package', 'ajv-cli@5.0.0', '--', 'ajv'];
 
-const RANK = { 'docs-only': 0, small: 1, standard: 2, 'high-risk': 3 };
 const TRUSTED_BY = ['immutable-task-contract', 'trusted-admission-record'];
-const UNRESOLVED_CODES = ['UNKNOWN_SURFACE', 'INCOMPLETE_DIFF_EVIDENCE', 'UNTRUSTED_POLICY_PROVENANCE', 'MISSING_CHANGE_BASE'];
-const HIGH_RISK_CODES = [
-  'AUTHORIZATION_CHANGE',
-  'SECURITY_SENSITIVE_CHANGE',
-  'DATA_PRIVACY_CHANGE',
-  'IRREVERSIBLE_SIDE_EFFECT',
-  'SAFETY_CRITICAL_CHANGE',
-  'SUPPLY_CHAIN_TRUST_CHANGE',
-  'POLICY_SELF_CHANGE',
-  'RISK_OR_UNCERTAINTY_ESCALATION',
-];
-// Sections 3 and 5: the floor each reason code sets.
-const CODE_FLOOR = {
-  ORDINARY_PROSE_ONLY: 'docs-only',
-  BOUNDED_LOW_RISK: 'small',
-  NONTRIVIAL_BEHAVIOR: 'standard',
-  CROSS_SURFACE_COUPLING: 'standard',
-  BEHAVIORAL_MARKDOWN_SURFACE: 'standard',
-  CONFIGURATION_SURFACE: 'standard',
-  EXECUTABLE_SURFACE: 'standard',
-  GENERATED_CODE_SURFACE: 'standard',
-  ...Object.fromEntries(HIGH_RISK_CODES.map((code) => [code, 'high-risk'])),
-};
-const RISK_FLOOR = { low: null, moderate: 'standard', high: 'high-risk', critical: 'high-risk' };
-const UNCERTAINTY_FLOOR = { low: null, moderate: 'standard', high: 'high-risk' };
-// Section 2: surface kinds that must carry their reason code.
-const SURFACE_CODE = {
-  behavioral_markdown: 'BEHAVIORAL_MARKDOWN_SURFACE',
-  configuration: 'CONFIGURATION_SURFACE',
-  executable: 'EXECUTABLE_SURFACE',
-  executable_example: 'EXECUTABLE_SURFACE',
-  generated_code: 'GENERATED_CODE_SURFACE',
-  authorization_policy: 'AUTHORIZATION_CHANGE',
-  security_sensitive: 'SECURITY_SENSITIVE_CHANGE',
-  policy_definition: 'POLICY_SELF_CHANGE',
-};
 // Section 4: evidence every provisional and final record carries.
 const COMMON_EVIDENCE = [
   'task-contract',
@@ -94,11 +58,10 @@ const REJECTIONS = {
   'invalid-docs-only-drive-absolute-path': 'PATH_FORM',
   'invalid-docs-only-unc-path': 'PATH_FORM',
   'invalid-docs-only-backslash-traversal-path': 'PATH_FORM',
+  'invalid-git-backed-null-base': 'PROVENANCE_AND_BASE',
 };
 
 const kindsOf = (r) => [...r.expected_surfaces, ...r.actual_change_coverage.changed_surfaces].map((s) => s.kind);
-const highest = (profiles) => profiles.reduce((a, b) => (RANK[b] > RANK[a] ? b : a));
-const isNonPortable = (p) => p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.includes('\\') || p.split('/').includes('..');
 
 // Representative outcomes the acceptance criteria name; each needs an accepted record.
 const SCENARIOS = [
@@ -146,6 +109,10 @@ const SCENARIOS = [
       r.decision.status === 'provisional' &&
       r.decision.profile !== null &&
       r.actual_change_coverage.status === 'not-yet-available',
+  ],
+  [
+    'in-place non-git task: null base with in_place true, profile still set',
+    (r) => r.change_base.in_place === true && r.change_base.commit === null && r.decision.profile !== null,
   ],
 ];
 
@@ -229,12 +196,13 @@ function ruleViolations(r, policyDigest) {
   // Section 1: provisional and final need trusted provenance and a selected base; unresolved needs its provenance reason.
   const trusted = TRUSTED_BY.includes(pin.trusted_by) && pin.sha256 !== null;
   const baseSelected =
-    base.commit !== null && base.selected_from === 'trusted-admission-record' && base.selected_before_work === true;
+    (base.commit !== null || base.in_place === true) && base.selected_from === 'trusted-admission-record' && base.selected_before_work === true;
   if (status === 'unresolved' ? !trusted && !has('UNTRUSTED_POLICY_PROVENANCE') : !trusted || !baseSelected) {
     v.add('PROVENANCE_AND_BASE');
   }
   if (trusted && has('UNTRUSTED_POLICY_PROVENANCE')) v.add('PROVENANCE_AND_BASE');
-  if ((base.commit === null) !== has('MISSING_CHANGE_BASE')) v.add('PROVENANCE_AND_BASE');
+  if ((base.commit === null && base.in_place !== true) !== has('MISSING_CHANGE_BASE')) v.add('PROVENANCE_AND_BASE');
+  if (base.in_place === true && base.commit !== null) v.add('PROVENANCE_AND_BASE');
   // Section 1: a pin names this policy file; a self-change pins the pre-change snapshot, never this file.
   if (pin.sha256 !== null) {
     if (pin.source !== POLICY_SOURCE || pin.version !== POLICY_VERSION) v.add('POLICY_PIN');

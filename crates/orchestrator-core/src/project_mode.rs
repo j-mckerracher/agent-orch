@@ -116,6 +116,30 @@ impl DefaultsError {
     }
 }
 
+impl std::fmt::Display for DefaultsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyChecks => write!(f, "at most {MAX_CHECKS} check commands are allowed"),
+            Self::EmptyCheck => write!(f, "a check command must not be empty"),
+            Self::TooManyArgs => {
+                write!(
+                    f,
+                    "a check command takes at most {MAX_CHECK_ARGS} arguments"
+                )
+            }
+            Self::EmptyArg => write!(f, "a check argument must not be empty"),
+            Self::ArgTooLong => {
+                write!(
+                    f,
+                    "a check argument must be at most {MAX_CHECK_ARG_LEN} bytes"
+                )
+            }
+            Self::NulInArg => write!(f, "a check argument must not contain a NUL byte"),
+            Self::ChecksRequired => write!(f, "no-mistakes needs at least one check command"),
+        }
+    }
+}
+
 /// The defaults of one project. `Debug` prints the mode and counts only: a check
 /// argument or branch name may look like a path or token.
 #[derive(Clone, PartialEq, Eq)]
@@ -152,46 +176,14 @@ impl ProjectDefaults {
         merge_method: MergeMethod::Squash,
     };
 
-    /// The verification a task of this project asks for: the checks when the mode
-    /// runs them and some are set, otherwise none.
+    /// The verification a task of this project asks for.
     pub fn verification(&self) -> VerificationPolicy {
-        if self.mode.requires_checks() && !self.checks.is_empty() {
-            VerificationPolicy::Commands {
-                commands: self.checks.clone(),
-            }
-        } else {
-            VerificationPolicy::None
-        }
+        verification_for(self.mode, &self.checks)
     }
 
     /// Bounds on the checks, and checks present for `no-mistakes`.
     pub fn validate(&self) -> Result<(), DefaultsError> {
-        if self.checks.len() > MAX_CHECKS {
-            return Err(DefaultsError::TooManyChecks);
-        }
-        for command in &self.checks {
-            if command.is_empty() {
-                return Err(DefaultsError::EmptyCheck);
-            }
-            if command.len() > MAX_CHECK_ARGS {
-                return Err(DefaultsError::TooManyArgs);
-            }
-            for arg in command {
-                if arg.is_empty() {
-                    return Err(DefaultsError::EmptyArg);
-                }
-                if arg.len() > MAX_CHECK_ARG_LEN {
-                    return Err(DefaultsError::ArgTooLong);
-                }
-                if arg.contains('\0') {
-                    return Err(DefaultsError::NulInArg);
-                }
-            }
-        }
-        if self.mode == ProjectMode::NoMistakes && self.checks.is_empty() {
-            return Err(DefaultsError::ChecksRequired);
-        }
-        Ok(())
+        validate_checks(self.mode, &self.checks)
     }
 }
 
@@ -199,6 +191,48 @@ impl Default for ProjectDefaults {
     fn default() -> Self {
         Self::LOCAL
     }
+}
+
+/// The verification a mode with these checks asks for: the checks when the mode runs them and
+/// some are set, otherwise none.
+pub fn verification_for(mode: ProjectMode, checks: &[Vec<String>]) -> VerificationPolicy {
+    if mode.requires_checks() && !checks.is_empty() {
+        VerificationPolicy::Commands {
+            commands: checks.to_vec(),
+        }
+    } else {
+        VerificationPolicy::None
+    }
+}
+
+/// Bounds on checks, and checks present for `no-mistakes`.
+pub fn validate_checks(mode: ProjectMode, checks: &[Vec<String>]) -> Result<(), DefaultsError> {
+    if checks.len() > MAX_CHECKS {
+        return Err(DefaultsError::TooManyChecks);
+    }
+    for command in checks {
+        if command.is_empty() {
+            return Err(DefaultsError::EmptyCheck);
+        }
+        if command.len() > MAX_CHECK_ARGS {
+            return Err(DefaultsError::TooManyArgs);
+        }
+        for arg in command {
+            if arg.is_empty() {
+                return Err(DefaultsError::EmptyArg);
+            }
+            if arg.len() > MAX_CHECK_ARG_LEN {
+                return Err(DefaultsError::ArgTooLong);
+            }
+            if arg.contains('\0') {
+                return Err(DefaultsError::NulInArg);
+            }
+        }
+    }
+    if mode == ProjectMode::NoMistakes && checks.is_empty() {
+        return Err(DefaultsError::ChecksRequired);
+    }
+    Ok(())
 }
 
 /// What a proposal gives up against the project default. Data for the card, never text.

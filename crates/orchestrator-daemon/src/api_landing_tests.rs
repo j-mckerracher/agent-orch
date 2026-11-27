@@ -4,6 +4,8 @@
 //! Git work tree because the poller asks the `GitHub` double for the repository of a project
 //! that `Repository::new` accepts.
 
+use orchestrator_core::policy_layers::PolicyDefaults;
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::Attempt;
 use orchestrator_git::github::{CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::github_fake::{Call, FakeGitHub, Method};
@@ -40,7 +42,7 @@ pub(super) fn now() -> u64 {
 }
 
 /// A Git work tree with no commit, which is all `Repository::new` needs.
-fn empty_repository() -> tempfile::TempDir {
+pub(super) fn empty_repository() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let status = std::process::Command::new("git")
         .args(["init", "-q"])
@@ -59,7 +61,9 @@ pub(super) fn set_mode(api: &DaemonApi, project: &str, mode: &str) {
             base_branch: None,
             branch_prefix: None,
             checks: vec![vec!["cargo".to_owned(), "test".to_owned()]],
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
+            agent: None,
             rules: None,
             updated_at: String::new(),
         })
@@ -79,25 +83,26 @@ pub(super) fn succeeded_task(
     branch: &str,
     delivery: DeliveryPolicy,
 ) {
+    let contract = TaskContract {
+        id: id.to_owned(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: format!("Add tests ({id})"),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+        title: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.to_owned(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: format!("Add tests ({id})"),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery,
-            autonomy: AutonomyPolicy::ApprovalRequired,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: PermissionLevel::Restricted,
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(id, TaskEvent::Admit).unwrap();
     api.store
@@ -140,25 +145,26 @@ pub(super) fn succeeded_task(
 
 /// A task that delivers by pull request and failed.
 pub(super) fn failed_pr_task(api: &DaemonApi, id: &str, project: &str) {
+    let contract = TaskContract {
+        id: id.to_owned(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: format!("Add tests ({id})"),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::PullRequest,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+        title: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.to_owned(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: format!("Add tests ({id})"),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::PullRequest,
-            autonomy: AutonomyPolicy::ApprovalRequired,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: PermissionLevel::Restricted,
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(id, TaskEvent::Admit).unwrap();
     api.store
@@ -442,25 +448,26 @@ fn landing_poller_ignores_tasks_that_do_not_deliver_by_pull_request_or_have_not_
 /// A task that delivers by pull request and is still `Created`.
 pub(super) fn submit_pr_task_not_finished(api: &DaemonApi, project: &str) -> String {
     let id = "task-queued".to_owned();
+    let contract = TaskContract {
+        id: id.clone(),
+        project_id: project.to_owned(),
+        parent_id: None,
+        objective: "Not finished".to_owned(),
+        kind: TaskKind::Implement,
+        agent: "codex".to_owned(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::PullRequest,
+        autonomy: AutonomyPolicy::ApprovalRequired,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: PermissionLevel::Restricted,
+        work_item: None,
+        title: None,
+    };
     api.store
-        .create(&TaskContract {
-            id: id.clone(),
-            project_id: project.to_owned(),
-            parent_id: None,
-            objective: "Not finished".to_owned(),
-            kind: TaskKind::Implement,
-            agent: "codex".to_owned(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::PullRequest,
-            autonomy: AutonomyPolicy::ApprovalRequired,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: PermissionLevel::Restricted,
-            work_item: None,
-            title: None,
-        })
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
         .unwrap();
     api.store.transition(&id, TaskEvent::Admit).unwrap();
     id
@@ -1005,6 +1012,35 @@ fn landing_the_snapshot_lists_the_full_head_and_counts_and_nothing_remote() {
 }
 
 #[test]
+fn landing_the_snapshot_lists_a_pull_request_of_a_project_with_no_saved_defaults_by_the_machine_default(
+) {
+    let l = landing();
+    super::landing_merge_tests::inheriting_task(&l, ProjectMode::DirectPr);
+    let snapshot = |api: &DaemonApi| {
+        build_snapshot(
+            &api.store,
+            &ConversationTarget::Global,
+            true,
+            &api.config.load.read(std::time::Instant::now()),
+        )
+    };
+
+    let listed = snapshot(&l.api);
+    assert!(listed.contains("Pull requests: 1"), "{listed}");
+    assert!(listed.contains("task task-inherits"), "{listed}");
+
+    l.api
+        .store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            policy_defaults: Some(PolicyDefaults::LOCAL),
+            ..Default::default()
+        })
+        .unwrap();
+    let left_out = snapshot(&l.api);
+    assert!(!left_out.contains("Pull requests"), "{left_out}");
+}
+
+#[test]
 fn landing_the_daemon_advertises_the_capability_and_has_no_merge_method() {
     let l = landing();
 
@@ -1016,4 +1052,38 @@ fn landing_the_daemon_advertises_the_capability_and_has_no_merge_method() {
             "{method}"
         );
     }
+}
+
+#[test]
+fn landing_poller_journals_its_watcher_state_on_change_only() {
+    let l = landing();
+    let t = now();
+    l.github
+        .fail_next(Method::FindByBranch, GitHubError::RateLimited);
+
+    // The rate-limited read starts a fifteen-minute pause. Ticks inside it journal nothing new.
+    l.tick(t);
+    l.tick(t + 1);
+    l.tick(t + IDLE_INTERVAL_MS);
+    l.tick(t + BACKOFF_CAP_MS);
+    l.tick(t + BACKOFF_CAP_MS + crate::health_audit::HEARTBEAT_MS);
+
+    let rows = l.api.store.process_audit_rows().unwrap();
+    assert!(
+        rows.iter().all(|row| row.kind == "watcher.health"),
+        "{rows:?}"
+    );
+    let payloads: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| serde_json::from_str(&row.payload).unwrap())
+        .collect();
+    assert_eq!(
+        payloads,
+        [
+            serde_json::json!({"state": "polling", "reason": "changed"}),
+            serde_json::json!({"state": "rate_limited", "reason": "changed"}),
+            serde_json::json!({"state": "polling", "reason": "changed"}),
+            serde_json::json!({"state": "polling", "reason": "heartbeat"}),
+        ]
+    );
 }

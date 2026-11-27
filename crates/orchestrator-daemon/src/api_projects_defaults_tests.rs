@@ -1,11 +1,12 @@
 //! Per-project defaults served and enforced (DPES-1105 phase 4b). Every test drives an
 //! in-process `DaemonApi` over a real store. The project root the proposal tests use is a
-//! path that does not exist (`ALPHA`), so no agent CLI can start: a task admitted here fails
-//! while it prepares the worktree. The two tests that register a real repository never submit
+//! path that does not exist (`ALPHA`). Unattended admission refuses a missing root whose
+//! project has checks (DPES-782), so the two tests that approve a task with checks root
+//! `ALPHA` at a real directory. The two tests that register a real repository never submit
 //! a task.
 
 use orchestrator_core::task_envelope::chat_task_envelope;
-use orchestrator_store::{ProjectDefaultsRow, SettingsPatch};
+use orchestrator_store::{DispatchDefaults, ProjectDefaultsRow, SettingsPatch};
 
 use super::actions::project_code;
 use super::actions_task_tests::{
@@ -34,8 +35,23 @@ fn task_action_for(code: &str, delivery: &str, objective: &str) -> String {
     .to_string()
 }
 
+/// `git` resolves wherever the daemon runs and its readiness probe is cheap. These tests
+/// never run it.
 fn checks() -> Vec<Vec<String>> {
-    vec![vec!["cargo".to_owned(), "test".to_owned()]]
+    vec![vec!["git".to_owned(), "--version".to_owned()]]
+}
+
+/// Registers `ALPHA` at a real directory, so unattended admission finds its root.
+fn register_alpha_in_directory(api: &DaemonApi) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    api.store
+        .register_project(&Project {
+            id: ALPHA.to_owned(),
+            root_path: root.path().display().to_string(),
+            settings: json!({}),
+        })
+        .unwrap();
+    root
 }
 
 /// Writes the defaults row of `ALPHA`, as the user's `projects.set_defaults` would.
@@ -47,7 +63,9 @@ fn set_row(api: &DaemonApi, mode: &str) {
             base_branch: None,
             branch_prefix: None,
             checks: checks(),
+            focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
+            agent: None,
             rules: None,
             updated_at: String::new(),
         })
@@ -135,7 +153,9 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
             "base_branch": null,
             "branch_prefix": null,
             "checks": [],
+            "focused_checks": [],
             "merge_method": "squash",
+            "agent": null,
             "rules": null,
         }})
     );
@@ -176,7 +196,7 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
 #[test]
 fn a_pr_mode_without_the_chat_setting_asks_for_local_review_and_says_so() {
     let (_directory, api) = new_api();
-    register_project(&api, ALPHA);
+    let _root = register_alpha_in_directory(&api);
     set_row(&api, "direct-pr");
     chat_pr_delivery(&api, false);
     let code = project_code(ALPHA);
@@ -218,7 +238,7 @@ fn a_pr_mode_without_the_chat_setting_asks_for_local_review_and_says_so() {
 #[test]
 fn a_pr_mode_with_the_chat_setting_allows_pull_request_delivery() {
     let (_directory, api) = new_api();
-    register_project(&api, ALPHA);
+    let _root = register_alpha_in_directory(&api);
     set_row(&api, "direct-pr");
     chat_pr_delivery(&api, true);
     let code = project_code(ALPHA);
@@ -303,7 +323,10 @@ fn projects_set_defaults_refuses_no_mistakes_without_checks() {
         set_params(ALPHA, "s-1", json!({"mode": "no-mistakes", "checks": []})),
     );
 
-    assert_eq!(refused, Err(RpcError::InvalidParams));
+    assert!(
+        matches!(refused, Err(RpcError::InvalidParamsDetail(_))),
+        "{refused:?}"
+    );
     assert!(api.store.project_defaults(ALPHA).unwrap().is_none());
 }
 
@@ -325,7 +348,10 @@ fn projects_set_defaults_refuses_the_orchestrator_namespace() {
                 json!({"branch_prefix": prefix}),
             ),
         );
-        assert_eq!(refused, Err(RpcError::InvalidParams), "{prefix}");
+        assert!(
+            matches!(refused, Err(RpcError::InvalidParamsDetail(_))),
+            "{prefix}"
+        );
     }
     assert!(api.store.project_defaults(ALPHA).unwrap().is_none());
 }
@@ -344,7 +370,10 @@ fn projects_set_defaults_refuses_a_base_branch_that_does_not_exist() {
             "projects.set_defaults",
             set_params(&id, &format!("s-{index}"), json!({"base_branch": branch})),
         );
-        assert_eq!(refused, Err(RpcError::InvalidParams), "{branch}");
+        assert!(
+            matches!(refused, Err(RpcError::InvalidParamsDetail(_))),
+            "{branch}"
+        );
     }
     assert!(
         api.store.project_defaults(&id).unwrap().is_none(),
@@ -373,7 +402,9 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
             "base_branch": "main",
             "branch_prefix": "team/",
             "checks": [["cargo", "test"]],
+            "focused_checks": [],
             "merge_method": "squash",
+            "agent": null,
             "rules": null,
         }})
     );
@@ -397,7 +428,9 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
             "projects.set_defaults",
             set_params(&id, "s-3", json!({"mode": "yolo"}))
         ),
-        Err(RpcError::InvalidParams)
+        Err(RpcError::InvalidParamsDetail(
+            "the project mode must be local-only, direct-pr or no-mistakes".to_owned()
+        ))
     );
     assert_eq!(
         call(
@@ -407,6 +440,51 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
         ),
         Err(RpcError::NotFound)
     );
+}
+
+#[test]
+fn projects_set_defaults_refuses_a_focused_check_that_is_not_configured() {
+    let (_directory, api) = new_api();
+    let (_repository, id) = register_real_project(&api);
+    let params = set_params(&id, "s-1", json!({"focused_checks": [["npm", "test"]]}));
+
+    assert_eq!(
+        call(&api, "projects.set_defaults", params),
+        Err(RpcError::InvalidParams)
+    );
+}
+
+#[test]
+fn projects_set_defaults_keeps_marks_only_while_their_checks_stay_configured() {
+    let (_directory, api) = new_api();
+    let (_repository, id) = register_real_project(&api);
+    let both = json!([["cargo", "test"], ["npm", "test"]]);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(
+            &id,
+            "s-1",
+            json!({"checks": both, "focused_checks": [["npm", "test"]]}),
+        ),
+    )
+    .unwrap();
+
+    let kept = call(
+        &api,
+        "projects.set_defaults",
+        set_params(&id, "s-2", json!({"checks": [["npm", "test"]]})),
+    )
+    .unwrap();
+    assert_eq!(kept["defaults"]["focused_checks"], json!([["npm", "test"]]));
+
+    let dropped = call(
+        &api,
+        "projects.set_defaults",
+        set_params(&id, "s-3", json!({"checks": [["cargo", "test"]]})),
+    )
+    .unwrap();
+    assert_eq!(dropped["defaults"]["focused_checks"], json!([]));
 }
 
 #[test]
@@ -427,6 +505,385 @@ fn settings_carry_chat_pr_delivery_and_it_is_on_by_default() {
     assert_eq!(
         call(&api, "settings.set", json!({"idempotency_key": "c-2"})),
         Err(RpcError::InvalidParams)
+    );
+}
+
+/// Writes the machine-wide task policy through `settings.set`, with no checks.
+fn set_machine(api: &DaemonApi, mode: &str) {
+    call(
+        api,
+        "settings.set",
+        json!({
+            "idempotency_key": format!("machine-{mode}"),
+            "policy_defaults": {"mode": mode, "checks": []},
+        }),
+    )
+    .unwrap();
+}
+
+/// A project row with `local-only` and no checks, which the machine default does not reach.
+fn set_local_row(api: &DaemonApi) {
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: ALPHA.to_owned(),
+            mode: "local-only".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+}
+
+/// A real directory and its canonical form, as the home directory setting saves it.
+fn home_dir() -> (tempfile::TempDir, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical = home_directory::resolve(directory.path().to_str().unwrap()).unwrap();
+    (directory, canonical.to_str().unwrap().to_owned())
+}
+
+/// A `tasks.submit` body that names no delivery or verification, so the task inherits.
+fn inheriting_submit(project_id: &str) -> Value {
+    json!({
+        "idempotency_key": "inherit",
+        "contract": {
+            "project_id": project_id,
+            "parent_id": null,
+            "objective": OBJECTIVE,
+            "kind": "Implement",
+            "agent": "codex",
+            "dependencies": [],
+            "autonomy": "WorkspaceWrites",
+            "max_retries": 1,
+            "max_repairs": 1,
+            "profile": "standard"
+        }
+    })
+}
+
+#[test]
+fn effective_policy_layers_task_then_project_then_machine() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    let nothing = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        nothing["delivery"],
+        json!({"value": "LocalReview", "layer": "machine"})
+    );
+    assert_eq!(
+        nothing["verification"],
+        json!({"value": "None", "layer": "machine"})
+    );
+
+    set_machine(&api, "direct-pr");
+    assert_eq!(
+        call(&api, "settings.get", Value::Null).unwrap()["policy_defaults"],
+        json!({"mode": "direct-pr", "checks": []})
+    );
+    let machine = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        machine["delivery"],
+        json!({"value": "PullRequest", "layer": "machine"})
+    );
+
+    // A project row decides in full, so the machine default no longer reaches the task.
+    set_local_row(&api);
+    let project = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        project["delivery"],
+        json!({"value": "LocalReview", "layer": "project"})
+    );
+
+    // A task's own choice wins over the layers below it, field by field.
+    let task = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA, "delivery": "PullRequest"}),
+    )
+    .unwrap();
+    assert_eq!(
+        task["delivery"],
+        json!({"value": "PullRequest", "layer": "task"})
+    );
+    assert_eq!(
+        task["verification"],
+        json!({"value": "None", "layer": "project"})
+    );
+}
+
+#[test]
+fn effective_policy_clamps_an_inherited_in_place_policy_not_a_task_choice() {
+    let (_directory, api) = new_api();
+    let (_home, path) = home_dir();
+    call(
+        &api,
+        "settings.set",
+        json!({"idempotency_key": "home-clamp", "home_directory": path}),
+    )
+    .unwrap();
+    set_machine(&api, "direct-pr");
+
+    let inherited = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": path}),
+    )
+    .unwrap();
+    assert_eq!(
+        inherited["delivery"],
+        json!({"value": "ReportOnly", "layer": "project"})
+    );
+    assert_eq!(
+        inherited["verification"],
+        json!({"value": "None", "layer": "project"})
+    );
+
+    // An explicit choice is not clamped here; the submit refusal decides it.
+    let explicit = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": path, "delivery": "PullRequest"}),
+    )
+    .unwrap();
+    assert_eq!(
+        explicit["delivery"],
+        json!({"value": "PullRequest", "layer": "task"})
+    );
+}
+
+#[test]
+fn effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_machine(&api, "direct-pr");
+
+    // The contract the submit builds: the resolved policy, without admitting a task.
+    let request: TaskSubmitParams = serde_json::from_value(inheriting_submit(ALPHA)).unwrap();
+    let contract = api
+        .checked_contract_without_catalog(&request, "inherit-alpha")
+        .unwrap()
+        .contract;
+    assert_eq!(contract.delivery, DeliveryPolicy::PullRequest);
+    assert_eq!(contract.verification, VerificationPolicy::None);
+
+    // In place, the inherited policy is clamped to report-only, and an explicit
+    // PullRequest is still refused as before.
+    let (_home, path) = home_dir();
+    call(
+        &api,
+        "settings.set",
+        json!({"idempotency_key": "home-submit", "home_directory": path}),
+    )
+    .unwrap();
+    let inherited: TaskSubmitParams = serde_json::from_value(inheriting_submit(&path)).unwrap();
+    let clamped = api
+        .checked_contract_without_catalog(&inherited, "inherit-home")
+        .unwrap()
+        .contract;
+    assert_eq!(clamped.delivery, DeliveryPolicy::ReportOnly);
+    assert_eq!(clamped.verification, VerificationPolicy::None);
+
+    let mut explicit_body = inheriting_submit(&path);
+    explicit_body["contract"]["delivery"] = json!("PullRequest");
+    let explicit: TaskSubmitParams = serde_json::from_value(explicit_body).unwrap();
+    assert_eq!(
+        api.checked_contract_without_catalog(&explicit, "explicit-home")
+            .err(),
+        Some(RpcError::InvalidParams)
+    );
+    assert_eq!(task_count(&api), 0);
+}
+
+/// Writes the machine's dispatch default agent straight to the store. `settings.set` would
+/// probe the agent CLI's catalog, which these tests do not fake.
+fn set_machine_agent(api: &DaemonApi, agent: &str) {
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(DispatchDefaults {
+                default_agent: Some(agent.to_owned()),
+                providers: Default::default(),
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+/// The `projects.set_defaults` body of `ALPHA` with the given mode, checks and agent.
+fn defaults_body(key: &str, mode: &str, checks: Value, agent: Value) -> Value {
+    json!({
+        "project_id": ALPHA,
+        "mode": mode,
+        "base_branch": null,
+        "branch_prefix": null,
+        "checks": checks,
+        "merge_method": "squash",
+        "agent": agent,
+        "idempotency_key": key,
+    })
+}
+
+/// A `tasks.submit` body of `ALPHA` that names `agent`; a blank agent names none.
+fn submit_naming(agent: &str) -> TaskSubmitParams {
+    let mut body = inheriting_submit(ALPHA);
+    body["contract"]["agent"] = json!(agent);
+    serde_json::from_value(body).unwrap()
+}
+
+#[test]
+fn effective_policy_agent_layers_task_then_project_then_machine() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_machine_agent(&api, "claude-code");
+    let machine = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        machine["agent"],
+        json!({"value": "claude-code", "layer": "machine"})
+    );
+
+    call(
+        &api,
+        "projects.set_defaults",
+        defaults_body("agent-codex", "local-only", json!([]), json!("codex")),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap()["defaults"]
+            ["agent"],
+        "codex"
+    );
+    let project = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA}),
+    )
+    .unwrap();
+    assert_eq!(
+        project["agent"],
+        json!({"value": "codex", "layer": "project"})
+    );
+
+    let task = call(
+        &api,
+        "projects.effective_policy",
+        json!({"project_id": ALPHA, "agent": "pi"}),
+    )
+    .unwrap();
+    assert_eq!(task["agent"], json!({"value": "pi", "layer": "task"}));
+}
+
+#[test]
+fn submit_takes_the_task_agent_then_the_project_agent_then_the_machine_agent() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_machine_agent(&api, "github-copilot");
+    call(
+        &api,
+        "projects.set_defaults",
+        defaults_body("agent-submit", "local-only", json!([]), json!("codex")),
+    )
+    .unwrap();
+
+    assert_eq!(
+        api.checked_contract_without_catalog(&submit_naming("claude-code"), "task-agent")
+            .unwrap()
+            .contract
+            .agent,
+        "claude-code"
+    );
+    assert_eq!(
+        api.checked_contract_without_catalog(&submit_naming(""), "project-agent")
+            .unwrap()
+            .contract
+            .agent,
+        "codex"
+    );
+
+    call(
+        &api,
+        "projects.set_defaults",
+        defaults_body("agent-clear", "local-only", json!([]), Value::Null),
+    )
+    .unwrap();
+    assert_eq!(
+        api.checked_contract_without_catalog(&submit_naming(""), "machine-agent")
+            .unwrap()
+            .contract
+            .agent,
+        "github-copilot"
+    );
+}
+
+#[test]
+fn set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    assert_eq!(
+        call(
+            &api,
+            "projects.set_defaults",
+            defaults_body("refuse-checks", "no-mistakes", json!([]), Value::Null),
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "no-mistakes needs at least one check command".to_owned()
+        ))
+    );
+    assert_eq!(
+        call(
+            &api,
+            "projects.set_defaults",
+            defaults_body("refuse-agent", "local-only", json!([]), json!("gpt-9")),
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "the agent is not one this daemon runs".to_owned()
+        ))
+    );
+    assert_eq!(
+        call(
+            &api,
+            "projects.set_defaults",
+            defaults_body("refuse-mode", "yolo", json!([]), Value::Null),
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "the project mode must be local-only, direct-pr or no-mistakes".to_owned()
+        ))
+    );
+    assert_eq!(
+        call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap()["defaults"],
+        json!({
+            "mode": "local-only",
+            "base_branch": null,
+            "branch_prefix": null,
+            "checks": [],
+            "focused_checks": [],
+            "merge_method": "squash",
+            "agent": null,
+            "rules": null
+        })
     );
 }
 

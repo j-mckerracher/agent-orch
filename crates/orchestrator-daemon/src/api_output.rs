@@ -21,8 +21,10 @@
 //!   retained output (not started yet, evicted after ending, or daemon
 //!   restarted) returns `available: false` and no lines, with `ended` taken
 //!   from the session state.
-//! - Output is NOT redacted: it may contain secrets. Retained output lives
-//!   only in memory; see `output_ring.rs` for the bounds.
+//! - Output is redacted best-effort before it is stored (see
+//!   `output_redact.rs`): matched credentials read as `[REDACTED]`. This is
+//!   pattern matching, not a guarantee. Retained output lives only in memory;
+//!   see `output_ring.rs` for the bounds.
 
 use orchestrator_core::task::SessionState;
 use serde::Deserialize;

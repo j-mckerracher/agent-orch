@@ -42,6 +42,7 @@ tauri-plugin-single-instance = "=2.5.5"
 # Effective-permission write check and atomic Contents swap when the bundle is
 # writable inside a read-only parent directory (e.g. `/Applications`).
 flate2 = "=1.1.11"
+# Effective-permission write check of the app bundle before an install.
 libc = "=0.2.191"
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", features = ["NSApplication", "NSDockTile", "NSResponder"] }

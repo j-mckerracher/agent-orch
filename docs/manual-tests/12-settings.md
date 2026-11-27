@@ -17,7 +17,7 @@ How the settings save:
 
 | Operation | Written in the source as | Test cases |
 | --- | --- | --- |
-| Pages | `Agents` | TC-ST-07, TC-ST-08, TC-ST-09 |
+| Pages | `Agents` | TC-ST-07, TC-ST-08, TC-ST-09, TC-ST-22 |
 | | `Limits` | TC-ST-10, TC-ST-11, TC-ST-12 |
 | | `Agent Permissions` | TC-ST-13, TC-ST-14, TC-ST-15 |
 | | `Repositories` | TC-ST-16, TC-ST-17 |
@@ -56,15 +56,15 @@ How the settings save:
 | Group sent by **Storage** | `retention` | TC-ST-23, TC-ST-24 |
 | Storage report, preview and cleanup | `storage.usage`, `storage.usage.refresh`, `storage.preview`, `storage.cleanup` | TC-ST-23, TC-ST-24, TC-ST-25 |
 | Read and write of the settings | `settings.get`, `settings.set` | TC-ST-05, TC-ST-07 to TC-ST-13, TC-ST-17 |
-| Work-class settings: no Settings control | `settings.workClasses.get`, `settings.workClasses.set` | TC-ST-22 |
+| Work classes: add, save and remove on the Agents page | `Work classes`, `settings.workClasses.get`, `settings.workClasses.set` | TC-ST-22 |
 
 Not reachable from **Settings**:
 
-- `settings.workClasses.get` and `settings.workClasses.set` have no caller in the app (TC-ST-22).
 - The daemon accepts `idempotency_key` in `settings.set`. The app sets it on its own. A tester cannot enter it.
+- `policy_defaults` in `settings.set` sets the machine-wide task policy (DPES-692). No control in **Settings** sends it, so the app never does.
 - **Theme** has no System choice. After one change, no control returns the app to following the operating system (TC-ST-21).
 - **Repositories** has **Add repository** and **Home directory** only. No control edits or removes a repository there.
-- Project defaults (`projects.get_defaults`, `projects.set_defaults`) are on a project's own page, in its Defaults tab, not in **Settings** (TC-ST-22).
+- Project defaults (`projects.get_defaults`, `projects.set_defaults`) are on a project's own page, in its Defaults tab, not in **Settings**.
 
 ---
 
@@ -86,7 +86,7 @@ Purpose: the search finds pages and settings by their words. Blank and no-match 
 
 **Expected:**
 
-- Step 1: the list **Search results** shows two rows, in this order: the page **Limits**, then **Machine load limits**. Each row shows **Limits** in small text beside it. The page menu is hidden while the query is not blank.
+- Step 1: the list **Search results** shows three rows, in this order: the page **Limits**, then **Machine load limits**, then **Database size limit**. The first two rows show **Limits** in small text beside them, and **Database size limit** shows **Storage**. The page menu is hidden while the query is not blank.
 - Step 2: one row, **Automatic replies**, with **Limits** in small text beside it.
 - Step 3: one row, **Background animation**, with **Appearance** in small text beside it.
 - Step 4: the text **No setting matches.** shows, and no result rows.
@@ -844,27 +844,31 @@ Purpose: the theme and the background switch take effect at once. Both keep thei
 - After one click on **Dark mode**, the choice is stored. No control returns the app to following the macOS setting. The code can follow the system (`apps/desktop/src/ui/theme/theme.ts`), but no control sets that. Record what you see. This is not a pass or fail item.
 - "(this session)" shows when the choice cannot be stored. It needs the app's storage to be blocked. That case is not run here.
 
-## TC-ST-22 Daemon work-class settings have no Settings control
+## TC-ST-22 Work classes: add, save and remove on the Agents page
 
-Purpose: no Settings page shows or changes the named work-class settings. This test checks the app side only.
-**Source:** `docs/settings.md` (first paragraph, "named work classes"); `apps/desktop/src/daemon/api.ts` (`settingsWorkClassesGet` and `settingsWorkClassesSet`); `crates/orchestrator-daemon/src/api_work_classes.rs`.
-**Real agent:** none. Cost: low.
-**Preconditions:** Setup sections 5 and 6 done.
+Purpose: the **Work classes** section on the **Agents** page saves named defaults for agent, model and effort as one set. A duplicate name is blocked before the daemon is called.
+**Source:** `docs/settings.md` ("Work classes"); `apps/desktop/src/ui/views/settings/WorkClassesSection.tsx`; `apps/desktop/src/daemon/api.ts` (`settingsWorkClassesGet`, `settingsWorkClassesSet`); `crates/orchestrator-daemon/src/api_work_classes.rs`.
+**Real agent:** the installed agents supply the choices in **Agent**, **Model** and **Effort**. No task runs. Cost: low.
+**Preconditions:** Setup sections 5 and 6 done. At least one agent is installed and signed in.
 
-1. Click **Settings**. Open each page in turn: **Agents**, **Limits**, **Agent Permissions**, **Orchestrator**, **Repositories**, **Storage**, **Notifications** and **Appearance**. Scroll each page to its end.
-2. In **Find a setting**, type `work class`. Read the result.
+1. Click **Settings**, then **Agents**. Scroll to **Work classes**.
+2. Click **Add work class**. In **Name**, type `review`. In **Agent**, choose an installed agent. In **Model**, choose a model. In **Effort**, choose an effort.
+3. Click **Save work classes**. Read the message under the button.
+4. Open another page, then **Agents** again. Read the row for `review`.
+5. Click **Add work class**. In **Name**, type `review` again. Click **Save work classes**. Read the message.
+6. Click **Remove work class 2**, then **Save work classes**.
 
 **Expected:**
 
-- Step 1: no page shows a section or a control about work classes.
-- Step 2: the result reads "No setting matches."
+- Step 3: "Saved. Tasks submitted with a work class use these defaults." appears in the results area.
+- Step 4: the `review` row shows the agent, model and effort from step 2.
+- Step 5: nothing is saved. An alert reads `Work class name "review" is used more than once.`
+- Step 6: "Saved. Tasks submitted with a work class use these defaults." appears, and only `review` remains.
 
 **Known limitations:**
 
-- This test checks what the app shows. It does not call the daemon. The methods `settings.workClasses.get` and `settings.workClasses.set` have no caller under `apps/desktop/src/ui`. The daemon side is covered by the automated test `crates/orchestrator-daemon/tests/work_classes.rs`, not by this runner.
-- `docs/settings.md` describes named work classes, but this build has no UI for them. A task's provider and model cannot be set per work class from the app.
-- The project page's **Defaults** tab uses the project defaults calls (`projects.get_defaults` and `projects.set_defaults`). That is a project page, not a Settings page, and this test does not check it.
-- This runner has no CLI or daemon-level step for this item, so none is written.
+- A refused class names itself in the notice, and the whole set stays unsaved. That path needs a model or effort that the live catalog no longer lists, so this runner does not run it. The automated tests cover it: `crates/orchestrator-daemon/tests/work_classes.rs` and `apps/desktop/e2e/work-classes-ui.e2e.test.tsx`.
+- A class that sets an agent and no model or effort is checked by agent name only. The live catalog is not read for it, so such a class still saves when that agent is no longer installed.
 
 ## TC-ST-23 Storage: use and retention figures
 

@@ -1,0 +1,399 @@
+{
+  "fixture_provenance": {
+    "kind": "recorded_public_capture",
+    "source_url": "https://github.com/cli/cli/pull/13982",
+    "captured_date": "2026-11-25",
+    "captured_with": "gh api graphql, the production selections combined into one query",
+    "sanitized_fields": [],
+    "derivation": "reviewThreads nodes 0-12 on page one, pageInfo set to hasNextPage true with endCursor CURSOR_THREADS_1; node 13 is threads_second_page.json"
+  },
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "url": "https://github.com/cli/cli/pull/13982",
+        "author": {
+          "login": "offbyone"
+        },
+        "latestReviews": {
+          "nodes": [
+            {
+              "id": "PRR_kwDODKw3uc8AAAABHWryQg",
+              "state": "COMMENTED",
+              "body": "## Pull request overview\n\nAdds new upgrade behaviors for `gh extension upgrade` to support selecting pre-releases and pinning binary extensions to a specific release tag, aligning upgrade behavior with extension development workflows.\n\n**Changes:**\n- Introduces `extensions.UpgradeOptions` and threads it through the `ExtensionManager.Upgrade` API.\n- Adds `--latest-pre-release` and `--pin` flags, with corresponding manager logic for binary extensions.\n- Implements `fetchLatestPrerelease` (version-ordered selection) and adds unit tests for new HTTP + manager behaviors.\n\n<details>\n<summary>Show a summary per file</summary>\n\n| File | Description |\r\n| ---- | ----------- |\r\n| pkg/extensions/manager_mock.go | Updates generated mock to match new `Upgrade(name, opts)` signature. |\r\n| pkg/extensions/extension.go | Adds `UpgradeOptions` and updates the `ExtensionManager` interface signature. |\r\n| pkg/cmd/extension/manager.go | Implements option-aware upgrade logic, including pinning and prerelease selection for binaries. |\r\n| pkg/cmd/extension/manager_test.go | Adds/updates tests to cover pinning and latest-pre-release upgrade behavior. |\r\n| pkg/cmd/extension/http.go | Extends release model and adds `fetchLatestPrerelease` with version ordering. |\r\n| pkg/cmd/extension/http_test.go | New tests for `fetchLatestPrerelease` selection behavior. |\r\n| pkg/cmd/extension/command.go | Wires new flags into `gh extension upgrade` and validates incompatible combinations. |\r\n| pkg/cmd/extension/command_test.go | Updates command tests for new `UpgradeOptions` signature and new flags. |\r\n| cmd/gen-docs/main.go | Updates docs generator’s `ExtensionManager` stub implementation to new signature. |\n</details>\n\n## Review details\n\n> [!TIP]\n> <a href=\"/cli/cli/new/trunk?filename=.github/instructions/*.instructions.md\" class=\"Link--inTextBlock\" target=\"_blank\" rel=\"noopener noreferrer\">Add Copilot custom instructions</a> for smarter, more guided reviews. <a href=\"https://docs.github.com/en/copilot/customizing-copilot/adding-repository-custom-instructions-for-github-copilot\" class=\"Link--inTextBlock\" target=\"_blank\" rel=\"noopener noreferrer\">Learn how to get started</a>.\n\n<details>\n<summary>Files not reviewed (1)</summary>\n\n* **pkg/extensions/manager_mock.go**: Generated file\n</details>\n\n\n\n\n\n- **Files reviewed:** 8/9 changed files\n- **Comments generated:** 3\n- **Review effort level:** Low\n\n\n",
+              "url": "https://github.com/cli/cli/pull/13982#pullrequestreview-4788515394",
+              "submittedAt": "2026-07-27T15:11:14Z",
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              }
+            },
+            {
+              "id": "PRR_kwDODKw3uc8AAAABHcDQag",
+              "state": "CHANGES_REQUESTED",
+              "body": "Submitting a first pass review to get some commentary out there. There is some surprising behavior in this diff alongside a breaking change/bug:\n\n- Breaking: `gh ext upgrade --all` exit code changed. Now command fails if one extension fails to fetch.\n- Surprising: `gh ext upgrade --latest-pre-release` can upgrade to a release which is not tagged as a pre-release.",
+              "url": "https://github.com/cli/cli/pull/13982#pullrequestreview-4794142826",
+              "submittedAt": "2026-07-28T05:42:11Z",
+              "author": {
+                "login": "BagToad"
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Mg"
+          }
+        },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_kwDODKw3uc8AAAABL5Gpyg",
+              "body": "Thanks for your pull request! This is a large change (660 lines across 9 files) that doesn't reference a `help wanted` issue.\n\nLarge feature PRs require prior discussion in an issue before implementation — this helps the team assess whether the feature aligns with the project's direction before significant effort is invested.\n\n**Please open an issue to discuss this feature first.** This PR will be automatically closed in **2 days** if requirements are not met.\n\n<details>\n<summary>Full contribution requirements</summary>\n\n1. Include a detailed description of what this PR does\n2. Link to an issue with the `help wanted` label (use `Fixes #123` or `Closes #123`)\n</details>",
+              "url": "https://github.com/cli/cli/pull/13982#issuecomment-5093042634",
+              "createdAt": "2026-07-27T15:06:43Z",
+              "author": {
+                "login": "github-actions"
+              }
+            },
+            {
+              "id": "IC_kwDODKw3uc8AAAABM0KrfA",
+              "body": "There are a lot of comments on here; can you clarify which ones are blockers versus commentary? \r\n\r\nAh, I think I understand your use of emoji.",
+              "url": "https://github.com/cli/cli/pull/13982#issuecomment-5154974588",
+              "createdAt": "2026-08-02T03:30:12Z",
+              "author": {
+                "login": "offbyone"
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpHPAAAAATNCq3w="
+          }
+        },
+        "reviewThreads": {
+          "nodes": [
+            {
+              "id": "PRRT_kwDODKw3uc6UGuUx",
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "pkg/extensions/extension.go",
+              "line": 34,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aD2oe",
+                    "body": "The godoc for `UpgradeOptions.Force` says it upgrades even when the extension is already up to date, but the current upgrade flow still returns `upToDateError` when no update is available (regardless of `Force`). This comment should describe the actual behavior to avoid misleading API consumers.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3658443294",
+                    "createdAt": "2026-07-27T15:11:13Z",
+                    "author": {
+                      "login": "copilot-pull-request-reviewer"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6UGuVW",
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "pkg/cmd/extension/http.go",
+              "line": null,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aD2pP",
+                    "body": "This comment has a small grammatical issue (\"page of release\") and is missing terminal punctuation. Since it’s in a new/updated comment block, it’s worth tightening for readability.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3658443343",
+                    "createdAt": "2026-07-27T15:11:13Z",
+                    "author": {
+                      "login": "copilot-pull-request-reviewer"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6UGuV2",
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "pkg/cmd/extension/manager.go",
+              "line": 544,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aD2p4",
+                    "body": "The error message returned for non-binary extensions always mentions both `--pin` and `--latest-pre-release`, even when only one of them was used. This is user-facing output (it’s printed as the per-extension result), so it would be clearer to mention only the flag(s) actually in effect.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3658443384",
+                    "createdAt": "2026-07-27T15:11:14Z",
+                    "author": {
+                      "login": "copilot-pull-request-reviewer"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81G",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/http.go",
+              "line": 223,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhjj",
+                    "body": ":exclamation: `v1.0.0.beta.2` (for example, the tag from the linked issue) isn't valid semver, so `version.NewVersion` errors and we would `continue` past it. \n\nWith a mix of parseable and unparseable tags we keep the highest parseable one, which can be older than the release the user wants. \n\nInstead, can we return an error when the newest release won't parse and point at `--pin`? \n\nThis is also a unit test gap.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075555",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  },
+                  {
+                    "id": "PRRC_kwDODKw3uc7cZ__9",
+                    "body": "How do you define \"newest release\" in this case? Do you mean just \"the first release returned in the API\" because if the version won't parse then I don't know how else you'd define \"newest\". It's inherently not ordered as a version if it's unparseable.\r\n\r\nI look at this and I think that this is the best of possible options; it might be reasonable to issue a warning if we can't parse a version, but I think we should only fail if we can't parse _any_ version. Which, I think, is what's happening here.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3697803261",
+                    "createdAt": "2026-08-02T04:28:16Z",
+                    "author": {
+                      "login": "offbyone"
+                    }
+                  },
+                  {
+                    "id": "PRRC_kwDODKw3uc7c3yJy",
+                    "body": "I've pushed an update with a skipped test that expresses this; feedback is welcome.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3705610866",
+                    "createdAt": "2026-08-03T15:58:40Z",
+                    "author": {
+                      "login": "offbyone"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81K",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/command.go",
+              "line": 474,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhjo",
+                    "body": ":thought_balloon: `gh release` uses `--prerelease` (create/edit) and `--exclude-pre-releases` (list), so either spelling has precedent.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075560",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81N",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/command.go",
+              "line": 471,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhjr",
+                    "body": ":nail_care: `upgrade` has no `Example` , an oversight from the past, but we feel it here. We should add one, and at least add some examples for the new flags, but I'm sure it's nothing to have copilot generate the full proper examples.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075563",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81Q",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/manager.go",
+              "line": 543,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhju",
+                    "body": ":thought_balloon: Feels a bit off potentially including a flag in an error message that the user didn't provide. I think it would be more user friendly to indicate what they did wrong more specifically.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075566",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81T",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/command.go",
+              "line": 445,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhjy",
+                    "body": ":nail_care: These three pairwise checks should be replaced with`cmdutil.MutuallyExclusive.` Validation also usually lives in `RunE`, not `Args` , but that's a sin made in the past and doesn't need fixing here.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075570",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81Y",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/manager.go",
+              "line": 524,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhj3",
+                    "body": ":nail_care: `--pin` can move to an older tag or re-pin the current one, but we always print `upgraded from X to Y`. Downgrades read backwards, and re-pinning prints `upgraded from v1 to v1`.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075575",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81b",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/manager.go",
+              "line": 597,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhj7",
+                    "body": ":nail_care:A missing pinned tag returns the bare `releaseNotFoundErr`, so the user sees `release not found` with no echo of the tag they typed. `install --pin`has precedent for this:\n\n```go\n// command.go, install RunE\nif errors.Is(err, releaseNotFoundErr) {\n    return fmt.Errorf(\"%s Could not find a release of %s for %s\",\n        cs.FailureIcon(), args[0], cs.Cyan(pinFlag))\n}\n```\n\nCan we align with it?",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075579",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81d",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/manager.go",
+              "line": 538,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhj-",
+                    "body": ":exclamation:Binary extensions appear to skip the cached `UpdateAvailable()` check and always hit the network now. For example,`upgrade --all` already fetched latest versions in `list()`, so this is a second lookup per extension. \n\nTwo things:\n\n- Up-to-date extensions cost an extra request each\n- A fetch error now turns `already up to date` into a command failure\n\nThe `if !ext.UpdateAvailable()` on L545 is the likely problem.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075582",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81f",
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "pkg/cmd/extension/http.go",
+              "line": null,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhkA",
+                    "body": ":exclamation:The behavior here feels quite surprising in that we could get a release installed which is not a prerelease when using `--latest-pre-release`.\n\n`IsPrerelease` is decoded but never read, and selection is pure version-max, so `--latest-pre-release` can install any release type. The name implies you get a prerelease, and that was my expectation too when this was discussed.\n\nMy take: we should install the highest prerelease (actually use `IsPrerelease`), then warn when the latest stable beats it on either:\n\n- higher semver, or\n- published more recently\n\nNo prereleases in the repo should also error rather than silently falling back to stable, e.g. `no pre-releases found for gh-foo`",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075584",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            },
+            {
+              "id": "PRRT_kwDODKw3uc6US81i",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "pkg/cmd/extension/http.go",
+              "line": 183,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7aVhkD",
+                    "body": ":nail_care:I recognize this is not a pattern you introduced, but new API methods should use a `cli/go-gh` APIClient type, not a raw HTTP client, where it is possible. This aligns it more with newer implementations in the codebase.",
+                    "url": "https://github.com/cli/cli/pull/13982#discussion_r3663075587",
+                    "createdAt": "2026-07-28T05:42:11Z",
+                    "author": {
+                      "login": "BagToad"
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": true,
+            "endCursor": "CURSOR_THREADS_1"
+          }
+        }
+      }
+    }
+  }
+}

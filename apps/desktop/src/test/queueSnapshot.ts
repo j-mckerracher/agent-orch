@@ -71,7 +71,12 @@ export function fakeQueueSnapshot(tasks: readonly TaskRecord[], settings: FakeQu
       max_workers_per_project: settings.max_workers_per_project,
     },
     dispatch_blocked: settings.dispatch_blocked,
-    running: running.map((task) => ({ task_id: task.contract.id, project_id: task.contract.project_id, agent: task.contract.agent })),
+    running: running.map((task) => ({
+      task_id: task.contract.id,
+      project_id: task.contract.project_id,
+      agent: task.contract.agent,
+      ...(task.stalled ? { stalled: task.stalled } : {}),
+    })),
     queued: withPositions,
   };
 }

@@ -25,6 +25,18 @@ describe("parseQueueSnapshot", () => {
     expect(parseQueueSnapshot(wire).queued[0]).toMatchObject({ position: null, waiting_detail: null });
   });
 
+  it("keeps a running entry's stall as its silence in milliseconds", () => {
+    const wire = valid() as unknown as { running: Array<Record<string, unknown>> };
+    wire.running[0]!.stalled = { for_ms: 600000 };
+    expect(parseQueueSnapshot(wire).running[0]).toEqual({ task_id: "r1", project_id: "/p", agent: "fake-agent", stalled: { for_ms: 600000 } });
+  });
+
+  it("rejects a stall whose silence is not a whole number of milliseconds", () => {
+    const wire = valid() as unknown as { running: Array<Record<string, unknown>> };
+    wire.running[0]!.stalled = { for_ms: -1 };
+    expect(() => parseQueueSnapshot(wire)).toThrowError(expect.objectContaining({ kind: "protocol" }));
+  });
+
   it("a_load_wait_is_parsed_and_an_entry_without_one_has_no_load_field", () => {
     const wire = valid() as unknown as { queued: Array<Record<string, unknown>> };
     wire.queued.push({ ...wire.queued[0]!, task_id: "q2", waiting_reason: "load", load: { meter: "cpu", mean_percent: 91, limit_percent: 80, reopen_percent: 70 } });

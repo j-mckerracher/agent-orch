@@ -110,6 +110,15 @@ impl Client {
     pub fn sessions_events(&mut self, _: &str, _: &str, _: Option<i64>) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
+    pub fn sessions_output_tail(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: Option<i64>,
+        _: Option<i64>,
+    ) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
     pub fn approvals_list(&mut self) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }

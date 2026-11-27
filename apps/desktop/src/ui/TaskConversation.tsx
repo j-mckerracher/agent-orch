@@ -4,7 +4,7 @@
  * then what was said in this window. The daemon gives activity and output separate sequences and no times, so they cannot
  * be interleaved with each other or with messages; the older entries sit first and the live status line sits last.
  * Sending goes to the task (`tasks.message`, or `decisions.answer` for an open question): the daemon refuses a message
- * while the task is running or being verified, and cannot address one session of several.
+ * while the task is being verified, queues one while it runs, and cannot address one session of several.
  */
 import { useState, type ReactNode } from "react";
 import type { OutputLine, TaskState } from "../daemon/types";
@@ -253,7 +253,7 @@ function Output({ tail, running, agent }: { tail: OutputTailState; running: bool
             ),
           )}
           <p className="ws-small">
-            Output is not redacted. It may contain secrets.
+            Output is plain text, best-effort redacted for common credential patterns. It may still contain secrets.
             {running ? " It refreshes about every 2 seconds." : ""}
             {tail.ended ? " The session ended; this is its final retained output." : ""}
           </p>

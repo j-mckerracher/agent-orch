@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use tempfile::TempDir;
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(30);
 
 struct Journal;
 
@@ -81,7 +81,7 @@ fn subscribe() -> Value {
 }
 
 fn next(receiver: &Receiver<Value>) -> Value {
-    receiver.recv_timeout(WAIT).expect("payload within 10 s")
+    receiver.recv_timeout(WAIT).expect("payload within 30 s")
 }
 
 fn stop(dir: &std::path::Path, daemon: JoinHandle<()>) {

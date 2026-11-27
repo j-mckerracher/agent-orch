@@ -15,6 +15,7 @@ mod bridge;
 mod launch;
 mod notifications;
 mod updates;
+mod window_geometry;
 
 use bridge::{Bridge, HostError, Opened};
 use notifications::{
@@ -24,7 +25,6 @@ use orchestrator_ipc::Capability;
 use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, Window, WindowEvent};
-use tauri_plugin_window_state::StateFlags;
 use updates::{desktop_update_check, desktop_update_install};
 
 /// Opens an authenticated daemon connection for the calling window. Frames
@@ -131,9 +131,14 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
                 .build(),
         )
+        .plugin(window_geometry::plugin())
         .manage(Bridge::from_environment())
         .manage(updates::Operation::default())
         .setup(|app| {

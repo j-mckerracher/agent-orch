@@ -27,14 +27,16 @@ use orchestrator_agents::{
     locate_program, AgentAdapter, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest,
     CodexAdapter,
 };
-use orchestrator_core::contract::{
-    AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
-};
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+#[cfg(test)]
+use orchestrator_core::contract::VerificationPolicy;
+use orchestrator_core::contract::{AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind};
 use orchestrator_core::identity::{
     plan_process_reconciliation, ProcessClassification, ProcessIdentity, ProcessObservation,
     ProcessPlatform,
 };
 use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
+use orchestrator_core::policy_layers::{self, TaskChoice};
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState};
 #[cfg(test)]
@@ -281,6 +283,7 @@ pub async fn run_task(
     objective: &str,
     base_ref: &str,
     agent_program: &Path,
+    profile: AssignmentProfile,
 ) -> Result<i32, String> {
     let repository = Repository::new(repo_path)
         .map_err(|error| format!("cannot use repository {}: {error}", repo_path.display()))?;
@@ -324,15 +327,35 @@ pub async fn run_task(
     let store = open_store(&data_target.path)?;
     ensure_project_registered(&store, &repository)?;
     reconcile_before_scheduling(&store)?;
+    let project_id = repository.path().display().to_string();
+    let project = store
+        .get_project(&project_id)
+        .map_err(|error| format!("cannot read project {project_id}: {error}"))?;
+    let stored = store
+        .project_defaults(&project_id)
+        .map_err(|error| format!("cannot read defaults of project {project_id}: {error}"))?
+        .map(|row| row.typed());
+    let machine = store
+        .orchestrator_settings()
+        .map_err(|error| format!("cannot read machine defaults: {error}"))?
+        .policy_defaults;
+    // The layers a daemon submission resolves (DPES-692): the project's stored row, else the
+    // machine default. A CLI task names no choice, so every field inherits.
+    let effective = policy_layers::resolve(
+        &TaskChoice::default(),
+        stored.as_ref(),
+        &machine,
+        project.is_in_place(),
+    );
     let contract = TaskContract {
         id: task_id.clone(),
-        project_id: repository.path().display().to_string(),
+        project_id,
         parent_id: None,
         objective: objective.to_string(),
         kind: TaskKind::Implement,
         agent: "codex".to_string(),
         dependencies: Vec::new(),
-        verification: VerificationPolicy::None,
+        verification: effective.verification.value,
         delivery: DeliveryPolicy::LocalReview,
         autonomy: AutonomyPolicy::WorkspaceWrites,
         max_retries: 0,
@@ -342,8 +365,13 @@ pub async fn run_task(
         work_item: None,
         title: None,
     };
+    let base_commit = repository
+        .resolve_base_ref(base_ref)
+        .map_err(|error| format!("cannot resolve base {base_ref} for task {task_id}: {error}"))?;
+    let assignment = TaskAssignment::provisional(profile, &contract, &base_commit)
+        .map_err(|error| format!("cannot admit task {task_id}: {error}"))?;
     store
-        .create(&contract)
+        .create(&contract, &assignment)
         .map_err(|error| format!("cannot record task {task_id}: {error}"))?;
     fault_injection::before_admit(&data_target.path, &task_id)?;
     store
@@ -1000,6 +1028,8 @@ async fn monitor_agent(
                 println!("approval requested: {text}")
             }
             Ok(Some(AgentEvent::TurnFinished { outcome })) => println!("turn: {outcome:?}"),
+            // Diagnostic stderr is not printed: it may hold secrets.
+            Ok(Some(AgentEvent::StderrLine { .. })) => {}
             Ok(Some(AgentEvent::ProtocolError { message })) => {
                 eprintln!("Codex protocol error: {message}")
             }
@@ -1835,7 +1865,7 @@ fn acquire_data_directory_lock(data_dir: &Path) -> Result<DataDirectoryLock, Str
 }
 
 fn open_store(data_dir: &Path) -> Result<SqliteStore, String> {
-    SqliteStore::new(&data_dir.join(STORE_FILE_NAME))
+    SqliteStore::open_with_first_run_defaults(&data_dir.join(STORE_FILE_NAME))
         .map_err(|error| format!("cannot open task store in {}: {error}", data_dir.display()))
 }
 
@@ -2271,28 +2301,33 @@ mod tests {
                 settings: serde_json::json!({}),
             })
             .unwrap();
-        store
-            .create(&TaskContract {
-                id: task_id.into(),
-                project_id,
-                parent_id: None,
-                objective: "test cancellation recovery".into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::Commands {
-                    commands: vec![vec!["true".into()]],
-                },
-                delivery: DeliveryPolicy::LocalReview,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 0,
-                max_repairs: 0,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-                title: None,
-            })
-            .unwrap();
+        let contract = TaskContract {
+            id: task_id.into(),
+            project_id,
+            parent_id: None,
+            objective: "test cancellation recovery".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::Commands {
+                commands: vec![vec!["true".into()]],
+            },
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            title: None,
+        };
+        let assignment = TaskAssignment::provisional(
+            AssignmentProfile::Standard,
+            &contract,
+            "1111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        store.create(&contract, &assignment).unwrap();
         store.transition(task_id, TaskEvent::Admit).unwrap();
 
         let attempt_id = format!("{task_id}-attempt-1");
@@ -3393,26 +3428,31 @@ mod tests {
             root_path: project_id.clone(),
             settings: serde_json::json!({}),
         });
-        store
-            .create(&TaskContract {
-                id: task_id.into(),
-                project_id,
-                parent_id: None,
-                objective: "unowned attempt".into(),
-                kind: TaskKind::Implement,
-                agent: "codex".into(),
-                dependencies: Vec::new(),
-                verification: VerificationPolicy::None,
-                delivery: DeliveryPolicy::LocalReview,
-                autonomy: AutonomyPolicy::WorkspaceWrites,
-                max_retries: 0,
-                max_repairs: 0,
-                model_selection: None,
-                permission: Default::default(),
-                work_item: None,
-                title: None,
-            })
-            .unwrap();
+        let contract = TaskContract {
+            id: task_id.into(),
+            project_id,
+            parent_id: None,
+            objective: "unowned attempt".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            title: None,
+        };
+        let assignment = TaskAssignment::provisional(
+            AssignmentProfile::Standard,
+            &contract,
+            "1111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        store.create(&contract, &assignment).unwrap();
         store.transition(task_id, TaskEvent::Admit).unwrap();
     }
 

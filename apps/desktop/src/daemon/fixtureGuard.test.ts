@@ -14,7 +14,7 @@ import { FakeDaemon, StubRpcError } from "../test/fakeDaemon";
 const FX = "fixture:placeholder-id";
 const REAL = "real-id-1";
 const GRANT_PARAMS = { kinds: ["task.propose"], expires_in_secs: 3600, max_uses: 5, token_budget: 1000 };
-const DEFAULTS_WIRE = { mode: "local-only", base_branch: null, branch_prefix: null, checks: [], merge_method: "squash" };
+const DEFAULTS_WIRE = { mode: "local-only", base_branch: null, branch_prefix: null, checks: [], merge_method: "squash", agent: null };
 const DIGEST = "0".repeat(64);
 
 type Row = { method: keyof DaemonApi; wire: string; bad: (api: DaemonApi) => Promise<unknown>; good: (api: DaemonApi) => Promise<unknown> };
@@ -26,6 +26,7 @@ const submission = (project: string, parent: string | null, deps: string[]) => (
   parent_id: parent,
   objective: "o",
   kind: "Implement" as const,
+  profile: "standard" as const,
   agent: "a",
   dependencies: deps,
   verification: "None" as const,
@@ -52,6 +53,9 @@ const ROWS: Row[] = [
   row("sessionsOutputTail", "sessions.output_tail", (a) => a.sessionsOutputTail(REAL, FX), (a) => a.sessionsOutputTail(REAL, "s1")),
   row("sessionsThinking", "sessions.thinking", (a) => a.sessionsThinking(FX), (a) => a.sessionsThinking("s1")),
   row("sessionsActivity", "sessions.activity", (a) => a.sessionsActivity(FX), (a) => a.sessionsActivity("s1")),
+  row("sessionsAttach", "sessions.attach", (a) => a.sessionsAttach(FX, "s1"), (a) => a.sessionsAttach(REAL, "s1")),
+  row("sessionsDetach", "sessions.detach", (a) => a.sessionsDetach(REAL, FX), (a) => a.sessionsDetach(REAL, "s1")),
+  row("sessionsSteer", "sessions.steer", (a) => a.sessionsSteer(FX, "s1", "stop"), (a) => a.sessionsSteer(REAL, "s1", "stop")),
   row("approvalsResolve", "approvals.resolve", (a) => a.approvalsResolve(FX, "approve", "k"), (a) => a.approvalsResolve(REAL, "approve", "k")),
   row("workspacesDiff", "workspaces.diff", (a) => a.workspacesDiff({ task_id: FX }), (a) => a.workspacesDiff({ task_id: REAL })),
   row(
@@ -139,9 +143,17 @@ const ROWS: Row[] = [
     (a) => a.projectsSetDefaults(FX, DEFAULTS_WIRE, "k"),
     (a) => a.projectsSetDefaults(REAL, DEFAULTS_WIRE, "k"),
   ),
+  row(
+    "projectsEffectivePolicy",
+    "projects.effective_policy",
+    (a) => a.projectsEffectivePolicy({ project_id: FX }),
+    (a) => a.projectsEffectivePolicy({ project_id: REAL }),
+  ),
   row("actionsResolve", "actions.resolve", (a) => a.actionsResolve(FX, "approve", DIGEST, "k"), (a) => a.actionsResolve(REAL, "approve", DIGEST, "k")),
   row("agentsValidateSelection", "agents.validate_selection", (a) => a.agentsValidateSelection(FX, { model: "m" }), (a) => a.agentsValidateSelection("codex", { model: "m" })),
   row("settingsWorkClassesSet", "settings.workClasses.set", (a) => a.settingsWorkClassesSet([{ name: "review", agent: FX }]), (a) => a.settingsWorkClassesSet([{ name: "review", agent: "codex" }])),
+  row("agentsHarnessCheck", "agents.harness_check", (a) => a.agentsHarnessCheck(FX), (a) => a.agentsHarnessCheck("codex")),
+  row("agentsHarnessCheckStatus", "agents.harness_check_status", (a) => a.agentsHarnessCheckStatus(FX), (a) => a.agentsHarnessCheckStatus("codex")),
 ];
 
 /** Methods that take no id (or only free text / a path), so there is nothing to guard. */
@@ -173,6 +185,7 @@ const NO_ID_METHODS = new Set<string>([
   "holdsList",
   "decisionsList",
   "pullsList",
+  "pullsFeedback",
   "grantsList",
   "cliPermissionsList",
   // The archive id is a daemon row number; no placeholder string can stand in for it.

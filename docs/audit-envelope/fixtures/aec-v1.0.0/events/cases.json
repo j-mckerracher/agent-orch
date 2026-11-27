@@ -1,0 +1,83 @@
+{
+  "cases": [
+    {
+      "file": "valid/finding.json",
+      "valid": true
+    },
+    {
+      "file": "valid/activity.json",
+      "valid": true
+    },
+    {
+      "file": "valid/overview.json",
+      "valid": true
+    },
+    {
+      "file": "valid/recommendation.json",
+      "valid": true
+    },
+    {
+      "file": "valid/selection.json",
+      "valid": true
+    },
+    {
+      "file": "valid/activity-chain-start.json",
+      "valid": true
+    },
+    {
+      "file": "invalid/extra-envelope-key.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/extra-activity-user-key.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/unknown-source-route.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/null-finding-time.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/missing-data-member.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/nonzero-chain-with-null-hash.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/zero-chain-with-hash.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/wrong-event-key.json",
+      "valid": false,
+      "reason": "event_id"
+    },
+    {
+      "file": "invalid/mismatched-source-time.json",
+      "valid": false,
+      "reason": "occurred_at_utc"
+    },
+    {
+      "file": "invalid/actor-raw-identity.json",
+      "valid": false,
+      "reason": "actor_identity"
+    },
+    {
+      "file": "invalid/mismatched-activity-key.json",
+      "valid": false,
+      "reason": "event_id"
+    }
+  ]
+}

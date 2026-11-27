@@ -3,12 +3,14 @@
 //!
 //! - `projects.get_defaults` takes `{project_id}` and is open to any session with the
 //!   `projects` capability. It answers `{defaults: {mode, base_branch, branch_prefix, checks,
-//!   merge_method}}`; a project with no row reads as `local-only` with the rest empty.
+//!   focused_checks, merge_method}}`; a project with no row reads as `local-only` with the rest
+//!   empty.
 //! - `projects.set_defaults` is user-only: the transport refuses a session that did not prove
 //!   the approver secret before this handler runs. It takes the whole row plus an
-//!   `idempotency_key`. A bad mode, check, prefix or base branch name is `invalid_params`; a
-//!   base branch the repository does not have is `invalid_params` too; an unknown project is
-//!   `not_found`; an archived project is `conflict`. Nothing is written on a refusal.
+//!   `idempotency_key`. A bad mode, check, focused check, prefix or base branch name is
+//!   `invalid_params`; a base branch the repository does not have is `invalid_params` too; an
+//!   unknown project is `not_found`; an archived project is `conflict`. Nothing is written on a
+//!   refusal. An omitted `focused_checks` keeps the marks whose checks are still configured.
 //! - A project with no row, or one in `local-only`, runs exactly the fixed chat envelope. A
 //!   pull-request mode lets chat ask for `PullRequest` delivery only while the global
 //!   `chat_pr_delivery` setting is on (off by default). Both are loosenings only the user sets.
@@ -18,8 +20,11 @@
 use std::path::Path;
 
 use orchestrator_core::authorization::Authorization;
-use orchestrator_core::contract::TaskKind;
+use orchestrator_core::contract::{DeliveryPolicy, TaskKind, VerificationPolicy};
 use orchestrator_core::orchestrator_action::{Action, ProposeTask};
+use orchestrator_core::policy_layers::{
+    resolve, resolve_agent, EffectivePolicy, Resolved, TaskChoice,
+};
 use orchestrator_core::project_mode::{drops, MergeMethod, ProjectDefaults, ProjectMode};
 use orchestrator_core::task_envelope::{
     chat_task_envelope, check_task, in_place_envelope, task_envelope_for, Denial,
@@ -37,6 +42,25 @@ struct GetParams {
     project_id: String,
 }
 
+/// `projects.effective_policy`: the project, and the task's own choices if it made any.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EffectiveParams {
+    project_id: String,
+    delivery: Option<DeliveryPolicy>,
+    verification: Option<VerificationPolicy>,
+    agent: Option<String>,
+    work_class: Option<String>,
+}
+
+/// What `projects.effective_policy` returns: the delivery and verification, and the agent.
+#[derive(Serialize)]
+struct EffectiveView {
+    #[serde(flatten)]
+    policy: EffectivePolicy,
+    agent: Option<Resolved<String>>,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SetParams {
@@ -45,22 +69,44 @@ struct SetParams {
     base_branch: Option<String>,
     branch_prefix: Option<String>,
     checks: Vec<Vec<String>>,
+    /// The checks a `small` task runs. Absent keeps the stored marks that are still configured.
+    focused_checks: Option<Vec<Vec<String>>>,
     merge_method: String,
+    agent: Option<String>,
     #[serde(default)]
     rules: Option<String>,
     idempotency_key: String,
 }
 
-/// The typed defaults of a stored row. The table refuses an unknown mode or method, so the
-/// fallbacks only name the least authority.
-pub(super) fn typed(row: &ProjectDefaultsRow) -> ProjectDefaults {
-    ProjectDefaults {
-        mode: ProjectMode::parse(&row.mode).unwrap_or(ProjectMode::LocalOnly),
-        base_branch: row.base_branch.clone(),
-        branch_prefix: row.branch_prefix.clone(),
-        checks: row.checks.clone(),
-        merge_method: MergeMethod::parse(&row.merge_method).unwrap_or_default(),
+/// Refusal text for a base branch that is not an existing local branch. Names the rule only.
+const BASE_BRANCH_REFUSED: &str = "the base branch must name an existing local branch";
+
+/// The canonical agent a project saves. A blank name is no choice. An agent that cannot run
+/// tasks is refused here, because every task that named no agent would resolve to it and fail.
+fn saved_agent(agent: Option<&str>) -> Result<Option<String>, RpcError> {
+    let Some(agent) = agent.map(str::trim).filter(|agent| !agent.is_empty()) else {
+        return Ok(None);
+    };
+    let canonical = canonical_agent_id(agent).ok_or_else(|| {
+        RpcError::InvalidParamsDetail("the agent is not one this daemon runs".to_owned())
+    })?;
+    if !orchestrator_agents::permission::TASK_AGENTS.contains(&canonical) {
+        return Err(RpcError::InvalidParamsDetail(format!(
+            "the agent {canonical} cannot run tasks; choose one of {}",
+            orchestrator_agents::permission::TASK_AGENTS.join(", ")
+        )));
     }
+    Ok(Some(canonical.to_owned()))
+}
+
+/// Refusal text for a bad branch prefix. Names the rule only, never the prefix.
+fn branch_prefix_refused(error: &orchestrator_git::Error) -> RpcError {
+    RpcError::InvalidParamsDetail(match error {
+        orchestrator_git::Error::InvalidBranchPrefix { reason, .. } => {
+            format!("the branch prefix is invalid: {reason}")
+        }
+        _ => "the branch prefix is invalid".to_owned(),
+    })
 }
 
 /// The envelope a task of `kind` proposed from chat is checked against, for the project
@@ -86,7 +132,7 @@ pub(super) fn envelope_for(
     let Some(row) = store.project_defaults(project_id)? else {
         return Ok(chat_task_envelope());
     };
-    let defaults = typed(&row);
+    let defaults = row.typed();
     if defaults.mode == ProjectMode::LocalOnly {
         return Ok(chat_task_envelope());
     }
@@ -150,7 +196,9 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "base_branch": row.base_branch,
         "branch_prefix": row.branch_prefix,
         "checks": row.checks,
+        "focused_checks": row.focused_checks,
         "merge_method": row.merge_method,
+        "agent": row.agent,
         "rules": row.rules,
     })
 }
@@ -180,13 +228,91 @@ impl DaemonApi {
         Ok(json!({"defaults": defaults_wire(&row)}))
     }
 
+    /// The delivery and verification a task gets (DPES-692): its own choice, else the project's
+    /// saved defaults, else the machine default. An in-place project clamps what it inherits.
+    pub(super) fn effective_policy(
+        &self,
+        task: TaskChoice,
+        project_id: &str,
+        in_place: bool,
+    ) -> Result<EffectivePolicy, RpcError> {
+        let stored = self
+            .store
+            .project_defaults(project_id)
+            .map_err(map_store_error)?
+            .as_ref()
+            .map(ProjectDefaultsRow::typed);
+        let machine = self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .policy_defaults;
+        Ok(resolve(&task, stored.as_ref(), &machine, in_place))
+    }
+
+    /// `projects.effective_policy` (DPES-692). Reads only: the delivery, verification and agent a
+    /// task would get, each with the layer that decides it.
+    pub(super) fn projects_effective_policy(&self, params: Value) -> Result<Value, RpcError> {
+        let request: EffectiveParams = parse_params(params)?;
+        let project = self
+            .store
+            .get_project(&request.project_id)
+            .map_err(map_store_error)?;
+        let task = TaskChoice {
+            delivery: request.delivery,
+            verification: request.verification,
+        };
+        let policy = self.effective_policy(task, &request.project_id, project.is_in_place())?;
+        let task_agent = work_classes::resolve(
+            &self.config.data_dir,
+            request.work_class.as_deref(),
+            request.agent.as_deref().unwrap_or(""),
+            None,
+        )?
+        .agent;
+        let agent = self.effective_agent(Some(task_agent.as_str()), &request.project_id)?;
+        Ok(json!(EffectiveView { policy, agent }))
+    }
+
+    /// The agent a task with `task_agent` runs in `project_id`, and the layer that names it.
+    /// `None` when no layer names one.
+    pub(super) fn effective_agent(
+        &self,
+        task_agent: Option<&str>,
+        project_id: &str,
+    ) -> Result<Option<Resolved<String>>, RpcError> {
+        let project_agent = self
+            .store
+            .project_defaults(project_id)
+            .map_err(map_store_error)?
+            .and_then(|row| row.agent);
+        let machine_agent = self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .dispatch_defaults
+            .default_agent;
+        Ok(resolve_agent(
+            task_agent,
+            project_agent.as_deref(),
+            machine_agent.as_deref(),
+        ))
+    }
+
     /// `projects.set_defaults`: replaces one project's defaults. User-only (routed in the ipc
     /// crate). Idempotent by key.
     pub(super) fn projects_set_defaults(&self, params: Value) -> Result<Value, RpcError> {
         let request: SetParams = parse_params(params)?;
-        let mode = ProjectMode::parse(&request.mode).ok_or(RpcError::InvalidParams)?;
-        let merge_method =
-            MergeMethod::parse(&request.merge_method).ok_or(RpcError::InvalidParams)?;
+        let mode = ProjectMode::parse(&request.mode).ok_or_else(|| {
+            RpcError::InvalidParamsDetail(
+                "the project mode must be local-only, direct-pr or no-mistakes".to_owned(),
+            )
+        })?;
+        let merge_method = MergeMethod::parse(&request.merge_method).ok_or_else(|| {
+            RpcError::InvalidParamsDetail(
+                "the merge method must be merge, squash or rebase".to_owned(),
+            )
+        })?;
         let defaults = ProjectDefaults {
             mode,
             base_branch: request.base_branch.clone(),
@@ -194,19 +320,24 @@ impl DaemonApi {
             checks: request.checks.clone(),
             merge_method,
         };
-        defaults.validate().map_err(|_| RpcError::InvalidParams)?;
+        defaults
+            .validate()
+            .map_err(|error| RpcError::InvalidParamsDetail(error.to_string()))?;
+        let agent = saved_agent(request.agent.as_deref())?;
         // The prefix is stored as `BranchPrefix::parse_for_project` reads it, and never as `orchestrator/`.
         let branch_prefix = match &request.branch_prefix {
             Some(value) => Some(
                 BranchPrefix::parse_for_project(value)
-                    .map_err(|_| RpcError::InvalidParams)?
+                    .map_err(|error| branch_prefix_refused(&error))?
                     .as_str()
                     .to_owned(),
             ),
             None => None,
         };
         if matches!(&request.base_branch, Some(branch) if !is_safe_branch_name(branch)) {
-            return Err(RpcError::InvalidParams);
+            return Err(RpcError::InvalidParamsDetail(
+                BASE_BRANCH_REFUSED.to_owned(),
+            ));
         }
         let rules = request
             .rules
@@ -241,18 +372,34 @@ impl DaemonApi {
                     match repository.resolve_base_ref(&format!("refs/heads/{branch}")) {
                         Ok(_) => {}
                         Err(orchestrator_git::Error::InvalidBaseRef { .. }) => {
-                            return Err(RpcError::InvalidParams)
+                            return Err(RpcError::InvalidParamsDetail(
+                                BASE_BRANCH_REFUSED.to_owned(),
+                            ))
                         }
                         Err(other) => return Err(map_git_error(other)),
                     }
                 }
+                let focused_checks = match &request.focused_checks {
+                    Some(focused) => focused.clone(),
+                    None => self
+                        .store
+                        .project_defaults(&project.id)
+                        .map_err(map_store_error)?
+                        .map(|stored| stored.focused_checks)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|check| request.checks.contains(check))
+                        .collect(),
+                };
                 let row = ProjectDefaultsRow {
                     project_id: project.id.clone(),
                     mode: mode.as_str().to_owned(),
                     base_branch: request.base_branch.clone(),
                     branch_prefix: branch_prefix.clone(),
                     checks: request.checks.clone(),
+                    focused_checks,
                     merge_method: merge_method.as_str().to_owned(),
+                    agent: agent.clone(),
                     rules: rules.clone(),
                     updated_at: String::new(),
                 };
@@ -324,7 +471,7 @@ impl DaemonApi {
         }
         let project_id = project_id_for_code(&self.store, &propose.project)?;
         let row = self.store.project_defaults(&project_id).ok()??;
-        let defaults = typed(&row);
+        let defaults = row.typed();
         if defaults.mode == ProjectMode::LocalOnly {
             return None;
         }

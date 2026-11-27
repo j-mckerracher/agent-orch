@@ -12,11 +12,12 @@ use orchestrator_core::approval::{
     ApprovalAction, ApprovalActionKind, ApprovalError, ParameterDigest,
 };
 use orchestrator_core::authorization::ActionKind;
+use orchestrator_core::verification_selection::run_admits_delivery;
 use serde_json::{json, Value};
 use sqlx::Row;
 
 use crate::sqlite_events::append_durable_event;
-use crate::{SqliteStore, StoreError};
+use crate::{SqliteStore, Store, StoreError};
 
 /// One final delivery result persisted with its audit event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +152,9 @@ impl SqliteStore {
         })
     }
 
-    /// Returns whether stored verification evidence passes for this exact candidate.
+    /// Returns whether stored verification evidence passes for this exact candidate and may be
+    /// delivered. A run that executed no command also needs the task's admitted docs-only
+    /// decision; see [`run_admits_delivery`].
     pub fn delivery_verification_matches(
         &self,
         task_id: &str,
@@ -159,11 +162,21 @@ impl SqliteStore {
         candidate_sha: &str,
     ) -> Result<bool, StoreError> {
         let runs = self.verification_results_for_task(task_id)?;
-        Ok(runs.into_iter().any(|(run, _)| {
-            run.id == run_id
-                && run.task_id == task_id
-                && run.commit == candidate_sha
-                && run.status == "passed"
+        let passed: Vec<_> = runs
+            .iter()
+            .filter(|(run, _)| {
+                run.id == run_id
+                    && run.task_id == task_id
+                    && run.commit == candidate_sha
+                    && run.status == "passed"
+            })
+            .collect();
+        if passed.is_empty() {
+            return Ok(false);
+        }
+        let assignment = self.get(task_id)?.assignment;
+        Ok(passed.iter().any(|(_, envelope)| {
+            run_admits_delivery(task_id, assignment.as_ref(), &envelope["details"])
         }))
     }
     /// Loads delivery steps in creation order as JSON records.

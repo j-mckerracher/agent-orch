@@ -69,14 +69,18 @@ mod sqlite_holds;
 mod sqlite_lineage;
 mod sqlite_memory;
 mod sqlite_ops;
+mod sqlite_pr_feedback;
+mod sqlite_process_audit;
 mod sqlite_project_defaults;
 mod sqlite_pull_requests;
 mod sqlite_questions;
+mod sqlite_replace;
 mod sqlite_reports;
 mod sqlite_review;
 mod sqlite_settings;
 mod sqlite_supervision;
 mod sqlite_thinking;
+mod sqlite_tool_calls;
 mod sqlite_turn_links;
 mod sqlite_verification;
 mod sqlite_wake;
@@ -110,6 +114,9 @@ pub use sqlite_memory::{
     ArchivedMemoryEntry, ConversationMemory, MemoryEntry, MemoryRestoreOutcome, MemoryWriteOutcome,
     MemoryWriter, MEMORY_ARCHIVE_LISTED,
 };
+pub use sqlite_process_audit::{
+    DaemonHealth, HealthCause, ProcessAuditRow, WatcherHealth, PROCESS_KINDS,
+};
 pub use sqlite_project_defaults::{ProjectDefaultsError, ProjectDefaultsPatch, ProjectDefaultsRow};
 pub use sqlite_pull_requests::{
     GrantIssue, MergeAttempt, MergeClaim, MergeState, PullRequestChange, PullRequestError,
@@ -118,6 +125,7 @@ pub use sqlite_pull_requests::{
 pub use sqlite_questions::{
     ClosingKind, DecisionQuestion, QuestionClosing, QuestionError, QuestionRaiser,
 };
+pub use sqlite_replace::{ReplaceError, ReplacementTask, TaskReplacement};
 pub use sqlite_reports::{
     ReportScope, TaskReport, TaskReportError, TaskReportSummary, MAX_REPORT_BYTES,
 };
@@ -139,7 +147,15 @@ pub use sqlite_worker_status::{
 pub use sqlite_workstreams::{
     WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
 };
+pub mod audit_batch;
+mod audit_canonical;
+mod audit_chain;
+pub use audit_chain::{AuditChainBreak, AuditChainReport};
 pub mod audit_envelope;
+pub mod audit_identity;
+mod audit_sanitize;
+pub mod siem_export;
+mod siem_spool;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod sqlite_reconcile;
@@ -158,13 +174,14 @@ pub use sqlite_thinking::{
     MAX_THINKING_BYTES_PER_SESSION, MAX_THINKING_CHUNK_BYTES,
 };
 pub use sqlite_usage::{
-    ProviderUsage, ReceiptOutcome, UsageBucket, UsageFigures, UsageReceipt, UsageSource,
-    UsageWindowSummary,
+    MetricSessions, ProviderUsage, ReceiptOutcome, UsageBucket, UsageFigures, UsageReceipt,
+    UsageSource, UsageWindowSummary,
 };
 pub use sqlite_verification::Settlement;
 
 use std::path::Path;
 
+use orchestrator_core::assignment_profile::{AssignmentError, TaskAssignment};
 use orchestrator_core::contract::{validate as validate_contract, ContractError, TaskContract};
 use orchestrator_core::task::{
     attempt_transition, session_transition, transition, Attempt, AttemptState, AuditEvent,
@@ -173,6 +190,16 @@ use orchestrator_core::task::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[cfg(test)]
+pub(crate) fn test_assignment(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        orchestrator_core::assignment_profile::AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
+
 /// The full durable record of one task. Attempts and sessions are stored as
 /// separate collections (separate ids, separate lifetimes), not folded into
 /// the task row.
@@ -180,6 +207,10 @@ use thiserror::Error;
 pub struct TaskRecord {
     /// The admitted contract, stored verbatim at creation and immutable.
     pub contract: TaskContract,
+    /// The verification decision admitted with the task. `None` only for a task admitted before
+    /// decisions were recorded; a retry reads it back and never recomputes it.
+    #[serde(default)]
+    pub assignment: Option<TaskAssignment>,
     /// Current task state. Only [`Store::transition`] may change it.
     pub state: TaskState,
     /// Execution attempts of this task, in creation order. Append-only:
@@ -230,6 +261,9 @@ pub enum StoreError {
     /// `create` rejected the contract.
     #[error("contract rejected: {0}")]
     InvalidContract(#[from] ContractError),
+    /// `create` rejected the assignment: it does not match the contract or the admitted policy.
+    #[error("assignment rejected: {0}")]
+    InvalidAssignment(#[from] AssignmentError),
     /// The event is not a legal edge from the current state.
     #[error("illegal transition: {0}")]
     IllegalTransition(#[from] TransitionError),
@@ -336,6 +370,21 @@ pub enum StoreError {
     /// The SQLite worker stopped before responding to a request.
     #[error("SQLite worker stopped unexpectedly")]
     WorkerStopped,
+    /// The audit chain failed verification at the first broken record.
+    #[error(transparent)]
+    AuditChain(#[from] AuditChainBreak),
+    /// Rotation boundary must lie after the anchor and at or before the head.
+    #[error(
+        "audit rotation through {through} is outside the chain (anchor {anchor}, head {head})"
+    )]
+    InvalidAuditRotation {
+        through: i64,
+        anchor: i64,
+        head: i64,
+    },
+    /// SIEM spool refused a journal row, or rotation would drop rows it has not projected.
+    #[error("SIEM spool: {0}")]
+    SiemSpool(String),
 }
 
 /// Durable store for task records. `FileStore` and `SqliteStore` implement this
@@ -346,8 +395,12 @@ pub enum StoreError {
 /// the operation creates one. This contract does not promise power-loss
 /// durability.
 pub trait Store {
-    /// Validate and persist a new contract as a `Created` task.
-    fn create(&self, contract: &TaskContract) -> Result<(), StoreError>;
+    /// Validate and persist a new contract with its admitted assignment as a `Created` task.
+    fn create(
+        &self,
+        contract: &TaskContract,
+        assignment: &TaskAssignment,
+    ) -> Result<(), StoreError>;
 
     /// Load the full record for a task.
     fn get(&self, task_id: &str) -> Result<TaskRecord, StoreError>;
@@ -500,8 +553,13 @@ impl FileStore {
 }
 
 impl Store for FileStore {
-    fn create(&self, contract: &TaskContract) -> Result<(), StoreError> {
+    fn create(
+        &self,
+        contract: &TaskContract,
+        assignment: &TaskAssignment,
+    ) -> Result<(), StoreError> {
         validate_contract(contract)?;
+        assignment.validate_for(contract)?;
         // Same lock as `mutate`: the duplicate check and the write are one
         // critical section, so two in-process creates of the same id on
         // this handle cannot both pass the check.
@@ -512,6 +570,7 @@ impl Store for FileStore {
         }
         let record = TaskRecord {
             contract: contract.clone(),
+            assignment: Some(assignment.clone()),
             state: TaskState::Created,
             attempts: Vec::new(),
             sessions: Vec::new(),
@@ -871,7 +930,9 @@ mod tests {
     fn create_persists_validated_contract_and_rejects_invalid() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         let rec = store.get("t1").unwrap();
         assert_eq!(rec.contract, contract("t1"));
         assert_eq!(rec.state, TaskState::Created);
@@ -880,7 +941,7 @@ mod tests {
 
         // Duplicate create is rejected, original untouched.
         assert!(matches!(
-            store.create(&contract("t1")),
+            store.create(&contract("t1"), &crate::test_assignment(&contract("t1"))),
             Err(StoreError::AlreadyExists(_))
         ));
 
@@ -888,7 +949,7 @@ mod tests {
         let mut blank = contract("bad2");
         blank.objective = "   ".into();
         assert!(matches!(
-            store.create(&blank),
+            store.create(&blank, &crate::test_assignment(&blank)),
             Err(StoreError::InvalidContract(ContractError::EmptyObjective))
         ));
         assert!(matches!(store.get("bad2"), Err(StoreError::NotFound(_))));
@@ -908,7 +969,9 @@ mod tests {
         let dir = new_dir();
         {
             let store = FileStore::new(&dir).unwrap();
-            store.create(&contract("t1")).unwrap();
+            store
+                .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+                .unwrap();
             store.transition("t1", TaskEvent::Admit).unwrap();
             store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
             store.add_session("t1", &session("s1", "a1")).unwrap();
@@ -939,7 +1002,9 @@ mod tests {
     fn invalid_transition_changes_nothing() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         let before = store.get("t1").unwrap();
 
         // Created cannot start execution without Admit, and no other event
@@ -989,7 +1054,9 @@ mod tests {
     fn state_change_and_audit_event_persist_together() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         // Walk every edge of the state table that leads to Succeeded and
         // verify the journal matches the state one-for-one, in order.
         store.transition("t1", TaskEvent::Admit).unwrap();
@@ -1015,7 +1082,9 @@ mod tests {
     fn failed_attempt_preserved_and_retry_appends_new_one() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
         store
@@ -1064,7 +1133,9 @@ mod tests {
     fn session_exit_does_not_affect_task_state() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
         store.add_session("t1", &session("s1", "a1")).unwrap();
@@ -1103,7 +1174,9 @@ mod tests {
     fn session_must_reference_recorded_attempt() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         // No attempt recorded yet: the session cannot exist.
         assert!(matches!(
             store.add_session("t1", &session("s1", "ghost")),
@@ -1115,7 +1188,9 @@ mod tests {
     fn list_ignores_foreign_files() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         std::fs::write(dir.join("tasks").join("stray.txt"), b"junk").unwrap();
         std::fs::write(dir.join("tasks").join("t1.42.tmp"), b"partial").unwrap();
         let ids: Vec<_> = store
@@ -1146,7 +1221,7 @@ mod tests {
         // `create` the same way.
         let hostile = contract("..");
         assert!(matches!(
-            store.create(&hostile),
+            store.create(&hostile, &crate::test_assignment(&hostile)),
             Err(StoreError::InvalidTaskId(_))
         ));
         // Nothing escaped: no sibling of the data dir was created, and
@@ -1165,7 +1240,9 @@ mod tests {
     fn attempt_must_match_task_and_sequence() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         // A numbered attempt belonging to a different task is rejected.
         assert!(matches!(
@@ -1210,7 +1287,9 @@ mod tests {
     fn session_cannot_carry_a_foreign_attempt() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
         // A session referencing an attempt that is not recorded on this
@@ -1229,7 +1308,9 @@ mod tests {
         use std::sync::Arc;
         let dir = new_dir();
         let store = Arc::new(FileStore::new(&dir).unwrap());
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         // Add 4 attempts from 4 threads against one shared handle. The
         // mutex serializes them, so whichever order they acquire the lock
@@ -1265,7 +1346,9 @@ mod tests {
     fn attempt_state_moves_follow_central_table() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
         store
@@ -1296,7 +1379,9 @@ mod tests {
     fn session_state_moves_follow_central_table() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
         store.add_session("t1", &session("s1", "a1")).unwrap();
@@ -1324,7 +1409,9 @@ mod tests {
     fn new_attempt_requires_queued_task() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         // Not yet admitted: no attempt can exist.
         let before = store.get("t1").unwrap();
         assert!(matches!(
@@ -1348,7 +1435,9 @@ mod tests {
     fn new_attempt_must_be_pending_with_nonempty_id() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         let before = store.get("t1").unwrap();
         let mut running = attempt("a1", "t1", 1);
@@ -1373,7 +1462,9 @@ mod tests {
     fn new_session_must_start_spawning() {
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
         let mut running = session("s1", "a1");
@@ -1397,7 +1488,9 @@ mod tests {
         // accept it.
         let dir = new_dir();
         let store = FileStore::new(&dir).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store.transition("t1", TaskEvent::Admit).unwrap();
         store.add_attempt("t1", &attempt("a1", "t1", 1)).unwrap();
         let path = dir.join("tasks").join("t1.json");
@@ -1425,7 +1518,11 @@ mod tests {
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 let store = Arc::clone(&store);
-                std::thread::spawn(move || store.create(&contract("dup")).is_ok())
+                std::thread::spawn(move || {
+                    store
+                        .create(&contract("dup"), &crate::test_assignment(&contract("dup")))
+                        .is_ok()
+                })
             })
             .collect();
         let ok: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();

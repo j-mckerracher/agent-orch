@@ -8,7 +8,8 @@ import { ActionStatus, useAction } from "./action";
 import { Crumbs } from "./ConnectionStrip";
 import { Dialog } from "./Dialog";
 import { useLastingAction } from "./lastingAction";
-import { basename, canArchive, canCancel, pendingApprovals, stateLabel } from "./format";
+import { AssignmentFacts } from "./AssignmentFacts";
+import { basename, canArchive, canCancel, pendingApprovals, stateLabel, verificationText } from "./format";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
 import { useGate, useServices, useSource, useStore } from "./services";
 import { Button, Disclosure, Pill } from "./theme";
@@ -323,6 +324,18 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
         </Dialog>
       )}
 
+      <section aria-label="Effective policy" className="ps-section">
+        <h3>Effective policy</h3>
+        <dl className="ps-facts">
+          <dt>Delivery</dt>
+          <dd>{record.contract.delivery}</dd>
+          <dt>Verification</dt>
+          <dd>{verificationText(record.contract.verification)}</dd>
+          <dt>Agent</dt>
+          <dd>{agentDisplayName(record.contract.agent)}</dd>
+        </dl>
+      </section>
+
       <WsTabs
         label="Task views"
         tabs={[
@@ -444,6 +457,7 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
             <dd>{record.contract.delivery} / {record.contract.autonomy}</dd>
             <dt>Limits</dt>
             <dd>retries {record.contract.max_retries}, repairs {record.contract.max_repairs}</dd>
+            {record.assignment && <AssignmentFacts assignment={record.assignment} />}
             <dt>Verification</dt>
             <dd><code>{JSON.stringify(record.contract.verification)}</code></dd>
             <dt>Dependencies</dt>

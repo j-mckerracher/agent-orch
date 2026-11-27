@@ -1,9 +1,19 @@
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
 use orchestrator_store::{SqliteStore, Store, StoreError};
+
+fn assignment_for(contract: &TaskContract) -> TaskAssignment {
+    TaskAssignment::provisional(
+        AssignmentProfile::Standard,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional standard assignment")
+}
 
 fn contract() -> TaskContract {
     TaskContract {
@@ -36,7 +46,9 @@ fn prepare_task(store: &SqliteStore) {
             settings: serde_json::json!({}),
         })
         .unwrap();
-    store.create(&contract()).unwrap();
+    store
+        .create(&contract(), &assignment_for(&contract()))
+        .unwrap();
     store.transition("task-1", TaskEvent::Admit).unwrap();
 }
 
@@ -154,6 +166,40 @@ fn attempt_summary_and_changed_files_round_trip_and_clear() {
 
     assert!(matches!(
         store.record_attempt_summary("task-1", "missing", Some("text"), None),
+        Err(StoreError::NoAttempt { .. })
+    ));
+}
+
+#[test]
+fn an_attempt_records_the_worker_template_it_launched_with() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("attempts.sqlite")).unwrap();
+    prepare_task(&store);
+    store
+        .add_attempt("task-1", &attempt("attempt-1", 1, AttemptState::Pending))
+        .unwrap();
+    assert_eq!(
+        store
+            .attempt_worker_template("task-1", "attempt-1")
+            .unwrap(),
+        None
+    );
+    store
+        .record_attempt_worker_template("task-1", "attempt-1", "lightweight")
+        .unwrap();
+    assert_eq!(
+        store
+            .attempt_worker_template("task-1", "attempt-1")
+            .unwrap()
+            .as_deref(),
+        Some("lightweight")
+    );
+    assert!(matches!(
+        store.attempt_worker_template("task-1", "missing"),
+        Err(StoreError::NoAttempt { .. })
+    ));
+    assert!(matches!(
+        store.record_attempt_worker_template("task-1", "missing", "full"),
         Err(StoreError::NoAttempt { .. })
     ));
 }

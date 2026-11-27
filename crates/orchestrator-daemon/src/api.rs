@@ -5,7 +5,7 @@
 //! Updated: 2026-11-08T12:21:37-07:00.
 
 use std::path::{Component, Path};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::{
@@ -14,6 +14,7 @@ use orchestrator_agents::{
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::contract::{
@@ -21,10 +22,12 @@ use orchestrator_core::contract::{
     VerificationPolicy,
 };
 use orchestrator_core::identity::ProcessClassification;
+use orchestrator_core::policy_layers::TaskChoice;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
+use orchestrator_core::verification_selection::select_verification_commands;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
     DeliveryRequest, DeliveryStep, VerificationCheck,
@@ -43,12 +46,14 @@ use sha2::{Digest, Sha256};
 
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 
+use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
 use crate::executor::{
-    agent_command, placeholder_status_dir, serving, submit_channel, ChannelSupport, Executor,
-    ExecutorConfig, SlotGate, StopGate, COPILOT_RUNS_DIR,
+    agent_command, log_safe, placeholder_status_dir, serving, submit_channel, ChannelSupport,
+    Executor, ExecutorConfig, SlotGate, StopGate, COPILOT_RUNS_DIR,
 };
 use crate::idempotency;
 use crate::retention::RetentionService;
+use crate::verification_readiness::{self, Readiness};
 use orchestrator_diagnostics::Level;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
@@ -56,6 +61,16 @@ const EVENT_PAGE_SIZE: usize = 256;
 const LOCAL_USER: &str = "local-user";
 /// Bound for the explicit Copilot sign-in check, which is one real model call.
 const COPILOT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Refusal for a submission that names no verification profile; the caller chooses one.
+const PROFILE_REQUIRED: &str =
+    "The task needs a verification profile: docs-only, small, standard, or high-risk.";
+
+/// The profile a copy of a task is admitted under: the one the task was admitted with. A task
+/// admitted before decisions were recorded has none, so its copy gets the provisional Standard
+/// profile, the policy's default when nothing says otherwise.
+pub(crate) fn profile_for_copy(assignment: Option<&TaskAssignment>) -> AssignmentProfile {
+    assignment.map_or(AssignmentProfile::Standard, TaskAssignment::profile)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,9 +83,13 @@ pub(crate) struct DaemonApi {
     store: Arc<SqliteStore>,
     /// Launch settings, also used to detect agents for `agents.capabilities`.
     config: ExecutorConfig,
+    /// The base commit each admitted task pins (DPES-763). Tests inject a fake one.
+    base_resolver: Arc<dyn BaseResolver>,
     /// Absent for API-only use (tests); `main` always starts one.
     executor: Option<Executor>,
     idempotency_gate: Mutex<()>,
+    /// Recent verification readiness results per project (DPES-782).
+    readiness_cache: Mutex<verification_readiness::ReadinessCache>,
     approval_actor: Actor,
     approval_allowlist: ApproverAllowlist,
     host: host::HostService,
@@ -83,6 +102,8 @@ pub(crate) struct DaemonApi {
     /// The wake scheduler (DPES-1105 phase 3). Absent without an executor, as in tests that
     /// build their own with a manual clock.
     wake: Option<Arc<wake::WakeService>>,
+    /// Stall verdicts for running tasks, read by `tasks.list` and `queue.snapshot`.
+    stalls: Arc<wake::StallBoard>,
     /// The standing-grant matcher thread (DPES-1105 phase 5). Started by `main` once the API is
     /// in an `Arc`; stopped by `shutdown`.
     grant_matcher: Mutex<Option<grant_matcher::GrantMatcherHandle>>,
@@ -96,6 +117,8 @@ pub(crate) struct DaemonApi {
     /// Closed by an accepted idle shutdown. Requests, the scheduler and the background passes hold
     /// a read guard while they work, so none can start after it closes.
     stop_gate: StopGate,
+    /// Harness checks (DPES-696): one record per harness, and the run in flight for each.
+    harness_checks: Arc<harness_check::HarnessChecks>,
     /// The retention passes: the thread that runs them, and the cleanup a `storage.cleanup`
     /// request runs (see `retention`).
     retention: Arc<RetentionService>,
@@ -126,8 +149,12 @@ struct TaskSubmission {
     #[serde(default)]
     agent: String,
     dependencies: Vec<String>,
-    verification: VerificationPolicy,
-    delivery: DeliveryPolicy,
+    /// Absent means inherit: the project's saved defaults, then the machine's (DPES-692).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification: Option<VerificationPolicy>,
+    /// Absent means inherit, as for `verification`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<DeliveryPolicy>,
     autonomy: AutonomyPolicy,
     max_retries: u32,
     max_repairs: u32,
@@ -145,6 +172,17 @@ struct TaskSubmission {
     /// one is confirmed. Omitted when absent, so its idempotency key is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_item: Option<orchestrator_core::work_item::WorkItem>,
+    /// The verification profile the task is admitted under (DPES-763). Admission refuses a
+    /// submission that names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<AssignmentProfile>,
+}
+
+/// A submission that passed every admission check: the contract it makes and the assignment
+/// it is admitted under (DPES-763). The two are stored together or not at all.
+struct CheckedTask {
+    contract: TaskContract,
+    assignment: TaskAssignment,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +253,7 @@ struct TaskSteerParams {
     text: String,
     idempotency_key: String,
 }
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ArchiveParams {
@@ -291,16 +330,22 @@ impl DaemonApi {
         )
     }
 
-    /// [`Self::new`] with the GitHub double a test scripts. No test builds a real `GhCli`.
+    /// [`Self::new`] with the GitHub and base doubles a test scripts. No test builds a real `GhCli` or reads a repository's base.
     #[cfg(test)]
     pub(crate) fn with_github(data_dir: &Path, github: Arc<dyn GitHub>) -> Result<Self, String> {
-        Self::with_config(data_dir, ExecutorConfig::for_data_dir(data_dir), github)
+        Self::with_config(
+            data_dir,
+            ExecutorConfig::for_data_dir(data_dir),
+            github,
+            Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+        )
     }
 
     fn with_config(
         data_dir: &Path,
         config: ExecutorConfig,
         github: Arc<dyn GitHub>,
+        base_resolver: Arc<dyn BaseResolver>,
     ) -> Result<Self, String> {
         let store = Arc::new(
             SqliteStore::new(&data_dir.join("store.sqlite"))
@@ -358,6 +403,7 @@ impl DaemonApi {
             config,
             executor: None,
             idempotency_gate: Mutex::new(()),
+            readiness_cache: Mutex::new(verification_readiness::ReadinessCache::default()),
             approval_actor,
             approval_allowlist,
             host,
@@ -365,11 +411,14 @@ impl DaemonApi {
             conversations,
             catalog_cache,
             wake: None,
+            stalls: Arc::new(wake::StallBoard::default()),
             grant_matcher: Mutex::new(None),
             grant_try_state: Mutex::new(grant_matcher::TryState::default()),
             github,
             landing: landing::LandingState::default(),
             stop_gate,
+            harness_checks: Arc::default(),
+            base_resolver,
             slot_gate,
             retention,
             usage_cache: Mutex::new(None),
@@ -387,7 +436,8 @@ impl DaemonApi {
             &conversation_agent::ConversationConfig::for_data_dir(data_dir).agents,
         );
         let github: Arc<dyn GitHub> = Arc::new(orchestrator_git::github::GhCli::from_env());
-        let mut api = Self::with_config(data_dir, config.clone(), github)?;
+        let mut api =
+            Self::with_config(data_dir, config.clone(), github, Arc::new(GitBaseResolver))?;
         let executor = Executor::start_gated(
             api.store.clone(),
             config,
@@ -405,6 +455,7 @@ impl DaemonApi {
                 Arc::new(wake::SystemClock),
                 api.config.load.clone(),
                 api.config.diagnostics.clone(),
+                api.stalls.clone(),
             )
             .with_stop_gate(api.stop_gate.clone()),
         );
@@ -483,7 +534,12 @@ impl RpcHandler for DaemonApi {
             Capability::StandingApprovals,
             Capability::Landing,
             Capability::CliPermissions,
+            Capability::Cloud,
         ]
+    }
+
+    fn connection_closed(&self, connection: u64) {
+        self.config.steer.release_connection(connection);
     }
 
     fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -503,9 +559,17 @@ impl RpcHandler for DaemonApi {
             "projects.list" => self.projects_list(params),
             "projects.register" => self.register_project(params),
             "projects.get_defaults" => self.projects_get_defaults(params),
+            "projects.effective_policy" => self.projects_effective_policy(params),
             "projects.set_defaults" => self.projects_set_defaults(params),
             "projects.remove" => self.remove_project(params),
             "intake.normalize" => self.intake_normalize(params),
+            "cloud.source_export" => self.cloud_source_export(params),
+            "cloud.submit" => self.cloud_submit(params),
+            "cloud.status" => self.cloud_status(params),
+            "cloud.logs" => self.cloud_logs(params),
+            "cloud.cancel" => self.cloud_cancel(params),
+            "cloud.fetch" => self.cloud_fetch(params),
+            "cloud.result_import" => self.cloud_result_import(params),
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
             "tasks.get" => self.get_task(params),
@@ -521,12 +585,17 @@ impl RpcHandler for DaemonApi {
             "agents.catalog" => self.agents_catalog(params),
             "agents.validate_selection" => self.agents_validate_selection(params),
             "agents.check_copilot_sign_in" => self.check_copilot_sign_in(params),
+            "agents.harness_check" => self.harness_check(params),
+            "agents.harness_check_status" => self.harness_check_status(params),
             "sessions.list" => self.list_sessions(params),
             "sessions.get" => self.get_session(params),
             "sessions.events" => self.session_events(params),
             "sessions.output_tail" => self.session_output_tail(params),
             "sessions.thinking" => self.session_thinking(params),
             "sessions.activity" => self.session_activity(params),
+            "sessions.attach" => self.session_attach(params, context),
+            "sessions.detach" => self.session_detach(params, context),
+            "sessions.steer" => self.session_steer(params, context),
             "approvals.list" => self.list_approvals(params),
             "approvals.resolve" => self.resolve_approval(params),
             "workspaces.diff" => self.workspace_diff(params),
@@ -614,13 +683,17 @@ impl RpcHandler for DaemonApi {
             }
             "pulls.list" => self.pulls_list(params),
             "pulls.refresh" => self.pulls_refresh(params),
+            "pulls.feedback" => self.pulls_feedback(params),
             _ => Err(RpcError::InvalidParams),
         });
         // Only the method and the error class are reported, never parameters.
         // Caller mistakes (invalid params, unknown ids) stay quiet.
         if let Err(error) = &result {
             let level = match error {
-                RpcError::InvalidParams | RpcError::NotFound | RpcError::ParentNotFound => None,
+                RpcError::InvalidParams
+                | RpcError::InvalidParamsDetail(_)
+                | RpcError::NotFound
+                | RpcError::ParentNotFound => None,
                 RpcError::Internal => Some(Level::Error),
                 _ => Some(Level::Warn),
             };
@@ -1017,13 +1090,17 @@ impl DaemonApi {
             .orchestrator_settings()
             .map_err(map_store_error)?
             .dispatch_defaults;
-        let agent = if agent.trim().is_empty() {
-            defaults.default_agent.as_deref().unwrap_or("")
-        } else {
-            &agent
-        };
-        let agent = canonical_agent_id(agent)
-            .ok_or(RpcError::InvalidParams)?
+        let agent = self
+            .effective_agent(Some(agent.as_str()), &submission.project_id)?
+            .map_or_else(String::new, |chosen| chosen.value);
+        let agent = canonical_agent_id(&agent)
+            .ok_or_else(|| match &class {
+                Some(class) if agent.trim().is_empty() => RpcError::InvalidParamsDetail(format!(
+                    "work class \"{}\" sets no agent and the submission names none",
+                    log_safe(class)
+                )),
+                _ => RpcError::InvalidParams,
+            })?
             .to_owned();
         let selection = match (selection, defaults.providers.get(&agent)) {
             (None, saved) => saved.cloned(),
@@ -1056,41 +1133,43 @@ impl DaemonApi {
         key: &str,
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
     ) -> Result<Value, RpcError> {
-        let contract = self.checked_contract(request, key, selection_catalog)?;
-        self.admit_contract(&contract)
+        let checked = self.checked_contract(request, key, selection_catalog)?;
+        self.admit_contract(&checked)
     }
 
-    /// Builds the contract a submit request stands for and runs every check a submit makes,
-    /// writing nothing. The caller holds the idempotency gate.
+    /// Builds the contract and the assignment a submit request stands for, runs every check a
+    /// submit makes, and writes nothing. The caller holds the idempotency gate.
     fn checked_contract(
         &self,
         request: &TaskSubmitParams,
         key: &str,
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
-    ) -> Result<TaskContract, RpcError> {
-        let contract = self.checked_contract_without_catalog(request, key)?;
-        if let Some(selection) = &contract.model_selection {
+    ) -> Result<CheckedTask, RpcError> {
+        let checked = self.checked_contract_without_catalog(request, key)?;
+        if let Some(selection) = &checked.contract.model_selection {
             let catalog = selection_catalog.ok_or(RpcError::Internal)?;
-            self.check_resolved_selection(
-                request.contract.work_class.as_deref(),
-                catalog,
-                selection,
-            )?;
+            self.check_selection(request.contract.work_class.as_deref(), catalog, selection)?;
         }
-        Ok(contract)
+        Ok(checked)
     }
 
     fn checked_contract_without_catalog(
         &self,
         request: &TaskSubmitParams,
         key: &str,
-    ) -> Result<TaskContract, RpcError> {
+    ) -> Result<CheckedTask, RpcError> {
         // The executor always launches a writing agent, so a policy
         // that denies workspace writes cannot be honored. Refuse it
         // rather than run an agent with more access than requested.
         if matches!(request.contract.autonomy, AutonomyPolicy::ReadOnly) {
             return Err(RpcError::Forbidden);
         }
+        let agent = self
+            .effective_agent(
+                Some(request.contract.agent.as_str()),
+                &request.contract.project_id,
+            )?
+            .map_or_else(String::new, |chosen| chosen.value);
         let permission = request
             .contract
             .permission
@@ -1100,29 +1179,39 @@ impl DaemonApi {
         // mapping at any level, such as Pi. Restricted always takes the existing
         // path, so an explicit Restricted task for such an agent still fails at launch.
         if permission != PermissionLevel::Restricted
-            && orchestrator_agents::permission::task_profile(&request.contract.agent, permission)
-                .is_none()
+            && orchestrator_agents::permission::task_profile(&agent, permission).is_none()
         {
             self.config.diagnostics.warn(
                 "api",
                 orchestrator_core::permission::PERMISSION_LEVEL_UNSUPPORTED,
-                &[
-                    ("agent", &request.contract.agent),
-                    ("permission", permission.as_str()),
-                ],
+                &[("agent", &agent), ("permission", permission.as_str())],
             );
             return Err(RpcError::InvalidParams);
         }
+        let project = self
+            .store
+            .get_project(&request.contract.project_id)
+            .map_err(map_store_error)?;
+        // A choice the task leaves out inherits (DPES-692). An in-place project clamps what it
+        // inherits; an explicit choice is refused below, as before.
+        let effective = self.effective_policy(
+            TaskChoice {
+                delivery: request.contract.delivery,
+                verification: request.contract.verification.clone(),
+            },
+            &request.contract.project_id,
+            project.is_in_place(),
+        )?;
         let contract = TaskContract {
             id: idempotency::stable_id("task", key),
             project_id: request.contract.project_id.clone(),
             parent_id: request.contract.parent_id.clone(),
             objective: request.contract.objective.clone(),
             kind: request.contract.kind,
-            agent: request.contract.agent.clone(),
+            agent,
             dependencies: request.contract.dependencies.clone(),
-            verification: request.contract.verification.clone(),
-            delivery: request.contract.delivery,
+            verification: effective.verification.value,
+            delivery: effective.delivery.value,
             autonomy: request.contract.autonomy,
             max_retries: request.contract.max_retries,
             max_repairs: request.contract.max_repairs,
@@ -1131,10 +1220,6 @@ impl DaemonApi {
             work_item: request.contract.work_item.clone(),
             title: request.contract.title.clone(),
         };
-        let project = self
-            .store
-            .get_project(&contract.project_id)
-            .map_err(map_store_error)?;
         // A task in the home directory leaves nothing to review or land.
         if project.is_in_place() && contract.delivery != DeliveryPolicy::ReportOnly {
             return Err(RpcError::InvalidParams);
@@ -1174,17 +1259,121 @@ impl DaemonApi {
         }
         self.check_agent_command_line(&contract)?;
         self.validate_scheduler(&contract)?;
-        Ok(contract)
+        let assignment =
+            self.admitted_assignment(&contract, request.contract.profile, project.is_in_place())?;
+        self.check_verification_readiness(&contract, request.contract.profile, &project)?;
+        Ok(CheckedTask {
+            contract,
+            assignment,
+        })
+    }
+
+    /// The decision a submission is admitted under: the profile the caller chose, pinned to the
+    /// base commit its project resolves to now. An in-place project has no base to pin, so its
+    /// decision pins none (DPES-763).
+    pub(crate) fn admitted_assignment(
+        &self,
+        contract: &TaskContract,
+        profile: Option<AssignmentProfile>,
+        in_place: bool,
+    ) -> Result<TaskAssignment, RpcError> {
+        let profile =
+            profile.ok_or_else(|| RpcError::InvalidParamsDetail(PROFILE_REQUIRED.to_owned()))?;
+        if in_place {
+            return TaskAssignment::provisional_in_place(profile, contract)
+                .map_err(|_| RpcError::Internal);
+        }
+        let base_branch = self
+            .store
+            .project_defaults(&contract.project_id)
+            .map_err(map_store_error)?
+            .and_then(|row| row.base_branch);
+        let base = self
+            .base_resolver
+            .resolve(&contract.project_id, base_branch.as_deref())
+            .map_err(|_| RpcError::InvalidParamsDetail(BASE_UNSELECTABLE.to_owned()))?;
+        TaskAssignment::provisional(profile, contract, &base).map_err(|_| RpcError::Internal)
+    }
+
+    /// Refuses an unattended task whose selected verification commands cannot run (DPES-782).
+    /// The check is a dry resolve and a `--version` probe, never a run of the project's checks.
+    /// An attended task only logs the finding, so the operator can still start it.
+    fn check_verification_readiness(
+        &self,
+        contract: &TaskContract,
+        profile: Option<AssignmentProfile>,
+        project: &Project,
+    ) -> Result<(), RpcError> {
+        let VerificationPolicy::Commands { commands } = &contract.verification else {
+            return Ok(());
+        };
+        let focused = self
+            .store
+            .project_defaults(&contract.project_id)
+            .map_err(map_store_error)?
+            .map(|row| row.focused_checks)
+            .unwrap_or_default();
+        let selected = select_verification_commands(profile, commands, &focused).commands;
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let cached = self
+            .readiness_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .fresh(&contract.project_id, &selected, now);
+        let readiness = match cached {
+            Some(readiness) => readiness,
+            None => {
+                let readiness = verification_readiness::check(
+                    &selected,
+                    Path::new(&project.root_path),
+                    verification_readiness::launch_path().as_deref(),
+                    &verification_readiness::SystemProbe,
+                );
+                self.readiness_cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .store(&contract.project_id, &selected, now, readiness.clone());
+                readiness
+            }
+        };
+        let Readiness::NotReady(failures) = readiness else {
+            return Ok(());
+        };
+        let unattended = conversation_runtime::level_may_act_unattended(contract.permission);
+        let detail = verification_readiness::describe(&failures);
+        let unattended_flag = if unattended { "true" } else { "false" };
+        self.config.diagnostics.warn(
+            "api",
+            verification_readiness::NOT_READY,
+            &[
+                ("project", contract.project_id.as_str()),
+                ("unattended", unattended_flag),
+                ("detail", detail.as_str()),
+            ],
+        );
+        if !unattended {
+            return Ok(());
+        }
+        Err(RpcError::InvalidParamsDetail(format!(
+            "verification commands are not ready for an unattended run: {detail}. \
+             Fix them, or start the task attended. See docs/verification-profiles.md#unattended-readiness"
+        )))
     }
 
     /// Creates and admits a contract `checked_contract` built, then wakes the executor.
-    fn admit_contract(&self, contract: &TaskContract) -> Result<Value, RpcError> {
-        self.store.create(contract).map_err(map_store_error)?;
+    fn admit_contract(&self, checked: &CheckedTask) -> Result<Value, RpcError> {
+        let id = &checked.contract.id;
         self.store
-            .transition(&contract.id, TaskEvent::Admit)
+            .create(&checked.contract, &checked.assignment)
+            .map_err(map_store_error)?;
+        self.store
+            .transition(id, TaskEvent::Admit)
             .map_err(map_store_error)?;
         self.wake_executor();
-        let record = self.store.get(&contract.id).map_err(map_store_error)?;
+        let record = self.store.get(id).map_err(map_store_error)?;
         self.task_json(&record)
     }
 
@@ -1371,8 +1560,8 @@ impl DaemonApi {
     }
 
     /// Refuses an objective the operating system could not pass to the agent
-    /// CLI. `RpcError` carries no detail, so the actionable message goes to the
-    /// diagnostics log and the caller sees `InvalidParams`.
+    /// CLI. `InvalidParams` carries no detail, so the actionable message goes to
+    /// the diagnostics log and the caller sees `InvalidParams`.
     fn check_agent_command_line(&self, contract: &TaskContract) -> Result<(), RpcError> {
         let workflow_agent = (self.config.locate_workflow_agent)();
         let status_dir = placeholder_status_dir(&self.config);
@@ -1437,10 +1626,18 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .into_iter()
             .filter(|task| !archived.contains(&task.contract.id))
-            .map(|task| self.task_json(&task))
-            .collect::<Result<_, _>>()
-            .map_err(|_| RpcError::Internal)?;
-        Ok(Value::Array(tasks))
+            .collect();
+        let rows = tasks
+            .iter()
+            .map(|task| {
+                let mut row = self.task_json(task)?;
+                if let Some(stall) = self.stalls.get(&task.contract.id) {
+                    row["stalled"] = serde_json::to_value(stall).map_err(|_| RpcError::Internal)?;
+                }
+                Ok(row)
+            })
+            .collect::<Result<Vec<Value>, RpcError>>()?;
+        Ok(Value::Array(rows))
     }
 
     /// A task as the desktop reads it: the stored record with its permission and notices, and the
@@ -1533,11 +1730,13 @@ impl DaemonApi {
             })
     }
 
-    /// `tasks.message` (DPES-1106, user-only): the user's own words to a waiting task. They
-    /// queue as the user's, not the orchestrator's, and the scheduler resumes the worker with
-    /// them. An unknown task is `NotFound`. A task that does not wait, a task with an open
-    /// question, or a full queue of the user's messages, is `Conflict`. Text the reply rules
-    /// refuse is `InvalidParams`.
+    /// `tasks.message` (DPES-1106, user-only): the user's own words to a task. They queue as
+    /// the user's, not the orchestrator's, and a waiting task is resumed with them. Queued and
+    /// running tasks keep them for their next run. `delivery: steer` steers a running task
+    /// instead (`tasks.steer`'s path). An unknown task is `NotFound`. A finished
+    /// task is `Conflict` unless its saved conversation can follow it to a new slot. So is a
+    /// task with an open question, a full queue of the user's messages, or a state that cannot
+    /// take a message. Text the reply rules refuse is `InvalidParams`.
     fn message_task(&self, params: Value) -> Result<Value, RpcError> {
         let request: UserMessageParams = parse_params(params)?;
         let delivery = request.delivery.unwrap_or(TaskMessageDelivery::Queue);
@@ -1822,7 +2021,7 @@ impl DaemonApi {
     /// whose exact recorded process has exited is retired for that exact
     /// generation, which marks its request `Failed`. An owner that is not
     /// provably alive (missing or inconclusive identity) is left untouched.
-    /// Both return `Conflict` before any request is created. `RpcError` carries
+    /// Both return `Conflict` before any request is created. `Conflict` carries
     /// no detail, so recovery guidance goes to the diagnostics log.
     fn require_live_cancellation_owner(&self, task_id: &str) -> Result<(), RpcError> {
         let owners = self
@@ -2539,6 +2738,8 @@ mod authority;
 mod brief;
 #[path = "api_cli_grants.rs"]
 mod cli_grants;
+#[path = "api_cloud.rs"]
+mod cloud;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "api_conversation_orphans.rs"]
@@ -2571,6 +2772,8 @@ mod intake;
 mod landing;
 #[path = "api_landing.rs"]
 mod landing_api;
+#[path = "landing_feedback.rs"]
+mod landing_feedback;
 #[path = "api_load.rs"]
 pub(crate) mod load;
 #[path = "api_memory.rs"]
@@ -2591,6 +2794,8 @@ pub(crate) mod report;
 mod reports;
 #[path = "api_review.rs"]
 mod review;
+#[path = "api_steer.rs"]
+mod steer;
 #[path = "api_thinking.rs"]
 mod thinking;
 use review::map_review_error;
@@ -2598,23 +2803,26 @@ use review::map_review_error;
 mod settings;
 #[path = "api_storage.rs"]
 mod storage_rpc;
+#[path = "api_treehouse_projects.rs"]
+mod treehouse_projects;
 #[path = "api_usage.rs"]
 mod usage;
 #[path = "api_usage_local.rs"]
 mod usage_local;
-#[path = "api_treehouse_projects.rs"]
-mod treehouse_projects;
 #[path = "wake.rs"]
 pub(crate) mod wake;
 #[path = "wake_events.rs"]
 pub(crate) mod wake_events;
 
-#[cfg(test)]
-#[path = "api_usage_tests.rs"]
-mod usage_tests;
+#[path = "harness_check.rs"]
+pub(crate) mod harness_check;
+
 #[cfg(test)]
 #[path = "api_treehouse_projects_tests.rs"]
 mod treehouse_projects_tests;
+#[cfg(test)]
+#[path = "api_usage_tests.rs"]
+mod usage_tests;
 
 #[cfg(test)]
 #[path = "api_queue_tests.rs"]
@@ -2669,6 +2877,9 @@ mod grants_tests;
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;
 #[cfg(test)]
+#[path = "landing_feedback_tests.rs"]
+mod landing_feedback_tests;
+#[cfg(test)]
 #[path = "api_landing_merge_tests.rs"]
 mod landing_merge_tests;
 #[cfg(test)]
@@ -2687,6 +2898,9 @@ mod reports_tests;
 #[path = "api_routing_tests.rs"]
 mod routing_tests;
 #[cfg(test)]
+#[path = "api_steer_tests.rs"]
+mod steer_tests;
+#[cfg(test)]
 #[path = "api_workstream_plan_tests.rs"]
 mod workstream_plan_tests;
 #[cfg(test)]
@@ -2700,3 +2914,7 @@ mod archive_tests;
 #[cfg(test)]
 #[path = "api_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "api_readiness_tests.rs"]
+mod readiness_tests;

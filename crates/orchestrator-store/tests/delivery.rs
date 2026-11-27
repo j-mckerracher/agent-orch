@@ -2,17 +2,51 @@ use orchestrator_core::approval::{
     ActionMismatch, Actor, ApprovalAction, ApprovalActionKind, ApprovalError, ApproverAllowlist,
     ParameterDigest,
 };
+use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::{Project, VerificationRun};
 use orchestrator_store::{DeliveryOutcome, DeliveryStepRecord, SqliteStore, Store};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::Path;
 use tempfile::TempDir;
 
 const CANDIDATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn assignment_for(contract: &TaskContract, profile: AssignmentProfile) -> TaskAssignment {
+    TaskAssignment::provisional(
+        profile,
+        contract,
+        "1111111111111111111111111111111111111111",
+    )
+    .expect("provisional assignment")
+}
+
+fn create_task(store: &SqliteStore, id: &str, profile: AssignmentProfile) {
+    let contract = TaskContract {
+        id: id.into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "deliver verified candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
+    store
+        .create(&contract, &assignment_for(&contract, profile))
+        .expect("create task");
+}
 
 fn new_store() -> (TempDir, SqliteStore) {
     let directory = tempfile::tempdir().expect("temporary SQLite directory");
@@ -25,26 +59,7 @@ fn new_store() -> (TempDir, SqliteStore) {
             settings: json!({}),
         })
         .expect("register project");
-    store
-        .create(&TaskContract {
-            id: "task-1".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "deliver verified candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "test-agent".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
-        .expect("create task");
+    create_task(&store, "task-1", AssignmentProfile::Standard);
     (directory, store)
 }
 
@@ -247,7 +262,12 @@ fn verification_revalidation_requires_exact_candidate_and_passed_run() {
     let (_directory, store) = new_store();
     let run = verification("verification-1", CANDIDATE, "passed");
     store
-        .record_verification_result(&run, 100, 200, &json!({"status": "passed"}))
+        .record_verification_result(
+            &run,
+            100,
+            200,
+            &json!({"status": "passed", "commands": [{"status": "Passed"}]}),
+        )
         .expect("persist verifier run");
 
     assert!(store
@@ -277,6 +297,142 @@ fn verification_revalidation_rejects_nonpassed_run() {
         .delivery_verification_matches("task-1", "verification-failed", CANDIDATE)
         .expect("reject failed run"));
 }
+
+fn record_zero_check_run(store: &SqliteStore, task_id: &str, run_id: &str, details: Value) {
+    let run = VerificationRun {
+        id: run_id.into(),
+        task_id: task_id.into(),
+        commit: CANDIDATE.into(),
+        status: "passed".into(),
+        log_path: None,
+    };
+    store
+        .record_verification_result(&run, 100, 200, &details)
+        .expect("persist zero-check run");
+}
+
+/// Details of a run that executed no command. `judged` is the profile the engine judged it by: a
+/// raised run records the raised profile.
+fn zero_check_details(judged: Option<AssignmentProfile>, decision: Value, reason: &str) -> Value {
+    json!({
+        "gate": "none",
+        "commands": [],
+        "selection": {"profile": judged, "commands": [], "reason": reason, "decision": decision},
+    })
+}
+
+fn admitted_decision(store: &SqliteStore, task_id: &str) -> Value {
+    let assignment = store
+        .get(task_id)
+        .expect("read task")
+        .assignment
+        .expect("admitted assignment");
+    serde_json::to_value(assignment.reference(task_id)).expect("serialize decision")
+}
+
+fn clear_assignment(path: &Path, task_id: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build SQLite runtime");
+    runtime.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect to test database");
+        sqlx::query("UPDATE tasks SET assignment_json = NULL WHERE id = ?")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .expect("clear admitted assignment");
+        pool.close().await;
+    });
+}
+
+#[test]
+fn docs_only_run_with_no_commands_is_delivery_evidence_when_it_cites_its_decision() {
+    let (_directory, store) = new_store();
+    create_task(&store, "task-docs", AssignmentProfile::DocsOnly);
+    let decision = admitted_decision(&store, "task-docs");
+    record_zero_check_run(
+        &store,
+        "task-docs",
+        "docs-run",
+        zero_check_details(
+            Some(AssignmentProfile::DocsOnly),
+            decision,
+            "tests not required",
+        ),
+    );
+
+    assert!(store
+        .delivery_verification_matches("task-docs", "docs-run", CANDIDATE)
+        .expect("check docs-only run"));
+}
+
+#[test]
+fn zero_check_run_is_refused_for_a_code_task_even_with_its_own_citation() {
+    let (_directory, store) = new_store();
+    let decision = admitted_decision(&store, "task-1");
+    record_zero_check_run(
+        &store,
+        "task-1",
+        "code-run",
+        zero_check_details(
+            Some(AssignmentProfile::Standard),
+            decision,
+            "full command set",
+        ),
+    );
+
+    assert!(!store
+        .delivery_verification_matches("task-1", "code-run", CANDIDATE)
+        .expect("check code run"));
+}
+
+#[test]
+fn zero_check_run_is_refused_when_it_cites_another_tasks_decision() {
+    let (_directory, store) = new_store();
+    create_task(&store, "task-docs", AssignmentProfile::DocsOnly);
+    create_task(&store, "task-other", AssignmentProfile::DocsOnly);
+    let foreign = admitted_decision(&store, "task-other");
+    record_zero_check_run(
+        &store,
+        "task-docs",
+        "foreign-run",
+        zero_check_details(
+            Some(AssignmentProfile::DocsOnly),
+            foreign,
+            "tests not required",
+        ),
+    );
+
+    assert!(!store
+        .delivery_verification_matches("task-docs", "foreign-run", CANDIDATE)
+        .expect("check foreign citation"));
+}
+
+#[test]
+fn zero_check_run_is_refused_when_the_task_has_no_admitted_profile() {
+    let (directory, store) = new_store();
+    clear_assignment(&directory.path().join("store.sqlite"), "task-1");
+    record_zero_check_run(
+        &store,
+        "task-1",
+        "unprofiled-run",
+        zero_check_details(None, Value::Null, "tests not required"),
+    );
+
+    assert!(!store
+        .delivery_verification_matches("task-1", "unprofiled-run", CANDIDATE)
+        .expect("check unprofiled run"));
+}
+
 fn approve_action(store: &SqliteStore, id: &str, action: &ApprovalAction) {
     let allowlist =
         ApproverAllowlist::new("user-1", std::iter::empty::<String>()).expect("approval allowlist");
@@ -351,25 +507,29 @@ fn all_delivery_steps_survive_reopen() {
         "delivery-1",
         &action(ActionKind::LocalReviewMerge, 7, CANDIDATE),
     );
+    let contract = TaskContract {
+        id: "task-2".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "deliver second candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        title: None,
+    };
     store
-        .create(&TaskContract {
-            id: "task-2".into(),
-            project_id: "project-1".into(),
-            parent_id: None,
-            objective: "deliver second candidate".into(),
-            kind: TaskKind::Implement,
-            agent: "test-agent".into(),
-            dependencies: Vec::new(),
-            verification: VerificationPolicy::None,
-            delivery: DeliveryPolicy::LocalReview,
-            autonomy: AutonomyPolicy::WorkspaceWrites,
-            max_retries: 0,
-            max_repairs: 0,
-            model_selection: None,
-            permission: Default::default(),
-            work_item: None,
-            title: None,
-        })
+        .create(
+            &contract,
+            &assignment_for(&contract, AssignmentProfile::Standard),
+        )
         .expect("create second task");
     let second_action = ApprovalAction::new(
         ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),

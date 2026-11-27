@@ -263,6 +263,12 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
     }
     state.touch();
 
+    let connection = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
+    let _closed = ConnectionClosed {
+        state: state.clone(),
+        connection,
+    };
+
     let mut subscription = None;
     let mut live = None;
     while !state.stopping.load(Ordering::Acquire) {
@@ -286,6 +292,7 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
                 &state,
                 &capabilities,
                 approver,
+                connection,
                 request,
                 &mut subscription,
             ) {
@@ -302,6 +309,22 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
 }
 
 static NEXT_SUBSCRIPTION_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Tells the handler that a connection closed, on every exit from `serve` (DPES-1095).
+struct ConnectionClosed {
+    state: Arc<State>,
+    connection: u64,
+}
+
+impl Drop for ConnectionClosed {
+    fn drop(&mut self) {
+        if let Some(handler) = &self.state.handler {
+            handler.connection_closed(self.connection);
+        }
+    }
+}
+
 const MAX_BUFFERED_EVENTS: usize = 256;
 
 struct Subscription {
@@ -329,6 +352,7 @@ fn handle_request(
     state: &State,
     capabilities: &[Capability],
     approver: bool,
+    connection: u64,
     request: RpcRequest,
     subscription: &mut Option<Subscription>,
 ) -> bool {
@@ -447,7 +471,8 @@ fn handle_request(
     if let Some((id, _)) = &traced {
         trace(format_args!("request start id={id} method={method}"));
     }
-    let outcome = handler.dispatch_in(method, request.params, &CallContext::new(capabilities));
+    let context = CallContext::new(capabilities).with_connection(connection);
+    let outcome = handler.dispatch_in(method, request.params, &context);
     if let Some((id, started)) = &traced {
         let status = match &outcome {
             Ok(_) => "ok".to_owned(),
@@ -473,6 +498,7 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "projects.list"
         | "projects.register"
         | "projects.get_defaults"
+        | "projects.effective_policy"
         | "projects.remove"
         | "projects.set_defaults" => Some(Capability::Projects),
         // DPES-673: draft normalization shares the capability of the submit it feeds.
@@ -485,6 +511,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "agents.catalog"
         | "agents.validate_selection"
         | "agents.check_copilot_sign_in"
+        | "agents.harness_check"
+        | "agents.harness_check_status"
         | "usage.summary"
         | "usage.localTools"
         | "usage.localTools.setEnabled"
@@ -496,7 +524,10 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "sessions.events"
         | "sessions.output_tail"
         | "sessions.thinking"
-        | "sessions.activity" => Some(Capability::Sessions),
+        | "sessions.activity"
+        | "sessions.attach"
+        | "sessions.detach"
+        | "sessions.steer" => Some(Capability::Sessions),
         "approvals.list" | "approvals.resolve" => Some(Capability::Approvals),
         "workspaces.diff" => Some(Capability::Workspaces),
         "delivery.request" => Some(Capability::Delivery),
@@ -535,9 +566,18 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "cli_permissions.list" | "cli_permissions.grant" | "cli_permissions.revoke" => {
             Some(Capability::CliPermissions)
         }
-        // DPES-1105: watched pull requests. Both only read (a refresh asks the daemon for one
-        // fresh view, which it rate limits), so neither is user-only.
-        "pulls.list" | "pulls.refresh" => Some(Capability::Landing),
+        // DPES-1105: watched pull requests; DPES-852: their review feedback. All only read (a
+        // refresh asks the daemon for one fresh view, which it rate limits), so none is user-only.
+        "pulls.list" | "pulls.refresh" | "pulls.feedback" => Some(Capability::Landing),
+        // DPES-881: motif-mcao-cloud runs. All are user-only (approver.rs USER_ONLY_METHODS): a
+        // submit sends source off the machine, and the others read or change cloud runs and local refs.
+        "cloud.submit"
+        | "cloud.status"
+        | "cloud.logs"
+        | "cloud.cancel"
+        | "cloud.fetch"
+        | "cloud.source_export"
+        | "cloud.result_import" => Some(Capability::Cloud),
         "queue.snapshot" => Some(Capability::Queue),
         "workstreams.create"
         | "workstreams.list"
@@ -696,7 +736,7 @@ fn write_error(
     stream: &mut Box<dyn IpcStream>,
     id: RpcId,
     code: i32,
-    message: &'static str,
+    message: &str,
 ) -> io::Result<()> {
     protocol::write(
         stream,

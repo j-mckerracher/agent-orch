@@ -72,6 +72,20 @@ where
     I: IntoIterator<Item = A>,
     A: AsRef<OsStr>,
 {
+    let stdout = slot_git_bytes(step, slot, args)?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+}
+
+/// [`slot_git`] without trimming, for output whose leading bytes matter, such as `status -z`.
+pub(super) fn slot_git_bytes<I, A>(
+    step: &'static str,
+    slot: &std::path::Path,
+    args: I,
+) -> Result<Vec<u8>, Error>
+where
+    I: IntoIterator<Item = A>,
+    A: AsRef<OsStr>,
+{
     let output = slot_git_command(slot)
         .args(args)
         .output()
@@ -83,7 +97,7 @@ where
             stderr: super::error::first_line(&output.stderr),
         });
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(output.stdout)
 }
 
 pub(super) fn git_bytes<I, A>(

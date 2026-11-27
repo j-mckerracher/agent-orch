@@ -15,6 +15,8 @@
 //! for the threat model these contracts implement.
 
 pub mod approval;
+pub mod assignment_profile;
+pub mod assignment_reassessment;
 pub mod authorization;
 pub mod brief;
 pub mod charter;
@@ -28,6 +30,8 @@ pub mod load_gate;
 pub mod memory;
 pub mod orchestrator_action;
 pub mod permission;
+pub mod policy_layers;
+pub mod pr_feedback;
 pub mod project_mode;
 pub mod question;
 pub mod records;
@@ -40,6 +44,7 @@ pub mod standing_grant;
 pub mod supervision;
 pub mod task;
 pub mod task_envelope;
+pub mod verification_selection;
 pub mod work_item;
 pub mod worker_status;
 pub mod workstream;

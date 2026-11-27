@@ -37,6 +37,8 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    /// Signalled when a sample is cached, for `wait_for_first_sample`.
+    sampled: Condvar,
 }
 
 impl Shared {
@@ -93,6 +95,7 @@ impl HostMetrics {
                 cached: None,
             }),
             wake: Condvar::new(),
+            sampled: Condvar::new(),
         });
         let worker = shared.clone();
         thread::Builder::new()
@@ -106,6 +109,7 @@ impl HostMetrics {
                         observed,
                         meters: meters.clone(),
                     });
+                    worker.sampled.notify_all();
                     // Read last, just before the delivery: a handle dropped while the probe
                     // ran gets none. A drop after this read does not recall the call.
                     if state.stop {
@@ -128,6 +132,18 @@ impl HostMetrics {
 
     pub fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// Waits up to `timeout` for the first sample to complete and reports whether one
+    /// is cached. It blocks the caller for at most `timeout`, so only call it where a
+    /// bounded stall is acceptable.
+    pub fn wait_for_first_sample(&self, timeout: Duration) -> bool {
+        let (state, _) = self
+            .shared
+            .sampled
+            .wait_timeout_while(self.shared.lock(), timeout, |state| state.cached.is_none())
+            .unwrap_or_else(|error| error.into_inner());
+        state.cached.is_some()
     }
 
     /// The last sample, without sampling. Holds the cache lock only to copy.

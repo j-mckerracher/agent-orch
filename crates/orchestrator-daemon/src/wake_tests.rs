@@ -227,6 +227,7 @@ fn service(api: &DaemonApi, clock: &Arc<ManualClock>, pulse: &Arc<ActivityBoard>
         clock.clone(),
         api.config.load.clone(),
         Diagnostics::memory(),
+        api.stalls.clone(),
     )
 }
 
@@ -255,7 +256,11 @@ fn contract(id: &str, objective: &str) -> TaskContract {
 
 /// A task held Queued: no attempt, no session.
 fn queue_task(f: &Fixture, id: &str, objective: &str) {
-    f.api.store.create(&contract(id, objective)).unwrap();
+    let task = contract(id, objective);
+    f.api
+        .store
+        .create(&task, &crate::base_resolver::test_assignment(&task))
+        .unwrap();
     f.api.store.transition(id, TaskEvent::Admit).unwrap();
 }
 
@@ -266,7 +271,10 @@ fn run_task(f: &Fixture, id: &str, objective: &str) {
 
 fn run_contract(f: &Fixture, contract: TaskContract) {
     let id = contract.id.as_str();
-    f.api.store.create(&contract).unwrap();
+    f.api
+        .store
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
+        .unwrap();
     f.api.store.transition(id, TaskEvent::Admit).unwrap();
     let attempt = format!("{id}-a1");
     let store = &f.api.store;
@@ -1931,6 +1939,70 @@ fn a_stall_never_costs_a_wake_turn_or_a_cap() {
 }
 
 #[test]
+fn a_quiet_unchanged_task_stays_on_the_board_and_journals_its_silence_after_crossing_its_wall_time()
+{
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    tick(&f);
+    for check in 1..=12 {
+        if check <= 11 {
+            std::fs::write(worktree.join("busy.txt"), "x".repeat(check)).unwrap();
+        }
+        advance(&f, 10 * MINUTE + SLACK);
+        tick(&f);
+    }
+    let stalled = records_of(&f, WakeKind::TaskStalled);
+    assert!(
+        stalled
+            .iter()
+            .any(|record| record.dedupe_key.ends_with(":wall_time")),
+        "the wall-time overrun is journaled"
+    );
+    assert!(
+        stalled
+            .iter()
+            .any(|record| record.dedupe_key.ends_with(":no_events")),
+        "the silence is journaled too, though the wall-time record came first"
+    );
+    assert!(
+        f.api.stalls.get("t-1").is_some(),
+        "the quiet task is still on the board"
+    );
+}
+
+#[test]
+fn a_removed_worktree_of_an_earlier_attempt_does_not_block_the_running_attempts_stall() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task(&f, "t-1", "one");
+    f.api
+        .store
+        .add_workspace(&orchestrator_core::records::Workspace {
+            id: "t-1-w0".into(),
+            task_id: "t-1".into(),
+            path: f
+                ._directory
+                .path()
+                .join("removed")
+                .to_string_lossy()
+                .into_owned(),
+            branch: "main".into(),
+            base_commit: "0".repeat(40),
+        })
+        .unwrap();
+    add_worktree(&f, "t-1", &worktree);
+    let started = f.api.store.running_attempts().unwrap()[0].started_ms;
+    advance(&f, started.saturating_sub(f.clock.now_ms()));
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::TaskStalled).len(), 1);
+}
+
+#[test]
 fn an_attempt_over_its_wall_time_is_flagged_when_crossed() {
     let f = fixture();
     run_task(&f, "t-1", "one");
@@ -1961,6 +2033,10 @@ fn an_attempt_over_its_wall_time_is_flagged_when_crossed() {
         stalled[0].notice.contains("time limit"),
         "{}",
         stalled[0].notice
+    );
+    assert!(
+        f.api.stalls.get("t-1").is_none(),
+        "an attempt that is still producing events is journaled, not shown as stalled"
     );
 }
 
@@ -2107,6 +2183,243 @@ fn a_finding_never_cancels_or_revises_a_task() {
         .action_proposals(&ConversationTarget::Global, 10)
         .unwrap()
         .is_empty());
+}
+
+/// A real git worktree with one commit, so the rule 2b tests read `git status` for real.
+fn git_worktree(root: &std::path::Path) -> std::path::PathBuf {
+    let path = root.join("worktree");
+    std::fs::create_dir_all(&path).unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["commit", "--allow-empty", "-m", "base"][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .current_dir(&path)
+            .env("GIT_CONFIG_GLOBAL", "/nonexistent-git-global")
+            .env("GIT_CONFIG_SYSTEM", "/nonexistent-git-system")
+            .args([
+                "-c",
+                "user.name=Wake Test",
+                "-c",
+                "user.email=wake@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+    path
+}
+
+fn add_worktree(f: &Fixture, task_id: &str, path: &std::path::Path) {
+    f.api
+        .store
+        .add_workspace(&orchestrator_core::records::Workspace {
+            id: format!("{task_id}-w1"),
+            task_id: task_id.into(),
+            path: path.to_string_lossy().into_owned(),
+            branch: "main".into(),
+            base_commit: "0".repeat(40),
+        })
+        .unwrap();
+}
+
+/// Runs the task in `worktree`, then moves the fake clock to the attempt's start. The store stamps
+/// attempts with wall time, so setup time before `run_task` would otherwise count as quiet time.
+fn run_task_in_worktree(f: &Fixture, worktree: &std::path::Path) {
+    run_task(f, "t-1", "one");
+    add_worktree(f, "t-1", worktree);
+    let started = f.api.store.running_attempts().unwrap()[0].started_ms;
+    advance(f, started.saturating_sub(f.clock.now_ms()));
+}
+
+#[test]
+fn a_quiet_task_whose_worktree_held_still_is_stalled() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    assert!(
+        records_of(&f, WakeKind::TaskStalled).is_empty(),
+        "the first check sees the worktree, which counts as activity"
+    );
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::TaskStalled).len(), 1);
+}
+
+fn hide_git_dir(worktree: &std::path::Path) {
+    std::fs::rename(worktree.join(".git"), worktree.join(".git-hidden")).unwrap();
+}
+
+fn restore_git_dir(worktree: &std::path::Path) {
+    std::fs::rename(worktree.join(".git-hidden"), worktree.join(".git")).unwrap();
+}
+
+#[test]
+fn a_quiet_task_whose_worktree_cannot_be_read_is_not_stalled() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    hide_git_dir(&worktree);
+    tick(&f);
+    for _ in 0..3 {
+        advance(&f, 10 * MINUTE + SLACK);
+        tick(&f);
+    }
+    assert!(
+        records_of(&f, WakeKind::TaskStalled).is_empty(),
+        "an unreadable worktree is indeterminate, not still"
+    );
+    assert!(f.api.stalls.get("t-1").is_none());
+}
+
+#[test]
+fn a_failed_worktree_read_keeps_the_last_mark_and_is_read_again_on_the_next_tick() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    hide_git_dir(&worktree);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    assert!(
+        f.api.stalls.get("t-1").is_none(),
+        "the failed check neither stalls nor journals"
+    );
+    assert!(records_of(&f, WakeKind::TaskStalled).is_empty());
+    restore_git_dir(&worktree);
+    tick(&f);
+    assert_eq!(
+        records_of(&f, WakeKind::TaskStalled).len(),
+        1,
+        "the retry matches the baseline from before the failure"
+    );
+    assert!(f.api.stalls.get("t-1").is_some());
+}
+
+fn set_workspaces_table_offline(directory: &std::path::Path, offline: bool) {
+    use sqlx::Connection;
+    let statement = if offline {
+        "ALTER TABLE workspaces RENAME TO workspaces_offline"
+    } else {
+        "ALTER TABLE workspaces_offline RENAME TO workspaces"
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    set_workspaces_table_offline(f._directory.path(), true);
+    advance(&f, 10 * MINUTE + SLACK);
+    f.wake
+        .tick()
+        .expect("a store error on the worktree read does not fail the scan");
+    assert!(f.api.stalls.get("t-1").is_none());
+    assert!(records_of(&f, WakeKind::TaskStalled).is_empty());
+    set_workspaces_table_offline(f._directory.path(), false);
+    tick(&f);
+    assert_eq!(
+        records_of(&f, WakeKind::TaskStalled).len(),
+        1,
+        "the retry matches the baseline carried through the store error"
+    );
+    assert!(f.api.stalls.get("t-1").is_some());
+}
+
+#[test]
+fn a_failed_worktree_read_inside_one_interval_records_no_extra_work_check() {
+    let f = fixture();
+    f.probe.replying(Some(QUIET_TOKEN));
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    hide_git_dir(&worktree);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkCheck).len(), 1);
+    start_batch(&f);
+    for _ in 0..5 {
+        advance(&f, 2_000);
+        tick(&f);
+    }
+    assert_eq!(
+        records_of(&f, WakeKind::WorkCheck).len(),
+        1,
+        "a failed read does not re-arm the work check inside its interval"
+    );
+}
+
+#[test]
+fn a_quiet_task_whose_worktree_changed_since_the_last_check_is_not_stalled() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    std::fs::write(worktree.join("edited.txt"), "work in progress\n").unwrap();
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    assert!(
+        records_of(&f, WakeKind::TaskStalled).is_empty(),
+        "a changed worktree keeps the task active"
+    );
+}
+
+#[test]
+fn a_stalled_task_is_on_the_board_until_its_work_resumes() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    run_task_in_worktree(&f, &worktree);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    let stall = f
+        .api
+        .stalls
+        .get("t-1")
+        .expect("the quiet task is on the board");
+    assert!(stall.for_ms >= 10 * MINUTE);
+    let queue = f.api.dispatch("queue.snapshot", json!({})).unwrap();
+    assert_eq!(queue["running"][0]["stalled"]["for_ms"], stall.for_ms);
+    let tasks = f.api.dispatch("tasks.list", json!({})).unwrap();
+    assert_eq!(tasks[0]["stalled"]["for_ms"], stall.for_ms);
+
+    advance(&f, MINUTE);
+    f.pulse.touch_at("t-1-s1", f.clock.now_ms());
+    advance(&f, 9 * MINUTE + SLACK);
+    tick(&f);
+    assert!(
+        f.api.stalls.get("t-1").is_none(),
+        "work resumed, so the board clears"
+    );
+    let queue = f.api.dispatch("queue.snapshot", json!({})).unwrap();
+    assert!(queue["running"][0].get("stalled").is_none());
 }
 
 // ---- restart -----------------------------------------------------------------------------

@@ -12,11 +12,14 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::interval::{IntervalPolicy, IntervalPolicyError};
 use orchestrator_core::load_gate::{LoadLimits, LoadMeter};
+use orchestrator_core::policy_layers::PolicyDefaults;
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_core::rules::{validate_rules, RulesError};
 use orchestrator_core::supervision::{MonitoringMode, WakeLimits};
@@ -42,10 +45,13 @@ pub struct OrchestratorSettings {
     /// belongs to. The daemon validates the path before it is stored. `None` means none is set.
     pub home_directory: Option<String>,
     pub dispatch_defaults: DispatchDefaults,
+    /// Migration 0090 (DPES-692): the machine-wide task policy, the bottom layer under a
+    /// project's row and a task's own choice. Set through `settings.set` only.
+    pub policy_defaults: PolicyDefaults,
     /// Migration 0066 (DPES-1108 phase 5): the orchestrator runs autonomous-class actions on its
     /// own. On by default; off makes every action a card for the user again.
     pub autonomous_actions: bool,
-    /// Migration 0084: global user rules injected into every orchestrator turn.
+    /// Migration 0085: global user rules injected into every orchestrator turn.
     pub orchestrator_rules: Option<String>,
     /// Migration 0087 (DPES-1220): how long each kind of record is kept. The defaults when unset.
     pub retention: RetentionSettings,
@@ -165,6 +171,8 @@ pub struct SettingsPatch {
     pub home_directory: Option<Option<String>>,
     /// Replaces this group; an absent group leaves it unchanged.
     pub dispatch_defaults: Option<DispatchDefaults>,
+    /// Replaces the machine-wide task policy as a whole; an absent group leaves it unchanged.
+    pub policy_defaults: Option<PolicyDefaults>,
     pub autonomous_actions: Option<bool>,
     /// `Some(None)` clears the global orchestrator rules.
     pub orchestrator_rules: Option<Option<String>>,
@@ -195,9 +203,36 @@ impl Bound {
 const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk_percent, \
     monitoring_mode, base_interval_secs, min_interval_secs, wake_hourly_cap, wake_daily_cap, \
     wake_daily_token_budget, attempt_wall_minutes, chat_pr_delivery, mcp_server_enabled, \
-    home_directory, dispatch_defaults, autonomous_actions, orchestrator_rules";
+    home_directory, dispatch_defaults, default_mode, default_checks_json, autonomous_actions, \
+    orchestrator_rules";
 
 impl SqliteStore {
+    /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
+    /// dispatch defaults; an existing store keeps what it holds, even when that is empty.
+    /// [`SqliteStore::new`] seeds nothing; tests and the daemon's own reopen use it.
+    pub fn open_with_first_run_defaults(path: &Path) -> Result<Self, StoreError> {
+        let first_run = !path.exists();
+        let store = Self::new(path)?;
+        if first_run {
+            // The catalog accepts only aliases (DPES-1105), so this follows the newest Haiku.
+            let defaults = DispatchDefaults {
+                default_agent: Some("claude-code".to_owned()),
+                providers: BTreeMap::from([(
+                    "claude-code".to_owned(),
+                    ModelSelection {
+                        model: Some("haiku".to_owned()),
+                        effort: None,
+                    },
+                )]),
+            };
+            store.update_orchestrator_settings(&SettingsPatch {
+                dispatch_defaults: Some(defaults),
+                ..Default::default()
+            })?;
+        }
+        Ok(store)
+    }
+
     /// The settings row. A new store holds the defaults: load limits 80, 85 and 90, mode on,
     /// base interval 600 s, minimum 60 s, caps 6 and 40, no token budget, wall time 120
     /// minutes. A row whose intervals do not form a valid policy is reported as damaged.
@@ -341,6 +376,19 @@ impl SqliteStore {
                 defaults.validate()?;
                 let json = serde_json::to_string(defaults).map_err(|_| damaged())?;
                 named.push(("dispatch_defaults", Bound::Owned(json)));
+            }
+            if let Some(policy) = &patch.policy_defaults {
+                policy
+                    .validate()
+                    .map_err(|error| invalid_input(error.as_str()))?;
+                let checks = serde_json::to_string(&policy.checks).map_err(|_| damaged())?;
+                if checks.len() > 4096 {
+                    return Err(invalid_input(
+                        "the machine checks are above 4096 bytes as JSON",
+                    ));
+                }
+                named.push(("default_mode", Bound::Text(policy.mode.as_str())));
+                named.push(("default_checks_json", Bound::Owned(checks)));
             }
             if let Some(rules) = &patch.orchestrator_rules {
                 let bound = match rules {
@@ -527,6 +575,15 @@ pub(crate) async fn read_settings(
     let dispatch_defaults: DispatchDefaults =
         serde_json::from_str(row.try_get("dispatch_defaults")?).map_err(|_| damaged())?;
     dispatch_defaults.validate().map_err(|_| damaged())?;
+    let default_mode_text: String = row.try_get("default_mode")?;
+    let default_mode = ProjectMode::parse(&default_mode_text).ok_or_else(damaged)?;
+    let default_checks: Vec<Vec<String>> =
+        serde_json::from_str(row.try_get("default_checks_json")?).map_err(|_| damaged())?;
+    let policy_defaults = PolicyDefaults {
+        mode: default_mode,
+        checks: default_checks,
+    };
+    policy_defaults.validate().map_err(|_| damaged())?;
     let retention = match row.try_get::<Option<String>, _>("retention")? {
         None => RetentionSettings::default(),
         Some(text) => {
@@ -546,6 +603,7 @@ pub(crate) async fn read_settings(
         },
         home_directory: row.try_get("home_directory")?,
         dispatch_defaults,
+        policy_defaults,
         autonomous_actions: row.try_get::<i64, _>("autonomous_actions")? != 0,
         orchestrator_rules: row.try_get("orchestrator_rules")?,
         retention,

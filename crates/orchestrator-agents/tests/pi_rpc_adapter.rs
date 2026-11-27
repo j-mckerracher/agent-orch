@@ -1,7 +1,7 @@
 use orchestrator_agents::pi_rpc_adapter::PiRpcAdapter;
 use orchestrator_agents::{
     AgentAdapter, AgentCapabilities, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, RoutableAdapter, TurnOutcome,
+    AgentLaunchRequest, RoutableAdapter, SteerDisposition, TurnOutcome,
 };
 use std::future::Future;
 use std::path::PathBuf;
@@ -46,7 +46,8 @@ fn main() {
             matches!(
                 *argument,
                 "echo" | "reverse" | "interleaved" | "malformed" | "unknown" | "stderr" | "fail"
-                    | "eof" | "second-turn-eof" | "usage"
+                    | "eof" | "second-turn-eof" | "usage" | "steer-queued" | "steer-handled"
+                    | "steer-refused" | "steer-no-disposition"
             )
         })
         .unwrap_or("probe");
@@ -124,12 +125,23 @@ fn main() {
             );
             response(&mut stdout, &line, r#"{"ok":true}"#);
         }
+        "steer-queued" | "steer-handled" => {
+            let line = lines.next().expect("command").expect("line");
+            assert_eq!(field(&line, "type"), "steer");
+            assert_eq!(field(&line, "message"), "change course");
+            let disposition = if mode == "steer-queued" { "queued" } else { "handled" };
+            response(&mut stdout, &line, &format!(r#"{{"disposition":"{disposition}"}}"#));
+        }
+        "steer-no-disposition" => {
+            let line = lines.next().expect("command").expect("line");
+            response(&mut stdout, &line, r#"{"ok":true}"#);
+        }
         "stderr" => {
             let line = lines.next().expect("command").expect("line");
             writeln!(std::io::stderr(), "child diagnostic").unwrap();
             response(&mut stdout, &line, r#"{"ok":true}"#);
         }
-        "fail" => {
+        "fail" | "steer-refused" => {
             let line = lines.next().expect("command").expect("line");
             let id = field(&line, "id");
             let command = field(&line, "type");
@@ -495,5 +507,90 @@ fn detects_only_the_rpc_command_it_verified() {
             adapter.detect().await.expect("detect capabilities"),
             capabilities
         );
+    });
+}
+
+#[test]
+fn pi_handle_accepts_steer() {
+    with_runtime(async {
+        let mut handle = spawn_fake("echo").await;
+        assert!(handle.accepts_steer());
+        handle.cancel().await.expect("cancel fake child");
+    });
+}
+
+#[test]
+fn steer_reports_queued_disposition() {
+    with_runtime(async {
+        let mut handle = spawn_fake("steer-queued").await;
+        assert_eq!(
+            handle.steer("change course").await.expect("steer queued"),
+            SteerDisposition::Queued
+        );
+        handle.cancel().await.expect("cancel fake child");
+    });
+}
+
+#[test]
+fn steer_reports_handled_disposition() {
+    with_runtime(async {
+        let mut handle = spawn_fake("steer-handled").await;
+        assert_eq!(
+            handle.steer("change course").await.expect("steer handled"),
+            SteerDisposition::Handled
+        );
+        handle.cancel().await.expect("cancel fake child");
+    });
+}
+
+#[test]
+fn steer_surfaces_pi_refusal_text() {
+    with_runtime(async {
+        let mut handle = spawn_fake("steer-refused").await;
+        let error = handle
+            .steer("change course")
+            .await
+            .expect_err("refused steer must fail");
+        assert!(error.to_string().contains("rejected"), "error: {error}");
+        handle.cancel().await.expect("cancel fake child");
+    });
+}
+
+#[test]
+fn steer_without_disposition_is_an_error() {
+    with_runtime(async {
+        let mut handle = spawn_fake("steer-no-disposition").await;
+        let error = handle
+            .steer("change course")
+            .await
+            .expect_err("steer without disposition must fail");
+        assert!(error.to_string().contains("disposition"), "error: {error}");
+        handle.cancel().await.expect("cancel fake child");
+    });
+}
+
+#[test]
+fn empty_steer_is_refused_without_writing() {
+    with_runtime(async {
+        let mut handle = spawn_fake("echo").await;
+        assert!(handle.steer("   ").await.is_err());
+        // Echo mode answers stdin lines in order; a written steer would have taken id pi-1.
+        let id = handle
+            .send_command(serde_json::json!({"type":"get_state"}))
+            .await
+            .expect("send command");
+        let response = handle.read_response(&id).await.expect("read response");
+        assert_eq!(response.command, "get_state");
+        assert_eq!(response.data.expect("response data")["echo"], "pi-1");
+        handle.cancel().await.expect("cancel fake child");
+    });
+}
+
+#[test]
+fn steer_after_cancel_is_refused() {
+    with_runtime(async {
+        let mut handle = spawn_fake("steer-queued").await;
+        handle.cancel().await.expect("cancel fake child");
+        assert!(handle.steer("change course").await.is_err());
     });
 }

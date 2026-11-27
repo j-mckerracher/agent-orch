@@ -1,0 +1,25 @@
+{
+  "schema": "mcao.siem.event/v1",
+  "event_type": "audit.finding",
+  "event_id": "audit.finding:a1",
+  "occurred_at_utc": "2026-01-03T00:00:00Z",
+  "source_route": "GET /v1/audits",
+  "lineage": {
+    "source_envelope_id": "env-a1",
+    "source_payload_sha256": "sha-a1",
+    "row_sha256": "row-a1"
+  },
+  "data": {
+    "audit_id": "a1",
+    "run_id": "r1",
+    "workflow_key": "wf-a",
+    "audit_type": "finding",
+    "finding_severity": "info",
+    "finding_summary": "token [REDACTED] and key [REDACTED]",
+    "audited_at_utc": "2026-01-03T00:00:00Z",
+    "source_envelope_id": "env-a1",
+    "source_payload_sha256": "sha-a1",
+    "row_sha256": "row-a1"
+  },
+  "raw_prompt": "forbidden"
+}

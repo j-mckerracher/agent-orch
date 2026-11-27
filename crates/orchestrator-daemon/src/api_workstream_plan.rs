@@ -16,7 +16,8 @@
 
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
-    LineageError, LineageRelation, TaskRecord, WorkstreamStoreError, WorkstreamTask,
+    LineageError, ReplaceError, ReplacementTask, TaskRecord, TaskReplacement, WorkstreamStoreError,
+    WorkstreamTask,
 };
 
 use super::workstreams::{map_workstream_error, LinkTaskParams};
@@ -112,14 +113,15 @@ impl SetTaskPolicyParams {
                 .is_some_and(|value| value != old.max_repairs)
     }
 
-    /// The old contract with this patch applied, as a new submission.
-    fn apply(&self, old: &TaskContract) -> TaskSubmission {
+    /// The source task with this patch applied, as a new submission.
+    fn apply(&self, old: &TaskRecord) -> TaskSubmission {
+        let contract = &old.contract;
         let mut next = resubmission(old);
-        next.permission = Some(self.permission.unwrap_or(old.permission));
-        next.autonomy = self.autonomy.unwrap_or(old.autonomy);
-        next.delivery = self.delivery.unwrap_or(old.delivery);
-        next.max_retries = self.max_retries.unwrap_or(old.max_retries);
-        next.max_repairs = self.max_repairs.unwrap_or(old.max_repairs);
+        next.permission = Some(self.permission.unwrap_or(contract.permission));
+        next.autonomy = self.autonomy.unwrap_or(contract.autonomy);
+        next.delivery = Some(self.delivery.unwrap_or(contract.delivery));
+        next.max_retries = self.max_retries.unwrap_or(contract.max_retries);
+        next.max_repairs = self.max_repairs.unwrap_or(contract.max_repairs);
         next
     }
 }
@@ -164,16 +166,16 @@ impl DaemonApi {
                     contract: resolved.clone(),
                 };
                 let seed = task_seed("workstreams.add_task", &key, 0);
-                let contract = self.checked_contract(&submit, &seed, catalog.as_ref())?;
-                self.admit_contract(&contract)?;
+                let checked = self.checked_contract(&submit, &seed, catalog.as_ref())?;
+                self.admit_contract(&checked)?;
                 self.link_task_inner(&LinkTaskParams {
                     workstream_id: request.workstream_id.clone(),
-                    task_id: contract.id.clone(),
+                    task_id: checked.contract.id.clone(),
                     objective_id: request.objective_id.clone(),
                     idempotency_key: key.clone(),
                 })
                 .map_err(map_workstream_error)?;
-                Ok(json!({"created": [contract.id], "replaced": []}))
+                Ok(json!({"created": [checked.contract.id], "replaced": []}))
             },
         )
     }
@@ -202,7 +204,7 @@ impl DaemonApi {
                     .iter()
                     .enumerate()
                     .map(|(index, objective)| {
-                        let mut submission = resubmission(&old.contract);
+                        let mut submission = resubmission(old);
                         submission.objective = objective.clone();
                         submission.work_item = None;
                         NewTask {
@@ -219,6 +221,7 @@ impl DaemonApi {
                     link.objective_id.clone(),
                     tasks,
                     catalog.as_ref(),
+                    false,
                 )
             },
         )
@@ -253,7 +256,11 @@ impl DaemonApi {
                 if !compatible {
                     return Err(RpcError::InvalidParams);
                 }
-                let mut submission = resubmission(first);
+                let mut submission = resubmission(&sources[0].0);
+                submission.profile = sources
+                    .iter()
+                    .map(|(task, _)| profile_for_copy(task.assignment.as_ref()))
+                    .max();
                 submission.objective = request.objective.clone();
                 submission.work_item = None;
                 submission.dependencies = combined_dependencies(&sources, &request.task_ids);
@@ -273,6 +280,7 @@ impl DaemonApi {
                     objective_id.filter(|_| shared),
                     vec![task],
                     catalog.as_ref(),
+                    false,
                 )
             },
         )
@@ -332,13 +340,8 @@ impl DaemonApi {
         )? {
             return Ok(reply);
         }
-        let mut submission = resubmission(
-            &self
-                .store
-                .get(&request.task_id)
-                .map_err(map_store_error)?
-                .contract,
-        );
+        let mut submission =
+            resubmission(&self.store.get(&request.task_id).map_err(map_store_error)?);
         submission.agent = request.agent.clone();
         submission.model_selection = request.model_selection.clone();
         let (resolved, catalog) = self.resolve_submission(&submission)?;
@@ -357,7 +360,7 @@ impl DaemonApi {
                 {
                     return Err(RpcError::InvalidParams);
                 }
-                let mut submission = resubmission(&old.contract);
+                let mut submission = resubmission(old);
                 submission.agent = request.agent.clone();
                 submission.model_selection = resolved.model_selection.clone();
                 let task = NewTask {
@@ -375,6 +378,7 @@ impl DaemonApi {
                     link.objective_id.clone(),
                     vec![task],
                     catalog.as_ref(),
+                    false,
                 )
             },
         )
@@ -400,7 +404,7 @@ impl DaemonApi {
                     return Err(RpcError::InvalidParams);
                 }
                 let task = NewTask {
-                    submission: request.apply(&old.contract),
+                    submission: request.apply(old),
                     source: old.contract.id.clone(),
                     note: "execution policy changed".to_owned(),
                 };
@@ -411,14 +415,16 @@ impl DaemonApi {
                     link.objective_id.clone(),
                     vec![task],
                     catalog.as_ref(),
+                    true,
                 )
             },
         )
     }
 
-    /// Checks every new contract, then cancels the sources that have not started, then admits
-    /// and links each new task and writes its lineage. The caller holds the gate and has
-    /// checked the sources with [`Self::replaceable`].
+    /// Checks every new contract, then replaces the sources that have not started and admits and
+    /// links each new task in one store transaction, so a refused write leaves every source as it
+    /// was. The caller holds the gate and has checked the sources with [`Self::replaceable`].
+    #[allow(clippy::too_many_arguments)]
     fn replace(
         &self,
         method: &str,
@@ -427,46 +433,47 @@ impl DaemonApi {
         objective_id: Option<String>,
         tasks: Vec<NewTask>,
         catalog: Option<&orchestrator_agents::AgentCatalog>,
+        journal_policy_change: bool,
     ) -> Result<Value, RpcError> {
         let workstream_id = sources[0].1.workstream_id.clone();
-        let mut checked = Vec::with_capacity(tasks.len());
+        let mut replacements = Vec::with_capacity(tasks.len());
         for (index, task) in tasks.into_iter().enumerate() {
             let submit = TaskSubmitParams {
                 idempotency_key: key.to_owned(),
                 contract: task.submission,
             };
             let seed = task_seed(method, key, index);
-            let contract = self.checked_contract(&submit, &seed, catalog)?;
-            checked.push((contract, task.source, task.note));
+            let admission = self.checked_contract(&submit, &seed, catalog)?;
+            replacements.push(ReplacementTask {
+                contract: admission.contract,
+                assignment: admission.assignment,
+                source_task_id: task.source,
+                note: task.note,
+            });
         }
-        for (old, _) in sources {
-            if matches!(old.state, TaskState::Created | TaskState::Queued) {
-                self.cancel_task_record(&old.contract.id)?;
-            }
-        }
-        let mut created = Vec::with_capacity(checked.len());
-        for (contract, source, note) in checked {
-            self.admit_contract(&contract)?;
-            self.link_task_inner(&LinkTaskParams {
-                workstream_id: workstream_id.clone(),
-                task_id: contract.id.clone(),
-                objective_id: objective_id.clone(),
-                idempotency_key: key.to_owned(),
+        let cancel = sources
+            .iter()
+            .filter(|(task, _)| matches!(task.state, TaskState::Created | TaskState::Queued))
+            .map(|(task, _)| task.contract.id.clone())
+            .collect();
+        let created = self
+            .store
+            .replace_tasks(TaskReplacement {
+                workstream_id,
+                objective_id,
+                cancel,
+                replacements,
+                journal_policy_change,
             })
-            .map_err(map_workstream_error)?;
-            self.store
-                .add_task_lineage(
-                    &contract.id,
-                    &source,
-                    LineageRelation::RevisedFrom,
-                    Some(&note),
-                )
-                .map_err(|error| match LineageError::of(&error) {
+            .map_err(|error| match error {
+                ReplaceError::Workstream(error) => map_workstream_error(error),
+                ReplaceError::SourceStarted(_) => RpcError::Conflict,
+                ReplaceError::Store(error) => match LineageError::of(&error) {
                     Some(_) => RpcError::Conflict,
                     None => map_store_error(error),
-                })?;
-            created.push(contract.id);
-        }
+                },
+            })?;
+        self.wake_executor();
         let replaced: Vec<&str> = sources
             .iter()
             .map(|(task, _)| task.contract.id.as_str())
@@ -619,8 +626,10 @@ impl DaemonApi {
     }
 }
 
-/// The submission that makes a copy of `contract`.
-fn resubmission(contract: &TaskContract) -> TaskSubmission {
+/// The submission that makes a copy of `source`, under the profile `source` was admitted with
+/// (see `profile_for_copy` for a source that has none).
+fn resubmission(source: &TaskRecord) -> TaskSubmission {
+    let contract = &source.contract;
     TaskSubmission {
         project_id: contract.project_id.clone(),
         parent_id: contract.parent_id.clone(),
@@ -629,8 +638,8 @@ fn resubmission(contract: &TaskContract) -> TaskSubmission {
         kind: contract.kind,
         agent: contract.agent.clone(),
         dependencies: contract.dependencies.clone(),
-        verification: contract.verification.clone(),
-        delivery: contract.delivery,
+        verification: Some(contract.verification.clone()),
+        delivery: Some(contract.delivery),
         autonomy: contract.autonomy,
         max_retries: contract.max_retries,
         max_repairs: contract.max_repairs,
@@ -638,6 +647,7 @@ fn resubmission(contract: &TaskContract) -> TaskSubmission {
         permission: Some(contract.permission),
         work_class: None,
         work_item: contract.work_item.clone(),
+        profile: Some(profile_for_copy(source.assignment.as_ref())),
     }
 }
 

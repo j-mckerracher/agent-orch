@@ -18,6 +18,7 @@ orchestrator-engine = { path = "../orchestrator-engine" }
 orchestrator-diagnostics = { path = "../orchestrator-diagnostics" }
 orchestrator-host-metrics = { path = "../orchestrator-host-metrics" }
 orchestrator-local-usage = { path = "../orchestrator-local-usage" }
+orchestrator-cloud = { path = "../orchestrator-cloud" }
 tokio = { version = "=1.54.1", features = ["rt", "time", "macros"] }
 uuid = { version = "=1.18.1", features = ["v4"] }
 libc = "=0.2.191"
@@ -25,9 +26,11 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
 subtle = "=2.6.1"
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
+tempfile = "=3.27.0"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
+sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "sqlite"] }
 
 # Re-executes its own binary as the fake agent, so it needs a custom main and
 # runs identically on Unix and Windows (`cargo test -p orchestrator-daemon --test lifecycle`).

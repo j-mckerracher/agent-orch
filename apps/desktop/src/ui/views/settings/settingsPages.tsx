@@ -20,8 +20,9 @@ import { MachineLoadSection } from "./MachineLoadSection";
 import { PreferencesSection } from "./PreferencesSection";
 import { RepositoriesSection } from "./RepositoriesSection";
 import { RulesSection } from "./RulesSection";
-import { SupervisionSections } from "./SupervisionSection";
 import { StorageSection } from "./StorageSection";
+import { SupervisionSections } from "./SupervisionSection";
+import { WorkClassesSection } from "./WorkClassesSection";
 import type { SettingsModel } from "./useSettings";
 
 export interface SettingsPageDef {
@@ -35,7 +36,7 @@ export interface SettingsPageDef {
 const Notifications = () => <NotificationsSection client={useServices().notifications} />;
 
 export const PAGES: readonly SettingsPageDef[] = [
-  { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, InstalledAdapters] },
+  { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },
   { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, SupervisionSections] },
   { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, GrantsSection] },
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
@@ -58,6 +59,7 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "agents", label: "Default effort", keywords: "reasoning" },
   { page: "agents", label: "Per-provider overrides", keywords: "model effort" },
   { page: "agents", label: "Installed adapters", keywords: "inventory resume interactive capabilities" },
+  { page: "agents", label: "Work classes" },
   { page: "limits", label: "Current machine load", keywords: "agent slots cpu memory gpu disk usage" },
   { page: "limits", label: "Machine load limits", keywords: "cpu memory disk busy percent" },
   { page: "limits", label: "Checks on running work", keywords: "supervision interval wake stuck" },

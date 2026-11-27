@@ -5,6 +5,7 @@
  * The method takes no parameters. `Verifying` and `Created` tasks appear in neither list.
  */
 import { DaemonError } from "./errors";
+import type { TaskStallWire } from "./types";
 
 export interface QueueLimits {
   max_concurrent_workers: number;
@@ -15,6 +16,7 @@ export interface QueueRunningEntry {
   task_id: string;
   project_id: string;
   agent: string;
+  stalled?: TaskStallWire | null;
 }
 
 export interface QueueQueuedEntry {
@@ -65,6 +67,11 @@ const optionalText = (value: unknown, what: string): string | null => {
   if (typeof value !== "string") throw malformed(what);
   return value;
 };
+const stallOf = (value: unknown): TaskStallWire | undefined => {
+  if (value === null || value === undefined) return undefined;
+  if (!isRecord(value)) throw malformed("running.stalled");
+  return { for_ms: count(value.for_ms, "running.stalled.for_ms") };
+};
 const loadWait = (value: unknown): QueueLoadWait | undefined => {
   if (value === null || value === undefined) return undefined;
   if (!isRecord(value)) throw malformed("queued.load");
@@ -92,11 +99,15 @@ export function parseQueueSnapshot(value: unknown): QueueSnapshotWire {
       max_workers_per_project: count(value.limits.max_workers_per_project, "limits.max_workers_per_project"),
     },
     dispatch_blocked: value.dispatch_blocked,
-    running: list(value.running, "running").map((entry) => ({
-      task_id: text(entry.task_id, "running.task_id"),
-      project_id: text(entry.project_id, "running.project_id"),
-      agent: text(entry.agent, "running.agent"),
-    })),
+    running: list(value.running, "running").map((entry) => {
+      const stalled = stallOf(entry.stalled);
+      return {
+        task_id: text(entry.task_id, "running.task_id"),
+        project_id: text(entry.project_id, "running.project_id"),
+        agent: text(entry.agent, "running.agent"),
+        ...(stalled ? { stalled } : {}),
+      };
+    }),
     queued: list(value.queued, "queued").map((entry) => {
       const load = loadWait(entry.load);
       return {

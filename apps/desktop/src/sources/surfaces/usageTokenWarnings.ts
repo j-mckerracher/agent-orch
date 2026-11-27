@@ -34,7 +34,9 @@ export function parseTokenWarnings(value: unknown): UsageTokenWarningsWire | und
       if (rule.exceeded !== null) return unavailable();
     } else {
       if (!counter(rule.observed, false)) return unavailable();
-      if (rule.exceeded !== (BigInt(rule.observed) > BigInt(rule.limit))) return unavailable();
+      const above = BigInt(rule.observed) > BigInt(rule.limit);
+      const valid = above ? rule.exceeded === true : rule.exceeded === false || rule.exceeded === null;
+      if (!valid) return unavailable();
     }
     rules.push({ provider: rule.provider, metric: rule.metric as TokenWarningMetric, limit: rule.limit, observed: rule.observed as string | null, exceeded: rule.exceeded as boolean | null });
   }

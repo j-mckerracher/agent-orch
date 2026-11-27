@@ -30,7 +30,7 @@ context, and explicit writer fields. It creates no identities, IDs, chain hashes
 | `outcome` | `not_applicable` for the currently mapped lifecycle and manual-release facts | `data.outcome` |
 | `platform` | Constant `mcao` | `data.platform` |
 | `session_id` | Nonempty `durable_events.session_id` | `data.session_id` |
-| `task_id` | `durable_events.task_id`; must equal the supplied contract's `id` | `data.task_id` |
+| `task_id` | `durable_events.task_id`; must equal the supplied contract's `id`; empty becomes null (unknown) | `data.task_id` |
 | `agent.role` | Explicit trusted role: firstmate, secondmate, ship, or scout | `data.agent.role` |
 | `agent.harness` | Owning `TaskContract.agent`; must be nonempty | `data.agent.harness` |
 | `agent.model` | `TaskContract.model_selection.model`, or null when unrecorded; empty strings rejected | `data.agent.model` |
@@ -50,8 +50,10 @@ chain values. Those omissions remain explicit, rather than being filled with pla
 
 The mapper validates identity, UUID versions, actor equality, chain-field shape, timestamp and
 calendar validity, timezone, task ownership, session presence, harness, and model. Unresolved
-identity returns `identity_unresolved`; the writer must refuse emission and alert. This module
-neither implements an identity resolver nor decides where that alert is sent.
+identity returns `identity_unresolved`; the writer must refuse emission and alert. The mapper
+does not resolve identity or decide where that alert is sent. `audit_identity::resolve_local_identity`
+supplies the `local_account` pseudonym: an HMAC-SHA256 of the account name under a per-home key
+(`local-identity.key` in the private directory) that is created once and never rotated.
 
 ## Journal correlation
 
@@ -69,6 +71,7 @@ cursor is unrelated to the audit writer's per-home `seq` and must never become t
 | Approval | `approval.*` payload `approval_id` | Retained in task-query payload; no invented session or SIEM lineage member |
 | Delivery | `delivery.*` payload `step_id` joins `delivery_steps.id` within the same task | `delivery.approval_id`, `delivery.verification_run_id`, `delivery.candidate_sha` on the query result |
 | Cancellation recovery | `cancellation.owner_manually_released` row session and payload attempt/session/generation | Session projects; payload remains local correlation evidence |
+| Tool call | `tool.call_started` and `tool.call_finished` payload `tool_id` | Retained in the task-query payload; the projection carries `data.session_id`, and a finish carries `data.outcome` |
 
 AEC activity lineage is closed and has exactly `event_id`, `seq`, and `prev_hash`. Attempt,
 approval, delivery-step, verification-run, and candidate IDs cannot be inserted into that object.
@@ -79,7 +82,37 @@ not copied into audit output.
 The recorded-stream integration test drives actual `SqliteStore` task admission, attempt creation,
 session lifecycle, approval request/approval, and delivery recording. It then checks the single-query
 correlation, pagination, task isolation, and session-to-fixture projection. Trusted and writer inputs
-are explicitly synthetic test inputs. This is store integration evidence, not a deployed audit chain.
+are explicitly synthetic test inputs. This is store integration evidence. It does not exercise the journal chain below.
+
+## Journal hash chain
+
+DPES-738. Migration `0088_audit_hash_chain.sql` chains every `durable_events` row appended
+through `append_durable_event`. Each row stores `prev_hash` and `record_hash`, and the
+single-row `audit_chain_anchor` table records the boundary and the pinned head. The hash covers
+the stored sanitized payload text, never the raw input. These are store-local journal hashes. They
+are not the writer-supplied source `prev_hash` above, and the mapper does not read them.
+
+`SqliteStore::verify_audit_chain` detects sequence gaps, broken links, hash mismatches, and a
+removed tail. `SqliteStore::rotate_audit_chain` verifies the whole chain, then deletes rows
+through the given sequence and moves the anchor there. Rows written before the migration stay
+outside the chain, behind the anchor. The chain is tamper evidence, not tamper proofing: a writer
+who can rewrite the database can rewrite the head pin. The head is not signed; signed batches below
+sign projected events, not the chain. The canonical
+hash form, anchor semantics, and limits are documented in
+`crates/orchestrator-store/src/audit_chain.rs`.
+
+## Signed batches
+
+DPES-884. `orchestrator_store::audit_batch` builds and verifies the released AEC
+`motif.audit.signed-batch/v2` frame. `build_signed_batch` projects each supplied row with
+`project_session_activity`, signs the canonical unsigned frame with Ed25519 (no prehash), and
+returns the signed frame as CanonicalJSON. A row the projection refuses fails the whole batch.
+`verify_signed_batch` strictly decodes received bytes and checks the closed frame and the
+signature with `verify_strict` against one registered key. A pass accepts no event: profile,
+producer, and authorization checks stay with the receiver. Key storage, the receiver's key
+registry, and delivery are not implemented here. The strict decoder and encoder in
+`audit_canonical.rs` match the released reference's CanonicalJSON, which is not RFC 8785.
+The frame limits and signing input are owned by the AEC release.
 
 ## Kind mapping and refusals
 
@@ -88,28 +121,40 @@ are explicitly synthetic test inputs. This is store integration evidence, not a 
 | `session.created` | lifecycle | Projects its recorded session |
 | `session.state_changed` | lifecycle | Projects its recorded session, including the cancellation-confirmation producer |
 | `cancellation.owner_manually_released` | supervision | Projects its recorded session; a user actor must use the resolved pseudonym |
+| `session.relaunch_requested` | supervision | Projects its recorded session; a retry on a task with no session journals no row |
+| `tool.call_started` | status | Projects its recorded session; outcome `not_applicable` |
+| `tool.call_finished` | status | Projects its recorded session; outcome `success` or `failure` from the adapter's flag; refused with `MissingToolSuccess` without one |
+| `daemon.health`, `watcher.health`, `tool.call_finished` in `process_audit` | none | Journal only, never projected: these facts have no session. Daemon and watcher rows are written on each state change and once per hour while the state holds. Conversation-turn tool rows are described in `tool-activity-coverage.md`. |
 | `task.created`, `task.transition`, `workspace.added` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `attempt.created`, `attempt.state_changed` | Unassigned | Current rows have no session; refused with `SessionRequired` |
 | `approval.*`, `delivery.*`, `review.changes_requested` | Unassigned | Current rows have no session; refused with `SessionRequired` |
+| `policy.changed` | Unassigned | Task-only, journaled on the replaced task in the same transaction as its replacement (`SqliteStore::replace_tasks`, reached through `workstreams.set_task_policy`); refused with `SessionRequired` |
+| `task.stalled` | Unassigned | Task-only, journaled by the wake loop with the stall's dedupe key; refused with `SessionRequired` |
 | Any new session-scoped kind | Unassigned | Refused with `UnmappedKind` until reviewed mapping exists |
 
 A task can have multiple attempts and sessions. The mapper must not attach the latest session to a
 task-only fact or mint a session ID to make that fact fit the released activity schema. Missing
 session provenance requires a producer change or an authoritative contract decision. This task
-publishes that boundary; instrumentation, the durable chain writer, and shipping are subsequent
-board scope. No daemon producer or delivery authority changes in this revision.
+publishes that boundary; instrumentation and shipping are subsequent board scope. DPES-739 adds the
+`session.relaunch_requested`, `policy.changed` and `task.stalled` producers. The last two are
+task-only and stay unprojected; no delivery authority changes.
 
 ## Compatibility and privacy
 
 Version 1 source readers ignore unknown extension members. Known fields still require their
 declared type and semantic validity. The released SIEM projection is a strict allowlist and drops
 source-only material. It carries chain values but cannot verify or reconstruct the original source
-hash input. Source serialization, signing, source-chain verification, batching and transport remain
-owned by their existing contracts.
+hash input. Source serialization, source-chain verification and transport remain owned by their
+existing contracts; batching and batch signing are described under Signed batches.
 
 The schema accepts nullable repo, PR and commit references for future trusted producers; this
 mapper emits null because the selected session facts lack those sources. It never forwards the
-raw journal payload. Caller-owned sanitization must run before durable audit spooling or sending;
+raw journal payload. The store sanitizes every `durable_events` payload before the row is written
+(`crates/orchestrator-store/src/audit_sanitize.rs`). Only allowlisted keys, such as ids, kinds,
+states, counts and hashes, keep their values. Any other string is stored as `<key>_bytes`, its
+byte length, and any other value is dropped. The operator's `reason` text is kept with credentials
+masked by `orchestrator_diagnostics::redact`. Rows written before this change are not rewritten.
+Caller-owned sanitization must still run before durable audit spooling or sending;
 schema validation alone does not establish that strings are safe. Never include prompts, messages,
 tool inputs/results, credentials, tokens, signed URLs, request bodies, or raw user identities.
 Operational diagnostics and traces are not durable audit delivery evidence.
@@ -132,5 +177,12 @@ SIEM fixtures with both the released JSON Schema and the release's semantic vali
 fixture must also equal the allowlisted projection of its same-named source fixture. The native
 `repo-pr-commit-present` fixture exercises the source schema for future trusted producers; the
 current Rust journal mapper intentionally emits null for those references. The Rust test
-compares projections of recorded session rows with those SIEM fixtures. Midnight fixtures cross the
+compares projections of recorded session rows with those SIEM fixtures. The `batches/v2` and
+`canonical` fixtures are vendored byte-for-byte from the same AEC release; the store's
+`audit_batch` and `audit_canonical` tests check signatures and CanonicalJSON against them. Midnight fixtures cross the
 local day boundary in America/Chicago; UTC batch-day behavior remains independent.
+
+`cargo test --locked -p orchestrator-store --test audit_envelope_released` checks the vendored
+`fixtures/aec-v1.0.0/events` corpus (`audit.activity` cases) and the SIEM goldens against
+`fixtures/aec-v1.0.0/schemas/v1/event.schema.json`, using the released rejection reasons. The events
+corpus and schema are vendored from motif-audit-event-contracts 9f93a59 (v1.0.0).

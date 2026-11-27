@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, Result,
+    AgentLaunchRequest, Result, StderrText,
 };
 use crate::copilot_parser::CopilotParser;
 use crate::copilot_sign_in::{record_for_exit, SignInRecord};
@@ -599,8 +599,12 @@ impl AgentHandle for CopilotHandle {
                         return Ok(Some(event));
                     }
                 }
-                // Stderr is diagnostic; it does not fail the protocol.
-                Some(SupervisionEvent::StderrLine(_)) => {}
+                // Stderr is surfaced as its own event and never fails the protocol.
+                Some(SupervisionEvent::StderrLine(line)) => {
+                    return Ok(Some(AgentEvent::StderrLine {
+                        text: StderrText(line),
+                    }));
+                }
                 Some(SupervisionEvent::Exited { code, .. }) => {
                     self.code = code;
                     self.exited = true;

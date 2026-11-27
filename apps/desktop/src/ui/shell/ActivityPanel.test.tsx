@@ -149,6 +149,21 @@ describe("live mode", () => {
     expect(within(panel).getByText("Priority not reported")).toBeInTheDocument();
   });
 
+  it("marks a stalled running task in the activity panel and no other running task", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: REPO }];
+    fake.tasks = [
+      mkTask("s1", REPO, { state: "Running", stalled: { for_ms: 9 * 60_000 } }),
+      mkTask("r2", REPO, { state: "Running" }),
+    ];
+    const { panel } = await mountPanel(fake);
+    const running = await within(panel).findByTestId("activity-queue-running");
+    const stalled = within(running).getByTestId("activity-task-s1");
+    expect(within(stalled).getByText("Stalled")).toBeInTheDocument();
+    expect(within(stalled).getByText("No events for 9 min; files unchanged since the last check")).toBeInTheDocument();
+    expect(within(within(running).getByTestId("activity-task-r2")).queryByText("Stalled")).not.toBeInTheDocument();
+  });
+
   it("splits the queue into running, up next and waiting", async () => {
     const { panel } = await mountPanel(liveDaemon());
     const waiting = await within(panel).findByTestId("activity-queue-waiting");

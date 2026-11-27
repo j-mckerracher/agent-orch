@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ConnectionManager } from "../../daemon/connection";
 import { IdempotencyTracker } from "../../daemon/idempotency";
+import { DaemonError } from "../../daemon/errors";
 import { ALL_CAPABILITIES, type ProjectDefaultsWire } from "../../daemon/types";
 import { FakeDaemon, until } from "../../test/fakeDaemon";
 import { FIXTURE_PROJECT_DEFAULTS, createFixtureSurfaces } from "./fixtures";
@@ -16,6 +17,7 @@ import {
   draftOf,
   isSafeBranchName,
   isSafePrefix,
+  saveFailureText,
   splitCommand,
   validateDraft,
   type DefaultsDraft,
@@ -28,8 +30,9 @@ const WIRE: ProjectDefaultsWire = {
   branch_prefix: "moa/",
   checks: [["cargo", "test"]],
   merge_method: "squash",
+  agent: null,
 };
-const DRAFT: DefaultsDraft = { mode: "direct-pr", baseBranch: "", branchPrefix: "", checks: ["cargo test"], mergeMethod: "squash", rules: "" };
+const DRAFT: DefaultsDraft = { mode: "direct-pr", baseBranch: "", branchPrefix: "", checks: ["cargo test"], mergeMethod: "squash", agent: "", rules: "" };
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -84,6 +87,7 @@ describe("project defaults checks", () => {
       branchPrefix: null,
       checks: [["cargo", "test"]],
       mergeMethod: "squash",
+      agent: null,
       rules: null,
     });
     expect(defaultsOf({ ...DRAFT, rules: "  line 1\r\nline 2  " }).rules).toBe("line 1\nline 2");
@@ -103,6 +107,7 @@ describe("live project defaults source", () => {
       branchPrefix: "moa/",
       checks: [["cargo", "test"]],
       mergeMethod: "squash",
+      agent: null,
       rules: null,
     });
     expect(fake.callsTo("projects.get_defaults")).toEqual([{ method: "projects.get_defaults", params: { project_id: PROJECT } }]);
@@ -126,6 +131,51 @@ describe("live project defaults source", () => {
     expect(fake.callsTo("projects.set_defaults")).toEqual([]);
   });
 
+  it("project_defaults_live_effective_policy_sends_only_the_task_picks_and_returns_each_layer", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.effective_policy", {
+      delivery: { value: "PullRequest", layer: "project" },
+      verification: { value: "None", layer: "task" },
+    });
+    const result = await (await liveSource(fake)).effectivePolicy(PROJECT, { verification: "None" });
+    expect(result).toMatchObject({ status: "ok", data: { delivery: { value: "PullRequest", layer: "project" }, verification: { layer: "task" } } });
+    expect(fake.callsTo("projects.effective_policy")).toEqual([
+      { method: "projects.effective_policy", params: { project_id: PROJECT, verification: "None" } },
+    ]);
+  });
+
+  it("project_defaults_live_effective_policy_on_a_daemon_without_projects_is_unsupported", async () => {
+    const fake = new FakeDaemon();
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "projects");
+    const result = await (await liveSource(fake)).effectivePolicy(PROJECT, {});
+    expect(result.status).toBe("unsupported");
+    expect(fake.callsTo("projects.effective_policy")).toEqual([]);
+  });
+
+  it("project_defaults_live_read_maps_the_agent_and_save_sends_null_for_machine_default", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.get_defaults", { defaults: { ...WIRE, agent: "codex" } });
+    fake.stub("projects.set_defaults", { defaults: { ...WIRE, agent: null } });
+    const source = await liveSource(fake);
+    expect(await source.get(PROJECT)).toMatchObject({ status: "ok", data: { agent: "codex" } });
+    await source.set(PROJECT, defaultsOf({ ...DRAFT, agent: "" }));
+    expect(fake.callsTo("projects.set_defaults")[0].params).toMatchObject({ agent: null });
+  });
+
+  it("project_defaults_live_effective_policy_passes_the_agent_and_work_class_and_maps_the_agent_layer", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.effective_policy", {
+      delivery: { value: "PullRequest", layer: "project" },
+      verification: { value: "None", layer: "task" },
+      agent: { value: "codex", layer: "task" },
+    });
+    const result = await (await liveSource(fake)).effectivePolicy(PROJECT, { agent: "codex", work_class: "review" });
+    expect(result).toMatchObject({ status: "ok", data: { agent: { value: "codex", layer: "task" } } });
+    expect(fake.callsTo("projects.effective_policy")).toEqual([
+      { method: "projects.effective_policy", params: { project_id: PROJECT, agent: "codex", work_class: "review" } },
+    ]);
+  });
+
   it("project_defaults_live_save_sends_the_full_wire_with_a_key_and_returns_what_the_daemon_holds", async () => {
     const fake = new FakeDaemon();
     fake.stub("projects.set_defaults", { defaults: { ...WIRE, merge_method: "rebase" } });
@@ -141,6 +191,7 @@ describe("live project defaults source", () => {
           branch_prefix: null,
           checks: [["cargo", "test"]],
           merge_method: "squash",
+          agent: null,
           rules: null,
           idempotency_key: expect.any(String),
         },
@@ -174,5 +225,17 @@ describe("fixture project defaults source", () => {
     expect(other.status === "ok" && other.data.mode).toBe("local-only");
     const receipt = await source.set("fixture:project-alpha", defaultsOf(DRAFT));
     expect(receipt).toMatchObject({ simulated: true, provenance: { kind: "fixture" } });
+  });
+});
+
+describe("project defaults refusal text", () => {
+  it("project_defaults_refusal_with_a_detail_shows_the_detail_and_that_nothing_changed", () => {
+    expect(saveFailureText(new DaemonError("invalid-params", "base_branch: the repository has no such branch"))).toContain(
+      "base_branch: the repository has no such branch Nothing was changed.",
+    );
+  });
+
+  it("project_defaults_refusal_without_a_detail_keeps_the_generic_text", () => {
+    expect(saveFailureText(new DaemonError("invalid-params", ""))).toMatch(/^The daemon refused these values\./);
   });
 });

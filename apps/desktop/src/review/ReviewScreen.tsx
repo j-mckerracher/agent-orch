@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { taskDisplayTitle } from "../daemon/types";
 import { DaemonError } from "../daemon/errors";
 import { ActionStatus, useAction } from "../ui/action";
+import { AssignmentFacts } from "../ui/AssignmentFacts";
 import { basename } from "../ui/format";
 import { WsTabs } from "../ui/views/workstreams/WsTabs";
 import { Button, Disclosure } from "../ui/theme";
@@ -309,6 +310,7 @@ export function ReviewScreen({
                   {deliveryKindOf(approval) ?? approval.action.kind.type}; parameter digest{" "}
                   <code>{digestHex(approval.action.parameter_digest)}</code>
                 </dd>
+                {task?.assignment && <AssignmentFacts assignment={task.assignment} />}
               </dl>
             </section>
             {fixture && (

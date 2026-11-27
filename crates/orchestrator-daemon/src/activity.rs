@@ -34,7 +34,7 @@ const PRIVATE_KEY_TEXT: &str = "[REDACTED private key]";
 
 /// A tool id only joins a start to its end, so it is sanitized and cut but never redacted: a
 /// 64-character hex id would match a token pattern, and two such ids must stay distinct.
-fn tool_id(id: &str) -> String {
+pub(crate) fn tool_id(id: &str) -> String {
     sanitize(id)
         .chars()
         .filter(|c| !c.is_whitespace())

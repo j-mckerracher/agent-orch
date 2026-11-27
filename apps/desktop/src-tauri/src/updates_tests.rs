@@ -776,6 +776,55 @@ fn only_an_installed_mcao_app_bundle_is_replaceable() {
 }
 
 #[cfg(target_os = "macos")]
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Restores the write bits on drop, so the temp dir can be removed after a failed assert.
+#[cfg(target_os = "macos")]
+struct RestoreModes(Vec<PathBuf>);
+
+#[cfg(target_os = "macos")]
+impl Drop for RestoreModes {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            chmod(path, 0o755);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_install_plan_swaps_a_writable_app_and_refuses_what_it_cannot_write() {
+    let root = TempDir::new().unwrap();
+    let bundle = root.path().join("MCAO.app");
+    let contents = bundle.join("Contents");
+    let exe = contents.join("MacOS").join("MCAO");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    let _restore = RestoreModes(vec![root.path().to_path_buf(), bundle.clone(), contents.clone()]);
+
+    // A writable parent swaps the whole bundle, so no privileged helper is ever needed.
+    assert_eq!(macos_install_for(&exe), Ok(MacosInstall::ReplaceBundle));
+    // A read-only parent such as /Applications swaps `Contents` in place.
+    chmod(root.path(), 0o555);
+    assert_eq!(
+        macos_install_for(&exe),
+        Ok(MacosInstall::ReplaceContents(bundle.clone()))
+    );
+    // Nothing writable enough to swap is refused.
+    chmod(&contents, 0o555);
+    assert_eq!(macos_install_for(&exe), Err(UpdateError::NotWritable));
+    chmod(&contents, 0o755);
+    chmod(&bundle, 0o555);
+    assert_eq!(macos_install_for(&exe), Err(UpdateError::NotWritable));
+    chmod(&bundle, 0o755);
+    // Anything that is not an installed MCAO.app is refused before the filesystem is read.
+    let other = root.path().join("Other.app/Contents/MacOS/MCAO");
+    assert_eq!(macos_install_for(&other), Err(UpdateError::InstallFailed));
+}
+
+#[cfg(target_os = "macos")]
 fn macos_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     use flate2::write::GzEncoder;
     use flate2::Compression;

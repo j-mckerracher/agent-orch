@@ -200,6 +200,7 @@ mod tests {
             work_class: None,
             max_retries: None,
             max_repairs: None,
+            profile: None,
         }
     }
 

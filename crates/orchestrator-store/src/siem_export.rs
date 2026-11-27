@@ -1,0 +1,572 @@
+//! Exports the SIEM spool to the receiver as signed `motif.audit.signed-batch/v2` batches.
+//!
+//! Disabled unless the data directory's `siem-export.json` sets `"enabled": true`. When disabled,
+//! no key is read and no connection is opened. A 200 must carry a checksummed receipt that reports
+//! `accepted` or `duplicate` for every record in the batch; only then does the acknowledged cursor
+//! move. Any other answer leaves the records in place, so the next run resends them in order.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use ed25519_dalek::SigningKey;
+use orchestrator_diagnostics::Diagnostics;
+use orchestrator_private_fs::is_owner_only;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::audit_batch::{self, BatchError, BatchHeader};
+use crate::audit_canonical::{self, Json};
+use crate::audit_envelope::{
+    validate_context, AgentRole, IdentitySource, ProjectionError, ResolvedIdentity, TrustedContext,
+};
+use crate::{SqliteStore, StoreError};
+
+pub const CONFIG_FILE: &str = "siem-export.json";
+const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
+/// Records per signed batch, well under the receiver's 1000-event limit.
+const BATCH_EVENTS: usize = 500;
+const MAX_RECEIPT_BYTES: u64 = 1 << 20;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_RETRY_SECONDS: u64 = 30;
+const MAX_RETRY_SECONDS: u64 = 120;
+const IDLE_POLL: Duration = Duration::from_secs(5);
+/// Pause after an error that needs an operator, such as a bad key or a rejected receipt.
+const REFUSED_PAUSE: Duration = Duration::from_secs(300);
+
+/// Why export cannot run. Messages name structure only, never endpoint, key, or event values.
+#[derive(Debug, Error)]
+pub enum ExportError {
+    #[error("siem-export.json is invalid at line {0}")]
+    Config(usize),
+    #[error("siem export endpoint must be https, or http to a loopback address, without userinfo")]
+    Endpoint,
+    #[error("signing key file {0}")]
+    KeyFile(&'static str),
+    #[error("file access failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Batch(#[from] BatchError),
+    #[error(transparent)]
+    Context(#[from] ProjectionError),
+    #[error("receiver answered HTTP {0}")]
+    Http(u16),
+    #[error("receipt rejected: {0}")]
+    Receipt(&'static str),
+}
+
+/// Trusted home context for the projection: stable home ID, runtime user identity and timezone,
+/// and the agent role. The journal records none of these values.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeConfig {
+    pub home_id: String,
+    pub timezone: String,
+    pub user_id: String,
+    pub identity_source: IdentitySource,
+    pub role: AgentRole,
+}
+
+/// `siem-export.json`. Holds the key file path, never key material. Not `Debug`, so the endpoint
+/// and paths cannot be logged by accident.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub endpoint: String,
+    pub signing_principal_id: String,
+    pub signing_key_id: String,
+    pub key_path: PathBuf,
+    pub home: HomeConfig,
+}
+
+/// Just the switch, so a disabled file needs no other field and never stops the daemon starting.
+#[derive(Deserialize)]
+struct EnabledSwitch {
+    #[serde(default)]
+    enabled: bool,
+}
+
+/// Reads `siem-export.json` from `data_dir`. Returns `None` when the file is absent or disabled.
+/// `enabled` is read first, so the other fields are required only when export is on.
+pub fn load_config(data_dir: &Path) -> Result<Option<ExportConfig>, ExportError> {
+    let text = match std::fs::read_to_string(data_dir.join(CONFIG_FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let invalid = |error: serde_json::Error| ExportError::Config(error.line());
+    let switch: EnabledSwitch = serde_json::from_str(&text).map_err(invalid)?;
+    if !switch.enabled {
+        return Ok(None);
+    }
+    serde_json::from_str(&text).map(Some).map_err(invalid)
+}
+
+/// Outcome of one export step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Nothing is waiting in the spool.
+    Idle,
+    /// This many records were acknowledged.
+    Acked(usize),
+    /// The receiver or the network asked for a retry after this delay.
+    RetryAfter(Duration),
+}
+
+pub struct Exporter {
+    store: Arc<SqliteStore>,
+    context: TrustedContext,
+    endpoint: String,
+    signing_principal_id: String,
+    signing_key_id: String,
+    key: SigningKey,
+    agent: ureq::Agent,
+}
+
+impl Exporter {
+    /// Validates the endpoint and the trusted context, then loads the key. The spool is armed only
+    /// after all of them pass, so a refused start never blocks audit rotation. Nothing is sent
+    /// until `run_once`.
+    pub fn new(store: Arc<SqliteStore>, config: ExportConfig) -> Result<Self, ExportError> {
+        validate_endpoint(&config.endpoint)?;
+        let HomeConfig {
+            home_id,
+            timezone,
+            user_id,
+            identity_source,
+            role,
+        } = config.home;
+        let context = TrustedContext {
+            home_id,
+            identity: Some(ResolvedIdentity {
+                user_id,
+                source: identity_source,
+            }),
+            timezone,
+            role,
+        };
+        validate_context(&context)?;
+        let key = load_signing_key(&config.key_path)?;
+        store.siem_arm()?;
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(REQUEST_TIMEOUT))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build(),
+        );
+        Ok(Self {
+            store,
+            context,
+            endpoint: config.endpoint,
+            signing_principal_id: config.signing_principal_id,
+            signing_key_id: config.signing_key_id,
+            key,
+            agent,
+        })
+    }
+
+    /// Projects new journal rows, then sends the oldest unacknowledged batch once. When projection
+    /// refuses a row, the records already spooled ahead of it are delivered first, and the
+    /// refusal is returned afterwards.
+    pub fn run_once(&self) -> Result<Step, ExportError> {
+        if let Err(refusal) = self.store.siem_project_pending(&self.context) {
+            while let Step::Acked(_) = self.send_oldest_batch()? {}
+            return Err(refusal.into());
+        }
+        self.send_oldest_batch()
+    }
+
+    fn send_oldest_batch(&self) -> Result<Step, ExportError> {
+        let pending = self.store.siem_unacked(BATCH_EVENTS)?;
+        let Some(last_seq) = pending.last().map(|record| record.seq) else {
+            return Ok(Step::Idle);
+        };
+        let batch_id = new_batch_id();
+        let created_at_utc = crate::instant::observed_now();
+        let header = BatchHeader {
+            batch_id: &batch_id,
+            created_at_utc: &created_at_utc,
+            signing_principal_id: &self.signing_principal_id,
+            signing_key_id: &self.signing_key_id,
+        };
+        let signed = audit_batch::sign_canonical_bytes(
+            &header,
+            pending.iter().map(|record| record.event_json.as_slice()),
+            &self.key,
+        )?;
+        let event_ids: Vec<&str> = pending
+            .iter()
+            .map(|record| record.event_id.as_str())
+            .collect();
+        match self.send(&signed.frame)? {
+            Sent::RetryAfter(delay) => Ok(Step::RetryAfter(delay)),
+            Sent::Receipt(receipt) => {
+                verify_receipt(&receipt, &batch_id, &signed.batch_sha256, &event_ids)?;
+                self.store.siem_ack_through(last_seq)?;
+                Ok(Step::Acked(pending.len()))
+            }
+        }
+    }
+
+    fn send(&self, body: &[u8]) -> Result<Sent, ExportError> {
+        let mut response = match self
+            .agent
+            .post(self.endpoint.as_str())
+            .header("content-type", "application/json")
+            .send(body)
+        {
+            Ok(response) => response,
+            Err(_) => return Ok(Sent::RetryAfter(Duration::from_secs(DEFAULT_RETRY_SECONDS))),
+        };
+        let status = response.status().as_u16();
+        match status {
+            200 => {
+                let receipt = response
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_RECEIPT_BYTES)
+                    .read_to_vec()
+                    .map_err(|_| ExportError::Receipt("receipt body is unreadable or too large"))?;
+                Ok(Sent::Receipt(receipt))
+            }
+            500..=599 => Ok(Sent::RetryAfter(retry_after(response.headers()))),
+            _ => Err(ExportError::Http(status)),
+        }
+    }
+
+    fn run_forever(self, diagnostics: &Diagnostics) {
+        loop {
+            let pause = match self.run_once() {
+                Ok(Step::Acked(_)) => Duration::ZERO,
+                Ok(Step::Idle) => IDLE_POLL,
+                Ok(Step::RetryAfter(delay)) => {
+                    diagnostics.warn(
+                        "siem_export",
+                        "retry",
+                        &[("delay_secs", &delay.as_secs().to_string())],
+                    );
+                    delay
+                }
+                Err(error) => {
+                    diagnostics.error("siem_export", "paused", &[("reason", &error.to_string())]);
+                    REFUSED_PAUSE
+                }
+            };
+            std::thread::sleep(pause);
+        }
+    }
+}
+
+/// Starts the export loop on its own thread when the data directory enables it. Returns `None`
+/// when export is disabled.
+pub fn start(
+    store: Arc<SqliteStore>,
+    data_dir: &Path,
+    diagnostics: Diagnostics,
+) -> Result<Option<JoinHandle<()>>, ExportError> {
+    let Some(config) = load_config(data_dir)? else {
+        return Ok(None);
+    };
+    let exporter = Exporter::new(store, config)?;
+    Ok(Some(std::thread::spawn(move || {
+        exporter.run_forever(&diagnostics)
+    })))
+}
+
+enum Sent {
+    Receipt(Vec<u8>),
+    RetryAfter(Duration),
+}
+
+/// HTTPS, or HTTP only to a loopback address. Userinfo is refused so credentials never sit in the
+/// endpoint string.
+fn validate_endpoint(endpoint: &str) -> Result<(), ExportError> {
+    let uri: ureq::http::Uri = endpoint.parse().map_err(|_| ExportError::Endpoint)?;
+    if uri
+        .authority()
+        .is_some_and(|authority| authority.as_str().contains('@'))
+    {
+        return Err(ExportError::Endpoint);
+    }
+    let loopback = matches!(uri.host(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    match uri.scheme_str() {
+        Some("https") => Ok(()),
+        Some("http") if loopback => Ok(()),
+        _ => Err(ExportError::Endpoint),
+    }
+}
+
+/// Reads a base64 Ed25519 seed. The file must be owner-only; its contents are never printed.
+fn load_signing_key(path: &Path) -> Result<SigningKey, ExportError> {
+    if !is_owner_only(path)? {
+        return Err(ExportError::KeyFile(
+            "must not be readable by group or others",
+        ));
+    }
+    let text = std::fs::read_to_string(path)?;
+    let seed = STANDARD
+        .decode(text.trim())
+        .map_err(|_| ExportError::KeyFile("is not base64"))?;
+    let seed: [u8; 32] = seed
+        .try_into()
+        .map_err(|_| ExportError::KeyFile("must hold a 32-byte Ed25519 seed"))?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+/// 26 Crockford Base32 characters encoding a fresh UUIDv7, as `batch_id` requires. Each attempt
+/// gets its own ID; a resent record is recognised by its event ID, not its batch.
+fn new_batch_id() -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let mut value = Uuid::now_v7().as_u128();
+    let mut digits = [ALPHABET[0]; 26];
+    for digit in digits.iter_mut().rev() {
+        *digit = ALPHABET[(value & 31) as usize];
+        value >>= 5;
+    }
+    digits.iter().map(|&byte| char::from(byte)).collect()
+}
+
+/// `Retry-After` in seconds, clamped to 1 to 120 so one backoff stays well inside the 5 minute
+/// delivery budget.
+fn retry_after(headers: &ureq::http::HeaderMap) -> Duration {
+    let seconds = headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_RETRY_SECONDS);
+    Duration::from_secs(seconds.clamp(1, MAX_RETRY_SECONDS))
+}
+
+/// Accepts a receipt only when it names this batch's ID and digest, carries a matching checksum,
+/// and reports `accepted` or `duplicate` for every record, in batch order.
+fn verify_receipt(
+    raw: &[u8],
+    batch_id: &str,
+    batch_sha256: &str,
+    event_ids: &[&str],
+) -> Result<(), ExportError> {
+    let mut receipt = audit_canonical::decode_object(raw)
+        .map_err(|_| ExportError::Receipt("receipt is not canonical JSON"))?;
+    let Some(Json::String(checksum)) = receipt.remove("receipt_sha256") else {
+        return Err(ExportError::Receipt("receipt has no checksum"));
+    };
+    if receipt.len() != 4 || sha256_hex(&audit_canonical::canonical_members(&receipt)) != checksum {
+        return Err(ExportError::Receipt(
+            "receipt checksum does not match its content",
+        ));
+    }
+    if string_member(&receipt, "schema") != Some(RECEIPT_SCHEMA) {
+        return Err(ExportError::Receipt("unexpected receipt schema"));
+    }
+    if string_member(&receipt, "batch_id") != Some(batch_id)
+        || string_member(&receipt, "batch_sha256") != Some(batch_sha256)
+    {
+        return Err(ExportError::Receipt("receipt names another batch"));
+    }
+    let Some(Json::Array(results)) = receipt.get("results") else {
+        return Err(ExportError::Receipt("receipt has no results"));
+    };
+    if results.len() != event_ids.len() {
+        return Err(ExportError::Receipt(
+            "receipt result count differs from the batch",
+        ));
+    }
+    for (result, event_id) in results.iter().zip(event_ids) {
+        let Json::Object(member) = result else {
+            return Err(ExportError::Receipt("receipt result is not an object"));
+        };
+        if string_member(member, "event_id") != Some(*event_id) {
+            return Err(ExportError::Receipt(
+                "receipt results are out of batch order",
+            ));
+        }
+        if !matches!(
+            string_member(member, "result"),
+            Some("accepted" | "duplicate")
+        ) {
+            return Err(ExportError::Receipt("receipt does not accept every record"));
+        }
+    }
+    Ok(())
+}
+
+fn string_member<'a>(members: &'a BTreeMap<String, Json>, name: &str) -> Option<&'a str> {
+    match members.get(name) {
+        Some(Json::String(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+    use ureq::http::{HeaderMap, HeaderValue};
+
+    use super::*;
+
+    const BATCH_ID: &str = "01234567890123456789ABCDEF";
+    const BATCH_SHA256: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    fn receipt(results: &[(&str, &str)]) -> Vec<u8> {
+        let results: Vec<Value> = results
+            .iter()
+            .map(|(event_id, result)| json!({"event_id": event_id, "result": result}))
+            .collect();
+        let mut members = BTreeMap::from([
+            ("schema", json!(RECEIPT_SCHEMA)),
+            ("batch_id", json!(BATCH_ID)),
+            ("batch_sha256", json!(BATCH_SHA256)),
+            ("results", json!(results)),
+        ]);
+        let checksum = sha256_hex(&serde_json::to_vec(&members).expect("receipt serializes"));
+        members.insert("receipt_sha256", json!(checksum));
+        serde_json::to_vec(&members).expect("receipt serializes")
+    }
+
+    fn verify(raw: &[u8], event_ids: &[&str]) -> Result<(), ExportError> {
+        verify_receipt(raw, BATCH_ID, BATCH_SHA256, event_ids)
+    }
+
+    fn headers(value: Option<&'static str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = value {
+            headers.insert("retry-after", HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[test]
+    fn receipt_accepts_accepted_and_duplicate_results_in_batch_order() {
+        let raw = receipt(&[("event-a", "accepted"), ("event-b", "duplicate")]);
+        verify(&raw, &["event-a", "event-b"]).expect("receipt accepts every record");
+    }
+
+    #[test]
+    fn receipt_whose_checksum_does_not_match_its_content_is_refused() {
+        let raw = String::from_utf8(receipt(&[("event-a", "accepted")]))
+            .expect("receipt is UTF-8")
+            .replacen("accepted", "duplicate", 1);
+        assert!(matches!(
+            verify(raw.as_bytes(), &["event-a"]),
+            Err(ExportError::Receipt(_))
+        ));
+    }
+
+    #[test]
+    fn receipt_for_another_batch_is_refused() {
+        let raw = receipt(&[("event-a", "accepted")]);
+        assert!(matches!(
+            verify_receipt(
+                &raw,
+                "ZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+                BATCH_SHA256,
+                &["event-a"]
+            ),
+            Err(ExportError::Receipt(_))
+        ));
+    }
+
+    #[test]
+    fn receipt_with_results_out_of_batch_order_is_refused() {
+        let raw = receipt(&[("event-b", "accepted"), ("event-a", "accepted")]);
+        assert!(matches!(
+            verify(&raw, &["event-a", "event-b"]),
+            Err(ExportError::Receipt(_))
+        ));
+    }
+
+    #[test]
+    fn receipt_with_a_retryable_result_acknowledges_nothing() {
+        let raw = receipt(&[("event-a", "retryable")]);
+        assert!(matches!(
+            verify(&raw, &["event-a"]),
+            Err(ExportError::Receipt(_))
+        ));
+    }
+
+    #[test]
+    fn receipt_missing_a_result_for_a_record_is_refused() {
+        let raw = receipt(&[("event-a", "accepted")]);
+        assert!(matches!(
+            verify(&raw, &["event-a", "event-b"]),
+            Err(ExportError::Receipt(_))
+        ));
+    }
+
+    #[test]
+    fn retry_after_without_a_usable_hint_waits_thirty_seconds() {
+        assert_eq!(retry_after(&headers(None)), Duration::from_secs(30));
+        assert_eq!(retry_after(&headers(Some("soon"))), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn retry_after_hint_is_clamped_to_one_through_one_hundred_twenty_seconds() {
+        assert_eq!(retry_after(&headers(Some("0"))), Duration::from_secs(1));
+        assert_eq!(retry_after(&headers(Some(" 45 "))), Duration::from_secs(45));
+        assert_eq!(
+            retry_after(&headers(Some("9999"))),
+            Duration::from_secs(120)
+        );
+    }
+
+    #[test]
+    fn endpoint_accepts_https_and_loopback_http() {
+        for endpoint in [
+            "https://ingest.example.com/v1/ingest/audit-batches",
+            "http://127.0.0.1:8080/v1/ingest/audit-batches",
+            "http://localhost:8080/",
+            "http://[::1]:8080/",
+        ] {
+            assert!(validate_endpoint(endpoint).is_ok(), "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn endpoint_refuses_plain_http_to_a_remote_host() {
+        assert!(matches!(
+            validate_endpoint("http://ingest.example.com/"),
+            Err(ExportError::Endpoint)
+        ));
+    }
+
+    #[test]
+    fn endpoint_refuses_userinfo_and_other_schemes() {
+        assert!(matches!(
+            validate_endpoint("https://user@ingest.example.com/"),
+            Err(ExportError::Endpoint)
+        ));
+        assert!(matches!(
+            validate_endpoint("ftp://ingest.example.com/"),
+            Err(ExportError::Endpoint)
+        ));
+    }
+
+    #[test]
+    fn batch_ids_are_twenty_six_crockford_characters() {
+        let id = new_batch_id();
+        assert_eq!(id.len(), 26);
+        assert!(id
+            .bytes()
+            .all(|byte| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&byte)));
+    }
+
+    #[test]
+    fn each_batch_gets_its_own_id() {
+        assert_ne!(new_batch_id(), new_batch_id());
+    }
+}

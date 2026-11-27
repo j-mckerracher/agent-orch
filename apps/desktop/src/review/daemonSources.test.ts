@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../daemon/errors";
 import { ConnectionManager } from "../daemon/connection";
-import type { ReviewEvidenceWire } from "../daemon/types";
+import type { ReviewAttemptWire, ReviewEvidenceWire, ReviewVerificationRun } from "../daemon/types";
 import { FakeDaemon, until } from "../test/fakeDaemon";
 import { createDaemonChangeRequestSource, createDaemonReviewEvidenceSource, toReviewEvidence } from "./daemonSources";
 
@@ -45,6 +45,17 @@ const wire = (overrides: Partial<ReviewEvidenceWire> = {}): ReviewEvidenceWire =
   ...overrides,
 });
 
+const run = (details: unknown): ReviewVerificationRun => ({
+  id: "run-1",
+  status: "passed",
+  commit: COMMIT,
+  started_at_ms: 1,
+  finished_at_ms: 2,
+  matches_candidate: true,
+  details,
+  details_truncated: false,
+});
+
 const disposables: Array<() => void> = [];
 afterEach(() => {
   while (disposables.length) disposables.pop()!();
@@ -75,6 +86,52 @@ describe("toReviewEvidence (D7)", () => {
     });
   });
 
+  it("carries the verifier's recorded escalation into the evidence", () => {
+    const escalation = { status: "classified", from: "docs-only", to: "standard", reason_codes: ["CODE_PATH"], paths: ["src/lib.rs"], paths_total: 1 };
+    const result = toReviewEvidence(wire({ verification: [run({ selection: { profile: "standard", escalation } })] }), request);
+    expect(result).toMatchObject({
+      state: "available",
+      evidence: {
+        verification: {
+          escalation: { status: "classified", from: "docs-only", to: "standard", reasonCodes: ["CODE_PATH"], paths: ["src/lib.rs"], pathsTotal: 1 },
+        },
+      },
+    });
+  });
+
+  it("carries the zero-test record and its PR-body section into the evidence", () => {
+    const testEvidence = {
+      run_id: "run-1",
+      status: "passed",
+      required: [],
+      ran: [],
+      reason: "tests not required",
+      decision: { task_id: "task-1", policy_version: "v1", profile: "docs-only", digest: "sha256:abc" },
+      admitted: true,
+      markdown: "## Verification\n\n- Ran: none\n- Reason: tests not required\n",
+    };
+    const result = toReviewEvidence(wire({ test_evidence: testEvidence }), request);
+    expect(result).toMatchObject({
+      state: "available",
+      evidence: {
+        testEvidence: {
+          runId: "run-1",
+          ran: [],
+          admitted: true,
+          reason: "tests not required",
+          markdown: testEvidence.markdown,
+        },
+      },
+    });
+  });
+
+  it("reads a run with no escalation as null and a malformed one as unreadable", () => {
+    const none = toReviewEvidence(wire({ verification: [run({ selection: { escalation: null } })] }), request);
+    const broken = toReviewEvidence(wire({ verification: [run({ selection: { escalation: { status: "bogus" } } })] }), request);
+    expect(none).toMatchObject({ state: "available", evidence: { verification: { escalation: null } } });
+    expect(broken).toMatchObject({ state: "available", evidence: { verification: { escalation: "unreadable" } } });
+  });
+
   it("withholds the digest unless the daemon says it matches", () => {
     const result = toReviewEvidence(wire({ digest_relationship: "mismatch" }), request);
     expect(result).toMatchObject({ state: "available", evidence: { action: { digestHex: "" } } });
@@ -98,6 +155,23 @@ describe("toReviewEvidence (D7)", () => {
     });
     const result = toReviewEvidence(failed, request);
     expect(result).toMatchObject({ state: "available", evidence: { verification: { outcome: "failed", checks: [] } } });
+  });
+
+  it("carries the per-session attempts into the evidence and leaves them absent when the daemon omits them", () => {
+    const attempts: ReviewAttemptWire[] = [
+      {
+        session_id: "s1",
+        agent: "codex",
+        requested: null,
+        reported_model: null,
+        usage: { input_tokens: null, cache_read_tokens: null, cache_write_tokens: null, output_tokens: null, reasoning_tokens: null },
+        cost: null,
+        coverage: "unknown",
+      },
+    ];
+    expect(toReviewEvidence(wire({ attempts }), request)).toMatchObject({ state: "available", evidence: { attempts } });
+    const omitted = toReviewEvidence(wire(), request);
+    expect(omitted.state === "available" && omitted.evidence.attempts).toBeUndefined();
   });
 });
 

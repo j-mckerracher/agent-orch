@@ -104,7 +104,7 @@ fn landing_is_named_and_round_trips() {
 
 #[test]
 fn pull_methods_route_to_landing_and_are_not_user_only() {
-    for method in ["pulls.list", "pulls.refresh"] {
+    for method in ["pulls.list", "pulls.refresh", "pulls.feedback"] {
         assert_eq!(method_capability(method), Some(Capability::Landing));
         assert!(!USER_ONLY_METHODS.contains(&method));
     }
@@ -121,7 +121,7 @@ fn pull_methods_need_the_landing_capability() {
     let daemon = serve(dir.path(), &recorder, &approver);
     for proof in [None, Some(&approver)] {
         let mut client = connect(dir.path(), &[Capability::Health], proof);
-        for method in ["pulls.list", "pulls.refresh"] {
+        for method in ["pulls.list", "pulls.refresh", "pulls.feedback"] {
             // `call` skips the client-side gate, so the server answers -32004.
             assert!(
                 matches!(

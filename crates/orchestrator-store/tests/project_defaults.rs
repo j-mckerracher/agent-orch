@@ -510,3 +510,134 @@ fn clearing_in_place_removes_only_the_flag_from_the_project_settings() {
     assert!(!project.is_in_place());
     assert_eq!(project.settings, serde_json::json!({"keep": 1}));
 }
+
+#[test]
+fn a_project_agent_is_written_read_back_and_kept_by_a_patch_that_does_not_name_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = store_with_project(directory.path());
+    let row = |agent: Option<&str>| ProjectDefaultsRow {
+        project_id: "p1".to_owned(),
+        mode: "local-only".to_owned(),
+        base_branch: None,
+        branch_prefix: None,
+        checks: Vec::new(),
+        focused_checks: Vec::new(),
+        merge_method: "squash".to_owned(),
+        agent: agent.map(str::to_owned),
+        rules: None,
+        updated_at: String::new(),
+    };
+    assert_eq!(store.project_defaults_or_local("p1").unwrap().agent, None);
+
+    store.set_project_defaults(&row(Some("codex"))).unwrap();
+    store
+        .update_project_defaults(
+            "p1",
+            &ProjectDefaultsPatch {
+                mode: Some("direct-pr".to_owned()),
+                ..ProjectDefaultsPatch::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .project_defaults_or_local("p1")
+            .unwrap()
+            .agent
+            .as_deref(),
+        Some("codex")
+    );
+
+    store.set_project_defaults(&row(None)).unwrap();
+    assert_eq!(store.project_defaults_or_local("p1").unwrap().agent, None);
+}
+
+fn row_with_focus(
+    checks: Vec<Vec<String>>,
+    focused_checks: Vec<Vec<String>>,
+) -> ProjectDefaultsRow {
+    ProjectDefaultsRow {
+        project_id: "p1".to_owned(),
+        mode: "local-only".to_owned(),
+        base_branch: None,
+        branch_prefix: None,
+        checks,
+        focused_checks,
+        merge_method: "squash".to_owned(),
+        agent: None,
+        rules: None,
+        updated_at: String::new(),
+    }
+}
+
+fn argv(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+#[test]
+fn focused_checks_round_trip_and_a_row_without_marks_stores_the_plain_command_list() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    let checks = vec![argv(&["cargo", "test"]), argv(&["npm", "test"])];
+    let focused = vec![argv(&["npm", "test"])];
+
+    store
+        .set_project_defaults(&row_with_focus(checks, focused.clone()))
+        .unwrap();
+    assert_eq!(
+        store
+            .project_defaults("p1")
+            .unwrap()
+            .unwrap()
+            .focused_checks,
+        focused
+    );
+
+    store
+        .set_project_defaults(&row_with_focus(vec![argv(&["cargo", "test"])], Vec::new()))
+        .unwrap();
+    assert_eq!(
+        scalars(&path, "SELECT checks_json FROM project_defaults"),
+        vec![r#"[["cargo","test"]]"#.to_owned()]
+    );
+}
+
+#[test]
+fn a_focused_check_that_is_not_configured_is_refused_and_nothing_is_written() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = store_with_project(directory.path());
+
+    let error = store
+        .set_project_defaults(&row_with_focus(
+            vec![argv(&["cargo", "test"])],
+            vec![argv(&["npm", "test"])],
+        ))
+        .unwrap_err();
+
+    assert_eq!(refusal(&error), Some(ProjectDefaultsError::FocusedChecks));
+    assert!(store.project_defaults("p1").unwrap().is_none());
+}
+
+#[test]
+fn changing_checks_drops_the_focus_marks_of_checks_no_longer_configured() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = store_with_project(directory.path());
+    store
+        .set_project_defaults(&row_with_focus(
+            vec![argv(&["cargo", "test"]), argv(&["npm", "test"])],
+            vec![argv(&["npm", "test"])],
+        ))
+        .unwrap();
+
+    let updated = store
+        .update_project_defaults(
+            "p1",
+            &ProjectDefaultsPatch {
+                checks: Some(vec![argv(&["cargo", "test"])]),
+                ..ProjectDefaultsPatch::default()
+            },
+        )
+        .unwrap();
+
+    assert!(updated.focused_checks.is_empty());
+}

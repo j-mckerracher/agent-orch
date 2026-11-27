@@ -8,9 +8,19 @@ Choose a default provider, then set the model and effort for each provider. Save
 
 Under **Per-provider overrides**, a model or effort picker with nothing to choose from is greyed out, with the reason beneath it. Pi lists no models or efforts. GitHub Copilot lists the models its account can use and the levels each supports, and shows an empty model picker only when the daemon could not read that list. A picker with nothing to choose means the provider runs with its own default. A choice you saved earlier stays selectable so you can switch it back to **Provider default**, which clears that provider's override.
 
-These settings apply to new app/daemon tasks across projects, including chat-proposed tasks and workstream tasks. Explicit task choices take precedence, followed by named work classes, then these defaults. An explicit provider uses only that provider's saved choices. An explicit different model does not inherit effort from the saved model. Choosing provider defaults leaves model or effort selection to the provider.
+These settings apply to new app/daemon tasks across projects, including chat-proposed tasks and workstream tasks. Explicit task choices take precedence, followed by named work classes, then the project's saved agent (see [Project defaults](project-defaults.md#agent)), then these defaults. An explicit provider uses only that provider's saved choices. An explicit different model does not inherit effort from the saved model. Choosing provider defaults leaves model or effort selection to the provider.
 
-Existing queued/running tasks, retries, and chat model choices are unchanged. Reassigning a task uses the new provider's defaults; revising a task retains its recorded choices. Standalone CLI execution is unchanged. An unavailable saved selection is refused on submission or before launch, never silently replaced. Clear dispatch defaults and save to remove them; tasks without a provider then require an explicit choice.
+Existing queued/running tasks, retries, and chat model choices are unchanged. Reassigning a task uses the new provider's defaults; revising a task retains its recorded choices. Standalone CLI execution is unchanged. An unavailable saved selection is refused on submission or before launch, never silently replaced. A new data directory starts with Claude Code as the default provider and the `haiku` model (the newest Haiku); the daemon or the CLI sets this when it first creates the store. An existing store is never reseeded, so your saved choices, including cleared defaults, are kept. Clear dispatch defaults and save to remove them; tasks without a provider then require an explicit choice.
+
+## Work classes
+
+A work class is a named set of defaults for agent, model, and effort, such as `debugging` or `review`. A task submitted with a work class uses the class's choices for anything the task leaves unset. Add, edit, or remove classes, then click Save work classes. The whole set saves together.
+
+Names use 1 to 32 lowercase letters, digits, or hyphens, and each must be unique. Model and effort options come from the installed agents' catalogs. Changing a class's agent clears its model and effort, and changing its model clears its effort. Leave a field on the agent default to leave it unset. The daemon checks each class's model and effort against the live catalog on save; if it refuses one, the notice names the class when it can and the whole set stays unsaved. The daemon limits how many classes you can add. Work classes need the daemon's agents capability; without it the section says they are not available.
+
+## Harness test
+
+Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Test harness** button. Nothing runs until you press it. The test uses one agent run of your account's usage. It runs one trivial task with that harness in a temporary scratch git repository, then checks that the harness committed `harness-check.txt` containing `ok` on the scratch branch. The result is Passed, or Failed with the reason, such as no commit, a commit on the wrong branch, or no result within 10 minutes. The scratch repository and its worktree are removed before the result appears. The test never touches your projects. The button needs a running daemon.
 
 ## Machine load limits
 

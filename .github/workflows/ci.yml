@@ -2,9 +2,9 @@ name: ci
 
 # Native gates on macOS and Windows. The gate list, expected counts and verdict rules live in
 # scripts/ci/gates.mjs (Windows mirrors docs/evidence/priority-11r3-windows-acceptance-efa5e8a-runbook.md).
-# The Windows gates run as parallel jobs. A pull request runs only the jobs its changed files need
-# (scripts/ci/windows-jobs.mjs); every other event runs all of them. `gates (windows)` is the one verdict
-# over all of them. See docs/release-ci.md.
+# The Windows gates run as parallel jobs. A pull request runs them unless its changed files are docs-only under the
+# assignment-profile policy (scripts/ci/assignment-profile.mjs, applied by scripts/ci/windows-jobs.mjs); every other
+# event runs all of them. `gates (windows)` is the one verdict over all of them. See docs/release-ci.md.
 
 on:
   pull_request:
@@ -826,7 +826,7 @@ jobs:
         run: node scripts/ci/windows-jobs.mjs verdict
 
   # The macOS gates run as parallel legs of one matrix job (the table is MACOS_JOBS in scripts/ci/windows-jobs.mjs).
-  # A pull request runs only the legs its changed files need; every other event runs all of them.
+  # A pull request runs the legs unless its changed files are docs-only; every other event runs all of them.
   # `gates (macos)` is the one verdict over them.
   macos:
     name: "macos: ${{ matrix.job }}"

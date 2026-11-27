@@ -1,0 +1,4 @@
+{
+  "input": "{\"exponent\":1e+09,\"decimal\":1.2300,\"nested\":{\"small\":1E-3,\"negative_zero\":-0}}",
+  "canonical": "{\"decimal\":1.2300,\"exponent\":1e+09,\"nested\":{\"negative_zero\":-0,\"small\":1E-3}}"
+}

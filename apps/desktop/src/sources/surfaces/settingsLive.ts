@@ -12,12 +12,22 @@
 import type { ConnectionManager } from "../../daemon/connection";
 import { asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
-import type { LoadLimitsWire, LoadMeterWire, SettingsPatchWire, SettingsWire } from "../../daemon/types";
+import type { LoadLimitsWire, LoadMeterWire, SettingsPatchWire, SettingsWire, WorkClassesWire, WorkClassInput } from "../../daemon/types";
 import { liveRead } from "./liveSupport";
 import { mapRetention, retentionWireOf } from "./storage";
-import type { GroupsPatch, LoadLimits, LoadReading, Provenance, SettingsSource, SettingsSnapshot } from "./types";
+import type {
+  GroupsPatch,
+  LoadLimits,
+  LoadReading,
+  Provenance,
+  SettingsSource,
+  SettingsSnapshot,
+  WorkClass,
+  WorkClassesReceipt,
+  WorkClassesSnapshot,
+} from "./types";
 
-export const SETTINGS_METHODS = ["settings.get", "settings.set"] as const;
+export const SETTINGS_METHODS = ["settings.get", "settings.set", "settings.workClasses.get", "settings.workClasses.set"] as const;
 
 function readingOf(wire: LoadMeterWire | undefined): LoadReading {
   if (wire?.state === "mean") return { state: "mean", meanPercent: wire.mean_percent };
@@ -111,6 +121,24 @@ export function groupsPatchOf(
   };
 }
 
+function mapWorkClasses(wire: WorkClassesWire): WorkClassesSnapshot {
+  return {
+    state: wire.state,
+    classes: wire.classes.map((item) => ({ name: item.name, agent: item.agent, model: item.model, effort: item.effort })),
+    maxClasses: wire.max_classes,
+  };
+}
+
+/** The daemon's optional fields are left out when unset, never sent as null. */
+function classInputOf(item: WorkClass): WorkClassInput {
+  return {
+    name: item.name,
+    ...(item.agent === null ? {} : { agent: item.agent }),
+    ...(item.model === null ? {} : { model: item.model }),
+    ...(item.effort === null ? {} : { effort: item.effort }),
+  };
+}
+
 export function createLiveSettings(
   connection: ConnectionManager,
   provenance: Provenance,
@@ -143,6 +171,14 @@ export function createLiveSettings(
         keys.settle(scope, asDaemonError(error));
         throw error;
       }
+    },
+    workClasses: () => liveRead(provenance, now, async () => mapWorkClasses(await connection.api().settingsWorkClassesGet())),
+    async setWorkClasses(classes): Promise<WorkClassesReceipt> {
+      // The daemon refuses the whole set when one class is bad, and writes nothing.
+      const wire = await connection.api().settingsWorkClassesSet(classes.map(classInputOf));
+      if (wire.saved) return { kind: "saved", snapshot: mapWorkClasses(wire) };
+      const { class: name, field, reason, detail } = wire.error;
+      return { kind: "refused", refusal: { class: name, field, reason, detail } };
     },
   };
 }

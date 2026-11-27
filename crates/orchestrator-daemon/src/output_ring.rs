@@ -2,15 +2,17 @@
 //! read-only `sessions.output_tail` RPC (DPES-848).
 //!
 //! What it holds: the text the executor already reads from each agent through
-//! its adapter, split into lines. Message text is stored as `stdout` and
-//! protocol errors as `stderr`. The adapters keep raw stderr diagnostic and do
-//! not hand it to the executor, so raw stderr that is not a protocol error is
-//! not retained here.
+//! its adapter, split into lines. Message text is stored as `stdout`; protocol
+//! errors and raw agent stderr lines are stored as `stderr`. Raw stderr is
+//! diagnostic only: it never fails a turn, and it is kept in memory under the
+//! same bounds.
 //!
 //! Bounds (all hard):
 //! - at most [`RING_LINES`] lines per session; older lines are dropped;
 //! - at most [`MAX_LINE_BYTES`] bytes per line; longer lines are cut at a
-//!   character boundary and flagged `line_truncated`;
+//!   character boundary and flagged `line_truncated`. The cut also removes the
+//!   trailing run of non-whitespace characters that touches it, because that
+//!   run may be the start of a credential the cut split, too short to match;
 //! - at most [`RETAINED_ENDED_SESSIONS`] ended sessions are kept, oldest
 //!   evicted first; live sessions are bounded by the scheduler limits.
 //!
@@ -24,13 +26,16 @@
 //! pipes, process or exit status. Reading copies at most
 //! [`MAX_TAIL_LINES`] lines and has no side effect on the session.
 //!
-//! Secrets: nothing is redacted. Agent output may contain secrets. The RPC is
-//! read-only, requires the `sessions` capability on the owner-authenticated
-//! channel like the other session inspection methods, and retained output is
-//! held only in memory.
+//! Secrets: each completed line is redacted by `output_redact` before it is
+//! stored, so the RPC never returns a matched credential. That is best-effort
+//! pattern matching, not a guarantee. The RPC is read-only, requires the
+//! `sessions` capability on the owner-authenticated channel like the other
+//! session inspection methods, and retained output is held only in memory.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
+
+use super::output_redact::Redactor;
 
 /// Lines returned when the caller names no limit.
 pub(crate) const DEFAULT_TAIL_LINES: usize = 40;
@@ -81,12 +86,13 @@ pub(crate) struct Tail {
 }
 
 /// Collects one stream's text into lines, keeping at most one bounded
-/// partial line.
+/// partial line and redacting each line it completes.
 #[derive(Default)]
 struct Assembler {
     pending: String,
     truncated: bool,
     open: bool,
+    redactor: Redactor,
 }
 
 impl Assembler {
@@ -97,10 +103,7 @@ impl Assembler {
             self.pending.push_str(segment);
             return;
         }
-        let mut cut = room;
-        while !segment.is_char_boundary(cut) {
-            cut -= 1;
-        }
+        let cut = cut_point(segment, room);
         self.pending.push_str(&segment[..cut]);
         self.truncated = true;
     }
@@ -114,8 +117,28 @@ impl Assembler {
         if text.ends_with('\r') {
             text.pop();
         }
-        Some((text, std::mem::take(&mut self.truncated)))
+        let mut truncated = std::mem::take(&mut self.truncated);
+        if truncated {
+            text.truncate(text.trim_end_matches(|c: char| !c.is_whitespace()).len());
+        }
+        let mut text = self.redactor.redact(text);
+        // Redaction can lengthen a line, so the byte cap applies to its output too.
+        let end = cut_point(&text, MAX_LINE_BYTES);
+        if end < text.len() {
+            text.truncate(end);
+            truncated = true;
+        }
+        Some((text, truncated))
     }
+}
+
+/// Longest prefix of `text` that is at most `max` bytes and ends on a character boundary.
+fn cut_point(text: &str, max: usize) -> usize {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
 }
 
 pub(crate) struct OutputRing {
@@ -356,7 +379,7 @@ mod tests {
         }
         let burst: String = (0..100_000).map(|n| format!("row {n}\n")).collect();
         ring.push_text(Stream::Stderr, &burst);
-        ring.push_text(Stream::Stdout, &"y".repeat(MAX_LINE_BYTES * 50));
+        ring.push_text(Stream::Stdout, &"y ".repeat(MAX_LINE_BYTES * 25));
         ring.finish();
         assert_eq!(ring.lines.len(), RING_LINES);
         assert!(ring
@@ -373,13 +396,65 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_redaction_lengthens_past_the_cap_is_cut_and_flagged() {
+        let mut ring = OutputRing::new();
+        // Each 17-byte "password=<value> " becomes 20 bytes once redacted.
+        let secret_line = format!("password={} ", "hunter2");
+        ring.push_text(Stream::Stdout, &format!("{}\n", secret_line.repeat(230)));
+        let tail = ring.tail(10, 0);
+        let line = &tail.lines[0];
+        assert_eq!(line.text.len(), MAX_LINE_BYTES);
+        assert!(line.line_truncated);
+        assert!(!line.text.contains("hunter2"));
+    }
+
+    #[test]
+    fn a_credential_split_by_the_cap_is_dropped_with_its_prefix() {
+        let token = format!("{}_{}", "ghp", "t".repeat(19));
+        let filler = format!("{} ", "a".repeat(MAX_LINE_BYTES - token.len() - 1));
+        let mut ring = OutputRing::new();
+        ring.push_text(
+            Stream::Stdout,
+            &format!("{filler}{token}{}\n", "t".repeat(30)),
+        );
+        ring.push_text(Stream::Stdout, &format!("{}\n", "abc ".repeat(2000)));
+        let tail = ring.tail(10, 0);
+        assert_eq!(tail.lines[0].text, filler);
+        assert!(tail.lines[0].line_truncated);
+        assert!(tail
+            .lines
+            .iter()
+            .all(|line| !line.text.contains(&token[..4])));
+        assert_eq!(tail.lines[1].text.len(), MAX_LINE_BYTES);
+        assert!(tail.lines[1].line_truncated);
+    }
+
+    #[test]
     fn long_lines_are_cut_on_a_character_boundary_and_flagged() {
         let mut ring = OutputRing::new();
-        ring.push_text(Stream::Stdout, &format!("{}\n", "é".repeat(MAX_LINE_BYTES)));
+        ring.push_text(
+            Stream::Stdout,
+            &format!("{}\n", "é ".repeat(MAX_LINE_BYTES)),
+        );
         ring.push_text(Stream::Stdout, "short\n");
         let tail = ring.tail(10, 0);
         assert!(tail.lines[0].line_truncated);
-        assert_eq!(tail.lines[0].text.len(), MAX_LINE_BYTES);
+        assert_eq!(tail.lines[0].text.len(), MAX_LINE_BYTES - 1);
+        assert!(!tail.lines[1].line_truncated);
+    }
+
+    #[test]
+    fn a_long_stderr_line_is_cut_and_flagged_like_stdout() {
+        let mut ring = OutputRing::new();
+        ring.push_text(
+            Stream::Stderr,
+            &format!("{}\n", "é ".repeat(MAX_LINE_BYTES)),
+        );
+        ring.push_text(Stream::Stderr, "short\n");
+        let tail = ring.tail(10, 0);
+        assert_eq!(tail.lines[0].stream, Stream::Stderr);
+        assert!(tail.lines[0].line_truncated);
+        assert_eq!(tail.lines[0].text.len(), MAX_LINE_BYTES - 1);
         assert!(!tail.lines[1].line_truncated);
     }
 
@@ -387,7 +462,7 @@ mod tests {
     fn a_line_split_across_deltas_is_cut_at_the_same_bound() {
         let mut ring = OutputRing::new();
         for _ in 0..10 {
-            ring.push_text(Stream::Stdout, &"z".repeat(MAX_LINE_BYTES / 2));
+            ring.push_text(Stream::Stdout, &"z ".repeat(MAX_LINE_BYTES / 4));
         }
         ring.push_text(Stream::Stdout, "\n");
         let line = &ring.tail(1, 0).lines[0];

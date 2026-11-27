@@ -3,6 +3,7 @@
 //! Task transitions use the core state table and commit state plus audit event
 //! in one transaction. Other records are append-only. Updated: 2026-11-08T18:09:45+00:00.
 
+use orchestrator_core::assignment_profile::TaskAssignment;
 use orchestrator_core::authorization::Approval;
 use orchestrator_core::contract::{validate as validate_contract, TaskContract};
 use orchestrator_core::identity::{ExactProcessIdentity, ProcessClassification, ProcessIdentity};
@@ -69,6 +70,16 @@ pub struct OpenTask {
 
 /// Decodes one open-task row. The select must name `id, project_id, state, objective,
 /// workstream_id, failure_reason, changed_files, minutes_in_state, report_relayed`.
+fn workspace_from_row(row: &SqliteRow) -> Result<Workspace, StoreError> {
+    Ok(Workspace {
+        id: row.try_get("id")?,
+        task_id: row.try_get("task_id")?,
+        path: row.try_get("path")?,
+        branch: row.try_get("branch")?,
+        base_commit: row.try_get("base_commit")?,
+    })
+}
+
 pub(crate) fn open_task_from_row(row: &SqliteRow) -> Result<OpenTask, StoreError> {
     let id: String = row.try_get("id")?;
     let corrupt = |detail: &str| StoreError::Corrupt {
@@ -337,17 +348,25 @@ impl SqliteStore {
             .bind(task_id)
             .fetch_all(&pool)
             .await?;
-            rows.into_iter()
-                .map(|row| {
-                    Ok(Workspace {
-                        id: row.try_get("id")?,
-                        task_id: row.try_get("task_id")?,
-                        path: row.try_get("path")?,
-                        branch: row.try_get("branch")?,
-                        base_commit: row.try_get("base_commit")?,
-                    })
-                })
-                .collect()
+            rows.iter().map(workspace_from_row).collect()
+        })
+    }
+
+    /// The task's newest workspace. Each attempt adds its own as it starts, so this is the running
+    /// attempt's. Insertion order (`rowid`) is used because identifiers sort wrongly past nine.
+    pub fn latest_workspace_for_task(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<Workspace>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row = sqlx::query(
+                "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE task_id = ? ORDER BY rowid DESC LIMIT 1",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?;
+            row.as_ref().map(workspace_from_row).transpose()
         })
     }
 
@@ -1826,46 +1845,92 @@ async fn close_cancellation_owner(
     Ok(())
 }
 
+/// Creates a task in `Created` state and journals `task.created` in the caller's transaction,
+/// so a replace can create, admit and link tasks in one commit.
+pub(crate) async fn create_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    contract: &TaskContract,
+    assignment: &TaskAssignment,
+) -> Result<(), StoreError> {
+    validate_contract(contract)?;
+    validate_task_id(&contract.id)?;
+    assignment.validate_for(contract)?;
+    let state = encode(&TaskState::Created)?;
+    let contract_json = encode(contract)?;
+    let assignment_json = encode(assignment)?;
+    let inserted = sqlx::query(
+        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, assignment_json) VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(&contract.id)
+    .bind(&contract.project_id)
+    .bind(contract.parent_id.as_deref())
+    .bind(state)
+    .bind(contract_json)
+    .bind(assignment_json)
+    .execute(&mut **transaction)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(StoreError::AlreadyExists(contract.id.clone()));
+    }
+    for dependency_id in &contract.dependencies {
+        sqlx::query("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)")
+            .bind(&contract.id)
+            .bind(dependency_id)
+            .execute(&mut **transaction)
+            .await?;
+    }
+    let payload = serde_json::json!({"state": TaskState::Created});
+    append_durable_event(transaction, &contract.id, None, "task.created", &payload).await
+}
+
+/// Moves an attempt to `state` and journals `attempt.state_changed` in the caller's transaction.
+/// A terminal attempt refuses every change.
+pub(crate) async fn update_attempt_state_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    attempt_id: &str,
+    state: AttemptState,
+) -> Result<(), StoreError> {
+    current_task_state(transaction, task_id).await?;
+    let row = sqlx::query("SELECT state FROM attempts WHERE task_id = ? AND id = ?")
+        .bind(task_id)
+        .bind(attempt_id)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or_else(|| StoreError::NoAttempt {
+            attempt_id: attempt_id.to_owned(),
+            task_id: task_id.to_owned(),
+        })?;
+    let current: AttemptState = decode(&row.try_get::<String, _>("state")?)?;
+    if current.is_terminal() {
+        return Err(StoreError::TerminalAttempt {
+            attempt_id: attempt_id.to_owned(),
+            state: current,
+        });
+    }
+    attempt_transition(current, state)?;
+    sqlx::query("UPDATE attempts SET state = ? WHERE task_id = ? AND id = ?")
+        .bind(encode(&state)?)
+        .bind(task_id)
+        .bind(attempt_id)
+        .execute(&mut **transaction)
+        .await?;
+    bump_task_version(transaction, task_id).await?;
+    let payload = serde_json::json!({"attempt_id": attempt_id, "state": state});
+    append_durable_event(transaction, task_id, None, "attempt.state_changed", &payload).await
+}
+
 impl Store for SqliteStore {
-    fn create(&self, contract: &TaskContract) -> Result<(), StoreError> {
-        validate_contract(contract)?;
-        validate_task_id(&contract.id)?;
+    fn create(
+        &self,
+        contract: &TaskContract,
+        assignment: &TaskAssignment,
+    ) -> Result<(), StoreError> {
         let contract = contract.clone();
+        let assignment = assignment.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let state = encode(&TaskState::Created)?;
-            let contract_json = encode(&contract)?;
-            let inserted = sqlx::query(
-                "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(id) DO NOTHING",
-            )
-            .bind(&contract.id)
-            .bind(&contract.project_id)
-            .bind(contract.parent_id.as_deref())
-            .bind(state)
-            .bind(contract_json)
-            .execute(&mut *transaction)
-            .await?;
-            if inserted.rows_affected() == 0 {
-                return Err(StoreError::AlreadyExists(contract.id));
-            }
-            for dependency_id in &contract.dependencies {
-                sqlx::query(
-                    "INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)",
-                )
-                .bind(&contract.id)
-                .bind(dependency_id)
-                .execute(&mut *transaction)
-                .await?;
-            }
-            let payload = serde_json::json!({"state": TaskState::Created});
-            append_durable_event(
-                &mut transaction,
-                &contract.id,
-                None,
-                "task.created",
-                &payload,
-            )
-            .await?;
+            create_in(&mut transaction, &contract, &assignment).await?;
             transaction.commit().await?;
             Ok(())
         })
@@ -2014,40 +2079,7 @@ impl Store for SqliteStore {
         let attempt_id = attempt_id.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            current_task_state(&mut transaction, &task_id).await?;
-            let row = sqlx::query("SELECT state FROM attempts WHERE task_id = ? AND id = ?")
-                .bind(&task_id)
-                .bind(&attempt_id)
-                .fetch_optional(&mut *transaction)
-                .await?
-                .ok_or_else(|| StoreError::NoAttempt {
-                    attempt_id: attempt_id.clone(),
-                    task_id: task_id.clone(),
-                })?;
-            let current: AttemptState = decode(&row.try_get::<String, _>("state")?)?;
-            if current.is_terminal() {
-                return Err(StoreError::TerminalAttempt {
-                    attempt_id,
-                    state: current,
-                });
-            }
-            attempt_transition(current, state)?;
-            sqlx::query("UPDATE attempts SET state = ? WHERE task_id = ? AND id = ?")
-                .bind(encode(&state)?)
-                .bind(&task_id)
-                .bind(&attempt_id)
-                .execute(&mut *transaction)
-                .await?;
-            bump_task_version(&mut transaction, &task_id).await?;
-            let payload = serde_json::json!({"attempt_id": &attempt_id, "state": state});
-            append_durable_event(
-                &mut transaction,
-                &task_id,
-                None,
-                "attempt.state_changed",
-                &payload,
-            )
-            .await?;
+            update_attempt_state_in(&mut transaction, &task_id, &attempt_id, state).await?;
             transaction.commit().await?;
             Ok(())
         })
@@ -2267,17 +2299,23 @@ impl Store for SqliteStore {
     }
 }
 
-async fn load_record(
+pub(crate) async fn load_record(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
 ) -> Result<TaskRecord, StoreError> {
-    let row = sqlx::query("SELECT state, contract_json, version FROM tasks WHERE id = ?")
-        .bind(task_id)
-        .fetch_optional(&mut **transaction)
-        .await?
-        .ok_or_else(|| StoreError::NotFound(task_id.to_owned()))?;
+    let row = sqlx::query(
+        "SELECT state, contract_json, assignment_json, version FROM tasks WHERE id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?
+    .ok_or_else(|| StoreError::NotFound(task_id.to_owned()))?;
     let state: TaskState = decode(&row.try_get::<String, _>("state")?)?;
     let contract: TaskContract = decode(&row.try_get::<String, _>("contract_json")?)?;
+    let assignment = row
+        .try_get::<Option<String>, _>("assignment_json")?
+        .map(|json| decode::<TaskAssignment>(&json))
+        .transpose()?;
     let version =
         u64::try_from(row.try_get::<i64, _>("version")?).map_err(|_| StoreError::Corrupt {
             task_id: task_id.to_owned(),
@@ -2325,6 +2363,7 @@ async fn load_record(
 
     Ok(TaskRecord {
         contract,
+        assignment,
         state,
         attempts,
         sessions,
@@ -2366,9 +2405,45 @@ pub(crate) async fn apply_task_event_in(
         .bind(encode(&audit)?)
         .execute(&mut **transaction)
         .await?;
+    if event == TaskEvent::RetryRequested {
+        journal_relaunch(transaction, task_id).await?;
+    }
     let payload = serde_json::json!({"audit": &audit, "state": &next});
     append_durable_event(transaction, task_id, None, "task.transition", &payload).await?;
     Ok(audit)
+}
+
+/// Journals a relaunch against the newest session of the newest attempt, the one the retry ends.
+/// Only the newest attempt is considered: an older attempt's session must never stand in for a
+/// newer attempt that recorded none.
+async fn journal_relaunch(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+) -> Result<(), StoreError> {
+    let relaunched: Option<(String, String)> = sqlx::query_as(
+        "SELECT attempts.id, sessions.id FROM sessions \
+         JOIN attempts ON attempts.task_id = sessions.task_id \
+             AND attempts.id = sessions.attempt_id \
+         WHERE sessions.task_id = ? AND attempts.attempt_number = \
+             (SELECT MAX(attempt_number) FROM attempts WHERE task_id = ?) \
+         ORDER BY sessions.sequence DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    if let Some((attempt_id, session_id)) = relaunched {
+        let payload = serde_json::json!({"attempt_id": attempt_id});
+        append_durable_event(
+            transaction,
+            task_id,
+            Some(session_id.as_str()),
+            "session.relaunch_requested",
+            &payload,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn current_task_state(
@@ -2488,7 +2563,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
         store.register_project(&project()).unwrap();
-        store.create(&contract("t1")).unwrap();
+        store
+            .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+            .unwrap();
         store
             .call(|pool| async move {
                 sqlx::query(
@@ -2555,7 +2632,9 @@ mod tests {
         {
             let store = SqliteStore::new(&path).unwrap();
             store.register_project(&project).unwrap();
-            store.create(&contract("t1")).unwrap();
+            store
+                .create(&contract("t1"), &crate::test_assignment(&contract("t1")))
+                .unwrap();
             assert!(matches!(
                 store.transition("t1", TaskEvent::ExecutionStarted),
                 Err(StoreError::IllegalTransition(_))
@@ -2619,12 +2698,12 @@ mod tests {
         let first_start = Arc::clone(&start);
         let first_thread = std::thread::spawn(move || {
             first_start.wait();
-            first.create(&contract("t1"))
+            first.create(&contract("t1"), &crate::test_assignment(&contract("t1")))
         });
         let second_start = Arc::clone(&start);
         let second_thread = std::thread::spawn(move || {
             second_start.wait();
-            second.create(&contract("t2"))
+            second.create(&contract("t2"), &crate::test_assignment(&contract("t2")))
         });
         start.wait();
 
@@ -2652,7 +2731,9 @@ mod tests {
         let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
         store.register_project(&project()).unwrap();
         for id in ["t1", "t2", "t3", "t4"] {
-            store.create(&contract(id)).unwrap();
+            store
+                .create(&contract(id), &crate::test_assignment(&contract(id)))
+                .unwrap();
         }
         store.transition("t2", TaskEvent::Admit).unwrap();
         store.transition("t4", TaskEvent::CancelRequested).unwrap();

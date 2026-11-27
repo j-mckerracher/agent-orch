@@ -71,6 +71,8 @@ import type {
   Workstream,
   WorkstreamSource,
   WorkstreamTask,
+  WorkClassesReceipt,
+  WorkClassesSnapshot,
 } from "./types";
 
 export type SurfaceFixtureScenario = "success" | "empty" | "loading" | "unavailable" | "unsupported" | "unknown";
@@ -627,6 +629,8 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     orchestratorRules: null,
     retention: DEFAULT_RETENTION,
   });
+  // DPES-677. Fixture mode has no saved work classes; the page says nothing was saved.
+  const workClasses: WorkClassesSnapshot = { state: "off", classes: [], maxClasses: 16 };
   const simulated = () =>
     Promise.resolve({
       simulated: true,
@@ -639,6 +643,9 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
       resolve<Record<"open" | "closed", SettingsSnapshot>, SettingsSnapshot>("D17", envelope, ctx, snapshotOf, snapshotOf),
     set: simulated,
     setGroups: simulated,
+    workClasses: () =>
+      resolve<Record<"open" | "closed", SettingsSnapshot>, WorkClassesSnapshot>("D17", envelope, ctx, () => workClasses, () => workClasses),
+    setWorkClasses: () => Promise.resolve<WorkClassesReceipt>({ kind: "fixture" }),
   };
 }
 
@@ -700,13 +707,14 @@ function fixtureBrief(nowMs: number): Brief {
 
 /** One fixture project per mode. A fixture id not listed here reads as `local-only`, like a daemon project with no row. */
 export const FIXTURE_PROJECT_DEFAULTS: Readonly<Record<string, ProjectDefaults>> = {
-  "fixture:project-alpha": { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", rules: null },
+  "fixture:project-alpha": { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null, rules: null },
   "fixture:project-beta": {
     mode: "direct-pr",
     baseBranch: "main",
     branchPrefix: "moa/",
     checks: [["cargo", "test"]],
     mergeMethod: "squash",
+    agent: null,
     rules: null,
   },
   "fixture:project-gamma": {
@@ -715,6 +723,7 @@ export const FIXTURE_PROJECT_DEFAULTS: Readonly<Record<string, ProjectDefaults>>
     branchPrefix: "bot/",
     checks: [["cargo", "test"], ["cargo", "clippy"]],
     mergeMethod: "rebase",
+    agent: null,
     rules: null,
   },
 };
@@ -722,7 +731,7 @@ export const FIXTURE_PROJECT_DEFAULTS: Readonly<Record<string, ProjectDefaults>>
 /** Fixture project defaults: never reaches a daemon, so a save changes nothing and says so. */
 function projectDefaultsSource(ctx: Ctx): ProjectDefaultsSource {
   const provenance: Provenance = { kind: "fixture", id: "D2", fixture: "project-defaults" };
-  const local: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", rules: null };
+  const local: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null, rules: null };
   return {
     provenance,
     get: (projectId) => {
@@ -733,6 +742,9 @@ function projectDefaultsSource(ctx: Ctx): ProjectDefaultsSource {
       return Promise.resolve(okResult(provenance, FIXTURE_PROJECT_DEFAULTS[projectId] ?? local, observation(ctx.now())));
     },
     set: (_projectId, defaults) => Promise.resolve({ simulated: true, provenance, defaults }),
+    // Fixture data has no daemon to resolve the layers, so the method reads as unsupported and the form shows nothing.
+    effectivePolicy: () =>
+      Promise.resolve(notOk(provenance, "unsupported", "Fixture data cannot resolve the layered policy.", observation(ctx.now()))),
   };
 }
 

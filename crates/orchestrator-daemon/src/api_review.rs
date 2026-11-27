@@ -6,6 +6,7 @@
 //! omit repository, worktree, log, and artifact paths.
 
 use orchestrator_core::approval::{ApprovalState, CandidateCommit};
+use orchestrator_core::verification_selection::run_admits_delivery;
 use orchestrator_store::ReviewError;
 
 use super::*;
@@ -310,6 +311,18 @@ impl DaemonApi {
             .iter()
             .filter(|(run, _)| Some(&run.commit) == candidate.as_ref())
             .collect();
+        // The run delivery would cite: a passed run that the admitted decision covers.
+        let delivery_run = candidate_runs.iter().find(|(run, envelope)| {
+            run.status == "passed"
+                && run_admits_delivery(
+                    &task.contract.id,
+                    task.assignment.as_ref(),
+                    &envelope["details"],
+                )
+        });
+        let test_evidence = delivery_run
+            .or_else(|| candidate_runs.last())
+            .map(|(run, envelope)| test_evidence_json(run, envelope, delivery_run.is_some()));
         let artifacts: Vec<Value> = self
             .store
             .artifacts_for_task(&request.task_id)
@@ -353,6 +366,8 @@ impl DaemonApi {
                     reasons.push("verification_commit_mismatch");
                 } else if !candidate_runs.iter().any(|(run, _)| run.status == "passed") {
                     reasons.push("verification_not_passed");
+                } else if delivery_run.is_none() {
+                    reasons.push("verification_tests_not_admitted");
                 }
                 digest_relationship(
                     approval,
@@ -420,6 +435,7 @@ impl DaemonApi {
                 "base_commit": workspace.base_commit,
             })),
             "verification": verification,
+            "test_evidence": test_evidence,
             "artifacts": artifacts,
             "snapshot": snapshot,
             "change_request": change_request.as_ref().map(change_json),
@@ -647,6 +663,112 @@ fn verification_json(
         "details": if oversized { Value::Null } else { details.clone() },
         "details_truncated": oversized,
     })
+}
+
+/// The verification record a delivery would cite, with its PR-body section. It is the run a
+/// delivery would use, or the latest candidate run when none is admitted.
+fn test_evidence_json(
+    run: &orchestrator_core::records::VerificationRun,
+    envelope: &Value,
+    admitted: bool,
+) -> Value {
+    let details = &envelope["details"];
+    json!({
+        "run_id": run.id,
+        "status": run.status,
+        "required": details["selection"]["commands"],
+        "ran": details["commands"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|command| command["status"].clone())
+            .collect::<Vec<Value>>(),
+        "reason": details["selection"]["reason"],
+        "decision": details["selection"]["decision"],
+        "admitted": admitted,
+        "markdown": verification_markdown(run, details, admitted),
+    })
+}
+
+/// The PR-body verification section, built from the stored record. It names what the verifier
+/// required and what ran, and says plainly when nothing ran. It never shows a check that did not
+/// run as passed.
+pub(super) fn verification_markdown(
+    run: &orchestrator_core::records::VerificationRun,
+    details: &Value,
+    admitted: bool,
+) -> String {
+    let required: Vec<String> = details["selection"]["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(argv_text)
+        .collect();
+    // The verifier records one entry per required command, in order, so an index pairs each
+    // command with its status.
+    let ran: Vec<String> = details["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, command)| {
+            let argv = required
+                .get(index)
+                .map_or("unrecorded command", String::as_str);
+            format!(
+                "{argv} ({})",
+                command["status"].as_str().unwrap_or("unknown")
+            )
+        })
+        .collect();
+    let decision = &details["selection"]["decision"];
+    let decision = if decision.is_object() {
+        format!(
+            "`{}` under `{}`, digest `{}`",
+            decision["profile"].as_str().unwrap_or("unknown"),
+            decision["policy_version"].as_str().unwrap_or("unknown"),
+            decision["digest"].as_str().unwrap_or("unknown"),
+        )
+    } else {
+        "none".to_owned()
+    };
+    let required = if required.is_empty() {
+        "none".to_owned()
+    } else {
+        required.join(", ")
+    };
+    let ran = if ran.is_empty() {
+        "none".to_owned()
+    } else {
+        ran.join(", ")
+    };
+    let reason = details["selection"]["reason"]
+        .as_str()
+        .unwrap_or("not recorded");
+    let delivery = if admitted { "admitted" } else { "refused" };
+    [
+        "## Verification".to_owned(),
+        String::new(),
+        format!("- Run: `{}` ({})", run.id, run.status),
+        format!("- Required: {required}"),
+        format!("- Ran: {ran}"),
+        format!("- Reason: {reason}"),
+        format!("- Decision: {decision}"),
+        format!("- Delivery: {delivery}"),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+/// Renders one command's argv as a Markdown code span.
+fn argv_text(argv: &Value) -> String {
+    let words: Vec<&str> = argv
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    format!("`{}`", words.join(" "))
 }
 
 fn approval_json(approval: &Approval) -> Value {

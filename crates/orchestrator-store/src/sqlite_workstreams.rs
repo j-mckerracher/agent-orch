@@ -20,7 +20,7 @@ use orchestrator_core::workstream::{
     INITIAL_REVISION,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use crate::sqlite_ops::open_task_from_row;
 use crate::{OpenTask, SqliteStore, StoreError};
@@ -471,53 +471,15 @@ impl SqliteStore {
         let objective_id = objective_id.map(str::to_owned);
         self.wcall(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let workstream = load_workstream(&mut transaction, &workstream_id).await?;
-            let task_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE id = ?")
-                .bind(&task_id)
-                .fetch_one(&mut *transaction)
-                .await?;
-            if task_exists == 0 {
-                return Err(WorkstreamStoreError::NotFound {
-                    entity: "task",
-                    id: task_id,
-                });
-            }
-            if let Some(existing) = load_link(&mut transaction, &task_id).await? {
-                if existing.workstream_id == workstream_id && existing.objective_id == objective_id
-                {
-                    return Ok(existing);
-                }
-                return Err(WorkstreamStoreError::TaskAlreadyLinked {
-                    task_id,
-                    workstream_id: existing.workstream_id,
-                    objective_id: existing.objective_id,
-                });
-            }
-            require_unarchived(&workstream)?;
-            if let Some(objective_id) = &objective_id {
-                let objective = load_objective(&mut transaction, objective_id).await?;
-                if objective.workstream_id != workstream_id {
-                    return Err(WorkstreamStoreError::ObjectiveMismatch {
-                        objective_id: objective_id.clone(),
-                        workstream_id,
-                    });
-                }
-            }
-            sqlx::query(
-                "INSERT INTO workstream_tasks (task_id, workstream_id, objective_id) \
-                 VALUES (?, ?, ?)",
+            let link = link_task_in(
+                &mut transaction,
+                &workstream_id,
+                &task_id,
+                objective_id.as_deref(),
             )
-            .bind(&task_id)
-            .bind(&workstream_id)
-            .bind(&objective_id)
-            .execute(&mut *transaction)
             .await?;
-            let link = load_link(&mut transaction, &task_id).await?;
             transaction.commit().await?;
-            link.ok_or(WorkstreamStoreError::NotFound {
-                entity: "task link",
-                id: task_id,
-            })
+            Ok(link)
         })
     }
 
@@ -719,6 +681,64 @@ async fn objective_exists(connection: &mut SqliteConnection, id: &str) -> WResul
         .fetch_one(connection)
         .await?;
     Ok(count > 0)
+}
+
+/// Links `task_id` to `workstream_id` inside the caller's transaction. Applies the rules of
+/// [`SqliteStore::link_task`]: a repeated identical link returns the stored row without writing.
+pub(crate) async fn link_task_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    workstream_id: &str,
+    task_id: &str,
+    objective_id: Option<&str>,
+) -> WResult<WorkstreamTask> {
+    let workstream = load_workstream(transaction, workstream_id).await?;
+    let task_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE id = ?")
+        .bind(task_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+    if task_exists == 0 {
+        return Err(WorkstreamStoreError::NotFound {
+            entity: "task",
+            id: task_id.to_owned(),
+        });
+    }
+    if let Some(existing) = load_link(transaction, task_id).await? {
+        if existing.workstream_id == workstream_id
+            && existing.objective_id.as_deref() == objective_id
+        {
+            return Ok(existing);
+        }
+        return Err(WorkstreamStoreError::TaskAlreadyLinked {
+            task_id: task_id.to_owned(),
+            workstream_id: existing.workstream_id,
+            objective_id: existing.objective_id,
+        });
+    }
+    require_unarchived(&workstream)?;
+    if let Some(objective_id) = objective_id {
+        let objective = load_objective(transaction, objective_id).await?;
+        if objective.workstream_id != workstream_id {
+            return Err(WorkstreamStoreError::ObjectiveMismatch {
+                objective_id: objective_id.to_owned(),
+                workstream_id: workstream_id.to_owned(),
+            });
+        }
+    }
+    sqlx::query(
+        "INSERT INTO workstream_tasks (task_id, workstream_id, objective_id) \
+         VALUES (?, ?, ?)",
+    )
+    .bind(task_id)
+    .bind(workstream_id)
+    .bind(objective_id)
+    .execute(&mut **transaction)
+    .await?;
+    load_link(transaction, task_id)
+        .await?
+        .ok_or_else(|| WorkstreamStoreError::NotFound {
+            entity: "task link",
+            id: task_id.to_owned(),
+        })
 }
 
 async fn load_workstream(connection: &mut SqliteConnection, id: &str) -> WResult<Workstream> {

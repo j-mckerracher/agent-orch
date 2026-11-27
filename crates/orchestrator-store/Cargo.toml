@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 orchestrator-core = { path = "../orchestrator-core" }
+orchestrator-diagnostics = { path = "../orchestrator-diagnostics" }
 orchestrator-private-fs = { path = "../orchestrator-private-fs" }
 # serde/serde_json serialize domain records; std::fs handles FileStore I/O.
 # SQLx runs SQLite; a Tokio worker preserves synchronous Store signatures.
@@ -16,9 +17,21 @@ sqlx = { version = "=0.9.0", default-features = false, features = ["macros", "mi
 tokio = { version = "=1.54.1", features = ["rt", "time"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+# hmac 0.13 needs the digest 0.11 that sha2 0.11 implements; the store's chain stays on sha2 0.10.
+sha2-011 = { package = "sha2", version = "=0.11.1" }
 thiserror = "=2.0.21"
 jiff = "=0.2.39"
+ed25519-dalek = "=3.0.0"
+base64 = "=0.22.1"
+# ureq (sync, rustls) posts signed batches; uuid mints UUIDv7 event and batch IDs.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+uuid = { version = "=1.18.1", features = ["v7"] }
+hmac = "=0.13.0"
+getrandom = "=0.3.4"
 
 [dev-dependencies]
 # tempfile isolates SQLite test databases and removes them on drop.
 tempfile = "=3.27.0"
+# jsonschema checks projections against the vendored AEC event schema; tests only.
+jsonschema = { version = "=0.63.1", default-features = false }

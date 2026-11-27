@@ -24,6 +24,7 @@ import { useServices, useStore } from "../../services";
 import type { AttemptsLoader } from "./Attempts";
 import { HoldControl } from "./HoldControl";
 import { ReviewQueue } from "./ReviewQueue";
+import { PullRequestFeedback } from "./PullRequestFeedback";
 import { SixFactsRecord } from "./ReviewRecord";
 import { useHolds } from "./useHolds";
 import "./review-decisions.css";
@@ -81,7 +82,7 @@ export function ReviewDecisionsView({
     () =>
       fixtureMode || evidenceOverride
         ? undefined
-        : async (taskId, approvalId) => (await connection.api().reviewEvidence(taskId, approvalId)).attempts ?? [],
+        : async (taskId, approvalId) => (await connection.api().reviewEvidence(taskId, approvalId)).attempts ?? null,
     [fixtureMode, evidenceOverride, connection],
   );
   const taskId = route.name === "global" && route.view === "review" ? route.taskId : undefined;
@@ -90,7 +91,10 @@ export function ReviewDecisionsView({
   return (
     <div className="review-decisions" data-testid="review-decisions">
       {taskId === undefined ? (
-        <ReviewQueue client={client} session={session} projectId={projectId} />
+        <>
+          <ReviewQueue client={client} session={session} projectId={projectId} />
+          <PullRequestFeedback />
+        </>
       ) : (
         <ReviewScreen
           key={taskId}

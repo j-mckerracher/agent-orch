@@ -1,9 +1,15 @@
-import { useRef, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { SIDEBAR_MAX, SIDEBAR_MIN } from "../layout/layoutSettings";
 import "./SidebarSplitter.css";
 
 const STEP = 16;
 const STEP_LARGE = 64;
+
+// Mirrors shell.css's 40vw cap so passive resizes update the control without rewriting saved width.
+function activeWidthLimit(): number {
+  if (typeof window === "undefined") return SIDEBAR_MAX;
+  return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.floor(window.innerWidth * 0.4)));
+}
 
 export interface SidebarSplitterProps {
   /** Id of the sidebar region this separator resizes. */
@@ -24,12 +30,19 @@ export interface SidebarSplitterProps {
  */
 export function SidebarSplitter({ controls, width, collapsed, onResize, onToggle, onReset }: SidebarSplitterProps) {
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [maxWidth, setMaxWidth] = useState(activeWidthLimit);
+  useEffect(() => {
+    const updateMaxWidth = () => setMaxWidth(activeWidthLimit());
+    window.addEventListener("resize", updateMaxWidth);
+    return () => window.removeEventListener("resize", updateMaxWidth);
+  }, []);
 
   // The rendered width can differ from the saved one (viewport clamp), so drags and keys start from what is on screen.
   const measure = () => {
     const rendered = document.getElementById(controls)?.getBoundingClientRect().width ?? 0;
     return collapsed ? 0 : rendered > 0 ? rendered : width;
   };
+  const resizeTo = (requested: number) => onResize(Math.max(SIDEBAR_MIN, Math.min(maxWidth, requested)));
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -40,7 +53,7 @@ export function SidebarSplitter({ controls, width, collapsed, onResize, onToggle
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!drag.current) return;
-    onResize(drag.current.startWidth + event.clientX - drag.current.startX);
+    resizeTo(drag.current.startWidth + event.clientX - drag.current.startX);
   };
 
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
@@ -52,18 +65,18 @@ export function SidebarSplitter({ controls, width, collapsed, onResize, onToggle
     const step = event.shiftKey ? STEP_LARGE : STEP;
     switch (event.key) {
       case "ArrowLeft":
-        // The store clamps at SIDEBAR_MIN; collapsing is Enter or the toggle only.
+        // Arrow keys share Home's expanded minimum; collapse remains a separate action.
         if (collapsed) break;
-        onResize(measure() - step);
+        resizeTo(measure() - step);
         break;
       case "ArrowRight":
-        onResize(measure() + step);
+        resizeTo(measure() + step);
         break;
       case "Home":
-        onResize(SIDEBAR_MIN);
+        resizeTo(SIDEBAR_MIN);
         break;
       case "End":
-        onResize(SIDEBAR_MAX);
+        resizeTo(maxWidth);
         break;
       case "Enter":
         onToggle();
@@ -82,9 +95,9 @@ export function SidebarSplitter({ controls, width, collapsed, onResize, onToggle
         aria-orientation="vertical"
         aria-label="Resize sidebar"
         aria-controls={controls}
-        aria-valuemin={0}
-        aria-valuemax={SIDEBAR_MAX}
-        aria-valuenow={collapsed ? 0 : Math.round(width)}
+        aria-valuemin={collapsed ? 0 : SIDEBAR_MIN}
+        aria-valuemax={maxWidth}
+        aria-valuenow={collapsed ? 0 : Math.round(Math.max(SIDEBAR_MIN, Math.min(width, maxWidth)))}
         tabIndex={0}
         data-testid="shell-splitter"
         onPointerDown={onPointerDown}

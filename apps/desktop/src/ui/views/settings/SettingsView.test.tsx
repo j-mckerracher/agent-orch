@@ -816,6 +816,8 @@ describe("Settings page, refresh", () => {
       get,
       set: () => Promise.reject(new Error("not used")),
       setGroups: () => Promise.reject(new Error("not used")),
+      workClasses: () => Promise.resolve(okResult(FIXTURE, { state: "off", classes: [], maxClasses: 16 }, observation(0))),
+      setWorkClasses: () => Promise.reject(new Error("not used")),
     };
     return { state, get, services: createServices({ surfaces: { ...createFixtureSurfaces(), settings: source } }) };
   }
@@ -894,7 +896,7 @@ describe("Settings page, refresh", () => {
   });
 
   it("settings_page_shows_loading_settings_until_the_first_read_answers", async () => {
-    const source: SettingsSource = { provenance: FIXTURE, get: () => new Promise(() => undefined), set: () => Promise.reject(new Error("not used")), setGroups: () => Promise.reject(new Error("not used")) };
+    const source: SettingsSource = { provenance: FIXTURE, get: () => new Promise(() => undefined), set: () => Promise.reject(new Error("not used")), setGroups: () => Promise.reject(new Error("not used")), workClasses: () => new Promise(() => undefined), setWorkClasses: () => Promise.reject(new Error("not used")) };
     page(createServices({ surfaces: { ...createFixtureSurfaces(), settings: source } }));
     await advance(0);
     // The standing approvals section keeps its own result region, so name the loading line.

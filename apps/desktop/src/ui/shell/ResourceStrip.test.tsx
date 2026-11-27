@@ -171,7 +171,7 @@ describe("ResourceStrip in live mode", () => {
 });
 
 describe("ResourceStrip with a watched source", () => {
-  const liveResult = (value: number): SurfaceResult<SystemMetrics> => {
+  const liveResult = (value: number, extra: Partial<SystemMetrics> = {}): SurfaceResult<SystemMetrics> => {
     const state = ok({
       cpu: {
         status: "ok",
@@ -179,6 +179,7 @@ describe("ResourceStrip with a watched source", () => {
         ageMs: 1000,
         value: { value, unit: "%", kind: "utilization", label: "CPU" },
       },
+      ...extra,
     });
     if (state.status !== "ok") throw new Error("unreachable");
     return { status: "ok", provenance: daemonProvenance, observedAt: state.observedAt, ageMs: state.ageMs, data: state.data };
@@ -242,6 +243,15 @@ describe("ResourceStrip with a watched source", () => {
     expect(watch).toHaveBeenCalledTimes(1);
     unmount();
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the deferral note while a pass holds tasks, and clears it when a pass admits them", async () => {
+    const { services, push } = watchedServices();
+    renderStrip(services);
+    act(() => push(liveResult(42, { admission: { deferredTasks: 1, reason: "cpu_over_threshold" } })));
+    expect(await screen.findByText("Launches deferred: CPU over threshold, 1 task waiting.")).toBeInTheDocument();
+    act(() => push(liveResult(10, { admission: { deferredTasks: 0, reason: "admitted" } })));
+    await waitFor(() => expect(screen.queryByTestId("resource-strip-deferred")).toBeNull());
   });
 });
 
@@ -414,5 +424,67 @@ describe("formatAge", () => {
   it("never reports a negative age and falls back to the reported age for an unusable timestamp", () => {
     expect(formatAge(new Date(NOW + 5000).toISOString(), 0, NOW)).toBe("0 s ago");
     expect(formatAge("not a date", 7000, NOW)).toBe("7 s ago");
+  });
+});
+
+describe("ResourceStrip host start gate", () => {
+  const view = (state: SurfaceState<SystemMetrics>) =>
+    render(<ResourceStripView state={state} provenance={daemonProvenance} nowMs={NOW} defaultOpen />);
+
+  it("shows no deferral note while launches are admitted", () => {
+    view(ok({ admission: { deferredTasks: 0, reason: "admitted" } }));
+    expect(screen.getAllByRole("meter")).toHaveLength(3);
+    expect(screen.queryByTestId("resource-strip-deferred")).toBeNull();
+  });
+
+  it("shows no deferral note when the only reason is a meter that could not be read", () => {
+    view(ok({ admission: { deferredTasks: 0, reason: "admitted_metric_unknown" } }));
+    expect(screen.queryByTestId("resource-strip-deferred")).toBeNull();
+  });
+
+  it.each([
+    ["running_agents_at_limit", "running agents at limit"],
+    ["cpu_over_threshold", "CPU over threshold"],
+    ["memory_over_threshold", "memory over threshold"],
+    ["disk_over_threshold", "disk over threshold"],
+  ] as const)("names the %s breach and the number of queued tasks it holds", (reason, text) => {
+    view(ok({ admission: { deferredTasks: 2, reason } }));
+    expect(screen.getByText(`Launches deferred: ${text}, 2 tasks waiting.`)).toBeInTheDocument();
+  });
+
+  it("uses the singular for one queued task", () => {
+    view(ok({ admission: { deferredTasks: 1, reason: "memory_over_threshold" } }));
+    expect(screen.getByText("Launches deferred: memory over threshold, 1 task waiting.")).toBeInTheDocument();
+  });
+
+  it("omits the last check when the reason code is not one this app knows", () => {
+    view(ok({ admission: { deferredTasks: 1, reason: null } }));
+    expect(screen.getByText("Launches deferred: 1 task waiting.")).toBeInTheDocument();
+  });
+
+  it.each(["admitted", "admitted_metric_unknown"] as const)(
+    "says the reason was not kept when tasks stay deferred after a %s check",
+    (reason) => {
+      view(ok({ admission: { deferredTasks: 2, reason } }));
+      expect(
+        screen.getByText("Launches deferred: 2 tasks waiting. The reason was not kept: a later start check was admitted."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/no limit reached/)).toBeNull();
+      expect(screen.queryByText(/meter could not be read/)).toBeNull();
+    },
+  );
+
+  it("clears the deferral text when deferred tasks return to zero", () => {
+    const { rerender } = view(ok({ admission: { deferredTasks: 1, reason: "memory_over_threshold" } }));
+    expect(screen.getByTestId("resource-strip-deferred")).toBeInTheDocument();
+    rerender(<ResourceStripView state={ok({ admission: { deferredTasks: 0, reason: "admitted" } })} provenance={daemonProvenance} nowMs={NOW} defaultOpen />);
+    expect(screen.queryByTestId("resource-strip-deferred")).toBeNull();
+    expect(screen.queryByText(/deferred/)).toBeNull();
+  });
+
+  it("renders the usage rows and no note when the daemon predates the start gate", () => {
+    view(ok({}));
+    expect(screen.getByRole("meter", { name: "CPU utilization" })).toHaveAttribute("aria-valuenow", "10");
+    expect(screen.queryByText(/deferred/)).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ConnectionManager } from "../../daemon/connection";
-import type { HostMeterWire, HostMetricsWire } from "../../daemon/hostMetrics";
+import type { HostAdmissionWire, HostMeterWire, HostMetricsWire } from "../../daemon/hostMetrics";
 import { ALL_CAPABILITIES } from "../../daemon/types";
 import { FakeDaemon, until } from "../../test/fakeDaemon";
 import { createLiveMetrics, mapHostMetrics, pollIntervalMs, type Visibility } from "./liveMetrics";
@@ -74,7 +74,7 @@ describe("mapHostMetrics", () => {
     expect(mapped.memory).toEqual({ status: "unsupported", reason: "no source" });
     expect(mapped.disk).toEqual({ status: "unavailable", reason: "stale" });
     expect(mapped.gpu).toEqual({ status: "unavailable", reason: "no device" });
-    for (const item of Object.values(mapped)) expect("value" in item).toBe(false);
+    for (const item of [mapped.cpu, mapped.memory, mapped.disk, mapped.gpu]) expect("value" in item).toBe(false);
   });
 
   it("uses the fetch time as the result's observation when no meter is measured", () => {
@@ -126,7 +126,7 @@ describe("mapHostMetrics", () => {
     expect(mapped.memory).toMatchObject({ status: "unknown", reason: expect.stringContaining("no memory meter") });
     expect(mapped.gpu).toMatchObject({ status: "unknown", reason: expect.stringContaining("no gpu meter") });
     const onlyJunk = data(mapHostMetrics(wire(junk), NOW));
-    for (const item of Object.values(onlyJunk)) expect(item.status).toBe("unknown");
+    for (const item of [onlyJunk.cpu, onlyJunk.memory, onlyJunk.disk, onlyJunk.gpu]) expect(item.status).toBe("unknown");
   });
 
   it("shows absolute GB with no scale when a capacity meter has no total", () => {
@@ -167,6 +167,51 @@ describe("mapHostMetrics", () => {
     expect(mapHostMetrics(wire([], { schema_version: 2 }), NOW)).toMatchObject({ status: "unsupported", reason: expect.stringContaining("schema 2") });
     expect(mapHostMetrics({} as HostMetricsWire, NOW)).toMatchObject({ status: "unknown" });
     expect(mapHostMetrics(null as unknown as HostMetricsWire, NOW)).toMatchObject({ status: "unknown" });
+  });
+
+  describe("start gate (admission)", () => {
+    const gate = (reason: string, deferred: string[]): HostAdmissionWire => ({
+      enabled: true,
+      thresholds: { max_cpu_percent: null, max_memory_percent: 80, max_disk_percent: null, max_running_agents: null },
+      decision: { admitted: false, reason_code: reason, breaches: [{ reason_code: reason, observed: 91, threshold: 80 }], unknown: [] },
+      deferred_task_ids: deferred,
+    });
+
+    it("maps the queued tasks held back and the reason of the last decision", () => {
+      const admission = gate("memory_over_threshold", ["t-1", "t-2"]);
+      expect(data(mapHostMetrics(wire(HOST_METRICS_WIRE.meters, { admission }), NOW)).admission).toEqual({ deferredTasks: 2, reason: "memory_over_threshold" });
+    });
+
+    it("maps an admitted gate with nothing held back", () => {
+      expect(data(mapHostMetrics(HOST_METRICS_WIRE, NOW)).admission).toEqual({ deferredTasks: 0, reason: "admitted" });
+    });
+
+    it("counts queued tasks under a reason code this app does not know, as reason null", () => {
+      const admission = gate("future_breach", ["t-1"]);
+      expect(data(mapHostMetrics(wire(HOST_METRICS_WIRE.meters, { admission }), NOW)).admission).toEqual({ deferredTasks: 1, reason: null });
+    });
+
+    it("leaves admission absent for an older daemon and keeps the meters", () => {
+      const mapped = data(mapHostMetrics(wire(HOST_METRICS_WIRE.meters), NOW));
+      expect(mapped.admission).toBeUndefined();
+      expect(okValue(mapped.cpu)).toMatchObject({ value: 12.5 });
+    });
+
+    it("treats a malformed admission object as absent", () => {
+      const malformed = { ...gate("cpu_over_threshold", []), deferred_task_ids: "t-1" } as unknown as HostAdmissionWire;
+      expect(data(mapHostMetrics(wire(HOST_METRICS_WIRE.meters, { admission: malformed }), NOW)).admission).toBeUndefined();
+    });
+
+    it("keeps the reason that held tasks back when a later check admitted another", () => {
+      const admission: HostAdmissionWire = {
+        enabled: true,
+        thresholds: { max_cpu_percent: 90, max_memory_percent: null, max_disk_percent: null, max_running_agents: null },
+        decision: { admitted: true, reason_code: "admitted", breaches: [], unknown: [] },
+        deferred_task_ids: ["t-1"],
+        deferred_decision: { admitted: false, reason_code: "cpu_over_threshold", breaches: [{ reason_code: "cpu_over_threshold", observed: 96.1, threshold: 90 }], unknown: [] },
+      };
+      expect(data(mapHostMetrics(wire(HOST_METRICS_WIRE.meters, { admission }), NOW)).admission).toEqual({ deferredTasks: 1, reason: "cpu_over_threshold" });
+    });
   });
 });
 

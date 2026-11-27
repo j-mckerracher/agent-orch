@@ -37,6 +37,8 @@ import type {
   ProjectRemoveResultWire,
   ProjectDefaultsResultWire,
   ProjectDefaultsWire,
+  EffectivePolicyParams,
+  EffectivePolicyResult,
   ResolveDecision,
   ReviewApprovalRequest,
   ReviewApprovalResult,
@@ -75,6 +77,7 @@ import type {
   CoordinatorClearResult,
   CoordinatorSetScopeResult,
   CopilotSignInRecord,
+  HarnessCheckRecord,
   LoadLimitsWire,
   SettingsWire,
   SettingsPatchWire,
@@ -105,6 +108,7 @@ import type {
   QuestionResultWire,
   QuestionsListWire,
   PullsListWire,
+  PullsFeedbackWire,
   PullsRefreshWire,
 } from "./types";
 import type { HostMetricsWire } from "./hostMetrics";
@@ -152,6 +156,23 @@ function realIdFields(value: unknown, idField = false): void {
   }
 }
 
+/** The daemon waits up to 15 s for Pi; the desktop request must outlast that. */
+const STEER_REQUEST_TIMEOUT_MS = 20_000;
+
+/** `sessions.attach` / `sessions.detach`: whether this connection holds the single steer writer claim. */
+export interface SessionClaim {
+  task_id: string;
+  session_id: string;
+  writer: boolean;
+}
+
+/** `sessions.steer`: `queued` means Pi delivers it after its current tool calls, not that Pi read it. */
+export interface SessionSteer {
+  task_id: string;
+  session_id: string;
+  disposition: "handled" | "queued";
+}
+
 export class DaemonApi {
   constructor(private readonly session: DaemonSession) {}
 
@@ -187,6 +208,20 @@ export class DaemonApi {
       project_id: realId(projectId),
       ...defaults,
       idempotency_key: idempotencyKey,
+    });
+  }
+
+  /**
+   * DPES-692 (capability `projects`). The delivery and verification a task would get, each with the layer that decides it:
+   * the task's own choice, then the project's saved defaults, then the machine-wide default. Omit a field the task did not choose.
+   */
+  async projectsEffectivePolicy(params: EffectivePolicyParams): Promise<EffectivePolicyResult> {
+    return this.session.request("projects.effective_policy", {
+      project_id: realId(params.project_id),
+      ...(params.delivery === undefined ? {} : { delivery: params.delivery }),
+      ...(params.verification === undefined ? {} : { verification: params.verification }),
+      ...(params.agent === undefined ? {} : { agent: params.agent }),
+      ...(params.work_class === undefined ? {} : { work_class: params.work_class }),
     });
   }
 
@@ -260,8 +295,8 @@ export class DaemonApi {
   }
 
   /**
-   * DPES-1106. Queues the user's message for the task's next run; a finished task is reopened and resumes its session. User-only.
-   * Conflict when the task is running or being verified, a question is open, the task cannot be resumed, or it already holds the most messages.
+   * DPES-1106. Queues the user's message for the task's next run; a finished task is reopened and resumes its session. `delivery: "steer"` steers a running task instead (DPES-1133). User-only.
+   * Conflict when the task is being verified, a question is open, the task cannot be resumed, or it already holds the most messages.
    */
   async tasksMessage(
     taskId: string,
@@ -311,7 +346,11 @@ export class DaemonApi {
     });
   }
 
-  /** Read-only; `limit` defaults to 40 and is clamped to 100 by the daemon. Output is not redacted. */
+  /**
+   * Read-only; `limit` defaults to 40 and is clamped to 100 by the daemon. Output is
+   * best-effort redacted for common credential patterns, may still contain secrets, and is
+   * kept in memory only.
+   */
   async sessionsOutputTail(
     taskId: string,
     sessionId: string,
@@ -341,6 +380,31 @@ export class DaemonApi {
       ...(options.after === undefined ? {} : { after: options.after }),
       ...(options.limit === undefined ? {} : { limit: options.limit }),
     });
+  }
+
+  /** User-only. Takes the steer writer claim if it is free; `writer: false` means another connection holds it. */
+  async sessionsAttach(taskId: string, sessionId: string): Promise<SessionClaim> {
+    return this.session.request("sessions.attach", {
+      task_id: realId(taskId),
+      session_id: realId(sessionId),
+    });
+  }
+
+  /** User-only. Releases the claim; a no-op on the daemon when this connection does not hold it. */
+  async sessionsDetach(taskId: string, sessionId: string): Promise<SessionClaim> {
+    return this.session.request("sessions.detach", {
+      task_id: realId(taskId),
+      session_id: realId(sessionId),
+    });
+  }
+
+  /** User-only. Refusals arrive as DaemonError; `steer-unconfirmed` means delivery is unknown. */
+  async sessionsSteer(taskId: string, sessionId: string, message: string): Promise<SessionSteer> {
+    return this.session.request(
+      "sessions.steer",
+      { task_id: realId(taskId), session_id: realId(sessionId), message },
+      STEER_REQUEST_TIMEOUT_MS,
+    );
   }
 
   approvalsList(): Promise<Approval[]> {
@@ -940,6 +1004,11 @@ export class DaemonApi {
     return this.session.request("pulls.refresh", { task_id: realId(taskId) });
   }
 
+  /** DPES-852. The review feedback the daemon last read for each delivered pull request. A read; needs `landing`. */
+  async pullsFeedback(): Promise<PullsFeedbackWire> {
+    return this.session.request("pulls.feedback", {});
+  }
+
   /** DPES-1105 Phase 5. The standing approvals and the limits for a new one. A read; needs `standing_approvals`. */
   async grantsList(includeEnded = true): Promise<GrantsListWire> {
     return this.session.request("grants.list", { include_ended: includeEnded, limit: 50 });
@@ -1010,12 +1079,22 @@ export class DaemonApi {
     return this.session.request("agents.check_copilot_sign_in", { force });
   }
 
+  /** DPES-696. Starts one harness check in the background; spends agent usage, so call it only on a user press. */
+  async agentsHarnessCheck(agent: string): Promise<HarnessCheckRecord> {
+    return this.session.request("agents.harness_check", { agent: realId(agent) });
+  }
+
+  /** DPES-696. Latest harness check for an agent; free and read-only, never starts a run. */
+  async agentsHarnessCheckStatus(agent: string): Promise<HarnessCheckRecord> {
+    return this.session.request("agents.harness_check_status", { agent: realId(agent) });
+  }
+
   /** DPES-677 (capability `agents`). A broken settings file reads as state `invalid_configuration`, never an error. */
   settingsWorkClassesGet(): Promise<WorkClassesWire> {
     return this.session.request("settings.workClasses.get");
   }
 
-  /** DPES-677. Replaces the whole set; checks every class against the live catalog and writes nothing when one is refused. */
+  /** DPES-677. Replaces the whole set; checks every class's model and effort against the live catalog and writes nothing when one is refused. */
   async settingsWorkClassesSet(classes: WorkClassInput[]): Promise<WorkClassesSaveResult> {
     realIdFields(classes);
     return this.session.request("settings.workClasses.set", { classes });

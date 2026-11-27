@@ -10,7 +10,9 @@
 //! Without the flag the daemon never reads stdin and no session can approve.
 mod activity;
 mod api;
+mod base_resolver;
 mod executor;
+mod health_audit;
 mod idempotency;
 // Nothing starts a turn server until the turn wiring lands, so it is dead code until then.
 #[allow(dead_code)]
@@ -18,14 +20,18 @@ mod mcp_relay;
 #[allow(dead_code)]
 mod mcp_server;
 mod retention;
+mod steer;
 mod task_view;
+mod tool_audit;
 mod turn_command;
+mod verification_readiness;
 
-use api::DaemonApi;
+use api::{admission::AdmissionConfig, DaemonApi};
 use executor::ExecutorConfig;
 use orchestrator_diagnostics::{install_panic_hook, Diagnostics};
 use orchestrator_ipc::{ApproverSecret, Server, ServerConfig};
 use orchestrator_private_fs::DataDirectoryLock;
+use orchestrator_store::SqliteStore;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
@@ -70,6 +76,8 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let (configured, approver_stdin) = parse_args(std::env::args_os().skip(1))?;
+    // Validated before anything is read or created: a bad limit ends the start.
+    let admission = AdmissionConfig::from_env()?;
     // Read before the lock, the token or the socket exist: a missing or malformed
     // secret ends the start with nothing left behind.
     let approver = if approver_stdin {
@@ -84,7 +92,18 @@ fn run() -> Result<(), String> {
     // file lazily, so it masks the token by value as soon as it exists.
     orchestrator_diagnostics::watch_secret_file(data_dir.join("daemon.token"));
     let _lock = acquire_lock(&data_dir)?;
-    let config = ExecutorConfig::for_data_dir(&data_dir);
+    // A start that creates the store seeds the first-run dispatch defaults before the daemon
+    // opens it. The daemon's own open in `with_executor` seeds nothing.
+    SqliteStore::open_with_first_run_defaults(&data_dir.join("store.sqlite"))
+        .map_err(|error| format!("cannot open daemon store: {error}"))?;
+    let export_store = std::sync::Arc::new(
+        SqliteStore::new(&data_dir.join("store.sqlite"))
+            .map_err(|error| format!("cannot open SIEM export store: {error}"))?,
+    );
+    orchestrator_store::siem_export::start(export_store, &data_dir, Diagnostics::stderr())
+        .map_err(|error| error.to_string())?;
+    let mut config = ExecutorConfig::for_data_dir(&data_dir);
+    config.admission = admission;
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);
     handler.start_grant_matcher();
     handler.start_landing();

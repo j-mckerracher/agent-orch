@@ -1,17 +1,63 @@
 /** New task form in a dialog: kind, agent and delivery up front; the rest under "More options". */
 import { useId, useState } from "react";
 import type { DaemonError } from "../daemon/errors";
-import type { AutonomyPolicy, DeliveryPolicy, TaskKind } from "../daemon/types";
+import { agentDisplayName } from "../daemon/agentDisplayNames";
+import { ASSIGNMENT_PROFILES, type AssignmentProfile, type AutonomyPolicy, type EffectivePolicyChoice, type PolicyLayer, type TaskKind, type WorkItemWire } from "../daemon/types";
 import type { PermissionLevel } from "../sources/surfaces/types";
 import { Dialog } from "./Dialog";
-import { buildSubmission } from "./submission";
-import { useGate, useServices, useStore } from "./services";
+import type { DeliveryChoice, SubmitDraft, VerificationChoice } from "./drafts";
+import { intakeBlock } from "./intake";
+import { verificationText } from "./format";
+import { buildSubmission, policyChoiceOf } from "./submission";
+import { useGate, useServices, useStore, useSurface } from "./services";
 import { Button, Disclosure } from "./theme";
+import { WorkItemIntake } from "./WorkItemIntake";
 import { ErrorNotice } from "./widgets";
 import { PermissionLevelNotes, PermissionLevelPicker } from "./views/workspace/PermissionLevelPicker";
 import { TASK_PREFERENCE_KEY, browserStorage, permissionForSend, readSavedLevel, saveLevel } from "./views/workspace/permissionLevel";
 
-export function NewTaskDialog({ projectId, inPlace, onClose }: { projectId: string; inPlace: boolean; onClose: () => void }) {
+const LAYER_TEXT: Record<PolicyLayer, string> = {
+  task: "set on this task",
+  project: "from this project's defaults",
+  machine: "from the machine default",
+};
+
+const PROFILE_LABEL: Record<AssignmentProfile, string> = { "docs-only": "Docs only", small: "Small", standard: "Standard", "high-risk": "High risk" };
+
+/** What a task submitted with these picks gets. The daemon resolves it; this shows its answer and the layer that decides it. */
+function EffectivePolicyNotice({ projectId, choice, error }: { projectId: string; choice: EffectivePolicyChoice; error: string | null }) {
+  const { surfaces } = useServices();
+  const source = surfaces.projectDefaults;
+  const loaded = useSurface(
+    () => source.effectivePolicy(projectId, choice),
+    `effective-policy:${projectId}:${JSON.stringify(choice)}`,
+    source.provenance,
+  );
+  if (error !== null) return <p className="muted ps-wide">{error}</p>;
+  if (loaded.status === "loading" || loaded.status === "unsupported") return null;
+  if (loaded.status !== "ok") return <p className="muted ps-wide">Effective policy unavailable: {loaded.reason}</p>;
+  const { delivery, verification, agent } = loaded.data;
+  const agentText = agent === null ? "none set" : `${agentDisplayName(agent.value)} (${LAYER_TEXT[agent.layer]})`;
+  return (
+    <p className="muted ps-wide">
+      Delivery: {delivery.value} ({LAYER_TEXT[delivery.layer]}). Verification: {verificationText(verification.value)} ({LAYER_TEXT[verification.layer]}). Agent: {agentText}.
+    </p>
+  );
+}
+
+export function NewTaskDialog({
+  projectId,
+  inPlace,
+  workItem,
+  onWorkItemChange,
+  onClose,
+}: {
+  projectId: string;
+  inPlace: boolean;
+  workItem: WorkItemWire | null;
+  onWorkItemChange: (next: WorkItemWire | null) => void;
+  onClose: () => void;
+}) {
   const { data, router, drafts } = useServices();
   const draft = useStore(drafts).submit[projectId] ?? drafts.submitDraft(projectId);
   const gate = useGate();
@@ -29,11 +75,16 @@ export function NewTaskDialog({ projectId, inPlace, onClose }: { projectId: stri
     setPermission(next);
   };
   const set = (patch: Parameters<typeof drafts.patchSubmit>[1]) => drafts.patchSubmit(projectId, patch);
+  // A task of an in-place project (the home directory) runs in it directly, so it only reports.
+  const block = intakeBlock(workItem);
+  const picks: SubmitDraft = inPlace ? { ...draft, delivery: "ReportOnly" } : draft;
+  const policy = policyChoiceOf(picks);
+  const noticeChoice: EffectivePolicyChoice = { ...policy.choice, ...(draft.agent.trim() === "" ? {} : { agent: draft.agent.trim() }) };
 
   const submit = async () => {
     if (busy) return;
     setFailure(null);
-    const built = buildSubmission(projectId, inPlace ? { ...draft, delivery: "ReportOnly" } : draft, permissionOnWire);
+    const built = buildSubmission(projectId, picks, workItem, permissionOnWire);
     if (!built.ok) {
       setErrors(built.errors);
       return;
@@ -60,12 +111,13 @@ export function NewTaskDialog({ projectId, inPlace, onClose }: { projectId: stri
           <Button onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button type="submit" form={formId} variant="primary" pending={busy} disabled={!gate.can("tasks")}>
+          <Button type="submit" form={formId} variant="primary" pending={busy} disabled={!gate.can("tasks") || block !== null}>
             Create task
           </Button>
         </>
       }
     >
+      <WorkItemIntake value={workItem} onChange={onWorkItemChange} />
       <form
         id={formId}
         className="ps-form"
@@ -93,18 +145,30 @@ export function NewTaskDialog({ projectId, inPlace, onClose }: { projectId: stri
             onChange={(e) => set({ agent: e.target.value })}
           />
         </label>
+        <label>
+          Profile
+          <select value={draft.profile} onChange={(e) => set({ profile: e.target.value as AssignmentProfile })}>
+            {ASSIGNMENT_PROFILES.map((profile) => (
+              <option key={profile} value={profile}>
+                {PROFILE_LABEL[profile]}
+              </option>
+            ))}
+          </select>
+        </label>
         {inPlace ? (
           <p className="muted ps-wide">This folder is the home directory: a task runs in it directly and only reports.</p>
         ) : (
           <label>
             Delivery
-            <select value={draft.delivery} onChange={(e) => set({ delivery: e.target.value as DeliveryPolicy })}>
+            <select value={draft.delivery} onChange={(e) => set({ delivery: e.target.value as DeliveryChoice })}>
+              <option>Inherit</option>
               <option>ReportOnly</option>
               <option>LocalReview</option>
               <option>PullRequest</option>
             </select>
           </label>
         )}
+        <EffectivePolicyNotice projectId={projectId} choice={noticeChoice} error={policy.error} />
         <Disclosure summary="More options" className="ps-wide">
           <div className="ps-form">
             <PermissionLevelPicker
@@ -125,8 +189,9 @@ export function NewTaskDialog({ projectId, inPlace, onClose }: { projectId: stri
               Verification
               <select
                 value={draft.verification}
-                onChange={(e) => set({ verification: e.target.value as "None" | "Commands" })}
+                onChange={(e) => set({ verification: e.target.value as VerificationChoice })}
               >
+                <option>Inherit</option>
                 <option>None</option>
                 <option>Commands</option>
               </select>
@@ -156,6 +221,7 @@ export function NewTaskDialog({ projectId, inPlace, onClose }: { projectId: stri
           </div>
         </Disclosure>
         {!gate.connected && <p className="muted ps-wide">Offline: the draft is kept until you can create the task.</p>}
+        {block !== null && <p className="muted ps-wide">{block}</p>}
         {errors.length > 0 && (
           <ul role="alert" className="ps-steps ps-wide">
             {errors.map((message) => (

@@ -1075,11 +1075,8 @@ impl AgentRuntime {
             ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
             ConversationTarget::Global | ConversationTarget::Workstream(_) => None,
         };
-        let cli_guard = crate::executor::cli_guard_for_launch(
-            &self.store,
-            mode.tier,
-            project_code.as_deref(),
-        );
+        let cli_guard =
+            crate::executor::cli_guard_for_launch(&self.store, mode.tier, project_code.as_deref());
         let Ok(dir) = super::conversation_session::SessionDir::create(&self.config.scratch) else {
             return Err((slot, request));
         };
@@ -2214,6 +2211,10 @@ pub(crate) async fn pump(
                 }
             },
         };
+        // Diagnostic stderr neither changes the turn nor drains usage.
+        if matches!(event, AgentEvent::StderrLine { .. }) {
+            continue;
+        }
         // Any structured agent event means the turn is making progress, so reset the idle window.
         deadline = Instant::now() + timeout;
         drain(handle, out, state);
@@ -2445,13 +2446,9 @@ pub(super) fn session_argv(
     cli_guard: &CliGuardProjection,
 ) -> Option<Vec<String>> {
     match agent {
-        CLAUDE => ClaudeCodeAdapter::args_for_session(
-            mode,
-            Some(instructions),
-            model,
-            effort,
-            cli_guard,
-        ),
+        CLAUDE => {
+            ClaudeCodeAdapter::args_for_session(mode, Some(instructions), model, effort, cli_guard)
+        }
         GITHUB_COPILOT => {
             CopilotAdapter::args_for_session(mode, working_dir, cli_guard).map(|mut args| {
                 args.extend(CopilotAdapter::selection_args(model, effort));

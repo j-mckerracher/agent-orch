@@ -4,8 +4,22 @@
 // the fixture adapters below, and the daemon-backed ones in daemonSources.ts.
 import changeRequestFixture from "../fixtures/ui/change-request.json";
 import reviewEvidenceFixture from "../fixtures/ui/review-evidence.json";
+import type { AssignmentProfile, ReviewAttemptWire } from "../daemon/types";
 
 export type Provenance = "daemon" | "fixture";
+
+/** Checks the candidate's change set required beyond the stored profile (DPES-765), from the run's `selection.escalation`. */
+export interface VerificationEscalation {
+  /** `unresolved`: the change set could not be classified, so every check ran. */
+  status: "classified" | "unresolved";
+  /** The stored profile, or `null` when the task recorded none. */
+  from: AssignmentProfile | null;
+  to: AssignmentProfile;
+  reasonCodes: string[];
+  /** Paths that raised the profile, or that no rule recognizes; capped by the verifier, so `pathsTotal` may exceed the list. */
+  paths: string[];
+  pathsTotal: number;
+}
 
 export interface ReviewEvidence {
   provenance: Provenance;
@@ -27,7 +41,25 @@ export interface ReviewEvidence {
     outcome: "passed" | "failed" | "unknown";
     summary: string;
     checks: { name: string; outcome: "passed" | "failed" | "unknown" }[];
+    /** `unreadable`: the run recorded an escalation this view cannot read; it is shown, not dropped. */
+    escalation: VerificationEscalation | "unreadable" | null;
   };
+  /** Per-session model and usage receipts; absent when the daemon does not report them (an older daemon). */
+  attempts?: ReviewAttemptWire[];
+  /** The verification record a delivery would cite; absent when the daemon does not report it (an older daemon). */
+  testEvidence?: ReviewTestEvidence;
+}
+
+/** D7 test evidence for the verification run a delivery would cite. */
+export interface ReviewTestEvidence {
+  runId: string;
+  /** Statuses of the commands that actually ran; empty when none ran. */
+  ran: string[];
+  /** Whether the delivery gate accepts this run. */
+  admitted: boolean;
+  reason: string | null;
+  /** The PR-body verification section, built by the daemon from the stored record. */
+  markdown: string;
 }
 
 export type ReviewEvidenceResult =
