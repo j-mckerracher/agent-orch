@@ -114,7 +114,7 @@ export const RETENTION_CONTROLS: Record<RetentionField, Control> = {
   },
 };
 
-export const STORAGE_INTRO = "What Motif keeps on this machine, and how long it keeps each kind of record. Saving removes nothing by itself.";
+export const STORAGE_INTRO = "What MCAO keeps on this machine, and how long it keeps each kind of record. Saving removes nothing by itself.";
 export const STORAGE_SAVED_TEXT = "Saved. Removal follows these settings from the next cleanup pass.";
 export const RETENTION_UNAVAILABLE = "The daemon does not send storage settings, so they cannot be changed here.";
 export const USAGE_UNSUPPORTED = "Storage use is not available on this daemon.";

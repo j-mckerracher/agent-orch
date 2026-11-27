@@ -1,6 +1,6 @@
 # 10 Etiquette, pull request links and wake caps
 
-Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. In Settings > Autonomy, **Let the orchestrator act on its own** is on. Monitoring mode **On**: the chip reads `Monitoring: on`.
+Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. In Settings > Agent Permissions, **Let the orchestrator act on its own** is on. Monitoring mode **On**: the chip reads `Monitoring: on`.
 
 Sources: `docs/chat.md` "How the orchestrator writes to you"; `docs/settings.md` "Automatic replies"; `docs/design/firstmate-behavior-decisions.md` "Phase 8".
 

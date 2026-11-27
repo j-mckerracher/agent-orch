@@ -224,7 +224,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 **Expected:** Each of the three cards reads "Pending approval" and asks for your decision. None shows "Approved by a standing approval".
 
-**Reset:** click **Reject** on each card. Run `sh docs/manual-tests/manual-test.sh release HOLD-1`, then click **Cancel** on the task page. On **Settings**, page **Autonomy**, click **Revoke** on the standing approval.
+**Reset:** click **Reject** on each card. Run `sh docs/manual-tests/manual-test.sh release HOLD-1`, then click **Cancel** on the task page. On **Settings**, page **Agent Permissions**, click **Revoke** on the standing approval.
 
 ## TC-D-13 Standing approval auto-approves a granted action
 
@@ -232,7 +232,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 **Real agent:** Sonnet (alias), medium, for the chat turn and the task run. Cost: medium.
 **Preconditions:** The switch **Let the orchestrator act on its own** is off. With it on, the task starts on its own first and the grant is never used.
 
-1. Open **Settings**, open the **Autonomy** page, and find the section **Standing approvals**.
+1. Open **Settings**, open the **Agent Permissions** page, and find the section **Standing approvals**.
 2. Click **Add**. In **Add a standing approval**, choose **One project** and **Project** `manual-test-project`. Under **Kinds of action**, tick **Propose task**. Set **Uses** to `3`.
 3. Click **Create standing approval**.
 4. Go to Workspace and choose **Global orchestrator**. Send the standard task message to **Global orchestrator**.
@@ -242,9 +242,9 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 - Step 2: the **Kinds of action** list does not offer **Create workstream**.
 - Step 5: the card's message reads `Approved by a standing approval (<grant id>).` No click was needed.
-- After the task starts, on **Settings**, page **Autonomy**, the standing approval's row reads `2 of 3 uses left`.
+- After the task starts, on **Settings**, page **Agent Permissions**, the standing approval's row reads `2 of 3 uses left`.
 
-**Reset:** on the **Autonomy** page, click **Revoke** on the standing approval.
+**Reset:** on the **Agent Permissions** page, click **Revoke** on the standing approval.
 
 ## TC-D-14 Proposal states
 

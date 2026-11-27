@@ -6,7 +6,7 @@ These tests walk every operation in **Settings**, page by page. Each test names 
 
 How the settings save:
 
-- Each page has one **Save changes** bar. It saves every section on the page that you changed. **Autonomy** has no Save button: its switches save when you click them.
+- Each page has one **Save changes** bar. It saves every section on the page that you changed. **Agent Permissions** has no Save button: its switches save when you click them.
 - The **Storage** page has its own **Save storage settings** button. A save that makes something shorter shows what it would remove first (TC-ST-24).
 - The values live in the daemon, so they stay across an app restart. **Theme** and **Background animation** live in the app's own storage instead. TC-ST-05 restarts the app and checks both.
 - The app has no reload control. To read a value back, open another page and come back. For a restart, quit, wait and start as `00-setup.md` section 4 says. Do not use the reset of section 9: it deletes the data folder.
@@ -19,9 +19,9 @@ How the settings save:
 | --- | --- | --- |
 | Pages | `Agents` | TC-ST-07, TC-ST-08, TC-ST-09 |
 | | `Limits` | TC-ST-10, TC-ST-11, TC-ST-12 |
-| | `Autonomy` | TC-ST-13, TC-ST-14, TC-ST-15 |
+| | `Agent Permissions` | TC-ST-13, TC-ST-14, TC-ST-15 |
 | | `Repositories` | TC-ST-16, TC-ST-17 |
-| | `Memory` | TC-ST-18, TC-ST-19 |
+| | `Orchestrator` | TC-ST-18, TC-ST-19 |
 | | `Notifications` | TC-ST-20 |
 | | `Appearance` | TC-ST-21 |
 | | `Storage` | TC-ST-23, TC-ST-24, TC-ST-25 |
@@ -51,7 +51,7 @@ How the settings save:
 | Older daemon hides what it cannot save | `settings.get` | TC-ST-06 |
 | Group sent by **Agents** | `dispatchDefaults`, `dispatch_defaults` | TC-ST-07, TC-ST-08 |
 | Group sent by **Limits** | `load`, `supervision`, `wakeLimits`, `wake_limits` | TC-ST-10, TC-ST-11, TC-ST-12 |
-| Groups sent by **Autonomy** | `autonomousActions`, `autonomous_actions`, `chatPrDelivery`, `chat_pr_delivery`, `mcpEnabled`, `mcp` | TC-ST-13 |
+| Groups sent by **Agent Permissions** | `autonomousActions`, `autonomous_actions`, `chatPrDelivery`, `chat_pr_delivery`, `mcpEnabled`, `mcp` | TC-ST-13 |
 | Group sent by **Repositories** | `homeDirectory`, `home_directory` | TC-ST-17 |
 | Group sent by **Storage** | `retention` | TC-ST-23, TC-ST-24 |
 | Storage report, preview and cleanup | `storage.usage`, `storage.usage.refresh`, `storage.preview`, `storage.cleanup` | TC-ST-23, TC-ST-24, TC-ST-25 |
@@ -90,7 +90,7 @@ Purpose: the search finds pages and settings by their words. Blank and no-match 
 - Step 2: one row, **Automatic replies**, with **Limits** in small text beside it.
 - Step 3: one row, **Background animation**, with **Appearance** in small text beside it.
 - Step 4: the text **No setting matches.** shows, and no result rows.
-- Step 5: the page menu comes back: **Agents**, **Limits**, **Autonomy**, **Repositories**, **Memory**, **Notifications**, **Appearance**. The results list is gone.
+- Step 5: the page menu comes back: **Agents**, **Limits**, **Agent Permissions**, **Orchestrator**, **Repositories**, **Storage**, **Notifications**, **Appearance**. The results list is gone.
 - Step 6: the **Limits** page opens and its menu item is the current one. The field is empty.
 - Step 7: the field is empty after Escape. The page menu is back.
 - Step 8: the **Appearance** page opens. The **Background** control (the ≈ summary) is on the page.
@@ -113,7 +113,7 @@ Purpose: the sidebar and the page menu open the right page. Leaving a page drops
 1. Sidebar **Settings**.
 2. In the Settings menu, click **Limits**.
 3. In **Machine load limits**, in the field **CPU limit (percent)**, type `77`. Do not click **Save changes**.
-4. In the Settings menu, click **Autonomy**.
+4. In the Settings menu, click **Agent Permissions**.
 5. In the Settings menu, click **Limits**.
 6. Sidebar **Settings**.
 
@@ -121,7 +121,7 @@ Purpose: the sidebar and the page menu open the right page. Leaving a page drops
 
 - Step 1: the page heading reads **Agents**. The intro reads "Defaults for new tasks." The menu item **Agents** is the current one.
 - Step 2: the heading reads **Limits**. The intro reads "How much the machine takes on, and how often work is checked."
-- Step 4: the heading reads **Autonomy**. The switch **Let the orchestrator act on its own** shows.
+- Step 4: the heading reads **Agent Permissions**. The switch **Let the orchestrator act on its own** shows.
 - Step 5: **CPU limit (percent)** reads `80`. The typed `77` is not shown.
 - Step 6: the **Agents** page opens.
 
@@ -141,15 +141,15 @@ Purpose: only pages with a saved field show **Save changes**. An invalid field o
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The data folder is fresh: **CPU limit (percent)** is `80`, **Replies per hour, per conversation** is `20`, **Replies per day, per conversation** is `160`, and the daily token budget is empty.
 
-1. Sidebar **Settings**. Click **Autonomy**, **Notifications**, **Appearance** and **Memory** in turn. On each, look for a **Save changes** button. Then click **Agents**, **Limits** and **Repositories** in turn and look for the same button.
+1. Sidebar **Settings**. Click **Agent Permissions**, **Notifications** and **Appearance** in turn. On each, look for a **Save changes** button. Then click **Agents**, **Limits**, **Orchestrator** and **Repositories** in turn and look for the same button.
 2. Click **Limits**. With no edits, click **Save changes**.
 3. In **CPU limit (percent)**, clear the field and type `90`. In **Replies per hour, per conversation**, clear the field and type `0`. Click **Save changes**.
-4. In the Settings menu, click **Autonomy**, then click **Limits**. Read **CPU limit (percent)**.
+4. In the Settings menu, click **Agent Permissions**, then click **Limits**. Read **CPU limit (percent)**.
 5. In **Replies per hour, per conversation**, clear the field so it is empty. Click **Save changes**.
 
 **Expected:**
 
-- Step 1: **Save changes** is absent on **Autonomy**, **Notifications**, **Appearance** and **Memory**. It is present on **Agents**, **Limits** and **Repositories**.
+- Step 1: **Save changes** is absent on **Agent Permissions**, **Notifications** and **Appearance**. It is present on **Agents**, **Limits**, **Orchestrator** and **Repositories**. On **Orchestrator** it saves the orchestrator rules; memory entries keep their own buttons.
 - Step 2: the result region (aria label **Save result**) shows three lines: "Saved. The new limits apply from the next measurement.", "Saved. New checks use these settings from the next check." and "Saved. New limits apply from the next automatic reply."
 - Step 3: under **Replies per hour, per conversation** the message reads "Enter a whole number from 1 to 1000, or leave it empty for no limit." It appears as an alert. Under the Save bar, the alert reads "Fix the fields marked as invalid before saving." No save runs. The three lines from step 2 stay on screen, and no new line appears.
 - Step 4: **CPU limit (percent)** reads `80`. The `90` was not saved, which shows that the machine-load section was blocked too.
@@ -172,10 +172,10 @@ Purpose: an app that did not start the daemon cannot change approver-only settin
 
 1. Sidebar **Settings** > **Agents**. Read the text under the Save bar. Do not click it.
 2. Sidebar **Settings** > **Limits**. In **CPU limit (percent)**, try to type `85`.
-3. Sidebar **Settings** > **Autonomy**. Look at the switch **Let the orchestrator act on its own**.
+3. Sidebar **Settings** > **Agent Permissions**. Look at the switch **Let the orchestrator act on its own**.
 4. Sidebar **Settings** > **Repositories**. Click **Add repository**.
 5. On **Repositories**, look at the field in **Home directory**.
-6. Sidebar **Settings** > **Memory**. Open the disclosure **Add shared preference**. Look at the button **Add shared preference**.
+6. Sidebar **Settings** > **Orchestrator**. Open the disclosure **Add shared preference**. Look at the button **Add shared preference**.
 7. Sidebar **Settings** > **Notifications**. Look at **Reminder interval**.
 
 **Expected:**
@@ -206,9 +206,9 @@ Before step 1, record and write into `ENVIRONMENT.md`: the **Dark mode** state (
 
 1. Sidebar **Settings** > **Agents**. In **Default provider**, choose `No default (tasks must choose a provider)`. Click **Save changes**.
 2. Sidebar **Settings** > **Limits**. In **CPU limit (percent)**, clear the field and type `85`. In **Check interval with one task running (minutes)**, clear the field and type `5`. In **Replies per hour, per conversation**, clear the field and type `7`. Click **Save changes**.
-3. Sidebar **Settings** > **Autonomy**. Click the switch **Let the orchestrator act on its own** to turn it off. It saves on click.
+3. Sidebar **Settings** > **Agent Permissions**. Click the switch **Let the orchestrator act on its own** to turn it off. It saves on click.
 4. Sidebar **Settings** > **Repositories**. In **Home directory**, clear the field. Click **Save changes**.
-5. Sidebar **Settings** > **Memory**. Open the disclosure **Add shared preference**. In **New shared preference key**, type `probe-pref`. In **New shared preference text**, type `Check settings persist`. Click **Add shared preference**.
+5. Sidebar **Settings** > **Orchestrator**. Open the disclosure **Add shared preference**. In **New shared preference key**, type `probe-pref`. In **New shared preference text**, type `Check settings persist`. Click **Add shared preference**.
 6. Sidebar **Settings** > **Appearance**. Click **Dark mode**. Open the **Background animation** control (the ≈ summary), then click **Background**.
 7. Sidebar **Settings** > **Notifications**. In **Reminder interval**, choose `120 minutes`. Click **Save reminder interval**.
 8. Quit the app. Wait two minutes. Run `pgrep -fl orchestrator-daemon`; it must print nothing. Start the app again as `00-setup.md` section 4 says. Do not run section 9: it deletes the data folder. Wait for the window (2 minutes).
@@ -226,9 +226,9 @@ Before step 1, record and write into `ENVIRONMENT.md`: the **Dark mode** state (
 - Step 9, after the restart:
   - **Agents**: **Default provider** reads `No default (tasks must choose a provider)`.
   - **Limits**: **CPU limit (percent)** reads `85`. **Check interval with one task running (minutes)** reads `5`. **Replies per hour, per conversation** reads `7`.
-  - **Autonomy**: the switch **Let the orchestrator act on its own** is off.
+  - **Agent Permissions**: the switch **Let the orchestrator act on its own** is off.
   - **Repositories**: **Home directory** is empty.
-  - **Memory**: **Shared preferences** lists `probe-pref`, with the text "Check settings persist" and "Written by the user".
+  - **Orchestrator**: **Shared preferences** lists `probe-pref`, with the text "Check settings persist" and "Written by the user".
   - **Appearance**: **Dark mode** is pressed. **Background** reads "Off".
   - **Notifications**: **Reminder interval** reads `120 minutes`.
 
@@ -238,9 +238,9 @@ Before step 1, record and write into `ENVIRONMENT.md`: the **Dark mode** state (
 
 1. **Agents**: in **Default provider**, choose `Claude Code`. In **Default model**, choose `Sonnet (alias)`. In **Default effort**, choose `medium`. Click **Save changes**. The result reads "Saved. New tasks use these defaults."
 2. **Limits**: in **CPU limit (percent)**, type `80`. In **Check interval with one task running (minutes)**, type `10`. In **Replies per hour, per conversation**, type `20`. Click **Save changes**.
-3. **Autonomy**: click the switch **Let the orchestrator act on its own** to turn it on.
+3. **Agent Permissions**: click the switch **Let the orchestrator act on its own** to turn it on.
 4. **Repositories**: in **Home directory**, type `~/agent-orch-manual-test/projects/manual-test-project`. Click **Save changes**. The result reads "Saved. A task with no clear project now runs in" followed by the full path.
-5. **Memory**: under **Shared preferences**, click **Remove** on `probe-pref`. The result reads "Removed probe-pref. It is under Removed entries."
+5. **Orchestrator**: under **Shared preferences**, click **Remove** on `probe-pref`. The result reads "Removed probe-pref. It is under Removed entries."
 6. **Appearance**: set **Dark mode** and **Background animation** to the states recorded before step 1.
 7. **Notifications**: set **Reminder interval** to the recorded value. Click **Save reminder interval**.
 
@@ -258,7 +258,7 @@ Purpose: each section hides itself when the daemon lacks its capability. A parti
 **Preconditions:** BLOCKED: the test needs a daemon build that lacks the `settings`, `standing_approvals` or `home_directory` capability. Such a build is an older commit. `RUNNER.md` hard rule 1 forbids testing a build from another commit. The runner records this test as BLOCKED with that reason.
 
 1. Start the app against a daemon without the `settings` capability. Open **Settings** > **Limits**.
-2. Start the app against a daemon without `standing_approvals`. Open **Settings** > **Autonomy** and **Settings** > **Memory**.
+2. Start the app against a daemon without `standing_approvals`. Open **Settings** > **Agent Permissions** and **Settings** > **Orchestrator**.
 3. Start the app against a daemon without `home_directory`. Open **Settings** > **Repositories**.
 
 **Expected:**
@@ -386,7 +386,7 @@ Purpose: each limit accepts a whole number from 50 to 100. Anything else shows a
 8. Clear the field, type `0100`. Read the message.
 9. Clear the field, type `abc`. Record what the field holds.
 10. Clear the field, type `85`. Click **Save changes**.
-11. Open **Autonomy**, then open **Limits** again. Read **CPU limit (percent)**.
+11. Open **Agent Permissions**, then open **Limits** again. Read **CPU limit (percent)**.
 12. Find **Current machine load** on the same page. Read it.
 
 **Expected:**
@@ -436,7 +436,7 @@ In each step, clear the field before you type.
 12. Type `10` in **Check interval with one task running (minutes)**.
 13. In **Longest time a task may run before it is flagged (minutes)**, type `4`. Type `5`. Type `1440`. Type `1441`. Type `120`.
 14. In **Fastest check interval (seconds)**, type `60`. Click **Save changes**.
-15. Open **Autonomy**, then open **Limits** again. Read the three fields.
+15. Open **Agent Permissions**, then open **Limits** again. Read the three fields.
 
 **Expected:**
 
@@ -519,13 +519,13 @@ Purpose: each switch saves when you click it, shows its own result line, and kee
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup sections 6 and 9 done. The switch **Let the orchestrator act on its own** is on. The other two switches are off.
 
-1. Click **Settings** in the sidebar, then **Autonomy** in **Settings pages**. In **Autonomy switches**, read the three switches.
+1. Click **Settings** in the sidebar, then **Agent Permissions** in **Settings pages**. In **Autonomy switches**, read the three switches.
 2. Click the switch **Let the orchestrator act on its own**. Read the result line under it.
 3. Open **Details** under that switch. Read the text.
 4. Click the switch **Propose tasks that end in a pull request**. Read the result line under it.
 5. Click the switch **Read-only task tools in chat** to turn it off. It is on by default. Read the result line under it.
-6. Quit the app. Wait two minutes and check that `pgrep -fl orchestrator-daemon` prints nothing. Start the app as `00-setup.md` section 4 says. Do not run section 9, because it deletes the data folder. Open **Settings > Autonomy** and read the three switches.
-7. Look for a button named **Save changes** on the Autonomy page.
+6. Quit the app. Wait two minutes and check that `pgrep -fl orchestrator-daemon` prints nothing. Start the app as `00-setup.md` section 4 says. Do not run section 9, because it deletes the data folder. Open **Settings > Agent Permissions** and read the three switches.
+7. Look for a button named **Save changes** on the Agent Permissions page.
 
 **Expected:**
 
@@ -551,7 +551,7 @@ Purpose: a standing approval is made only with a project, at least one kind and 
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup sections 5 and 6 done, so `manual-test-project` is registered. No standing approval exists.
 
-1. Click **Settings**, then **Autonomy**. In **Standing approvals**, click **Add**.
+1. Click **Settings**, then **Agent Permissions**. In **Standing approvals**, click **Add**.
 2. In the dialog **Add a standing approval**, change nothing. Read the line above **Create standing approval**.
 3. Read the boxes under **Kinds of action**. Read the fields **Expires in (hours)**, **Uses** and **Token budget**.
 4. In **Covers**, keep **One project**. In **Project**, choose `manual-test-project`.
@@ -559,7 +559,7 @@ Purpose: a standing approval is made only with a project, at least one kind and 
 6. In **Uses**, type `0`. Then type `1`, then `200`, then `201`. Read the field message after each.
 7. In **Token budget**, type `0`. Then type `1`, then `1000000000`, then `1000000001`. Read the field message after each. Then clear the field.
 8. Set **Expires in (hours)** to `8` and **Uses** to `20`. Set **Token budget** to `100000`. Tick **Propose a task** only. Click **Create standing approval**.
-9. Read the new row. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Autonomy** and read the row again.
+9. Read the new row. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Agent Permissions** and read the row again.
 10. Click **Revoke** on the row. Read the result line and the row.
 
 **Expected:**
@@ -590,14 +590,14 @@ Purpose: a merge approval needs a project, a branch prefix, the confirmation and
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup sections 5 and 6 done. No standing approval exists.
 
-1. Click **Settings**, then **Autonomy**. In **Standing approvals**, click **Unattended merges (advanced)**.
+1. Click **Settings**, then **Agent Permissions**. In **Standing approvals**, click **Unattended merges (advanced)**.
 2. Read the form **Allow unattended merges**. Read the line above **Save unattended merge approval**.
 3. Clear **Branch prefix**. Click **Save unattended merge approval**.
 4. In **Branch prefix**, type `mcao` (no slash). Read the message. Then replace it with `orchestrator/`. Read the message.
 5. Set **Branch prefix** to `mcao/`. In **Merge approval expires in (hours)**, type `0`, then `25`. Read each message. In **Merge approval uses**, type `0`, then `21`. Read each message. In **Merge approval token budget**, type `0`, then `1000000001`. Read each message. Then clear the field.
 6. In **Project for unattended merges**, choose `manual-test-project`. Set **Merge approval expires in (hours)** to `8`, **Merge approval uses** to `5` and **Merge approval token budget** to `100000`. Leave the confirmation box unticked. Click **Save unattended merge approval**.
 7. Tick the confirmation box. Click **Save unattended merge approval**.
-8. Read the new row. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Autonomy** and read the row again.
+8. Read the new row. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Agent Permissions** and read the row again.
 
 **Expected:**
 
@@ -693,14 +693,14 @@ Purpose: the home directory takes an existing folder only. An empty field or a f
 - `~` alone and `~name` are not tested. The code is not clear about `~` alone.
 - The effect on a task is in TC-D-08 (medium), which checks a task run in the home directory. TC-D-09 checks the case with no home directory.
 
-## TC-ST-18 Memory: entry size limits, edit and remove
+## TC-ST-18 Orchestrator: entry size limits, edit and remove
 
 Purpose: a key may be 40 bytes at most. Text may be 280 bytes at most. An edit or a remove keeps a way back.
 **Source:** `docs/settings.md` "Preferences and learnings"; `apps/desktop/src/ui/views/settings/PreferencesSection.tsx`; `apps/desktop/src/ui/views/settings/preferencesModel.ts`. The limits are in `crates/orchestrator-core/src/memory.rs` (`MAX_KEY_BYTES`, `MAX_TEXT_BYTES`).
 **Real agent:** none. Cost: low.
-**Preconditions:** Setup sections 5 and 6 done. **Memory** has no entries.
+**Preconditions:** Setup sections 5 and 6 done. **Orchestrator** has no entries.
 
-1. Click **Settings**, then **Memory**. In **Shared preferences**, open **Add shared preference**. Type the key `abcdefghijabcdefghijabcdefghijabcdefghij` (40 characters) and the text `one`. Click **Add shared preference**.
+1. Click **Settings**, then **Orchestrator**. In **Shared preferences**, open **Add shared preference**. Type the key `abcdefghijabcdefghijabcdefghijabcdefghij` (40 characters) and the text `one`. Click **Add shared preference**.
 2. Type the key `abcdefghijabcdefghijabcdefghijabcdefghijk` (41 characters). Do not type text.
 3. Type the key `st-note`. Type the text as 281 lowercase `x` characters.
 4. Replace the text with 141 copies of the letter `é`.
@@ -710,7 +710,7 @@ Purpose: a key may be 40 bytes at most. Text may be 280 bytes at most. An edit o
 8. Click **Edit** on `st-note` again. Replace the text with `new words`. Click **Save**.
 9. Click **Remove** on `st-note`. No confirmation appears.
 10. Open **Removed entries**. In the row whose text is `new words`, click **Restore**.
-11. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Memory** and read **Shared preferences**.
+11. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Orchestrator** and read **Shared preferences**.
 
 **Expected:**
 
@@ -736,12 +736,12 @@ Purpose: a key may be 40 bytes at most. Text may be 280 bytes at most. An edit o
 - Two removed rows with the same key give two **Restore** buttons with the same name, "Restore shared preference st-note" (`PreferencesSection.tsx`). Record which row a click restores.
 - The byte totals in steps 1, 5 and 11 count live entries only. This is not confirmed by a run.
 
-## TC-ST-19 Memory: scopes and refused text
+## TC-ST-19 Orchestrator: scopes and refused text
 
 Purpose: each scope keeps its own entries. The picker shows which scope you are reading.
 **Source:** `docs/settings.md` "Preferences and learnings"; `apps/desktop/src/ui/views/settings/PreferencesSection.tsx` (the three lists and their pickers); `apps/desktop/src/ui/views/settings/preferencesModel.ts`.
 **Real agent:** Sonnet (alias), medium, for one chat turn in Preconditions that creates the workstream. Cost: low. No task run.
-**Preconditions:** Setup sections 5 and 6 done. **Memory** has no entries. A workstream titled `Auto stream` must exist. Send this message to Global, the same message as TC-P-05, and wait until its card reads "Done on its own":
+**Preconditions:** Setup sections 5 and 6 done. **Orchestrator** has no entries. A workstream titled `Auto stream` must exist. Send this message to Global, the same message as TC-P-05, and wait until its card reads "Done on its own":
 
 ```text
 Propose exactly one action and nothing else: workstream.create with title "Auto stream", summary "Made on its own" and ref "a".
@@ -749,7 +749,7 @@ Propose exactly one action and nothing else: workstream.create with title "Auto 
 
 This step is **Model-dependent** (RUNNER.md rule 8). If the model does not create the workstream in three attempts, mark this test BLOCKED with the reason "workstream not created in 3 attempts".
 
-1. Click **Settings**, then **Memory**. Read **Preferences for** and **Learnings for**.
+1. Click **Settings**, then **Orchestrator**. Read **Preferences for** and **Learnings for**.
 2. In **Preferences for**, choose `manual-test-project`. Open **Add project or workstream preference**. Type the key `pm-note` and the text `Keep reviews short`. Click **Add project or workstream preference**.
 3. In **Preferences for**, choose `Auto stream`. Read the list.
 4. Open **Add project or workstream preference**. Type the key `ws-note` and the text `Workstream note`. Click **Add project or workstream preference**.
@@ -757,7 +757,7 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 6. Leave **Learnings for** on **Global**. Open **Add learning**. Type the key `st-learn` and the text `Checks run on save`. Click **Add learning**.
 7. In **Learnings for**, choose `manual-test-project`. Read the list.
 8. In **Shared preferences**, open **Add shared preference**. Type the key `api` and the text `key sk-abcdefghijkl`. Click **Add shared preference**. Read the result. Then clear both fields.
-9. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Memory**. In **Preferences for**, choose `manual-test-project`. In **Learnings for**, leave **Global**. Read both lists.
+9. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Orchestrator**. In **Preferences for**, choose `manual-test-project`. In **Learnings for**, leave **Global**. Read both lists.
 
 **Expected:**
 
@@ -851,7 +851,7 @@ Purpose: no Settings page shows or changes the named work-class settings. This t
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup sections 5 and 6 done.
 
-1. Click **Settings**. Open each page in turn: **Agents**, **Limits**, **Autonomy**, **Repositories**, **Memory**, **Notifications** and **Appearance**. Scroll each page to its end.
+1. Click **Settings**. Open each page in turn: **Agents**, **Limits**, **Agent Permissions**, **Orchestrator**, **Repositories**, **Storage**, **Notifications** and **Appearance**. Scroll each page to its end.
 2. In **Find a setting**, type `work class`. Read the result.
 
 **Expected:**
@@ -868,7 +868,7 @@ Purpose: no Settings page shows or changes the named work-class settings. This t
 
 ## TC-ST-23 Storage: use and retention figures
 
-Purpose: the Storage page reads what Motif keeps and shows the database, the record kinds, the orchestrators and the worktrees. Nothing is saved.
+Purpose: the Storage page reads what MCAO keeps and shows the database, the record kinds, the orchestrators and the worktrees. Nothing is saved.
 **Source:** `apps/desktop/src/ui/views/settings/StorageSection.tsx` (`UsageFigures`); `apps/desktop/src/ui/views/settings/storageModel.ts` (`databaseText`, `taskStatusText`, `worktreesText`, `kindText`, `orchestratorText`, `repoText`); `apps/desktop/src/ui/views/settings/settingsPages.tsx` (page `storage`); `crates/orchestrator-daemon/src/api_storage.rs` (`storage.usage`, `storage.usage.refresh`).
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The data folder is fresh, so the saved settings are the defaults.
@@ -881,8 +881,8 @@ Purpose: the Storage page reads what Motif keeps and shows the database, the rec
 
 **Expected:**
 
-- Step 1: the page heading reads **Storage**. The intro reads "What Motif keeps on this machine, and for how long." The menu item **Storage** is the current one.
-- Step 2: the intro reads "What Motif keeps on this machine, and how long it keeps each kind of record. Saving removes nothing by itself." The text "Measuring storage." may show briefly before the figures.
+- Step 1: the page heading reads **Storage**. The intro reads "What MCAO keeps on this machine, and for how long." The menu item **Storage** is the current one.
+- Step 2: the intro reads "What MCAO keeps on this machine, and how long it keeps each kind of record. Saving removes nothing by itself." The text "Measuring storage." may show briefly before the figures.
 - Step 3: **Database:** shows a size, then "Size limit 250 MB." **Task status files:** and **Worktrees:** each show a size in bytes, KB, MB or GB.
 - Step 4: **Use by record kind** always lists seven lines, labelled **Messages and replies**, **Agent activity**, **Decision log**, **Session handoffs**, **Memory**, **Tasks** and **Everything else**. Each line shows a size and a row count. **Use by orchestrator** lists only conversations that have messages, so it can be empty on a fresh folder. **Worktrees by repository** can be empty too, because a worktree pool is made when the first task starts.
 - Step 5: the figures are measured again. They can differ from step 3 if other work ran.
@@ -954,14 +954,14 @@ Purpose: **Clean up now** runs one pass with the saved settings, reports what it
 - Removal of old records is not run in this runner, because it needs records older than the settings. The automated tests cover it: `storage_cleanup_runs_a_pass_and_a_second_one_removes_nothing` and the retention tests in `crates/orchestrator-store/tests/retention.rs`.
 - When the app is not the approver, **Clean up now** is disabled, and the reason shows beside **Save storage settings**. Run that state as TC-ST-04 describes, and record what you see.
 
-## TC-ST-26 Memory: standing brief and open commitments
+## TC-ST-26 Orchestrator: standing brief and open commitments
 
-Purpose: the two lists under **Memory** add, remove and restore entries for the scope chosen in their picker. Removing an entry archives it under **Removed entries**.
+Purpose: the two lists under **Orchestrator** add, remove and restore entries for the scope chosen in their picker. Removing an entry archives it under **Removed entries**.
 **Source:** `apps/desktop/src/ui/views/settings/PreferencesSection.tsx` (`MemoryList` with `BRIEF_LIST` and `COMMITMENT_LIST`, and the pickers **Standing brief for** and **Open commitments for**); `apps/desktop/src/ui/views/settings/preferencesModel.ts` (`BRIEF_LIST`, `COMMITMENT_LIST`, `setOutcomeText`); `crates/orchestrator-core/src/memory.rs` (`STANDING_BRIEF_BUDGET`, `COMMITMENT_BUDGET`, `MAX_TEXT_BYTES`); `crates/orchestrator-core/src/orchestrator_action.rs` (`SetMemory`).
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The data folder is fresh. **Standing brief for** reads **Global**.
 
-1. Sidebar **Settings** > **Memory**. Read the caption under each of the two lists, **Standing brief** and **Open commitments**.
+1. Sidebar **Settings** > **Orchestrator**. Read the caption under each of the two lists, **Standing brief** and **Open commitments**.
 2. Open the disclosure **Add standing brief entry**. In **New standing brief entry key**, type `goal`. In **New standing brief entry text**, type `Ship the storage tests.`. Click **Add standing brief entry**.
 3. Open the disclosure **Add commitment**. In **New commitment key**, type `docs`. In **New commitment text**, type `Update the storage docs.`. Click **Add commitment**.
 4. In the **Open commitments** list, click **Remove** on the entry `docs`. Read the result. Open **Removed entries: Open commitments**, then click **Restore** on `docs`.
@@ -975,7 +975,7 @@ Purpose: the two lists under **Memory** add, remove and restore entries for the 
 - Step 4: the result reads "Removed docs. It is under Removed entries." After **Restore**, it reads "Restored docs."
 - Step 5: the result reads "Removed goal. It is under Removed entries."
 
-**Persistence:** the entries are saved in the daemon. This test does not restart the app. Leave **Memory** and come back, and both lists read the same.
+**Persistence:** the entries are saved in the daemon. This test does not restart the app. Leave **Orchestrator** and come back, and both lists read the same.
 
 **Reset:** **Removed entries** keeps `goal` and `docs` until the data folder is reset. Nothing else depends on them.
 

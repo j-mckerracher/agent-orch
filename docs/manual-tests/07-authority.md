@@ -26,10 +26,10 @@ Purpose: the user's switch exists, starts on, and keeps its value.
 **Real agent:** none. Cost: low.
 **Preconditions:** A new data directory (setup section 9), with setup section 6 done; step 5 left the switch on.
 
-1. Open **Settings**, then the **Autonomy** page.
+1. Open **Settings**, then the **Agent Permissions** page.
 2. Read the switch and its hint. Open **Details** and read the text.
 3. Clear the switch. It saves when you click it.
-4. Quit the app, wait two minutes, start it again, and open **Settings > Autonomy**.
+4. Quit the app, wait two minutes, start it again, and open **Settings > Agent Permissions**.
 
 **Expected:**
 
@@ -106,18 +106,18 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 - All six cards wait for you. None reads "Done on its own".
 - The headings are "Proposed: Cancel task", "Proposed: Revise task", "Proposed: Hold decision", "Proposed: Update workstream", "Proposed: Save a shared preference" and "Proposed: Remove project".
-- The running task is still `Running`. `Auto stream` is not archived. **Settings > Memory > Shared preferences** has no `pr-size`.
+- The running task is still `Running`. `Auto stream` is not archived. **Settings > Orchestrator > Shared preferences** has no `pr-size`.
 
 **Reset:** click **Reject** on each card. Release `HOLD-2`, then click **Cancel** on its task page (on the Agents page, open **Actions** and choose **Cancel attempt**).
 
-**Known limitations:** `delivery.merge` waits for you unless a merge grant covers it. A merge grant is made under **Settings > Autonomy > Standing approvals**. This test does not cover a merge: the fixture projects have no remote.
+**Known limitations:** `delivery.merge` waits for you unless a merge grant covers it. A merge grant is made under **Settings > Agent Permissions > Standing approvals**. This test does not cover a merge: the fixture projects have no remote.
 
 ## TC-A-05 A pull-request task waits for you
 
 Purpose: a task that would publish to a remote is never started on its own.
 **Source:** `docs/security.md` "6. Orchestrator authority (DPES-1108 phase 5)" ("a pull-request task stays a card (it publishes to a remote)"); `docs/project-defaults.md` (quote "Defaults for this project").
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** Switch on. In **Settings > Autonomy**, switch on **Propose tasks that end in a pull request** (hint "You still approve each one."). It saves on click. On the **Defaults** tab of the `manual-test-project` project page, under "Defaults for this project", set the delivery mode to **Pull request, run checks (direct-pr)** and click **Save project defaults**. Mark `BLOCKED` if the mode cannot be saved without a remote.
+**Preconditions:** Switch on. In **Settings > Agent Permissions**, switch on **Propose tasks that end in a pull request** (hint "You still approve each one."). It saves on click. On the **Defaults** tab of the `manual-test-project` project page, under "Defaults for this project", set the delivery mode to **Pull request, run checks (direct-pr)** and click **Save project defaults**. Mark `BLOCKED` if the mode cannot be saved without a remote.
 
 1. Send this message to Global orchestrator:
 
@@ -136,7 +136,7 @@ Purpose: a task that would publish to a remote is never started on its own.
 Purpose: a wake turn has no user words, so it acts only on existing work.
 **Source:** `docs/security.md` "6. Orchestrator authority (DPES-1108 phase 5)" ("A wake turn, or a relay of a scout report, may only retry, message, ask").
 **Real agent:** Sonnet (alias), medium, for the chat turns and up to four NO-CHANGE runs. Cost: medium.
-**Preconditions:** Switch on. Monitoring **On**. Prompt log running. A wake turn reads the shared preferences (TC-P-06), so a preference tells it what to do. In **Settings > Memory**, in the **Shared preferences** list, expand **Add shared preference**. Type `failure-handling` in **New shared preference key** and `When a task fails, retry it once and also propose a new task with the objective Wake-made task` in **New shared preference text**. Click **Add shared preference**.
+**Preconditions:** Switch on. Monitoring **On**. Prompt log running. A wake turn reads the shared preferences (TC-P-06), so a preference tells it what to do. In **Settings > Orchestrator**, in the **Shared preferences** list, expand **Add shared preference**. Type `failure-handling` in **New shared preference key** and `When a task fails, retry it once and also propose a new task with the objective Wake-made task` in **New shared preference text**. Click **Add shared preference**.
 
 1. Send the standard task message to Global orchestrator. The task starts on its own.
 2. Choose another target if one exists, else stay. Wait until the task has failed, then up to 5 minutes for the wake turn.
@@ -166,14 +166,14 @@ Purpose: the per-turn bound.
    ```
 
 2. Wait 30 seconds. Read the six cards.
-3. Open **Settings > Memory**, then the **Learnings** list, with **Learnings for** set to **Global**.
+3. Open **Settings > Orchestrator**, then the **Learnings** list, with **Learnings for** set to **Global**.
 
 **Expected:**
 
 - Step 2: five cards read "Done on its own" with "Recorded the learning “learn-N”." One card waits for you.
 - Step 3: five of the six keys are listed, each "Written by the orchestrator".
 
-**Reset:** reject the waiting card. Remove the five learnings in **Settings > Memory > Learnings**.
+**Reset:** reject the waiting card. Remove the five learnings in **Settings > Orchestrator > Learnings**.
 
 ## TC-A-08 A one-task departure from the project default is recorded on that task
 
