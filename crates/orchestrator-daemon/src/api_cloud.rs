@@ -186,13 +186,34 @@ fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
     Client::new(origin, invoker, cloud.bucket.as_deref(), &adc).map_err(cloud_error)
 }
 
+/// A submit replay whose run is past upload but was never started: its create answered, its start did not.
+const START_NOT_ACCEPTED: &str = "start_not_accepted";
+
+/// Submit refusals that the same `request_uuid` can never get past: the id is past its window, an
+/// earlier upload under it already landed, or its run was not started.
+const NEW_REQUEST_ID_CODES: [&str; 3] =
+    ["idempotency_expired", "upload_unknown", START_NOT_ACCEPTED];
+
 /// Maps a cloud failure to the IPC failure. A refusal and a service's typed code are safe to show,
 /// so they travel as the detail. Anything unexpected is `Internal`, and its cause goes to
 /// diagnostics. A submit whose answer was lost is `Internal` as well: retry it with the same
-/// `request_uuid`.
+/// `request_uuid`. A submit that the same `request_uuid` can never complete travels as one of
+/// [`NEW_REQUEST_ID_CODES`], whatever the service's status, so a client knows to mint a new one.
 fn cloud_error(error: CloudError) -> RpcError {
     match &error {
         CloudError::Refused(detail) => RpcError::InvalidParamsDetail(detail.clone()),
+        CloudError::Http {
+            code,
+            retryable: false,
+            ..
+        } if NEW_REQUEST_ID_CODES.contains(&code.as_str()) => {
+            RpcError::InvalidParamsDetail(code.clone())
+        }
+        CloudError::Http {
+            status: 200..=299,
+            retryable: false,
+            ..
+        } => RpcError::InvalidParamsDetail(START_NOT_ACCEPTED.to_owned()),
         CloudError::Http {
             status: 401 | 403, ..
         } => RpcError::Forbidden,
@@ -410,5 +431,45 @@ mod tests {
             .cloud_status(json!({"run_id": "run_../../admin"}))
             .unwrap_err();
         assert_eq!(error, RpcError::InvalidParams);
+    }
+
+    fn http(status: u16, code: &str, retryable: bool) -> CloudError {
+        CloudError::Http {
+            status,
+            code: code.to_owned(),
+            message: "refused".to_owned(),
+            retryable,
+        }
+    }
+
+    #[test]
+    fn a_submit_the_same_request_id_cannot_complete_is_named_by_its_code_whatever_the_status() {
+        for (status, code) in [
+            (409, "idempotency_expired"),
+            (410, "idempotency_expired"),
+            (412, "upload_unknown"),
+            (200, "upload_unknown"),
+        ] {
+            assert_eq!(
+                cloud_error(http(status, code, false)),
+                RpcError::InvalidParamsDetail(code.to_owned()),
+                "{status} {code}"
+            );
+        }
+        for (status, code) in [(200, "run_failed"), (201, "start_not_accepted")] {
+            assert_eq!(
+                cloud_error(http(status, code, false)),
+                RpcError::InvalidParamsDetail("start_not_accepted".to_owned()),
+                "{status} {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_upload_url_stays_forbidden_so_the_same_request_id_is_retried() {
+        assert_eq!(
+            cloud_error(http(403, "upload_expired", true)),
+            RpcError::Forbidden
+        );
     }
 }

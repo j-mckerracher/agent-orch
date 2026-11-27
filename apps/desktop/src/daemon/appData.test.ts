@@ -892,6 +892,39 @@ describe("AppData cloud run actions (DPES-881)", () => {
     expect(requestIds(fake)[2]).not.toBe(requestIds(fake)[1]);
   });
 
+  it.each(["idempotency_expired", "start_not_accepted", "upload_unknown"])(
+    "mints a new request id after the %s refusal, which the same id can never get past",
+    async (code) => {
+      const fake = new FakeDaemon();
+      fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
+      const { connection, data } = setup(fake);
+      connection.start();
+      await until(() => status(connection) === "connected");
+
+      fake.failNext("cloud.submit", { code: -32602, message: code });
+      const refused = await data.submitCloudRun(cloudSubmission);
+      expect(!refused.ok && refused.error.kind).toBe("invalid-params");
+      await data.submitCloudRun(cloudSubmission);
+
+      expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
+    },
+  );
+
+  it("keeps the request id after an internal failure, since the daemon may have created the run", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+
+    fake.failNext("cloud.submit", { code: -32603, message: "internal error" });
+    const first = await data.submitCloudRun(cloudSubmission);
+    expect(!first.ok && first.error.kind).toBe("internal");
+    await data.submitCloudRun(cloudSubmission);
+
+    expect(requestIds(fake)[1]).toBe(requestIds(fake)[0]);
+  });
+
   it("mints a new request id when a failed submission is followed by different params", async () => {
     const fake = new FakeDaemon();
     fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
