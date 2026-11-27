@@ -418,7 +418,7 @@ impl TaskAssignment {
 }
 
 fn contract_digest(contract: &TaskContract) -> String {
-    // Migration 0094 backfills an explicit "local" into stored contracts; a pin taken before it
+    // Migration 0096 backfills an explicit "local" into stored contracts; a pin taken before it
     // digested the absent key, so local digests as absent. A cloud target still changes the pin.
     let bytes = match contract.execution_target {
         Some(ExecutionTarget::Local) => serde_json::to_vec(&TaskContract {

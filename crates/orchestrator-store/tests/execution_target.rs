@@ -1,6 +1,6 @@
 //! Where a task runs (DPES-882): the bounded cloud counts and keyset pages, the explicit target
 //! refusal at create, the run id a cloud start journals, the target a legacy row reads as after
-//! migration 0094, the admit payload, and the request uuid and attempts that survive a restart.
+//! migration 0096, the admit payload, and the request uuid and attempts that survive a restart.
 //! A temporary SQLite file only; no network.
 
 use std::fs;
