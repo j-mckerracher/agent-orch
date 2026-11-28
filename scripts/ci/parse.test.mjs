@@ -44,20 +44,19 @@ test("sequence and totals are read across binaries, with CRLF output", () => {
   const out = (block(2, ["a::one", "a::two"]) + block(0, []) ).replace(/\n/g, "\r\n");
   assert.deepEqual(runningSequence(out), [2, 0]);
   assert.equal(testTotals(out).passed, 2);
-  assert.deepEqual(checkTests({ stdout: out, expect: ["one", "two"], passed: 2, ignored: 0, runningSequence: [2, 0] }), []);
+  assert.deepEqual(checkTests({ stdout: out, expect: ["one", "two"] }), []);
 });
 
-test("a wrong count, sequence or missing name is a problem in either direction", () => {
+test("a run with no passing test, or a missing name, is a problem", () => {
   const out = block(2, ["a::one", "a::two"]);
-  assert.match(checkTests({ stdout: out, passed: 3 })[0], /passed is 2, expected 3/);
-  assert.match(checkTests({ stdout: out, passed: 1 })[0], /passed is 2, expected 1/);
-  assert.match(checkTests({ stdout: out, runningSequence: [2, 0] })[0], /running sequence/);
+  assert.match(checkTests({ stdout: block(0, []) })[0], /no test passed/);
+  assert.deepEqual(checkTests({ stdout: out }), []);
   assert.match(checkTests({ stdout: out, expect: ["three"] })[0], /test not reported: three/);
 });
 
 test("a failed or ignored test is not ok", () => {
   const out = "running 1 test\ntest a::one ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
-  const problems = checkTests({ stdout: out, expect: ["one"], passed: 1, ignored: 0 });
+  const problems = checkTests({ stdout: out, expect: ["one"] });
   assert.ok(problems.some((p) => /failed is 1/.test(p)));
   assert.ok(problems.some((p) => /did not report ok: one/.test(p)));
 });

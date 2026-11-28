@@ -233,7 +233,7 @@ for (const gate of gates) {
       if (gate.mode === "test") {
         problems.push(...checkTests({ stdout: run.stdout, ...gate }));
         if (gate.pattern) problems.push(...checkPattern(run.stdout, gate.pattern));
-      } else if (gate.mode === "node-tests") problems.push(...checkNodeTests(`${run.stdout}\n${run.stderr}`, gate));
+      } else if (gate.mode === "node-tests") problems.push(...checkNodeTests(`${run.stdout}\n${run.stderr}`));
       else if (gate.mode === "lifecycle") problems.push(...checkLifecycle(run.stdout));
       else if (gate.mode === "build") problems.push(...checkBuild(run.stderr, gate));
       else if (gate.mode === "lint") {
