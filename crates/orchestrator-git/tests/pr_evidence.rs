@@ -245,6 +245,7 @@ fn only_the_program_and_first_subcommand_word_render() {
     )]))
     .unwrap();
     assert!(body.contains("- cargo test - passed, exit 0, 1200 ms"));
+    assert!(body.contains("Each command is shown as its program and first subcommand word only."));
 
     let bare = build(evidence(vec![outcome("mytool", None, Some(0), 5)])).unwrap();
     assert!(bare.contains("- mytool - passed, exit 0, 5 ms"));
@@ -348,22 +349,32 @@ fn identical_input_builds_identical_bytes() {
 
 #[test]
 fn a_large_outcome_list_is_counted_and_stays_under_the_body_limit() {
+    // Both budgeted lists overflow, and the repository name is the longest the grammar admits.
     let total = 10_000;
     let outcomes = (0..total)
         .map(|index| outcome(&format!("tool{index:07}"), Some("run"), Some(0), 1))
         .collect();
 
-    let body = build(evidence(outcomes)).unwrap();
+    let body = build(input).unwrap();
 
     assert!(body.len() <= MAX_PR_BODY_BYTES);
     let listed = body
         .lines()
         .filter(|line| line.starts_with("- ") && line.ends_with(" ms"))
         .count();
+    let linked = body
+        .lines()
+        .filter(|line| line.starts_with("- https://github.com/"))
+        .count();
     assert!(listed > 0 && listed < total);
+    assert!(linked > 0 && linked < total);
     assert!(body.contains(&format!(
         "Verification commands recorded: {total}. Listed {listed}; {} not listed",
         total - listed
+    )));
+    assert!(body.contains(&format!(
+        "CI run links: {total}. Listed {linked}; {} not listed",
+        total - linked
     )));
 }
 

@@ -288,6 +288,10 @@ fn changes(evidence: &Evidence) -> String {
     )
 }
 
+/// Stated under the verification list. Each command is shown as its program and first
+/// subcommand word only, so a passing line does not show whether the full suite ran.
+const COMMAND_PREFIX_NOTE: &str = "Each command is shown as its program and first subcommand word only. Arguments are omitted, so a line such as `cargo test` does not show whether the full suite ran.";
+
 fn testing(tests: TestProvenance, outcomes: &[ScreenedOutcome<'_>]) -> String {
     let TestProvenance::SelfReportedByCloudRun = tests;
     let mut section = format!("## Testing\n\n{SELF_REPORTED_LINE}");
@@ -301,6 +305,8 @@ fn testing(tests: TestProvenance, outcomes: &[ScreenedOutcome<'_>]) -> String {
             &lines,
             VERIFICATION_LIST_BUDGET_BYTES,
         ));
+        section.push_str("\n\n");
+        section.push_str(COMMAND_PREFIX_NOTE);
     }
     section
 }
