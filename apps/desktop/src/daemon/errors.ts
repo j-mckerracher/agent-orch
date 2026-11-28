@@ -138,6 +138,19 @@ export function isMissingFeature(error: DaemonError): boolean {
 export const APPROVER_REQUIRED_NOTICE =
   "This app did not start the orchestrator service that is running, so it cannot approve or reject for it. Close the app and open it again once the service has stopped, about a minute after running work finishes. Nothing is lost.";
 
+/** The typed code a cloud submit answers with when its outcome awaits the cloud's settlement (DPES-881). */
+export const AWAITING_SETTLEMENT_CODE = "awaiting_settlement";
+/** What the screens say instead of that code: the upload outcome is unknown, and a retry cannot start a second run. */
+export const AWAITING_SETTLEMENT_NOTICE =
+  "the upload outcome is unknown and the run is awaiting settlement; a retry resends the same request id, so it cannot start a second run.";
+
+/** The reason an attempt failed, as the screens show it: the awaiting-settlement code becomes its notice. */
+export function attemptFailureText(reason: string | undefined): string {
+  const trimmed = reason?.trim();
+  if (trimmed === AWAITING_SETTLEMENT_CODE) return AWAITING_SETTLEMENT_NOTICE;
+  return trimmed || "unavailable.";
+}
+
 export interface ErrorPresentation {
   reason: string;
   nextStep: string;

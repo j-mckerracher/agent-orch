@@ -1,7 +1,7 @@
 /** S4: a task's page: state, one next action, then Conversation, Attempts and Timeline; the rest under Technical details. */
 import { useEffect, useState } from "react";
 import { timelineKey } from "../daemon/appData";
-import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../daemon/errors";
+import { APPROVER_REQUIRED_NOTICE, asDaemonError, attemptFailureText } from "../daemon/errors";
 import type { TaskRecord } from "../daemon/types";
 import type { SimulatedReceipt, TaskRef } from "../sources/types";
 import { ActionStatus, useAction } from "./action";
@@ -376,7 +376,7 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
                         #{attempt.attempt_number} <code>{attempt.id}</code>: {stateLabel(attempt.state)}
                         {attempt.state === "Failed" && (
                           <p data-testid={`failure-reason-${attempt.id}`}>
-                            Failure reason: {attempt.failure_reason?.trim() || "unavailable."}
+                            Failure reason: {attemptFailureText(attempt.failure_reason)}
                           </p>
                         )}
                       </li>

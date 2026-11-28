@@ -51,4 +51,24 @@ describe("CloudSubmitForm", () => {
       "The cloud has no free slot, or an upload for this task is already running.",
     );
   });
+
+  it("says the upload outcome is unknown, never the typed code", async () => {
+    const services = createServices({});
+    vi.spyOn(services.data, "submitCloudRun").mockResolvedValue({
+      ok: false,
+      error: DaemonError.fromRpc(-32602, "awaiting_settlement"),
+    });
+    render(
+      <ServicesProvider services={services}>
+        <CloudSubmitForm onSubmitted={vi.fn()} />
+      </ServicesProvider>,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Task id"), "task-1");
+    await user.click(screen.getByRole("button", { name: "Submit run" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("the upload outcome is unknown and the run is awaiting settlement");
+    expect(alert).not.toHaveTextContent("awaiting_settlement");
+  });
 });
