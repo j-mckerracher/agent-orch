@@ -335,16 +335,28 @@ impl SqliteStore {
     }
 
     /// Queues a cloud task again, `Failed | VerificationFailed -> Queued`, journaling the guard verdict
-    /// and the target beside the retry (DPES-882). The verdict is the caller's, as for `admit_cloud_task`.
+    /// and the target beside the retry (DPES-882). A request whose run is known and has ended is dropped, so
+    /// the retry submits under a fresh uuid and starts a new run. A request with no run keeps its uuid: its
+    /// submit may have been accepted, and replaying that submit is the only safe retry.
     pub fn retry_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
-        self.transition_cloud(
-            task_id,
-            TaskEvent::RetryRequested,
-            vec![
-                ("guard", guard.to_owned()),
-                ("execution_target", "cloud".to_owned()),
-            ],
-        )
+        let task_id = task_id.to_owned();
+        let guard = guard.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query("DELETE FROM cloud_requests WHERE task_id = ? AND run_id IS NOT NULL")
+                .bind(task_id.as_str())
+                .execute(&mut *transaction)
+                .await?;
+            let audit = apply_task_event_with_fields_in(
+                &mut transaction,
+                &task_id,
+                TaskEvent::RetryRequested,
+                &[("guard", guard.as_str()), ("execution_target", "cloud")],
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
     }
 
     /// One transition with its journal fields, in one transaction with the state change.
