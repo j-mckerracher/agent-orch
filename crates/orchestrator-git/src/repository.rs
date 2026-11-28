@@ -5,12 +5,33 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::error::Error;
 use crate::git::{git, git_bytes};
+use crate::review::ReviewGuard;
 
 fn same_directory(left: &Path, right: &Path) -> bool {
     matches!(
         (std::fs::canonicalize(left), std::fs::canonicalize(right)),
         (Ok(left), Ok(right)) if left == right
     )
+}
+
+/// [`crate::git::slot_git_bytes`] under `guard`, so no laptop filter or driver runs on the slot.
+pub(crate) fn guarded_slot_git_bytes(
+    guard: &ReviewGuard,
+    slot: &Path,
+    step: &'static str,
+    args: &[&str],
+) -> Result<Vec<u8>, Error> {
+    let mut command = crate::git::slot_git_command(slot);
+    guard.apply(&mut command);
+    let output = command.args(args).output()?;
+    if !output.status.success() {
+        return Err(Error::Git {
+            step,
+            status: output.status,
+            stderr: crate::error::first_line(&output.stderr),
+        });
+    }
+    Ok(output.stdout)
 }
 
 /// A validated Git repository. Operations never change the primary checkout:
@@ -109,11 +130,17 @@ impl Repository {
         let head = git_bytes("read worktree head", &self.path, ["rev-parse", "HEAD"])?;
         let mut hasher = DefaultHasher::new();
         head.hash(&mut hasher);
-        let mut fields = status.split(|byte| *byte == 0).filter(|field| !field.is_empty());
+        let mut fields = status
+            .split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty());
         while let Some(field) = fields.next() {
             field.hash(&mut hasher);
             // A rename or copy carries its source path as the next NUL-separated field.
-            if field.iter().take(2).any(|code| matches!(*code, b'R' | b'C')) {
+            if field
+                .iter()
+                .take(2)
+                .any(|code| matches!(*code, b'R' | b'C'))
+            {
                 if let Some(source) = fields.next() {
                     source.hash(&mut hasher);
                 }
@@ -220,10 +247,13 @@ impl Repository {
     /// Lists the paths a work tree changes beyond its commits: edited, staged and deleted files,
     /// and untracked files. A rename lists both of its names. Ignored files are not changes.
     pub fn uncommitted_paths(&self, slot: &Path) -> Result<Vec<String>, Error> {
-        let output = crate::git::slot_git_bytes(
-            "list uncommitted files",
+        // From the slot, not `self`: the agent can write configuration there.
+        let guard = ReviewGuard::for_repository(&Repository::new(slot)?)?;
+        let output = guarded_slot_git_bytes(
+            &guard,
             slot,
-            [
+            "list uncommitted files",
+            &[
                 "--no-optional-locks",
                 "status",
                 "--porcelain=v1",
@@ -445,4 +475,34 @@ fn canonicalize_or_parent(path: &Path) -> std::io::Result<PathBuf> {
         ));
     };
     Ok(std::fs::canonicalize(parent)?.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::run_git;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn uncommitted_paths_runs_no_configured_clean_filter() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        run_git(root, &["init", "-q"]);
+        run_git(root, &["config", "user.name", "Test"]);
+        run_git(root, &["config", "user.email", "test@example.test"]);
+        fs::write(root.join(".gitattributes"), "*.txt filter=broken\n").unwrap();
+        fs::write(root.join("a.txt"), "base\n").unwrap();
+        run_git(root, &["add", "."]);
+        run_git(root, &["commit", "-q", "-m", "base"]);
+        run_git(
+            root,
+            &["config", "filter.broken.clean", "/nonexistent-clean-filter"],
+        );
+        run_git(root, &["config", "filter.broken.required", "true"]);
+        // Same bytes, new mtime: git re-hashes a.txt, and the required filter fails when it runs.
+        fs::write(root.join("a.txt"), "base\n").unwrap();
+        let repository = Repository::new(root).unwrap();
+        assert!(repository.uncommitted_paths(root).unwrap().is_empty());
+    }
 }

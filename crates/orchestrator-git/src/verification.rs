@@ -19,7 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::branch_prefix::BranchPrefix;
 use crate::env_policy::EnvPolicy;
-use crate::repository::Repository;
+use crate::repository::{guarded_slot_git_bytes, Repository};
+use crate::review::ReviewGuard;
 use crate::worktree::sanitize_task_id;
 use crate::Error;
 
@@ -309,18 +310,17 @@ pub struct VerificationResult {
 /// checks pass. The verifier captures output in memory and writes no report.
 pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> VerificationResult {
     let started_at_ms = unix_millis();
-    let worktree = match check_worktree(repository, &request) {
-        Ok(()) => CheckOutcome::Passed,
-        Err(detail) => CheckOutcome::Rejected(detail),
+    let (worktree, guard) = match check_worktree(repository, &request) {
+        Ok(guard) => (CheckOutcome::Passed, Some(guard)),
+        Err(detail) => (CheckOutcome::Rejected(detail), None),
     };
-    let owned = matches!(worktree, CheckOutcome::Passed);
-    let (candidate_commit, candidate) = if owned {
-        check_candidate(repository, &request)
-    } else {
-        (
+    let owned = guard.is_some();
+    let (candidate_commit, candidate) = match &guard {
+        Some(guard) => check_candidate(repository, guard, &request),
+        None => (
             None,
             CheckOutcome::Skipped("worktree ownership was rejected".into()),
-        )
+        ),
     };
     let candidate_matches = matches!(candidate, CheckOutcome::Passed);
     let protected_paths = if candidate_matches {
@@ -377,15 +377,15 @@ pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> Veri
     } else {
         CheckOutcome::Failed("one or more validation commands failed or were not trusted".into())
     };
-    let worktree_unchanged = if owned && candidate_matches {
-        check_candidate_unchanged(
+    let worktree_unchanged = match &guard {
+        Some(guard) if candidate_matches => check_candidate_unchanged(
             repository,
+            guard,
             request.worktree_path,
             &request.workspace.branch,
             candidate_commit.as_deref().unwrap(),
-        )
-    } else {
-        CheckOutcome::Skipped("no accepted candidate was available".into())
+        ),
+        _ => CheckOutcome::Skipped("no accepted candidate was available".into()),
     };
     let status = overall_status(
         &worktree,
@@ -414,7 +414,7 @@ pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> Veri
 fn check_worktree(
     repository: &Repository,
     request: &VerificationRequest<'_>,
-) -> Result<(), String> {
+) -> Result<ReviewGuard, String> {
     let workspace = request.workspace;
     if workspace.task_id != request.task_id {
         return Err(format!(
@@ -448,10 +448,14 @@ fn check_worktree(
     {
         return Err("path and branch are not registered as this repository's worktree".into());
     }
-    let current_branch = crate::git::slot_git(
-        "read verification branch",
+    // Built from the slot once ownership holds: building it runs Git there.
+    let slot_repository = Repository::new(&recorded_path).map_err(|error| error.to_string())?;
+    let guard = ReviewGuard::for_repository(&slot_repository).map_err(|error| error.to_string())?;
+    let current_branch = guarded_slot_git(
+        &guard,
         &recorded_path,
-        ["branch", "--show-current"],
+        "read verification branch",
+        &["branch", "--show-current"],
     )
     .map_err(|error| error.to_string())?;
     if current_branch != workspace.branch {
@@ -460,10 +464,11 @@ fn check_worktree(
             workspace.branch
         ));
     }
-    let worktree_common_dir = crate::git::slot_git(
-        "read worktree common directory",
+    let worktree_common_dir = guarded_slot_git(
+        &guard,
         &recorded_path,
-        ["rev-parse", "--git-common-dir"],
+        "read worktree common directory",
+        &["rev-parse", "--git-common-dir"],
     )
     .map_err(|error| error.to_string())?;
     let worktree_common_dir = PathBuf::from(worktree_common_dir);
@@ -479,7 +484,7 @@ fn check_worktree(
     if worktree_common_dir != repository_common_dir {
         return Err("worktree is attached to a different Git repository".into());
     }
-    Ok(())
+    Ok(guard)
 }
 
 /// Suffix (`""` or `-N`) of a task branch named `<prefix><slug>[-N]`.
@@ -544,12 +549,14 @@ fn registered_worktree(
 
 fn check_candidate(
     repository: &Repository,
+    guard: &ReviewGuard,
     request: &VerificationRequest<'_>,
 ) -> (Option<String>, CheckOutcome) {
-    let candidate = match crate::git::slot_git(
-        "resolve verification candidate",
+    let candidate = match guarded_slot_git(
+        guard,
         request.worktree_path,
-        ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        "resolve verification candidate",
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
     ) {
         Ok(candidate) => candidate,
         Err(error) => return (None, CheckOutcome::Rejected(error.to_string())),
@@ -572,10 +579,11 @@ fn check_candidate(
             )),
         );
     }
-    match crate::git::slot_git(
-        "check verification worktree cleanliness",
+    match guarded_slot_git(
+        guard,
         request.worktree_path,
-        ["status", "--porcelain=v1", "--untracked-files=all"],
+        "check verification worktree cleanliness",
+        &["status", "--porcelain=v1", "--untracked-files=all"],
     ) {
         Ok(status) if status.is_empty() => (Some(candidate), CheckOutcome::Passed),
         Ok(status) => (
@@ -898,14 +906,16 @@ fn kill_process(child: &mut Child) {
 
 fn check_candidate_unchanged(
     repository: &Repository,
+    guard: &ReviewGuard,
     worktree_path: &Path,
     expected_branch: &str,
     expected_commit: &str,
 ) -> CheckOutcome {
-    let branch = match crate::git::slot_git(
-        "recheck verification branch",
+    let branch = match guarded_slot_git(
+        guard,
         worktree_path,
-        ["branch", "--show-current"],
+        "recheck verification branch",
+        &["branch", "--show-current"],
     ) {
         Ok(branch) => branch,
         Err(error) => return CheckOutcome::Rejected(error.to_string()),
@@ -915,10 +925,11 @@ fn check_candidate_unchanged(
             "branch moved from {expected_branch:?} to {branch:?} during verification"
         ));
     }
-    let commit = match crate::git::slot_git(
-        "recheck verification candidate",
+    let commit = match guarded_slot_git(
+        guard,
         worktree_path,
-        ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        "recheck verification candidate",
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
     ) {
         Ok(commit) => commit,
         Err(error) => return CheckOutcome::Rejected(error.to_string()),
@@ -928,10 +939,11 @@ fn check_candidate_unchanged(
             "branch moved from candidate {expected_commit} to {commit} during verification"
         ));
     }
-    let status = match crate::git::slot_git(
-        "recheck verification worktree cleanliness",
+    let status = match guarded_slot_git(
+        guard,
         worktree_path,
-        ["status", "--porcelain=v1", "--untracked-files=all"],
+        "recheck verification worktree cleanliness",
+        &["status", "--porcelain=v1", "--untracked-files=all"],
     ) {
         Ok(status) => status,
         Err(error) => return CheckOutcome::Rejected(error.to_string()),
@@ -942,10 +954,11 @@ fn check_candidate_unchanged(
             status.replace('\n', "; ")
         ));
     }
-    let common_dir = match crate::git::slot_git(
-        "recheck worktree common directory",
+    let common_dir = match guarded_slot_git(
+        guard,
         worktree_path,
-        ["rev-parse", "--git-common-dir"],
+        "recheck worktree common directory",
+        &["rev-parse", "--git-common-dir"],
     ) {
         Ok(common_dir) => PathBuf::from(common_dir),
         Err(error) => return CheckOutcome::Rejected(error.to_string()),
@@ -967,6 +980,17 @@ fn check_candidate_unchanged(
         return CheckOutcome::Rejected("worktree changed Git repositories".into());
     }
     CheckOutcome::Passed
+}
+
+/// [`crate::git::slot_git`] under `guard`, for a read of the candidate worktree.
+fn guarded_slot_git(
+    guard: &ReviewGuard,
+    slot: &Path,
+    step: &'static str,
+    args: &[&str],
+) -> Result<String, Error> {
+    let stdout = guarded_slot_git_bytes(guard, slot, step, args)?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
 }
 
 fn run_git(directory: &Path, args: &[&str], step: &'static str) -> Result<Output, Error> {
