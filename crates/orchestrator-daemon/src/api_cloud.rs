@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use orchestrator_cloud::{auth, import, source, submit, Client, Error as CloudError};
 use orchestrator_git::{
-    is_safe_branch_name, release_task_worktree, reopen_task_worktree, Released, Treehouse,
+    is_safe_branch_name, release_task_worktree, reopen_task_worktree, slot_git_command, Released,
+    Treehouse,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -262,14 +263,10 @@ impl DaemonApi {
     ) -> Result<PathBuf, RpcError> {
         let (root, treehouse) = self.review_pool()?;
         if let Some(slot) = leased_review_slot(&treehouse, &root, repository, &review.branch)? {
-            let head = Repository::new(&slot)
-                .and_then(|checkout| checkout.resolve_base_ref("HEAD"))
-                .map_err(|error| internal("cloud", &error))?;
-            return if head == review.sha {
-                Ok(slot)
-            } else {
-                Err(RpcError::InvalidParamsDetail(REVIEW_SLOT_MOVED.to_owned()))
-            };
+            if !slot_holds_review(&slot, review)? {
+                return Err(RpcError::InvalidParamsDetail(REVIEW_SLOT_MOVED.to_owned()));
+            }
+            return Ok(slot);
         }
         let in_use = repository
             .branch_checked_out(&review.branch)
@@ -507,6 +504,21 @@ fn leased_review_slot(
 /// Whether `branch` is a review branch, so a release names only those and never a task's slot.
 fn is_review_branch(branch: &str) -> bool {
     branch.starts_with("cloud-review/") && is_safe_branch_name(branch)
+}
+
+/// Whether the slot at `slot` has `review`'s branch checked out, at the reviewed commit. A detached or
+/// switched HEAD fails even when the commit matches, so a repeat never hands out another branch.
+fn slot_holds_review(slot: &Path, review: &import::ReviewRef) -> Result<bool, RpcError> {
+    let symbolic = slot_git_command(slot)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()
+        .map_err(|error| internal("cloud", &error))?;
+    let branch = format!("refs/heads/{}", review.branch);
+    let on_branch = String::from_utf8_lossy(&symbolic.stdout).trim() == branch;
+    let head = Repository::new(slot)
+        .and_then(|checkout| checkout.resolve_base_ref("HEAD"))
+        .map_err(|error| internal("cloud", &error))?;
+    Ok(on_branch && head == review.sha)
 }
 
 #[cfg(test)]
@@ -885,6 +897,22 @@ mod tests {
             &["for-each-ref", "refs/heads/cloud-review"],
         )
         .is_empty()
+    }
+
+    #[test]
+    fn a_slot_whose_head_left_the_review_branch_is_refused_not_reused() {
+        let (directory, api) = new_api(configured("https://control.example.invalid"));
+        let repository = registered_project(&api, directory.path());
+        let fetched = returned_run(directory.path(), &repository, &[("returned.txt", "returned\n")]);
+        let checkout = api.checkout_review(&repository, &fetched).unwrap();
+        let slot = PathBuf::from(checkout["path"].as_str().unwrap());
+        git(&slot, &["switch", "-q", "--detach"]);
+
+        assert_eq!(
+            api.checkout_review(&repository, &fetched).unwrap_err(),
+            RpcError::InvalidParamsDetail(REVIEW_SLOT_MOVED.to_owned())
+        );
+        assert_eq!(leased_slots(&api, &repository, &review_branch()).len(), 1);
     }
 
     #[test]
