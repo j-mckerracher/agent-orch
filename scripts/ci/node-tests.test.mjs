@@ -11,23 +11,23 @@ const spec = (o = {}) => tap(o).replace(/^# /gm, "ℹ ");
 test("both the TAP and the spec summary are read, with CRLF as well", () => {
   for (const text of [tap(), spec(), tap().replace(/\n/g, "\r\n"), spec().replace(/\n/g, "\r\n")]) {
     assert.deepEqual(nodeTestSummary(text), { tests: 52, pass: 52, fail: 0, cancelled: 0, skipped: 0, todo: 0 });
-    assert.deepEqual(checkNodeTests(text, { passed: 52 }), []);
+    assert.deepEqual(checkNodeTests(text), []);
   }
 });
 
-test("a wrong count, a failure, a cancellation, a skip or a todo is a problem", () => {
-  assert.match(checkNodeTests(tap(), { passed: 53 })[0], /pass is 52, expected 53/);
-  assert.match(checkNodeTests(tap({ tests: 53, fail: 1 }), { passed: 52 }).join(";"), /tests is 53.*fail is 1/);
+test("no passing test, a failure, a cancellation, a skip or a todo is a problem", () => {
+  assert.match(checkNodeTests(tap({ tests: 0, pass: 0 }))[0], /no test passed/);
+  assert.match(checkNodeTests(tap({ tests: 53, fail: 1 })).join(";"), /tests is 53, pass is 52.*fail is 1/);
   for (const key of ["cancelled", "skipped", "todo"]) {
-    assert.match(checkNodeTests(tap({ [key]: 1 }), { passed: 52 })[0], new RegExp(`${key} is 1, expected 0`));
+    assert.match(checkNodeTests(tap({ [key]: 1 }))[0], new RegExp(`${key} is 1, expected 0`));
   }
 });
 
 test("output without a summary proves nothing", () => {
-  const problems = checkNodeTests("ok 1 - x\n", { passed: 52 });
+  const problems = checkNodeTests("ok 1 - x\n");
   assert.equal(problems.length, 6);
   assert.match(problems[0], /no 'tests' summary line/);
-  assert.equal(checkNodeTests("", { passed: 52 }).length, 6);
+  assert.equal(checkNodeTests("").length, 6);
 });
 
 test("a counter in the middle of a line is not a summary line", () => {

@@ -23,7 +23,7 @@ node --test "scripts/**/*.test.mjs"
 node scripts/ci/run-gates.mjs --list
 ```
 
-This prints the gates for your platform. A gate passes only when its command exits 0 and its output has the expected counts and names, which live in `scripts/ci/expected.mjs`. When a change adds or removes tests, update them in the same pull request from real CI logs. Details are in [Release CI](release-ci.md).
+This prints the gates for your platform. A gate passes only when its command exits 0, at least one test passed, none failed, and every test named in `scripts/ci/windows-test-names.json` / `macos-test-names.json` reported ok. No test count is pinned, so adding a test needs no edit there; removing or renaming a listed test does. Details are in [Release CI](release-ci.md).
 
 ## Run the security scan
 
