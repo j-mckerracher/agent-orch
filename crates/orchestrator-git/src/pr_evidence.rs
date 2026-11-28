@@ -19,7 +19,7 @@ mod template;
 
 use std::num::NonZeroU32;
 
-use orchestrator_core::work_item::is_jira_key;
+use orchestrator_core::work_item::{is_jira_key, is_owner, is_repo};
 use thiserror::Error;
 
 pub use template::ChangeType;
@@ -38,8 +38,6 @@ pub const MAX_COMMAND_NAME_BYTES: usize = 512;
 const JIRA_BROWSE_URL: &str = "https://mccdh.atlassian.net/browse/";
 /// Prefix of the CI run links in the Workflow Runs section.
 const GITHUB_URL: &str = "https://github.com/";
-/// Longest GitHub owner or repository name that a run link accepts.
-const MAX_REPO_PART_BYTES: usize = 100;
 /// Credential prefixes in the forms providers issue them. Matched case-sensitively.
 const CREDENTIAL_PREFIXES: &[&str] = &[
     "ghp_",
@@ -142,7 +140,7 @@ pub struct RepoSlug {
 
 impl RepoSlug {
     pub fn parse(owner: &str, name: &str) -> Result<Self, EvidenceError> {
-        if !(is_repo_part(owner) && is_repo_part(name)) {
+        if !(is_owner(owner) && is_repo(name)) {
             return Err(EvidenceError::InvalidIdentifier { kind: "repository" });
         }
         Ok(Self {
@@ -541,16 +539,6 @@ fn checked(value: &str, valid: bool, kind: &'static str) -> Result<String, Evide
     } else {
         Err(EvidenceError::InvalidIdentifier { kind })
     }
-}
-
-fn is_repo_part(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_REPO_PART_BYTES
-        && value != "."
-        && value != ".."
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 fn is_lower_hex(byte: u8) -> bool {

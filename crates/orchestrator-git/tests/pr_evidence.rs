@@ -308,4 +308,9 @@ fn identifiers_accept_only_their_grammar() {
     assert!(CommitSha::parse(&BASE[..39]).is_err());
     assert!(RepoSlug::parse("..", "motif-mcao").is_err());
     assert!(RepoSlug::parse("mc-innersource", "motif mcao").is_err());
+    assert!(RepoSlug::parse("my.org", "motif-mcao").is_err());
+    assert!(RepoSlug::parse("my_org", "motif-mcao").is_err());
+    assert!(RepoSlug::parse(&"a".repeat(40), "motif-mcao").is_err());
+    assert!(RepoSlug::parse("mc-innersource", &"a".repeat(101)).is_err());
+    assert!(RepoSlug::parse("mc-innersource", "motif-mcao").is_ok());
 }

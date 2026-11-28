@@ -288,13 +288,15 @@ fn is_number(text: &str) -> bool {
     !text.is_empty() && text.len() <= 9 && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn is_owner(text: &str) -> bool {
+/// A GitHub owner: 1 to 39 ASCII letters, digits or hyphens.
+pub fn is_owner(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 39
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-fn is_repo(text: &str) -> bool {
+/// A GitHub repository name: 1 to 100 ASCII letters, digits, '-', '_' or '.', and not '.' or '..'.
+pub fn is_repo(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 100
         && text != "."
