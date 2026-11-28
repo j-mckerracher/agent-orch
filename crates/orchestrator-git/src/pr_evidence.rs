@@ -2,12 +2,17 @@
 //!
 //! The body is generated from typed fields only, so no text returned by a cloud
 //! run reaches it. Identifiers parse into newtypes that accept one grammar each.
-//! Free text, here the verification command names, is screened. A value with a
-//! URL, a credential shape or a non-printable character fails the whole build
-//! with an error that names the field and never the value. The build refuses
+//! The owner and the repository name also refuse a credential shape, because
+//! their grammars admit lowercase letters, digits and hyphens.
+//!
+//! A verification command renders as its program name and its first subcommand
+//! word, and nothing else. Each word must match an allowlist: a lowercase
+//! `[a-z][a-z0-9-]*` word of at most `MAX_COMMAND_WORD_BYTES` bytes, with no
+//! credential shape. Flags, values, paths, URLs, headers and assignments fail the
+//! allowlist, so they never render. A value that fails a check refuses the whole
+//! build, and the error names the field but never the value. The build refuses
 //! rather than redacts: a redacted body would look complete while hiding that a
-//! value was rejected. Screened text is escaped, so Markdown in it cannot open a
-//! heading, a comment or a block.
+//! value was rejected.
 //!
 //! The section order and checklist text follow the organization's pull request
 //! template. `tests/fixtures/org_pr_template.md` is the snapshot that the golden
@@ -32,14 +37,18 @@ pub const MAX_PR_BODY_BYTES: usize = 65_536;
 pub const VERIFICATION_LIST_BUDGET_BYTES: usize = 48 * 1024;
 /// Byte budget for the CI run link list.
 pub const RUN_LIST_BUDGET_BYTES: usize = 8 * 1024;
-/// Longest verification command name, in bytes, before escaping.
-pub const MAX_COMMAND_NAME_BYTES: usize = 512;
+/// Longest program or subcommand word the body renders, in bytes.
+pub const MAX_COMMAND_WORD_BYTES: usize = 32;
+/// Bytes allowed after the first letter of a command word. With that letter, this
+/// is the pattern `[a-z][a-z0-9-]*`, capped at `MAX_COMMAND_WORD_BYTES`.
+const COMMAND_WORD_BODY_BYTES: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-";
 
 /// Prefix of the Jira links in the Ticket section.
 const JIRA_BROWSE_URL: &str = "https://mccdh.atlassian.net/browse/";
 /// Prefix of the CI run links in the Workflow Runs section.
 const GITHUB_URL: &str = "https://github.com/";
-/// Credential prefixes in the forms providers issue them. Matched case-sensitively.
+/// Credential prefixes in the forms providers issue them. A value is refused when
+/// it contains one anywhere, matched case-sensitively.
 const CREDENTIAL_PREFIXES: &[&str] = &[
     "ghp_",
     "gho_",
@@ -48,6 +57,8 @@ const CREDENTIAL_PREFIXES: &[&str] = &[
     "ghr_",
     "github_pat_",
     "glpat-",
+    "npm_",
+    "eyJ",
     "AKIA",
     "AIza",
     "ya29.",
@@ -56,27 +67,6 @@ const CREDENTIAL_PREFIXES: &[&str] = &[
     "sk-ant-",
     "sk-proj-",
     "-----BEGIN",
-];
-/// Parameter names of signed URLs and authorization headers. Matched case-insensitively.
-/// Secret options and assignments are matched by `SENSITIVE_KEY_SUFFIXES` instead.
-const CREDENTIAL_MARKERS: &[&str] = &["x-amz-", "x-goog-", "bearer ", "authorization:"];
-/// Ends of option and assignment names whose value is a secret, matched on the name with
-/// separators removed and case folded: `--api-key`, `AWS_SECRET_ACCESS_KEY`, and the SAS `sig`.
-const SENSITIVE_KEY_SUFFIXES: &[&str] = &[
-    "accesskey",
-    "apikey",
-    "authorization",
-    "bearer",
-    "credential",
-    "credentials",
-    "passwd",
-    "password",
-    "privatekey",
-    "secret",
-    "secretkey",
-    "sig",
-    "signature",
-    "token",
 ];
 /// The fixed Testing line. The cloud manifest marks its tests as self-reported.
 const SELF_REPORTED_LINE: &str = "Tests were self-reported by the cloud run. The manifest marks them `self-reported` and `independent_verification` is false, so they are not independent verification.";
@@ -144,6 +134,15 @@ impl RepoSlug {
         if !(is_owner(owner) && is_repo(name)) {
             return Err(EvidenceError::InvalidIdentifier { kind: "repository" });
         }
+        // Both grammars admit lowercase letters, digits and hyphens, so a provider
+        // token can pass them, and the run links would then publish it.
+        for (field, value) in [("repository owner", owner), ("repository name", name)] {
+            if is_credential_shaped(value) {
+                return Err(EvidenceError::CredentialLike {
+                    field: field.to_owned(),
+                });
+            }
+        }
         Ok(Self {
             owner: owner.to_owned(),
             name: name.to_owned(),
@@ -173,11 +172,15 @@ pub enum TestProvenance {
     SelfReportedByCloudRun,
 }
 
-/// One verification command as the verification store recorded it.
+/// One verification command as the verification store recorded it. The caller passes
+/// the program and its first subcommand word only, never the argv that follows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationOutcome {
-    /// Program and arguments as the verifier recorded them. Screened before use.
-    pub name: String,
+    /// Program name, a bare word such as `cargo`. A path, a flag or a value is refused.
+    pub program: String,
+    /// First subcommand word, such as `test`, or `None` when the command has none. A flag
+    /// or a value is refused, so pass `None` when the next token is a flag.
+    pub subcommand: Option<String>,
     /// Process outcome, recorded beside the exit code: output-capture failure is `Failed` with exit 0.
     pub status: CommandStatus,
     /// Exit code, or `None` when the process was killed or never started.
@@ -208,10 +211,10 @@ pub struct Evidence {
 pub enum EvidenceError {
     #[error("{kind} is not in the expected form")]
     InvalidIdentifier { kind: &'static str },
-    #[error("{field} must be non-empty printable ASCII within its length limit")]
-    InvalidText { field: String },
-    #[error("{field} contains a URL, so the body is refused rather than redacted")]
-    UrlLike { field: String },
+    #[error(
+        "{field} is not a bare lowercase command word, so the body is refused rather than redacted"
+    )]
+    InvalidCommandWord { field: String },
     #[error("{field} looks like a credential, so the body is refused rather than redacted")]
     CredentialLike { field: String },
 }
@@ -326,7 +329,7 @@ fn workflow_runs(evidence: &Evidence) -> String {
 
 fn key_decisions(evidence: &Evidence) -> String {
     format!(
-        "## Key Decisions (AI Agents only)\n\n- Candidate `{}` is cloud run `{}`, attempt {}, on base `{}`. Import status: {}.\n- Tests are recorded as self-reported, because the cloud manifest marks them so.\n- Free text is screened and escaped. A URL or a credential-shaped value stops the build instead of being redacted.",
+        "## Key Decisions (AI Agents only)\n\n- Candidate `{}` is cloud run `{}`, attempt {}, on base `{}`. Import status: {}.\n- Tests are recorded as self-reported, because the cloud manifest marks them so.\n- Command names render through an allowlist: the program and its first subcommand word, each a lowercase word. Values, flags, URLs and headers never render. A value that fails the screen stops the build instead of being redacted.",
         evidence.candidate.as_str(),
         evidence.run.as_str(),
         evidence.attempt,
@@ -358,9 +361,10 @@ fn checklist() -> String {
     format!("## Checklist\n\n{}", groups.join("\n\n"))
 }
 
-/// A verification outcome whose name has passed screening. It borrows the input.
+/// A verification outcome whose command words have passed screening. It borrows the input.
 struct ScreenedOutcome<'a> {
-    name: &'a str,
+    program: &'a str,
+    subcommand: Option<&'a str>,
     status: CommandStatus,
     exit_status: Option<i32>,
     duration_ms: u64,
@@ -373,10 +377,17 @@ fn screen_outcomes(
         .iter()
         .enumerate()
         .map(|(index, outcome)| {
-            let name = screen_text(&outcome.name, MAX_COMMAND_NAME_BYTES)
-                .map_err(|fault| text_error(fault, format!("verification[{index}].name")))?;
+            let program = screen_word(&outcome.program, || {
+                format!("verification[{index}].program")
+            })?;
+            let subcommand = outcome
+                .subcommand
+                .as_deref()
+                .map(|word| screen_word(word, || format!("verification[{index}].subcommand")))
+                .transpose()?;
             Ok(ScreenedOutcome {
-                name,
+                program,
+                subcommand,
                 status: outcome.status,
                 exit_status: outcome.exit_status,
                 duration_ms: outcome.duration_ms,
@@ -385,130 +396,52 @@ fn screen_outcomes(
         .collect()
 }
 
-/// Why a free-text value was refused. It carries no value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TextFault {
-    Invalid,
-    Url,
-    Credential,
+/// Returns `word` when it is a bare command word with no credential shape. The field name
+/// is built only on refusal, and neither refusal carries the word.
+fn screen_word(word: &str, field: impl FnOnce() -> String) -> Result<&str, EvidenceError> {
+    if !is_command_word(word) {
+        return Err(EvidenceError::InvalidCommandWord { field: field() });
+    }
+    if is_credential_shaped(word) {
+        return Err(EvidenceError::CredentialLike { field: field() });
+    }
+    Ok(word)
 }
 
-fn text_error(fault: TextFault, field: String) -> EvidenceError {
-    match fault {
-        TextFault::Invalid => EvidenceError::InvalidText { field },
-        TextFault::Url => EvidenceError::UrlLike { field },
-        TextFault::Credential => EvidenceError::CredentialLike { field },
+/// True for a bare command word: `[a-z][a-z0-9-]*`, at most `MAX_COMMAND_WORD_BYTES` bytes.
+/// Flags, paths, URLs, headers, assignments, values and whitespace all fail it.
+fn is_command_word(word: &str) -> bool {
+    match word.as_bytes().split_first() {
+        Some((first, rest)) => {
+            word.len() <= MAX_COMMAND_WORD_BYTES
+                && first.is_ascii_lowercase()
+                && rest
+                    .iter()
+                    .all(|byte| COMMAND_WORD_BODY_BYTES.contains(byte))
+        }
+        None => false,
     }
 }
 
-/// Refuses a free-text value that is empty, too long, not printable ASCII, or that
-/// has a URL or a credential shape. Control characters are refused, not trimmed, so a
-/// trailing newline cannot vanish. Only spaces at the ends are trimmed. Nothing is redacted.
-fn screen_text(value: &str, max_bytes: usize) -> Result<&str, TextFault> {
-    let printable = value.bytes().all(|byte| (0x20..=0x7E).contains(&byte));
-    if !printable || value.len() > max_bytes {
-        return Err(TextFault::Invalid);
-    }
-    let text = value.trim_matches(' ');
-    if text.is_empty() {
-        return Err(TextFault::Invalid);
-    }
-    if has_url_shape(text) {
-        return Err(TextFault::Url);
-    }
-    let lowered = text.to_ascii_lowercase();
-    let credential = CREDENTIAL_PREFIXES
+/// True when `text` contains a known credential prefix. Matching anywhere, not only at the
+/// start, fails closed.
+fn is_credential_shaped(text: &str) -> bool {
+    CREDENTIAL_PREFIXES
         .iter()
         .any(|prefix| text.contains(prefix))
-        || CREDENTIAL_MARKERS
-            .iter()
-            .any(|marker| lowered.contains(marker))
-        || names_a_secret(text);
-    if credential {
-        return Err(TextFault::Credential);
-    }
-    Ok(text)
-}
-
-/// True for text that carries a URL: a scheme, a protocol-relative `//`, a `host.tld/path`
-/// form, or a query with `key=value` pairs. A schemeless signed URL matches one of these.
-fn has_url_shape(text: &str) -> bool {
-    text.contains("://")
-        || text.contains("//")
-        || text
-            .find('?')
-            .is_some_and(|query| text[query..].contains('='))
-        || text.split_whitespace().any(looks_like_host_and_path)
-}
-
-/// True for `label.label.tld/...`: a dotted host whose last label is alphabetic, before the first slash.
-fn looks_like_host_and_path(token: &str) -> bool {
-    let Some((host, _path)) = token.split_once('/') else {
-        return false;
-    };
-    let labels: Vec<&str> = host.split('.').collect();
-    labels.len() >= 2
-        && labels.iter().all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-        && labels
-            .last()
-            .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
-}
-
-/// True when a word names a secret: `--key value`, `--key=value`, or `KEY=value`.
-fn names_a_secret(text: &str) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    words.iter().enumerate().any(|(index, word)| {
-        let bare = word.trim_start_matches('-');
-        let (key, assigned) = match bare.split_once('=') {
-            Some((key, _value)) => (key, true),
-            None => (bare, false),
-        };
-        let option_value = word.starts_with('-')
-            && words
-                .get(index + 1)
-                .is_some_and(|next| !next.starts_with('-'));
-        is_secret_key(key) && (assigned || option_value)
-    })
-}
-
-/// True when the name, with separators removed and case folded, ends with a sensitive suffix.
-fn is_secret_key(key: &str) -> bool {
-    let folded: String = key
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    SENSITIVE_KEY_SUFFIXES
-        .iter()
-        .any(|suffix| folded.ends_with(suffix))
-}
-
-/// Backslash-escapes every ASCII punctuation character, so no Markdown construct
-/// can start in the text. Screened text is printable ASCII, so this is complete.
-fn escape_markdown(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if ch.is_ascii_punctuation() {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
 }
 
 fn outcome_line(outcome: &ScreenedOutcome<'_>) -> String {
+    let command = match outcome.subcommand {
+        Some(word) => format!("{} {word}", outcome.program),
+        None => outcome.program.to_owned(),
+    };
     let exit = match outcome.exit_status {
         Some(code) => format!("exit {code}"),
         None => "no exit status".to_owned(),
     };
     format!(
-        "- {} - {}, {exit}, {} ms",
-        escape_markdown(outcome.name),
+        "- {command} - {}, {exit}, {} ms",
         status_label(outcome.status),
         outcome.duration_ms
     )
