@@ -1129,9 +1129,10 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
             Ok(_) => return,
             Err(error) => LaunchFailure::Fault(map_store_error(error)),
         },
+        Err(LaunchFailure::Refused(refusal)) if refusal.retryable() => return,
         Err(failure) => failure,
     };
-    record_run_failure(store, diag, task_id, &failure);
+    record_run_failure(store, &config.diagnostics, task_id, &failure);
 }
 
 /// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the transfer config,
