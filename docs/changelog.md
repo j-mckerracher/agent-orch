@@ -5,6 +5,15 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.62](https://github.com/mc-innersource/motif-mcao/compare/v0.1.61...v0.1.62) (2026-11-28)
+
+
+### Build
+
+* **smoke:** DPES-1106 - Add a local smoke test instance launcher ([330fb82](https://github.com/mc-innersource/motif-mcao/commit/330fb828e77b798cfcf271ed440da4c3217d556a))
+* **smoke:** DPES-1106 - Add a local smoke test instance launcher ([a3e0963](https://github.com/mc-innersource/motif-mcao/commit/a3e0963f44d2cc7b6c64a5eb84055b86122ed9ce))
+* **smoke:** DPES-1106 - Harden the smoke launcher against review findings ([348e417](https://github.com/mc-innersource/motif-mcao/commit/348e4171a99a28ed4235c210490929a7aee2e5a1))
+
 ## [0.1.61](https://github.com/mc-innersource/motif-mcao/compare/v0.1.60...v0.1.61) (2026-11-27)
 
 
