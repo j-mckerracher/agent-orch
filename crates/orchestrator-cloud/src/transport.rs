@@ -302,9 +302,12 @@ pub fn fetch_bounded(agent: &ureq::Agent, url: &str, max_bytes: u64) -> Result<O
         .limit(max_bytes)
         .read_to_vec()
         .map(Some)
-        .map_err(|_| {
-            Error::Local(
-                "a download failed or was larger than the size its result recorded".to_owned(),
-            )
+        .map_err(|error| match error {
+            // A body larger than the size its result recorded is a permanent mismatch.
+            ureq::Error::BodyExceedsLimit(_) => {
+                Error::Local("a download was larger than the size its result recorded".to_owned())
+            }
+            // Any other read failure interrupted the transfer, so no complete answer arrived and the import retries.
+            _ => Error::NoAnswer,
         })
 }
