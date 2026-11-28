@@ -83,7 +83,8 @@ impl SqliteStore {
         })
     }
 
-    /// Records whether an earlier send under `task_id`'s request id may have started a run the record does not hold.
+    /// Sets or clears the record that an earlier send under `task_id`'s request id may have started a run the record
+    /// does not hold. A missing row is an error, as `start_cloud_run` treats it: the record must not be a silent no-op.
     pub fn set_cloud_outcome_unknown(
         &self,
         task_id: &str,
@@ -91,11 +92,18 @@ impl SqliteStore {
     ) -> Result<(), StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
-            sqlx::query("UPDATE cloud_requests SET outcome_unknown = ? WHERE task_id = ?")
-                .bind(i64::from(unknown))
-                .bind(task_id)
-                .execute(&pool)
-                .await?;
+            let stored =
+                sqlx::query("UPDATE cloud_requests SET outcome_unknown = ? WHERE task_id = ?")
+                    .bind(i64::from(unknown))
+                    .bind(task_id.clone())
+                    .execute(&pool)
+                    .await?;
+            if stored.rows_affected() != 1 {
+                return Err(StoreError::RecordNotFound {
+                    entity: "cloud_request",
+                    id: task_id,
+                });
+            }
             Ok(())
         })
     }
@@ -104,13 +112,19 @@ impl SqliteStore {
     pub fn cloud_outcome_unknown(&self, task_id: &str) -> Result<bool, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
-            Ok(sqlx::query_scalar::<_, i64>(
+            let flag = sqlx::query_scalar::<_, i64>(
                 "SELECT outcome_unknown FROM cloud_requests WHERE task_id = ?",
             )
-            .bind(task_id)
+            .bind(task_id.clone())
             .fetch_optional(&pool)
-            .await?
-            .is_some_and(|flag| flag != 0))
+            .await?;
+            match flag {
+                Some(flag) => Ok(flag != 0),
+                None => Err(StoreError::RecordNotFound {
+                    entity: "cloud_request",
+                    id: task_id,
+                }),
+            }
         })
     }
 
@@ -276,18 +290,21 @@ impl SqliteStore {
     }
 
     /// Starts a cloud task as `run_id`: `Queued -> Running`, journaled as `ExecutionStarted` with the
-    /// run id. The run id lands on the request row, and the task's cloud attempt is recorded as
-    /// `Running`, all in one transaction with the state change (DPES-882).
+    /// run id. The run id lands on the request row, which also clears its record of a possibly unknown outcome
+    /// (DPES-881). The task's cloud attempt is recorded as `Running`, all in one transaction with the state change
+    /// (DPES-882).
     pub fn start_cloud_run(&self, task_id: &str, run_id: &str) -> Result<AuditEvent, StoreError> {
         let task_id = task_id.to_owned();
         let run_id = run_id.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let stored = sqlx::query("UPDATE cloud_requests SET run_id = ? WHERE task_id = ?")
-                .bind(run_id.clone())
-                .bind(task_id.clone())
-                .execute(&mut *transaction)
-                .await?;
+            let stored = sqlx::query(
+                "UPDATE cloud_requests SET run_id = ?, outcome_unknown = 0 WHERE task_id = ?",
+            )
+            .bind(run_id.clone())
+            .bind(task_id.clone())
+            .execute(&mut *transaction)
+            .await?;
             if stored.rows_affected() != 1 {
                 return Err(StoreError::RecordNotFound {
                     entity: "cloud_request",

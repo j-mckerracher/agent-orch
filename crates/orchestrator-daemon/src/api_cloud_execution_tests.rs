@@ -617,6 +617,7 @@ fn a_lost_answer_is_retried_with_the_same_uuid_and_the_same_source() {
     let receipt = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |attempt| {
             sent.push((
                 attempt.request_uuid.clone(),
@@ -628,6 +629,7 @@ fn a_lost_answer_is_retried_with_the_same_uuid_and_the_same_source() {
                 Ok(json!({"run_id": RUN_ID}))
             }
         },
+        |_| Ok(()),
         |_, _| panic!("a lost answer mints no fresh request id"),
         |pause| pauses.push(pause),
     )
@@ -645,10 +647,12 @@ fn exhausted_lost_answers_are_a_refusal_and_back_off_by_doubling() {
     let failure = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |_| {
             sent += 1;
             Err(CloudError::NoAnswer)
         },
+        |_| Ok(()),
         |_, _| panic!("no expired id"),
         |pause| pauses.push(pause),
     )
@@ -672,6 +676,7 @@ fn an_expired_request_id_is_rotated_and_the_rotated_id_is_submitted_again() {
     let receipt = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |attempt| {
             sent.push(attempt.request_uuid.clone());
             if sent.len() == 1 {
@@ -680,6 +685,7 @@ fn an_expired_request_id_is_rotated_and_the_rotated_id_is_submitted_again() {
                 Ok(json!({"run_id": RUN_ID}))
             }
         },
+        |_| Ok(()),
         |expired, fresh| {
             assert_eq!(expired, "uuid-1");
             rotated.push(fresh.to_owned());
@@ -704,10 +710,12 @@ fn a_durable_count_past_the_cap_is_refused_without_sending() {
     let failure = submit_attempts(
         &mut request,
         || Ok(CLOUD_SUBMIT_ATTEMPTS + 1),
+        || Ok(()),
         |_| {
             sent += 1;
             Ok(json!({}))
         },
+        |_| Ok(()),
         |_, _| panic!("no rotation past the cap"),
         |_| {},
     )
@@ -726,10 +734,12 @@ fn any_other_refusal_is_permanent_with_no_retry_and_no_new_uuid() {
     let failure = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |_| {
             sent += 1;
             Err(http("invalid_request"))
         },
+        |_| Ok(()),
         |_, _| panic!("a permanent refusal mints no fresh request id"),
         |_| {},
     )
@@ -739,6 +749,43 @@ fn any_other_refusal_is_permanent_with_no_retry_and_no_new_uuid() {
         failure,
         LaunchFailure::Refused(CloudRefusal::SubmitRejected { .. })
     ));
+}
+
+#[test]
+fn a_send_is_not_made_when_its_outcome_cannot_be_marked_unknown() {
+    let mut request = submit_request();
+    let failure = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        || Err(LaunchFailure::Fault(RpcError::Internal)),
+        |_| panic!("no send goes out before its outcome is marked unknown"),
+        |_| Ok(()),
+        |_, _| panic!("no rotation without a marked outcome"),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(matches!(failure, LaunchFailure::Fault(RpcError::Internal)));
+}
+
+#[test]
+fn a_failed_settlement_after_an_unknown_outcome_stops_before_another_send_or_rotation() {
+    let mut request = submit_request();
+    let mut sent = 0;
+    let failure = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        || Ok(()),
+        |_| {
+            sent += 1;
+            Err(CloudError::NoAnswer)
+        },
+        |_| Err(LaunchFailure::Fault(RpcError::Internal)),
+        |_, _| panic!("a launch whose outcome is unrecorded mints no fresh request id"),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(sent, 1);
+    assert!(matches!(failure, LaunchFailure::Fault(RpcError::Internal)));
 }
 
 #[test]
