@@ -46,9 +46,6 @@ pub enum CloudRefusal {
     SubmitAttemptsExhausted { attempts: u32 },
     /// The service refused the submit with a code the protocol does not retry. Permanent.
     SubmitRejected { detail: String },
-    /// The orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B): a run it started would
-    /// have no one to settle it. Permanent until then. A user's `cloud.submit` is not refused by it.
-    LaunchNeedsReconciler,
 }
 
 impl CloudRefusal {

@@ -2076,25 +2076,22 @@ fn an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given() {
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 
-/// The orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B). A queued cloud task the
-/// dispatcher reaches fails with that typed refusal, journaled with its reason, before anything is claimed, uploaded
-/// or started.
+/// Once the reconciler ships, an orchestrator launch of a granted queued cloud task starts a worker. Nothing is
+/// uploaded or settled before the worker runs (DPES-882 Part B).
 #[test]
-fn an_orchestrator_launch_of_a_queued_cloud_task_fails_with_the_reconciler_refusal() {
+fn an_orchestrator_launch_of_a_queued_cloud_task_starts_a_worker() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = cloud_task_id(&api);
     let spawns = std::cell::Cell::new(0);
-    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+    dispatch_cloud_queue(&api.store, &api.config, &|work| {
         spawns.set(spawns.get() + 1);
-        Err(std::io::Error::other("no worker may start"))
+        // The worker is dropped unrun: this test checks the dispatch, not the submit.
+        drop(work);
+        Ok(std::thread::spawn(|| {}))
     });
-    assert_eq!(spawns.get(), 0);
-    let task = api.store.get(&id).unwrap();
-    assert_eq!(task.state, TaskState::Failed);
-    let reason = task.attempts[0].failure_reason.clone().unwrap_or_default();
-    assert!(reason.contains("LaunchNeedsReconciler"), "{reason}");
-    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
+    assert_eq!(spawns.get(), 1);
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 

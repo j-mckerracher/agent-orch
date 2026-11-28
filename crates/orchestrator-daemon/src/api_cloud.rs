@@ -513,9 +513,6 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::SubmitRejected { .. } => {
             RpcError::InvalidParamsDetail("the cloud refused the submit".to_owned())
         }
-        CloudRefusal::LaunchNeedsReconciler => RpcError::InvalidParamsDetail(
-            "the orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B)".to_owned(),
-        ),
     }
 }
 
@@ -855,35 +852,15 @@ pub(super) fn dispatch_cloud_queue(
     }
 }
 
-/// Lifted when Part B ships the run reconciler (DPES-882). Until then the orchestrator launches no cloud run: a run it
-/// started would have no one to settle it. A user's `cloud.submit` does not come through here.
-const ORCHESTRATOR_LAUNCH_ENABLED: bool = false;
-
-/// Whether the task's project and kind still grant cloud execution, read for this one task (DPES-882).
-fn task_grant_holds(store: &SqliteStore, task_id: &str) -> Result<bool, RpcError> {
-    let task = store.get(task_id).map_err(map_store_error)?;
-    let envelope = envelope_for(
-        store,
-        Some(task.contract.project_id.as_str()),
-        task.contract.kind,
-    )
-    .map_err(map_store_error)?;
-    Ok(envelope.execution_grants(ExecutionTarget::Cloud))
-}
-
-/// Starts the worker that submits `task_id`, unless the launch is not enabled, or the run room or a claim refuses it
-/// (DPES-882). The worker's handle is returned so a caller can wait for it; the dispatcher drops it, which detaches
-/// the worker. A worker that cannot start drops its claim with the closure, so nothing stays held.
+/// Starts the worker that submits `task_id`, unless the run room or a claim refuses it (DPES-882). The worker's
+/// handle is returned so a caller can wait for it; the dispatcher drops it, which detaches the worker. A worker that
+/// cannot start drops its claim with the closure, so nothing stays held.
 pub(super) fn start_cloud_upload(
     store: &Arc<SqliteStore>,
     config: &ExecutorConfig,
     task_id: &str,
     spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
 ) -> Result<Option<JoinHandle<()>>, LaunchFailure> {
-    // Authority first: a task whose grant is gone is not a launch, so its worker cancels it and uploads nothing.
-    if !ORCHESTRATOR_LAUNCH_ENABLED && task_grant_holds(store, task_id)? {
-        return Err(LaunchFailure::Refused(CloudRefusal::LaunchNeedsReconciler));
-    }
     let claim = UploadClaim::take_upload(
         &config.cloud_uploads,
         store,
