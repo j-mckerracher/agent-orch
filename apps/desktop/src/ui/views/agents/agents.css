@@ -1,5 +1,9 @@
 /* Agents view and task detail. Reads theme tokens only; the page frame, rows and tabs reuse the ws- classes. */
 
+.agents-cloud {
+  margin-top: 16px;
+}
+
 .agents-filter {
   display: flex;
   flex-wrap: wrap;
