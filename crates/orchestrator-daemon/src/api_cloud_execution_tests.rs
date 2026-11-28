@@ -304,13 +304,13 @@ fn cloud_count_overrides_are_accepted_only_from_one_to_their_ceiling() {
     let defaults = CloudCaps::default();
     assert_eq!(CloudCaps::from_vars(environment(&[])), Ok(defaults));
     let raised = CloudCaps::from_vars(environment(&[
-        ("AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS", "2560"),
-        ("AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS", "100000"),
+        ("AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS", "10000"),
+        ("AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS", "1000000"),
     ]))
     .unwrap();
-    assert_eq!(raised.max_concurrent, 2_560);
-    assert_eq!(raised.max_queued, 100_000);
-    for refused in ["0", "2561", "many", "-1"] {
+    assert_eq!(raised.max_concurrent, 10_000);
+    assert_eq!(raised.max_queued, 1_000_000);
+    for refused in ["0", "10001", "many", "-1"] {
         assert!(
             CloudCaps::from_vars(environment(&[(
                 "AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS",
@@ -322,7 +322,7 @@ fn cloud_count_overrides_are_accepted_only_from_one_to_their_ceiling() {
     }
     assert!(CloudCaps::from_vars(environment(&[(
         "AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS",
-        "100001"
+        "1000001"
     )]))
     .is_err());
 }
@@ -346,9 +346,13 @@ fn a_missing_cloud_setting_fails_the_task_before_any_export_or_upload() {
 
 #[test]
 fn an_origin_with_credentials_is_refused_and_never_stripped() {
-    assert!(origin_repository_from_url(
-        concat!("https://", "x-access-token", ":", "fixture-value", "@github.com/octo/demo.git")
-    )
+    assert!(origin_repository_from_url(concat!(
+        "https://",
+        "x-access-token",
+        ":",
+        "fixture-value",
+        "@github.com/octo/demo.git"
+    ))
     .is_err());
     assert!(origin_repository_from_url("https://user@github.com/octo/demo").is_err());
     assert!(origin_repository_from_url("ssh://git@github.com/octo/demo.git").is_err());
@@ -383,7 +387,13 @@ fn a_task_whose_origin_carries_credentials_fails_before_any_upload() {
             "remote",
             "set-url",
             "origin",
-            concat!("https://", "user", ":", "token", "@github.com/octo/demo.git"),
+            concat!(
+                "https://",
+                "user",
+                ":",
+                "token",
+                "@github.com/octo/demo.git"
+            ),
         ],
     );
     api.submit_task(submit_params(Some("cloud"))).unwrap();

@@ -413,4 +413,57 @@ mod tests {
             "the page sorts its matches instead of reading them in rowid order: {page:?}"
         );
     }
+
+    #[test]
+    fn a_very_large_cloud_queue_stays_bounded() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let state = encode(&TaskState::Queued).unwrap();
+        store
+            .call(|pool| async move {
+                let mut transaction = pool.begin().await?;
+                sqlx::query(
+                    "INSERT INTO projects (id, root_path, settings) \
+                     VALUES ('p1', '/work/p1', '{}')",
+                )
+                .execute(&mut *transaction)
+                .await?;
+                for index in 0..5_000 {
+                    sqlx::query(
+                        "INSERT INTO tasks (id, project_id, state, contract_json, version) \
+                         VALUES (?, 'p1', ?, ?, 1)",
+                    )
+                    .bind(format!("task-{index:05}"))
+                    .bind(state.as_str())
+                    .bind(r#"{"execution_target":"cloud"}"#)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+                transaction.commit().await?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(
+            store.count_cloud_tasks(TaskState::Queued, 100).unwrap(),
+            101
+        );
+
+        let first = store.cloud_task_page(TaskState::Queued, 0, 50).unwrap();
+        let cursor = first.last().unwrap().0;
+        let second = store
+            .cloud_task_page(TaskState::Queued, cursor, 50)
+            .unwrap();
+        assert_eq!(first.len(), 50);
+        assert_eq!(second.len(), 50);
+        let rows: Vec<(i64, String)> = first.into_iter().chain(second).collect();
+        assert!(
+            rows.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "the pages are not in rowid order"
+        );
+        // Rowids follow insertion order, so the two pages read task-00000..task-00099 exactly.
+        let ids: Vec<String> = rows.into_iter().map(|(_, id)| id).collect();
+        let expected: Vec<String> = (0..100).map(|index| format!("task-{index:05}")).collect();
+        assert_eq!(ids, expected);
+    }
 }
