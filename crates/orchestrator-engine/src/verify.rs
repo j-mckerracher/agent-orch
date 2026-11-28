@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::assignment_reassessment::{reassess, Reassessment};
-use orchestrator_core::contract::VerificationPolicy;
+use orchestrator_core::contract::{ExecutionTarget, VerificationPolicy};
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{AttemptState, TaskState};
 use orchestrator_core::verification_selection::{
@@ -120,6 +120,8 @@ pub fn pending_verifications(store: &SqliteStore) -> Result<Vec<(String, String)
     Ok(tasks
         .into_iter()
         .filter(|task| task.state == TaskState::Verifying)
+        // A cloud candidate waits for its approval, so a restart never resumes it here (DPES-882).
+        .filter(|task| task.contract.execution_target != Some(ExecutionTarget::Cloud))
         .filter_map(|task| {
             let attempt_id = task
                 .attempts
