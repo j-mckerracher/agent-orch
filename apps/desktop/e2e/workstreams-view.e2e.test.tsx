@@ -28,6 +28,7 @@ describe("WorkstreamsView over the real daemon", () => {
       await api.projectsRegister(daemon.repo);
       const task = await api.tasksSubmit("ws-view-submit", {
         project_id: realpathSync(daemon.repo),
+        execution_target: "local",
         parent_id: null,
         objective: "Prove the view",
         kind: "Implement",

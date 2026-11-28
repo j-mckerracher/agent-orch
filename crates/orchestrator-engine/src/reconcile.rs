@@ -13,7 +13,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use orchestrator_core::contract::ExecutionTarget;
 use orchestrator_core::identity::ProcessClassification;
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{AttemptState, AuditEvent, SessionState, TaskEvent, TaskState};
@@ -31,7 +30,7 @@ use orchestrator_runtime::reconcile::{
 };
 use orchestrator_store::{CancellationStatus, SqliteStore, Store};
 
-/// Reconciles every unfinished record against actual process, Git and delivery
+/// Reconciles every unfinished local record against actual process, Git and delivery
 /// state. `Ok` means scheduling may resume; `Err` carries every blocker.
 pub fn reconcile_before_scheduling(store: &SqliteStore) -> Result<(), String> {
     reconcile_before_scheduling_with(store, &Diagnostics::stderr())
@@ -49,8 +48,10 @@ pub fn reconcile_before_scheduling_with(
     // first could pair a stale mid-finish task with an owner that has since
     // closed, which reports a spurious blocker or a terminal-session error.
     let finishing = tasks_with_live_owner(store)?;
+    // Local records only: a cloud run has no local session, workspace or delivery step, so
+    // there is nothing here to resolve for it (DPES-882).
     let tasks = store
-        .list()
+        .list_local_tasks()
         .map_err(|error| format!("cannot list tasks for reconciliation: {error}"))?;
     let mut workspaces_by_task: BTreeMap<String, Vec<Workspace>> = BTreeMap::new();
     for workspace in store
@@ -160,17 +161,13 @@ pub fn reconcile_before_scheduling_with(
                 task.contract.id
             ));
         }
-        // A cloud task runs with no local session, so the two no-session checks below skip it.
-        let local = task.contract.execution_target != Some(ExecutionTarget::Cloud);
         if task.state == TaskState::Running && unfinished.is_empty() {
-            if local {
-                other_records.push(ReconciliationResolution::Ambiguous);
-                blockers.push(format!(
-                    "task {} is Running without an unfinished session",
-                    task.contract.id
-                ));
-            }
-        } else if local {
+            other_records.push(ReconciliationResolution::Ambiguous);
+            blockers.push(format!(
+                "task {} is Running without an unfinished session",
+                task.contract.id
+            ));
+        } else {
             // An attempt that never finished (Pending or Running) must have an
             // unfinished session; otherwise nobody owns it and its owner cannot
             // be proven gone. A CandidateReady attempt is a settled candidate

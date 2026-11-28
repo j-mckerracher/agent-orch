@@ -25,11 +25,10 @@ run always completes.
 ## Gates
 
 `scripts/ci/gates.mjs` defines the gates as data; `scripts/ci/run-gates.mjs` runs them;
-`scripts/ci/parse.mjs` judges the output; `scripts/ci/expected.mjs` holds every expected count and
-the clippy baseline. A gate passes only when the command exits 0 within its time limit, **no
-process of the run survives it**, **and** the output matches the expected shape: test counts, the `running N tests`
-sequence, named tests, `Compiling` lines for a build gate (so a cached target cannot pass), the
-Vitest file and test counts, and the artifact. Nothing is retried. A gate whose prerequisite did
+`scripts/ci/parse.mjs` judges the output. A gate passes only when the command exits 0 within its time limit, **no
+process of the run survives it**, **and** the output matches the expected shape: at least one passing test and no
+failure, every test in the gate's name list reporting `ok`, `Compiling` lines for a build gate (so a cached
+target cannot pass), the Vitest file and test counts, and the artifact. Nothing is retried. A gate whose prerequisite did
 not pass is `SKIPPED`: it was not measured, so it is never a pass. The run's overall verdict is `FAIL` (exit
 
 1) if any gate or harness check failed, else `INCONCLUSIVE` (exit 2) if any gate was `SKIPPED` or none ran, else
@@ -157,22 +156,14 @@ while a descendant keeps its output pipes open ends 5 s after the exit (the gate
 survivor is reported) instead of waiting for the job timeout; a timeout kill ends the run within
 10 s.
 
-### Changing a count or the baseline
+### Changing a name list or the baseline
 
-After a CI run reports a count mismatch, download its evidence and let the tool rewrite the pins:
-
-```sh
-gh run download <run-id> -D /tmp/evidence
-node scripts/ci/sync-expected.mjs /tmp/evidence/gate-evidence-* --dry-run   # then again without --dry-run
-```
-
-It updates `scripts/ci/expected.mjs` and the matching list in `scripts/ci/windows-test-names.json` /
-`macos-test-names.json` from the measured output, reads only gates that exited 0 with no failed test, and
-refuses a run with fewer tests than the pins unless `--allow-removals` is given. Windows counts come from the
-Windows artifacts, macOS counts from the `gate-evidence-macos-*` artifacts; run it on both. `node --test "scripts/**/*.test.mjs"`
-still fails when a total, a sequence and a name list disagree. Measure on the platform; do not edit to fit a run. The two
-`single_match` baseline lines in `supervisor.rs` are `CLIPPY_BASELINE` there: they are
-`#[cfg(windows)]` code, so only the Windows `clippy-scoped` gate can show them as new.
+No test count is pinned, so adding a test edits nothing. A test gate fails when no test passed, when any test failed,
+or when a test named in `scripts/ci/windows-test-names.json` / `macos-test-names.json` is missing or did not report
+`ok`. Removing or renaming a listed test therefore needs the same edit to the list, in the same pull request; add a
+new name only to make CI refuse its removal later. The two `single_match` baseline lines in `supervisor.rs` are
+`CLIPPY_BASELINE` in `scripts/ci/gates.mjs`: they are `#[cfg(windows)]` code, so only the Windows `clippy-scoped` gate
+can show them as new. The Priority 12 and M7 notes below record counts that were pinned when they were written.
 
 **Priority 12 merge** (M6-01 security, M6-02 CI and M6-03 diagnostics on the M5-05 round 5 source)
 set the current values in `expected.mjs` and the name lists: `daemon-tests` Windows `[50,4,0,1]`/55
@@ -582,9 +573,9 @@ the M6-02 owner.
    `windows-transport-tests`, `git-lib-tests`, `private-fs-tests`, `store-tests`, `lock-takeover-test`,
    `diagnostics-tests`, `cli-build`, `p12-windows-checks` and `desktop-package-win`.
 5. `$env:CI = "true"; node scripts/ci/run-gates.mjs --evidence-dir <new> --target-dir <new empty> --test-tmp <new>`
-   Expected: every gate `PASS` with the derived counts in the gate table, `OVERALL: PASS` and exit 0. Any
-   `SKIPPED` gate is `INCONCLUSIVE`, not a pass: fix the failing prerequisite and run again. A count mismatch is a
-   finding: report it; do not edit `scripts/ci/expected.mjs` to fit.
+   Expected: every gate `PASS`, `OVERALL: PASS` and exit 0. Any
+   `SKIPPED` gate is `INCONCLUSIVE`, not a pass: fix the failing prerequisite and run again. A failing named test is a
+   finding: report it; do not edit the name lists to fit.
 6. Confirm `git-config`, `gitattributes-before/after` and `source-status-before/after` pass, that
    every `<gate>.survivors.txt` says `none`, and that the run leaves the tree clean.
 7. With a throwaway test certificate (never a real one), run
