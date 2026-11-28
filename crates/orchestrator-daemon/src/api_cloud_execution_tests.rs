@@ -2307,3 +2307,16 @@ fn a_retry_after_an_unknown_upload_or_an_unstarted_run_resends_the_same_request_
     refused_then_retried(|| Err(http("upload_unknown")));
     refused_then_retried(|| Err(http("start_not_accepted")));
 }
+
+#[test]
+fn a_task_only_submit_replays_its_stored_receipt_after_the_origin_is_gone() {
+    let (repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let first = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    git(repository.path(), &["remote", "remove", "origin"]);
+    let replayed = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(replayed, first);
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}

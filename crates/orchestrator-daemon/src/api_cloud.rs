@@ -62,6 +62,25 @@ pub(super) struct SubmitParams {
     origin_repository: Option<String>,
 }
 
+impl SubmitParams {
+    /// Whether the submit names no value but its task and, optionally, its request id: the daemon derives every other
+    /// value (DPES-882 decision 008).
+    fn names_only_the_task(&self) -> bool {
+        self.assignment_id.is_none()
+            && self.repo.is_none()
+            && self.commit.is_none()
+            && self.task_file.is_none()
+            && self.target.is_none()
+            && self.harness.is_none()
+            && self.model.is_none()
+            && self.thinking.is_none()
+            && self.toolchain_profile.is_none()
+            && self.max_runtime_seconds.is_none()
+            && self.workflow_correlation.is_none()
+            && self.origin_repository.is_none()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunParams {
@@ -654,6 +673,9 @@ impl DaemonApi {
         request: &SubmitParams,
         connect: impl FnOnce() -> Result<U, RpcError>,
     ) -> Result<Value, RpcError> {
+        if let Some(receipt) = self.replayed_task_only_receipt(request)? {
+            return Ok(receipt);
+        }
         ensure_transfer_configured(&self.config.cloud)?;
         check_request_uuid(request.request_uuid.as_deref()).map_err(cloud_refusal)?;
         let task_id = request.task_id.as_str();
@@ -745,6 +767,28 @@ impl DaemonApi {
             })),
             Err(error) => Err(map_store_error(error)),
         }
+    }
+
+    /// A task-only submit whose task already holds a run answers with that run's receipt (DPES-881). It needs no
+    /// transfer setting and reads no repository, so it is answered before those checks. The task's target and the
+    /// grant still apply, and so does the caller's `request_uuid`. `None` sends the submit on to the full checks.
+    fn replayed_task_only_receipt(
+        &self,
+        request: &SubmitParams,
+    ) -> Result<Option<Value>, RpcError> {
+        if !request.names_only_the_task() {
+            return Ok(None);
+        }
+        let task_id = request.task_id.as_str();
+        let Ok(task) = self.store.get(task_id) else {
+            return Ok(None);
+        };
+        let has_run = matches!(self.store.cloud_run_id(task_id), Ok(Some(_)));
+        if task.contract.execution_target != Some(ExecutionTarget::Cloud) || !has_run {
+            return Ok(None);
+        }
+        self.cloud_grant(&task.contract.project_id, task.contract.kind)?;
+        self.replay_or_refuse(&task, request.request_uuid.as_deref())
     }
 
     /// The checks a submit makes before any upload (DPES-882 decision 008). A task whose run exists answers with that
