@@ -214,62 +214,6 @@ impl SqliteStore {
         })
     }
 
-    /// Records a cloud run's imported candidate in one transaction: its running attempt becomes
-    /// `CandidateReady` and the task `Running -> Verifying`, journaled with `run_id` and
-    /// `candidate_commit`. It is refused unless `run_id` is the run the task started. Returns the
-    /// candidate attempt's id.
-    pub fn record_cloud_candidate(
-        &self,
-        task_id: &str,
-        run_id: &str,
-        sha: &str,
-    ) -> Result<String, StoreError> {
-        let task_id = task_id.to_owned();
-        let run_id = run_id.to_owned();
-        let sha = sha.to_owned();
-        self.call(move |pool| async move {
-            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let started = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT run_id FROM cloud_requests WHERE task_id = ?",
-            )
-            .bind(task_id.clone())
-            .fetch_optional(&mut *transaction)
-            .await?
-            .flatten();
-            if started.as_deref() != Some(run_id.as_str()) {
-                return Err(StoreError::RecordNotFound {
-                    entity: "cloud_run",
-                    id: run_id,
-                });
-            }
-            let attempt_id = running_attempt_id(&mut transaction, &task_id)
-                .await?
-                .ok_or_else(|| StoreError::RecordNotFound {
-                    entity: "cloud_attempt",
-                    id: task_id.clone(),
-                })?;
-            update_attempt_state_in(
-                &mut transaction,
-                &task_id,
-                &attempt_id,
-                AttemptState::CandidateReady,
-            )
-            .await?;
-            apply_task_event_with_fields_in(
-                &mut transaction,
-                &task_id,
-                TaskEvent::CandidateReady,
-                &[
-                    ("run_id", run_id.as_str()),
-                    ("candidate_commit", sha.as_str()),
-                ],
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok(attempt_id)
-        })
-    }
-
     /// Fails a cloud task: `Queued -> Failed`, or `Running -> Failed` with its running attempt
     /// settled `Failed` in the same transaction. The journal records the `reason` and, when one
     /// exists, the request uuid the task was submitted under (DPES-882).

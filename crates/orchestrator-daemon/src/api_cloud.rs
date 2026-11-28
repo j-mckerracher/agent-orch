@@ -27,9 +27,6 @@ use orchestrator_cloud::limits::{
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, StoreError, TaskRecord};
 
-#[path = "api_cloud_reconcile.rs"]
-mod reconcile;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportParams {
@@ -687,18 +684,6 @@ pub(super) struct UploadClaim {
 }
 
 impl UploadClaim {
-    /// Claims `task_id`, or returns `None` when a worker already holds it.
-    fn take(uploads: &Arc<Mutex<BTreeSet<String>>>, task_id: String) -> Option<Self> {
-        let inserted = uploads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(task_id.clone());
-        inserted.then(|| Self {
-            uploads: Arc::clone(uploads),
-            task_id,
-        })
-    }
-
     /// Claims `task_id` for an upload, or refuses. The run room and the upload bound are decided together under the
     /// uploads lock, and the store's running count is read under it too: a run the store has started and a claim not
     /// yet released are each counted, so two paths cannot both take the last free run slot (DPES-882). A refused take

@@ -40,6 +40,6 @@ pub use git::{slot_git_command, AGENT_EMAIL, AGENT_NAME, TASK_GIT_GUARD_ENV};
 pub use repository::Repository;
 pub use treehouse::{Released, SlotStatus, Treehouse, TreehouseSlotStatus};
 pub use worktree::{
-    create_task_worktree, release_task_worktree, reopen_task_worktree, reset_slot_to,
-    slot_attached_to, slot_git_dirs, SlotDirs, TaskWorktree,
+    create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
+    slot_git_dirs, SlotDirs, TaskWorktree,
 };

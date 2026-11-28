@@ -304,18 +304,6 @@ fn switch_to_new_branch(path: &Path, branch: &str, sha: &str) -> Result<(), Erro
     Ok(())
 }
 
-/// Points the branch checked out in the slot at `path` at `sha`, files included. For a slot the
-/// daemon provisioned for one attempt that holds no work of its own: the reset discards whatever
-/// the slot holds.
-pub fn reset_slot_to(path: &Path, sha: &str) -> Result<(), Error> {
-    slot_git(
-        "reset slot to commit",
-        path,
-        ["reset", "--hard", "--quiet", sha],
-    )
-    .map(|_| ())
-}
-
 /// True when git reports that the branch already exists, i.e. a concurrent
 /// creator took the name. `stderr` is `stderr_detail` output (lines joined by
 /// `; `). Matches git's own whole `fatal:` line, not the phrase anywhere, so an

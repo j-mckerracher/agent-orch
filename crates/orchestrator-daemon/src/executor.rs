@@ -569,21 +569,9 @@ pub(crate) struct Executor {
     scheduler: Mutex<Option<JoinHandle<()>>>,
 }
 
-/// The cloud reconciler's pass state (DPES-882 D3): one pass at a time, spaced by its interval,
-/// the rowid the next pass starts after, and the import claims its workers hold.
-#[derive(Default)]
-pub(crate) struct CloudReconcile {
-    pub(crate) polling: AtomicBool,
-    pub(crate) last_started: Mutex<Option<Instant>>,
-    pub(crate) cursor: Mutex<i64>,
-    pub(crate) imports: Arc<Mutex<BTreeSet<String>>>,
-}
-
 pub(crate) struct Inner {
     pub(crate) store: Arc<SqliteStore>,
     pub(crate) config: ExecutorConfig,
-    /// Cloud reconciler state (DPES-882 D3).
-    pub(crate) cloud_reconcile: CloudReconcile,
     /// Leases every task worktree from the bundled pool.
     treehouse: Treehouse,
     /// True from a wake request until the next scheduling pass begins.
@@ -668,7 +656,6 @@ impl Executor {
             stop: AtomicBool::new(false),
             blocked: Mutex::new(None),
             cursor: Mutex::new(None),
-            cloud_reconcile: CloudReconcile::default(),
             forced: Mutex::default(),
             board,
             output: Arc::default(),
@@ -924,7 +911,7 @@ impl Drop for VerificationSlot<'_> {
 }
 
 impl Inner {
-    pub(crate) fn request_pass(&self) {
+    fn request_pass(&self) {
         *lock(&self.dirty) = true;
         self.wake.notify_all();
     }
@@ -985,7 +972,7 @@ impl Inner {
 
     /// Runs and settles the verification of one candidate attempt. Blocks for
     /// as long as the checks run, so it is never called on the async runtime.
-    pub(crate) fn verify_candidate(&self, task_id: &str, attempt_id: &str) {
+    fn verify_candidate(&self, task_id: &str, attempt_id: &str) {
         let outcome = {
             let Some(slot) = self.claim_verification(task_id) else {
                 return;
@@ -1257,7 +1244,6 @@ impl Inner {
             }
         }
         self.dispatch_cloud_tasks();
-        self.reconcile_cloud_tasks();
         if deferred.is_empty() {
             *last_started_project = plan.last_started_project;
         } else if launched_project.is_some() {
@@ -1315,9 +1301,8 @@ impl Inner {
     }
 
     /// Provisions the worktree of `workspace_id` for `task`, branched from its pinned base, or from
-    /// its project's base branch when unpinned (DPES-763). A local launch and a cloud candidate
-    /// import share it.
-    pub(crate) fn provision_checkout(
+    /// its project's base branch when unpinned (DPES-763).
+    fn provision_checkout(
         &self,
         task: &orchestrator_store::TaskRecord,
         workspace_id: &str,
@@ -1790,10 +1775,10 @@ fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_co
 }
 
 /// Where a task runs: a fresh worktree, or (in place) the project directory itself.
-pub(crate) struct Checkout {
-    pub(crate) path: PathBuf,
-    pub(crate) branch: String,
-    pub(crate) base_commit: String,
+struct Checkout {
+    path: PathBuf,
+    branch: String,
+    base_commit: String,
 }
 
 /// The directory of an in-place project. No branch, no base commit, nothing created.
