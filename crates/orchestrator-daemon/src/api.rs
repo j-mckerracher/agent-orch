@@ -573,6 +573,8 @@ impl RpcHandler for DaemonApi {
             "cloud.cancel" => self.cloud_cancel(params),
             "cloud.fetch" => self.cloud_fetch(params),
             "cloud.result_import" => self.cloud_result_import(params),
+            "cloud.review_checkout" => self.cloud_review_checkout(params),
+            "cloud.review_release" => self.cloud_review_release(params),
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
             "tasks.get" => self.get_task(params),
@@ -1211,7 +1213,9 @@ impl DaemonApi {
         // created for it. This includes the task default for an agent with no
         // mapping at any level, such as Pi. Restricted always takes the existing
         // path, so an explicit Restricted task for such an agent still fails at launch.
-        if permission != PermissionLevel::Restricted
+        // A cloud run runs no local task profile, so the cloud protocol alone judges it (DPES-882).
+        if request.contract.execution_target != Some(ExecutionTarget::Cloud)
+            && permission != PermissionLevel::Restricted
             && orchestrator_agents::permission::task_profile(&agent, permission).is_none()
         {
             self.config.diagnostics.warn(
@@ -2731,6 +2735,10 @@ fn map_store_error(error: StoreError) -> RpcError {
         | StoreError::IllegalTransition(_)
         | StoreError::NoActiveCancellationOwner { .. }
         | StoreError::CancellationConflict { .. } => RpcError::Conflict,
+        StoreError::CloudRunRecorded { .. } => RpcError::InvalidParamsDetail(
+            "the cloud task has a recorded run; reconcile that run before retrying the task"
+                .to_owned(),
+        ),
         other => internal("store", &other),
     }
 }

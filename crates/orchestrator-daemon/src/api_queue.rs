@@ -20,6 +20,8 @@
 //!   decides. Only `Queued` tasks appear; `Created` tasks are not admitted. A `Waiting` task
 //!   (its worker ended its turn to wait for a reply) is in neither list; one with a reply to
 //!   deliver resumes under the same caps, so it can take a slot a queued task would get.
+//! * Cloud-target tasks are in neither list. `cloud{running, queued}` counts them. They hold no local
+//!   slot and have no local position (DPES-882).
 //! * `position` is the 1-based "up next" order: tasks the scheduler starts on
 //!   the next pass come first, then capacity-blocked tasks in the fair
 //!   (round-robin over projects, continuing from the executor's fairness
@@ -38,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use std::time::Instant;
 
+use crate::executor::{local_scheduler_records, local_scheduler_state};
 use orchestrator_core::load_gate::LoadHold;
 use orchestrator_core::scheduler::{
     RejectionReason, SchedulerLimits, SchedulerSnapshot, StartGate, WaitingReason,
@@ -103,10 +106,19 @@ pub(super) struct QueueSnapshot {
     dispatch_blocked: bool,
     running: Vec<RunningEntry>,
     queued: Vec<QueuedEntry>,
+    cloud: CloudQueue,
+}
+
+/// Cloud-target tasks by state (DPES-882). Counts only: their records are not listed here.
+#[derive(Serialize)]
+struct CloudQueue {
+    running: usize,
+    queued: usize,
 }
 
 pub(super) struct Reading {
     pub(super) sequence: i64,
+    /// Local tasks, and the cloud tasks a local task depends on (`local_scheduler_records`).
     pub(super) tasks: Vec<TaskRecord>,
     pub(super) workspaces: Vec<Workspace>,
     projects: Vec<Project>,
@@ -114,6 +126,9 @@ pub(super) struct Reading {
     pub(super) open_questions: BTreeSet<String>,
     /// Waiting tasks with a reply to deliver: a pass resumes them under the same caps.
     pub(super) resumable: BTreeSet<String>,
+    /// Cloud-target tasks by state, for the snapshot's `cloud` counts (DPES-882).
+    cloud_running: usize,
+    cloud_queued: usize,
 }
 
 impl DaemonApi {
@@ -153,7 +168,7 @@ impl DaemonApi {
             |sequence| {
                 Ok(Reading {
                     sequence,
-                    tasks: self.store.list().map_err(map_store_error)?,
+                    tasks: local_scheduler_records(&self.store).map_err(map_store_error)?,
                     workspaces: self.store.list_workspaces().map_err(map_store_error)?,
                     projects: self.store.list_projects().map_err(map_store_error)?,
                     open_questions: self
@@ -163,6 +178,17 @@ impl DaemonApi {
                     resumable: self
                         .store
                         .tasks_ready_to_resume()
+                        .map_err(map_store_error)?,
+                    cloud_running: self
+                        .store
+                        .count_cloud_tasks(
+                            TaskState::Running,
+                            self.config.cloud_caps.max_concurrent,
+                        )
+                        .map_err(map_store_error)?,
+                    cloud_queued: self
+                        .store
+                        .count_cloud_tasks(TaskState::Queued, self.config.cloud_caps.max_queued)
                         .map_err(map_store_error)?,
                 })
             },
@@ -228,7 +254,7 @@ fn task_snapshots(reading: &Reading) -> Vec<TaskSnapshot<'_>> {
         .iter()
         .map(|task| TaskSnapshot {
             contract: &task.contract,
-            state: task.state,
+            state: local_scheduler_state(task),
             workspace: reading
                 .workspaces
                 .iter()
@@ -293,7 +319,7 @@ pub(super) fn build_snapshot(
     let mut running: Vec<RunningEntry> = reading
         .tasks
         .iter()
-        .filter(|task| task.state == TaskState::Running)
+        .filter(|task| local_scheduler_state(task) == TaskState::Running)
         .map(|task| RunningEntry {
             task_id: task.contract.id.clone(),
             project_id: task.contract.project_id.clone(),
@@ -306,7 +332,7 @@ pub(super) fn build_snapshot(
     let mut queued: Vec<QueuedEntry> = reading
         .tasks
         .iter()
-        .filter(|task| task.state == TaskState::Queued)
+        .filter(|task| local_scheduler_state(task) == TaskState::Queued)
         .map(|task| {
             let task_id = task.contract.id.as_str();
             let (reason, waiting_on, detail, load) = match rejections.get(task_id) {
@@ -343,6 +369,10 @@ pub(super) fn build_snapshot(
         dispatch_blocked,
         running,
         queued,
+        cloud: CloudQueue {
+            running: reading.cloud_running,
+            queued: reading.cloud_queued,
+        },
     })
 }
 

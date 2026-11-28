@@ -1307,7 +1307,11 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
         crate::contract::validate_task_title(title)
             .map_err(|_| BlockError::InvalidField("title"))?;
     }
-    if propose.agent != "default" && !TASK_AGENTS.contains(&propose.agent.as_str()) {
+    // A cloud run's harness is the cloud protocol's, checked at approval against the list cloud
+    // admission uses: this crate does not restate that list, so only a local task is held to the
+    // local task agents here.
+    let cloud = propose.execution_target == Some(ExecutionTarget::Cloud);
+    if propose.agent != "default" && !cloud && !TASK_AGENTS.contains(&propose.agent.as_str()) {
         return Err(BlockError::InvalidField("agent"));
     }
     if let Some(selection) = propose.selection() {
@@ -2009,6 +2013,17 @@ mod tests {
 
     fn block(actions: &str) -> String {
         fenced(&format!("{{\"mcao_actions\":1,\"actions\":[{actions}]}}"))
+    }
+
+    #[test]
+    fn a_cloud_proposal_is_not_limited_to_the_local_task_agents() {
+        let cloud = propose(&[("execution_target", json!("cloud")), ("agent", json!("pi"))]);
+        assert!(parse(&block(&cloud)).is_ok());
+        let local = propose(&[("agent", json!("pi"))]);
+        assert_eq!(
+            parse(&block(&local)),
+            Err(BlockError::InvalidField("agent"))
+        );
     }
 
     fn parse(text: &str) -> Result<ActionBlock, BlockError> {

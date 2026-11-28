@@ -217,36 +217,7 @@ impl SqliteStore {
                     id: task_id,
                 });
             }
-            let number = sqlx::query_scalar::<_, i64>(
-                "SELECT COALESCE(MAX(attempt_number), 0) + 1 FROM attempts WHERE task_id = ?",
-            )
-            .bind(task_id.clone())
-            .fetch_one(&mut *transaction)
-            .await?;
-            let attempt_id = format!("{task_id}-cloud-a{number}");
-            sqlx::query(
-                "INSERT INTO attempts (id, task_id, attempt_number, state) VALUES (?, ?, ?, ?)",
-            )
-            .bind(&attempt_id)
-            .bind(&task_id)
-            .bind(number)
-            .bind(encode(&AttemptState::Running)?)
-            .execute(&mut *transaction)
-            .await?;
-            bump_task_version(&mut transaction, &task_id).await?;
-            let payload = serde_json::json!({
-                "attempt_id": &attempt_id,
-                "attempt_number": number,
-                "state": AttemptState::Running,
-            });
-            append_durable_event(
-                &mut transaction,
-                &task_id,
-                None,
-                "attempt.created",
-                &payload,
-            )
-            .await?;
+            record_cloud_attempt(&mut transaction, &task_id, AttemptState::Running, None).await?;
             let audit = apply_task_event_with_fields_in(
                 &mut transaction,
                 &task_id,
@@ -280,28 +251,40 @@ impl SqliteStore {
                 .map(|(key, value)| (*key, value.as_str()))
                 .collect();
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            if let Some(attempt_id) = running_attempt_id(&mut transaction, &task_id).await? {
-                update_attempt_state_in(
-                    &mut transaction,
-                    &task_id,
-                    &attempt_id,
-                    AttemptState::Failed,
-                )
-                .await?;
-                sqlx::query("UPDATE attempts SET failure_reason = ? WHERE task_id = ? AND id = ?")
+            let event = match running_attempt_id(&mut transaction, &task_id).await? {
+                Some(attempt_id) => {
+                    update_attempt_state_in(
+                        &mut transaction,
+                        &task_id,
+                        &attempt_id,
+                        AttemptState::Failed,
+                    )
+                    .await?;
+                    sqlx::query(
+                        "UPDATE attempts SET failure_reason = ? WHERE task_id = ? AND id = ?",
+                    )
                     .bind(&reason)
                     .bind(&task_id)
                     .bind(&attempt_id)
                     .execute(&mut *transaction)
                     .await?;
-            }
-            let audit = apply_task_event_with_fields_in(
-                &mut transaction,
-                &task_id,
-                TaskEvent::ExecutionFailed,
-                &borrowed,
-            )
-            .await?;
+                    TaskEvent::ExecutionFailed
+                }
+                // A launch that failed before its run started still counts one attempt against the retry bound.
+                None => {
+                    record_cloud_attempt(
+                        &mut transaction,
+                        &task_id,
+                        AttemptState::Failed,
+                        Some(&reason),
+                    )
+                    .await?;
+                    TaskEvent::CloudLaunchFailed
+                }
+            };
+            let audit =
+                apply_task_event_with_fields_in(&mut transaction, &task_id, event, &borrowed)
+                    .await?;
             transaction.commit().await?;
             Ok(audit)
         })
@@ -314,44 +297,56 @@ impl SqliteStore {
             task_id,
             TaskEvent::CancelRequested,
             vec![("reason", reason.to_owned())],
-            false,
         )
     }
 
     /// Admits a cloud task, journaling the guard verdict beside the admit (DPES-882). The verdict is
     /// the caller's: the daemon passes it only after its pre-submission guard has passed.
     pub fn admit_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
-        self.transition_cloud(
-            task_id,
-            TaskEvent::Admit,
-            vec![("guard", guard.to_owned())],
-            false,
-        )
+        self.transition_cloud(task_id, TaskEvent::Admit, vec![("guard", guard.to_owned())])
     }
 
     /// Queues a cloud task again, `Failed | VerificationFailed -> Queued`, journaling the guard verdict
     /// and the target beside the retry (DPES-882). The verdict is the caller's, as for `admit_cloud_task`.
-    /// A run that had started drops its request row, so the next submit makes a fresh run (DPES-881).
     pub fn retry_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
-        self.transition_cloud(
-            task_id,
-            TaskEvent::RetryRequested,
-            vec![
-                ("guard", guard.to_owned()),
-                ("execution_target", "cloud".to_owned()),
-            ],
-            true,
-        )
+        let task_id = task_id.to_owned();
+        let guard = guard.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            // A recorded run belongs to the service: a requeue would start a second run for the task.
+            let run_id = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT run_id FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(&task_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .flatten();
+            if run_id.is_some() {
+                return Err(StoreError::CloudRunRecorded { task_id });
+            }
+            // The new submits count their attempts from zero; the request uuid stays, so a lost reply replays it.
+            sqlx::query("UPDATE cloud_requests SET attempts = 0 WHERE task_id = ?")
+                .bind(&task_id)
+                .execute(&mut *transaction)
+                .await?;
+            let audit = apply_task_event_with_fields_in(
+                &mut transaction,
+                &task_id,
+                TaskEvent::RetryRequested,
+                &[("guard", guard.as_str()), ("execution_target", "cloud")],
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
     }
 
-    /// One transition with its journal fields, in one transaction with the state change. `new_attempt` also drops the
-    /// request row of a run that had started, so the next submit makes a fresh run (DPES-881).
+    /// One transition with its journal fields, in one transaction with the state change.
     fn transition_cloud(
         &self,
         task_id: &str,
         event: TaskEvent,
         fields: Vec<(&'static str, String)>,
-        new_attempt: bool,
     ) -> Result<AuditEvent, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
@@ -363,12 +358,6 @@ impl SqliteStore {
             let audit =
                 apply_task_event_with_fields_in(&mut transaction, &task_id, event, &borrowed)
                     .await?;
-            if new_attempt {
-                sqlx::query("DELETE FROM cloud_requests WHERE task_id = ? AND run_id IS NOT NULL")
-                    .bind(&task_id)
-                    .execute(&mut *transaction)
-                    .await?;
-            }
             transaction.commit().await?;
             Ok(audit)
         })
@@ -405,6 +394,40 @@ async fn running_attempt_id(
     .bind(encode(&AttemptState::Running)?)
     .fetch_optional(&mut **transaction)
     .await?)
+}
+
+/// Records a cloud attempt numbered after the task's last one, journaled as `attempt.created`. A started run records a
+/// `Running` attempt; a launch that fails before its run records a `Failed` one with its reason (DPES-882).
+async fn record_cloud_attempt(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task_id: &str,
+    state: AttemptState,
+    failure_reason: Option<&str>,
+) -> Result<(), StoreError> {
+    let number = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(MAX(attempt_number), 0) + 1 FROM attempts WHERE task_id = ?",
+    )
+    .bind(task_id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    let attempt_id = format!("{task_id}-cloud-a{number}");
+    sqlx::query(
+        "INSERT INTO attempts (id, task_id, attempt_number, state, failure_reason) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&attempt_id)
+    .bind(task_id)
+    .bind(number)
+    .bind(encode(&state)?)
+    .bind(failure_reason)
+    .execute(&mut **transaction)
+    .await?;
+    bump_task_version(transaction, task_id).await?;
+    let payload = serde_json::json!({
+        "attempt_id": &attempt_id,
+        "attempt_number": number,
+        "state": state,
+    });
+    append_durable_event(transaction, task_id, None, "attempt.created", &payload).await
 }
 
 #[cfg(test)]

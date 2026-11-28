@@ -303,12 +303,38 @@ fn count_override(
 /// Where a task reads for the local scheduler (DPES-882). Only a local task keeps its state. A cloud
 /// task reads as `Created`: never startable, never counted against a local worker, and unsatisfied as
 /// a dependency until it succeeds, which keeps `Succeeded` so its dependents can start.
-fn local_scheduler_state(task: &TaskRecord) -> TaskState {
+pub(crate) fn local_scheduler_state(task: &TaskRecord) -> TaskState {
     match task.contract.execution_target {
         Some(ExecutionTarget::Local) => task.state,
         _ if task.state == TaskState::Succeeded => TaskState::Succeeded,
         _ => TaskState::Created,
     }
+}
+
+/// The records the local scheduler reads (DPES-882): every local task, and each cloud task a local task
+/// depends on, looked up by id, so the cloud backlog is never loaded. A dependency with no record cannot
+/// satisfy its task, so it is left out.
+pub(crate) fn local_scheduler_records(store: &SqliteStore) -> Result<Vec<TaskRecord>, StoreError> {
+    let mut records = store.list_local_tasks()?;
+    let local: BTreeSet<String> = records
+        .iter()
+        .map(|task| task.contract.id.clone())
+        .collect();
+    let cloud_dependencies: BTreeSet<String> = records
+        .iter()
+        .flat_map(|task| task.contract.dependencies.iter())
+        .filter(|id| !local.contains(id.as_str()))
+        .cloned()
+        .collect();
+    for id in cloud_dependencies {
+        match store.get(&id) {
+            Ok(record) => records.push(record),
+            Err(StoreError::NotFound(_) | StoreError::InvalidTaskId(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    records.sort_by(|left, right| left.contract.id.cmp(&right.contract.id));
+    Ok(records)
 }
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
@@ -1138,7 +1164,7 @@ impl Inner {
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {
         let diag = &self.config.diagnostics;
         let (tasks, workspaces, projects) = match (
-            self.store.list(),
+            local_scheduler_records(&self.store),
             self.store.list_workspaces(),
             self.store.list_projects(),
         ) {

@@ -942,6 +942,118 @@ fn a_cloud_flag_stored_on_a_local_only_project_grants_no_cloud_execution() {
     assert!(!envelope.execution_grants(ExecutionTarget::Cloud));
 }
 
+/// The stored cloud grant of `project_id`, as `projects.get_defaults` reports it.
+fn cloud_grant(api: &DaemonApi, project_id: &str) -> Value {
+    call(
+        api,
+        "projects.get_defaults",
+        json!({"project_id": project_id}),
+    )
+    .unwrap()["defaults"]["cloud_execution"]
+        .clone()
+}
+
+#[test]
+fn set_defaults_without_cloud_execution_keeps_a_granted_project_granted() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    let saved = call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "keep-1", json!({"checks": [["cargo", "check"]]})),
+    )
+    .unwrap();
+
+    assert_eq!(saved["defaults"]["cloud_execution"], true);
+    assert_eq!(cloud_grant(&api, ALPHA), json!(true));
+}
+
+#[test]
+fn set_defaults_with_explicit_false_revokes_the_cloud_grant() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "revoke-1", json!({"cloud_execution": false})),
+    )
+    .unwrap();
+
+    assert_eq!(cloud_grant(&api, ALPHA), json!(false));
+}
+
+#[test]
+fn set_defaults_with_explicit_true_grants_the_cloud_grant() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    assert_eq!(cloud_grant(&api, ALPHA), json!(true));
+}
+
+#[test]
+fn set_defaults_without_cloud_execution_leaves_an_ungranted_project_ungranted() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "keep-1", json!({})),
+    )
+    .unwrap();
+
+    assert_eq!(cloud_grant(&api, ALPHA), json!(false));
+}
+
+#[test]
+fn set_defaults_without_cloud_execution_is_validated_against_the_stored_grant() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    assert_eq!(
+        call(
+            &api,
+            "projects.set_defaults",
+            set_params(ALPHA, "refuse-1", json!({"mode": "local-only"}))
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "cloud execution needs a direct-pr or no-mistakes project, not local-only".to_owned()
+        ))
+    );
+    assert_eq!(
+        cloud_grant(&api, ALPHA),
+        json!(true),
+        "a refusal stores nothing"
+    );
+}
+
 #[test]
 fn projects_defaults_rules_round_trip_clear_and_reject_invalid() {
     let (_directory, api) = new_api();

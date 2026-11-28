@@ -405,7 +405,7 @@ fn a_finished_tasks_request_row_is_released_a_page_at_a_time_and_an_unfinished_o
 }
 
 #[test]
-fn a_retry_drops_the_request_row_of_a_run_that_started_and_keeps_an_interrupted_upload_id() {
+fn a_retry_is_refused_for_a_recorded_run_and_keeps_an_interrupted_upload_id() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_with_project(&directory.path().join("store.sqlite"));
     for id in ["started-1", "interrupted-1"] {
@@ -419,11 +419,21 @@ fn a_retry_drops_the_request_row_of_a_run_that_started_and_keeps_an_interrupted_
     store
         .fail_cloud_task("interrupted-1", "test", Some("uuid-first"))
         .unwrap();
-    store.retry_cloud_task("started-1", "guard").unwrap();
+
+    assert!(matches!(
+        store.retry_cloud_task("started-1", "guard"),
+        Err(StoreError::CloudRunRecorded { .. })
+    ));
     store.retry_cloud_task("interrupted-1", "guard").unwrap();
 
-    assert_eq!(store.cloud_request_uuid("started-1").unwrap(), None);
-    assert_eq!(store.cloud_run_id("started-1").unwrap(), None);
+    assert_eq!(
+        store.cloud_request_uuid("started-1").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+    assert_eq!(
+        store.cloud_run_id("started-1").unwrap().as_deref(),
+        Some("run-one")
+    );
     assert_eq!(
         store
             .cloud_request_uuid("interrupted-1")
