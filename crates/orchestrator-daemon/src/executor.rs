@@ -915,10 +915,10 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// A verification run registered in `Inner::verifying`. Dropping it removes the
 /// entry, so a run that panics cannot leave one behind.
-struct VerificationSlot<'a> {
+pub(crate) struct VerificationSlot<'a> {
     inner: &'a Inner,
     task_id: String,
-    cancel: Arc<AtomicBool>,
+    pub(crate) cancel: Arc<AtomicBool>,
 }
 
 impl Drop for VerificationSlot<'_> {
@@ -935,7 +935,7 @@ impl Inner {
 
     /// Registers a verification run for `task_id`, or returns `None` when one is
     /// already in flight. The entry exists before the run reads any state.
-    fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
+    pub(crate) fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
         let mut verifying = lock(&self.verifying);
         if verifying.contains_key(task_id) {
             return None;

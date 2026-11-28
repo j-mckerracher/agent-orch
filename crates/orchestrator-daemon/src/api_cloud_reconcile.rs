@@ -7,7 +7,7 @@
 //! reached only through `RunPort`, so tests run on a fake.
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -479,6 +479,7 @@ pub(super) fn prepare_candidate(
     store: &SqliteStore,
     task_id: &str,
     approval_id: &str,
+    cancel: &AtomicBool,
     provision: impl FnOnce(&TaskRecord, &str, &Option<Option<String>>) -> Result<Checkout, GitError>,
 ) -> Result<Option<String>, String> {
     let task = store.get(task_id).map_err(|error| error.to_string())?;
@@ -520,6 +521,10 @@ pub(super) fn prepare_candidate(
             format!("approval {approval_id} does not grant this candidate: {error}")
         })?;
     let workspace = candidate_workspace(store, &task, attempt, &base, provision)?;
+    // A cancellation that landed while the workspace was provisioned stops the reset (DPES-882).
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
     orchestrator_git::reset_slot_to(Path::new(&workspace.path), &expected.candidate_commit)
         .map_err(|error| error.to_string())?;
     Ok(Some(attempt.id.clone()))
@@ -712,14 +717,21 @@ impl Inner {
             .name("cloud-check".to_owned())
             .spawn(move || {
                 let claim = claim;
+                let Some(slot) = inner.claim_verification(&task_id) else {
+                    drop(claim);
+                    return;
+                };
                 let prepared = prepare_candidate(
                     &inner.store,
                     &task_id,
                     &approval_id,
+                    &slot.cancel,
                     |task, workspace_id, pinned_base| {
                         inner.provision_checkout(task, workspace_id, pinned_base)
                     },
                 );
+                // The claim ends before the checks run, which take their own claim.
+                drop(slot);
                 match prepared {
                     Ok(Some(attempt_id)) => inner.verify_candidate(&task_id, &attempt_id),
                     Ok(None) => {}

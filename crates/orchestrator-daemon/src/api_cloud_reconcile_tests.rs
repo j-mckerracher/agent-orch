@@ -535,9 +535,13 @@ fn a_granted_candidate_is_reset_to_its_commit_and_only_then_checked() {
     assert_eq!(granted, vec![("task-1".to_owned(), approval_id.clone())]);
     assert!(c.store.workspaces_for_task("task-1").unwrap().is_empty());
 
-    let attempt = prepare_candidate(&c.store, "task-1", &approval_id, |_, id, _| {
-        provision_at_base(&c.repo, &c.base, &c.root, id)
-    });
+    let attempt = prepare_candidate(
+        &c.store,
+        "task-1",
+        &approval_id,
+        &AtomicBool::new(false),
+        |_, id, _| provision_at_base(&c.repo, &c.base, &c.root, id),
+    );
     assert_eq!(attempt.unwrap().as_deref(), Some("task-1-cloud-a1"));
     let workspaces = c.store.workspaces_for_task("task-1").unwrap();
     assert_eq!(workspaces.len(), 1);
@@ -571,9 +575,13 @@ fn an_ungranted_candidate_is_neither_provisioned_nor_reset() {
 
     let mut cursor = 0;
     assert!(decide_candidates(&c.store, &Diagnostics::memory(), &mut cursor).is_empty());
-    let refused = prepare_candidate(&c.store, "task-1", &approval_id, |_, _, _| {
-        panic!("an ungranted candidate is never provisioned")
-    });
+    let refused = prepare_candidate(
+        &c.store,
+        "task-1",
+        &approval_id,
+        &AtomicBool::new(false),
+        |_, _, _| panic!("an ungranted candidate is never provisioned"),
+    );
     assert!(refused.is_err());
     assert!(c.store.workspaces_for_task("task-1").unwrap().is_empty());
     assert_eq!(c.store.get("task-1").unwrap().state, TaskState::Verifying);
@@ -625,9 +633,13 @@ fn a_newer_request_supersedes_a_granted_candidate_so_nothing_runs_on_it() {
 
     let mut cursor = 0;
     assert!(decide_candidates(&c.store, &Diagnostics::memory(), &mut cursor).is_empty());
-    let refused = prepare_candidate(&c.store, "task-1", &granted_id, |_, _, _| {
-        panic!("a superseded approval runs nothing")
-    });
+    let refused = prepare_candidate(
+        &c.store,
+        "task-1",
+        &granted_id,
+        &AtomicBool::new(false),
+        |_, _, _| panic!("a superseded approval runs nothing"),
+    );
     assert!(refused.is_err());
     assert!(c.store.workspaces_for_task("task-1").unwrap().is_empty());
 }
@@ -765,5 +777,28 @@ fn failing_a_running_cloud_task_settles_its_attempt_with_the_reason() {
     assert_eq!(
         attempts[0].failure_reason.as_deref(),
         Some("the run failed")
+    );
+}
+
+#[test]
+fn a_cancel_during_preparation_stops_the_reset() {
+    let c = candidate();
+    c.fake.import_answers([Imported::Review(c.review_ref())]);
+    c.import();
+    let approval_id = c.grant();
+    let cancelled = AtomicBool::new(true);
+    let prepared = prepare_candidate(&c.store, "task-1", &approval_id, &cancelled, |_, id, _| {
+        provision_at_base(&c.repo, &c.base, &c.root, id)
+    });
+    assert_eq!(prepared.unwrap(), None);
+    let workspaces = c.store.workspaces_for_task("task-1").unwrap();
+    assert_eq!(workspaces.len(), 1, "the workspace was provisioned");
+    assert_eq!(
+        git(
+            &c.repo,
+            &["rev-parse", &format!("refs/heads/{}", workspaces[0].branch)]
+        ),
+        c.base,
+        "a cancelled preparation leaves the workspace at its base"
     );
 }
