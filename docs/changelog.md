@@ -5,6 +5,26 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.63](https://github.com/mc-innersource/motif-mcao/compare/v0.1.62...v0.1.63) (2026-11-28)
+
+
+### Features
+
+* **agents:** DPES-956 - Keep the task search visible for cloud workers ([516ef0e](https://github.com/mc-innersource/motif-mcao/commit/516ef0ef32ae7d5403ae0e59a7d498f6becd7687))
+* **agents:** DPES-956 - Show agent location and list cloud workers ([10c7604](https://github.com/mc-innersource/motif-mcao/commit/10c76048b96b9a942cfb8e741bb984333894d75b))
+* **agents:** DPES-956 - Show agent location and list cloud workers ([6ece5d3](https://github.com/mc-innersource/motif-mcao/commit/6ece5d3bf28088cd8b29731045e3fbee0c6cc0aa))
+
+
+### Documentation
+
+* **strategy:** DPES-940 - Add the project vision and point agents at it ([d612c5f](https://github.com/mc-innersource/motif-mcao/commit/d612c5f0187ad393c2089c3fe53793dcfa7ae276))
+* **strategy:** DPES-940 - Add the project vision and point agents at it ([c6137e6](https://github.com/mc-innersource/motif-mcao/commit/c6137e66145706efd3eefbe93ad823ed4608bbc4))
+
+
+### Tests
+
+* **agents:** DPES-956 - Cover cloud-only filtering in the search ([5a81cab](https://github.com/mc-innersource/motif-mcao/commit/5a81cabaa5e5617d12275ae9a4ef905eee714ab1))
+
 ## [0.1.62](https://github.com/mc-innersource/motif-mcao/compare/v0.1.61...v0.1.62) (2026-11-28)
 
 
