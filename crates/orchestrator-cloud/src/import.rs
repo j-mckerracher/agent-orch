@@ -42,8 +42,9 @@ const MAX_PATH_BYTES: usize = 1024;
 /// A `.gitattributes` token that names a driver: `filter`, `diff` or `merge`, bare or with a value.
 /// Git reads an attribute after whitespace, or directly after the closing quote of a quoted pattern.
 const DRIVER_ATTRIBUTE: &str = r#"(^|[[:space:]"])(filter|diff|merge)([[:space:]=]|$)"#;
-/// Every attributes file at any depth. Git reads each one in a checkout, not only the root's.
-const ATTRIBUTES_FILES: &str = ":(glob)**/.gitattributes";
+/// Every attributes file at any depth, in any letter case. A case-insensitive volume reads
+/// `.GITATTRIBUTES` as `.gitattributes`, so the match ignores case.
+const ATTRIBUTES_FILES: &str = ":(glob,icase)**/.gitattributes";
 
 /// A verified result. `bundle` is the verified return bundle, written under the destination.
 /// `result` is the RunResultDocument JSON as the service sent it.
@@ -974,6 +975,17 @@ mod tests {
             );
             assert_eq!(review_sha(&repos.local), None);
         }
+    }
+
+    #[test]
+    fn a_driver_in_an_attributes_file_of_another_letter_case_is_refused() {
+        let repos = Repos::with_entries(&[
+            (".GITATTRIBUTES", "100644", "*.bin filter=custom\n"),
+            ("returned", "100644", "returned\n"),
+        ]);
+        let refused = create_review_ref(&repos.local, &repos.fetched());
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+        assert_eq!(review_sha(&repos.local), None);
     }
 
     #[test]
