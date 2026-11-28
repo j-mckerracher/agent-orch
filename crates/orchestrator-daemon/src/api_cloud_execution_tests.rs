@@ -403,7 +403,10 @@ fn a_cloud_submit_whose_origin_carries_credentials_is_refused_before_any_upload(
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
     let refused = submit_with(&api, json!({"task_id": id}), &uploader);
-    assert!(matches!(&refused, Err(RpcError::InvalidParamsDetail(_))), "{refused:?}");
+    assert!(
+        matches!(&refused, Err(RpcError::InvalidParamsDetail(_))),
+        "{refused:?}"
+    );
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(uploader.sent.borrow().is_empty());
 }
@@ -508,22 +511,21 @@ fn an_oversized_source_fails_the_task_before_any_upload() {
 }
 
 /// The race the dispatcher's grant read cannot close alone: the grant is absent when the dispatcher reads it and back
-/// when the worker does. The launch is off (DPES-882 Part B), so the worker leaves the task queued and uploads nothing.
+/// when the worker does. The reconciler settles the run this launch starts, so the worker launches it (DPES-882 Part B).
 #[test]
-fn a_worker_that_finds_the_grant_back_leaves_the_task_queued_and_uploads_nothing() {
+fn a_worker_that_finds_the_grant_back_launches_the_run_once() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
     submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
     let task = api.store.get(&id).unwrap();
-    assert_eq!(task.state, TaskState::Queued);
-    assert!(task
-        .attempts
-        .iter()
-        .all(|attempt| attempt.failure_reason.is_none()));
-    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
-    assert!(uploader.sent.borrow().is_empty());
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(
+        api.store.cloud_run_id(&id).unwrap().as_deref(),
+        Some(RUN_ID)
+    );
+    assert_eq!(uploader.sent.borrow().len(), 1);
 }
 
 /// A queued cloud task whose dependency has not succeeded waits: the dispatcher neither spawns a worker for it nor
@@ -2194,26 +2196,22 @@ fn an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given() {
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 
-/// The orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B). A queued cloud task the
-/// dispatcher reaches waits queued: the refusal is retryable, so nothing is claimed, uploaded or started.
+/// Once the reconciler ships, an orchestrator launch of a granted queued cloud task starts a worker. Nothing is
+/// uploaded or settled before the worker runs (DPES-882 Part B).
 #[test]
-fn an_orchestrator_launch_of_a_queued_cloud_task_waits_for_the_reconciler() {
+fn an_orchestrator_launch_of_a_queued_cloud_task_starts_a_worker() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = cloud_task_id(&api);
     let spawns = std::cell::Cell::new(0);
-    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+    dispatch_cloud_queue(&api.store, &api.config, &|work| {
         spawns.set(spawns.get() + 1);
-        Err(std::io::Error::other("no worker may start"))
+        // The worker is dropped unrun: this test checks the dispatch, not the submit.
+        drop(work);
+        Ok(std::thread::spawn(|| {}))
     });
-    assert_eq!(spawns.get(), 0);
-    let task = api.store.get(&id).unwrap();
-    assert_eq!(task.state, TaskState::Queued);
-    assert!(task
-        .attempts
-        .iter()
-        .all(|attempt| attempt.failure_reason.is_none()));
-    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
+    assert_eq!(spawns.get(), 1);
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 

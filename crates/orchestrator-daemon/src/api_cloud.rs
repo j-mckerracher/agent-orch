@@ -31,6 +31,9 @@ use orchestrator_cloud::limits::{
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, StoreError, TaskRecord};
 
+#[path = "api_cloud_reconcile.rs"]
+mod reconcile;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportParams {
@@ -551,9 +554,6 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::AwaitingSettlement => {
             RpcError::InvalidParamsDetail(execution_guard::AWAITING_SETTLEMENT.to_owned())
         }
-        CloudRefusal::LaunchNeedsReconciler => RpcError::InvalidParamsDetail(
-            "the orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B)".to_owned(),
-        ),
     }
 }
 
@@ -951,25 +951,13 @@ pub(super) fn dispatch_cloud_queue(
     }
 }
 
-/// Lifted when Part B ships the run reconciler (DPES-882). Until then the orchestrator launches no cloud run: a run it
-/// started would have no one to settle it. A user's `cloud.submit` does not come through here.
-const ORCHESTRATOR_LAUNCH_ENABLED: bool = false;
-
-/// Whether the task's project and kind still grant cloud execution, read for this one task (DPES-882).
-fn task_grant_holds(store: &SqliteStore, task_id: &str) -> Result<bool, RpcError> {
-    let task = store.get(task_id).map_err(map_store_error)?;
-    let envelope = envelope_for(
-        store,
-        Some(task.contract.project_id.as_str()),
-        task.contract.kind,
-    )
-    .map_err(map_store_error)?;
-    Ok(envelope.execution_grants(ExecutionTarget::Cloud))
-}
-
 /// Whether the scheduler would hold the queued cloud task `task_id` back (DPES-882): a dependency has not succeeded,
 /// or the task has an open question. A dependency the store does not hold counts as not succeeded.
-fn held_back(store: &SqliteStore, task_id: &str, open_questions: &BTreeSet<String>) -> Result<bool, RpcError> {
+fn held_back(
+    store: &SqliteStore,
+    task_id: &str,
+    open_questions: &BTreeSet<String>,
+) -> Result<bool, RpcError> {
     let task = store.get(task_id).map_err(map_store_error)?;
     if open_questions.contains(task_id) {
         return Ok(true);
@@ -977,36 +965,24 @@ fn held_back(store: &SqliteStore, task_id: &str, open_questions: &BTreeSet<Strin
     for dependency in &task.contract.dependencies {
         match store.get(dependency) {
             Ok(record) if record.state == TaskState::Succeeded => {}
-            Ok(_) | Err(StoreError::NotFound(_)) | Err(StoreError::InvalidTaskId(_)) => return Ok(true),
+            Ok(_) | Err(StoreError::NotFound(_)) | Err(StoreError::InvalidTaskId(_)) => {
+                return Ok(true)
+            }
             Err(error) => return Err(map_store_error(error)),
         }
     }
     Ok(false)
 }
 
-/// Starts the worker that submits `task_id`, unless the launch is not enabled, or the run room or a claim refuses it
-/// (DPES-882). The worker's handle is returned so a caller can wait for it; the dispatcher drops it, which detaches
-/// the worker. A worker that cannot start drops its claim with the closure, so nothing stays held.
+/// Starts the worker that submits `task_id`, unless the run room or a claim refuses it (DPES-882). The worker's
+/// handle is returned so a caller can wait for it; the dispatcher drops it, which detaches the worker. A worker that
+/// cannot start drops its claim with the closure, so nothing stays held.
 pub(super) fn start_cloud_upload(
     store: &Arc<SqliteStore>,
     config: &ExecutorConfig,
     task_id: &str,
     spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
 ) -> Result<Option<JoinHandle<()>>, LaunchFailure> {
-    // Authority first: a task whose grant is gone is not a launch, so its worker cancels it and uploads nothing.
-    // When launch is off (DPES-882 Part B), a granted task still runs its pre-upload checks (settings, origin,
-    // source size) before refusing as retryable, so permanently invalid tasks fail before any upload while valid
-    // tasks stay queued for the reconciler without claiming a worker thread.
-    if !ORCHESTRATOR_LAUNCH_ENABLED && task_grant_holds(store, task_id)? {
-        let task = store.get(task_id).map_err(map_store_error)?;
-        ensure_transfer_configured(&config.cloud)?;
-        let derived = derive_submit(store, config, &task)?;
-        with_scratch(|scratch| {
-            export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
-            Ok::<_, LaunchFailure>(())
-        })?;
-        return Err(LaunchFailure::Refused(CloudRefusal::LaunchNeedsReconciler));
-    }
     let claim = UploadClaim::take_upload(
         &config.cloud_uploads,
         store,
@@ -1079,6 +1055,19 @@ impl UploadClaim {
         held.insert(task_id.to_owned());
         Ok(Self {
             uploads: Arc::clone(uploads),
+            task_id: task_id.to_owned(),
+        })
+    }
+
+    /// Claims `task_id` in `claims` for a worker, or returns `None` when another worker holds it
+    /// (DPES-882). Dropping the claim releases it.
+    pub(super) fn take(claims: &Arc<Mutex<BTreeSet<String>>>, task_id: &str) -> Option<Self> {
+        let mut held = claims.lock().unwrap_or_else(PoisonError::into_inner);
+        if !held.insert(task_id.to_owned()) {
+            return None;
+        }
+        Some(Self {
+            uploads: Arc::clone(claims),
             task_id: task_id.to_owned(),
         })
     }
@@ -1242,12 +1231,6 @@ fn launch<U: Uploader>(
     let derived = derive_submit(store, config, task)?;
     with_scratch(|scratch| {
         let exported = export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
-        // The launch is off until the run reconciler ships (DPES-882 Part B): a run started here would have no one
-        // to settle it. Refusing here, after pre-upload checks and before any request id or upload, leaves valid
-        // tasks queued while missing settings or oversized sources still fail permanently before any upload.
-        if !ORCHESTRATOR_LAUNCH_ENABLED {
-            return Err(LaunchFailure::Refused(CloudRefusal::LaunchNeedsReconciler));
-        }
         let uploader = connect()?;
         // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
         let request_uuid = store

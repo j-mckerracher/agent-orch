@@ -17,10 +17,13 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "kind", rename_all = "snake_case")]
 pub enum ApprovalActionKind {
-    /// A gated delivery action from the authorization model.
+    /// A gated delivery action from the authorization model. A candidate check is not one:
+    /// it has its own kind, `CandidateCheck`.
     Delivery(ActionKind),
     /// A proposed change to task or coordinator policy.
     PolicyChange,
+    /// A cloud candidate check. Not a delivery, so the delivery review never lists it.
+    CandidateCheck,
 }
 
 impl ApprovalActionKind {
@@ -30,6 +33,7 @@ impl ApprovalActionKind {
             Self::Delivery(ActionKind::LocalReviewMerge) => "delivery.local_review_merge",
             Self::Delivery(ActionKind::PullRequestCreate) => "delivery.pull_request_create",
             Self::Delivery(ActionKind::ReportPublish) => "delivery.report_publish",
+            Self::Delivery(ActionKind::CandidateCheck) | Self::CandidateCheck => "candidate_check",
             Self::PolicyChange => "policy_change",
         }
     }
@@ -466,4 +470,24 @@ pub fn check(approval: &Approval, proposed: &ApprovalAction) -> Result<(), Appro
         return Err(ApprovalError::ActionMismatch(mismatch));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_candidate_check_is_not_a_delivery_kind() {
+        let check = ApprovalActionKind::CandidateCheck;
+        assert_eq!(
+            serde_json::to_value(check).unwrap(),
+            serde_json::json!({ "type": "candidate_check" })
+        );
+        assert_eq!(check.label(), "candidate_check");
+        let merge = ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge);
+        assert_eq!(
+            serde_json::to_value(merge).unwrap(),
+            serde_json::json!({ "type": "delivery", "kind": "LocalReviewMerge" })
+        );
+    }
 }

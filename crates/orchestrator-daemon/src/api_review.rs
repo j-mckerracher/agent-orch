@@ -783,6 +783,7 @@ fn approval_json(approval: &Approval) -> Value {
         ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge) => "local_review_merge",
         ApprovalActionKind::Delivery(_) => "delivery",
         ApprovalActionKind::PolicyChange => "policy_change",
+        ApprovalActionKind::CandidateCheck => "candidate_check",
     };
     json!({
         "id": approval.id,

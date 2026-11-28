@@ -393,6 +393,54 @@ fn switch_to_new_branch(path: &Path, branch: &str, sha: &str) -> Result<(), Erro
     Ok(())
 }
 
+/// Points the branch checked out in the slot at `path` at `sha`, files included, and removes what the slot
+/// holds beyond that commit: untracked and ignored files, so a check starts from a clean tree. For a slot the
+/// daemon provisioned for one attempt that holds no work of its own: the reset discards whatever the slot holds.
+/// A slot that no longer has `branch` checked out belongs to another lease, so nothing is written to it.
+pub fn reset_slot_to(path: &Path, branch: &str, sha: &str) -> Result<(), Error> {
+    let head = slot_git(
+        "read slot branch",
+        path,
+        ["symbolic-ref", "--quiet", "HEAD"],
+    )
+    .ok();
+    if head.as_deref() != Some(format!("refs/heads/{branch}").as_str()) {
+        return Err(Error::SlotDisplaced {
+            path: path.to_path_buf(),
+            branch: branch.to_owned(),
+        });
+    }
+    let guard = ReviewGuard::for_repository(&Repository::new(path)?)?;
+    guarded_slot_git(
+        &guard,
+        path,
+        "reset slot to commit",
+        ["reset", "--hard", "--quiet", sha],
+    )?;
+    guarded_slot_git(&guard, path, "clean slot", ["clean", "-ffdx", "--quiet"])
+}
+
+/// [`slot_git`] under `guard`, so the run applies the repository's own attributes and filters and nothing
+/// from the laptop's configuration.
+fn guarded_slot_git<const N: usize>(
+    guard: &ReviewGuard,
+    path: &Path,
+    step: &'static str,
+    args: [&str; N],
+) -> Result<(), Error> {
+    let mut command = slot_git_command(path);
+    guard.apply(&mut command);
+    let output = command.args(args).output()?;
+    if !output.status.success() {
+        return Err(Error::Git {
+            step,
+            status: output.status,
+            stderr: stderr_detail(&output.stderr),
+        });
+    }
+    Ok(())
+}
+
 /// True when git reports that the branch already exists, i.e. a concurrent
 /// creator took the name. `stderr` is `stderr_detail` output (lines joined by
 /// `; `). Matches git's own whole `fatal:` line, not the phrase anywhere, so an
@@ -1289,6 +1337,67 @@ mod tests {
 
         assert!(commit.status.success(), "{commit:?}");
         assert!(!marker.exists(), "the agent's pre-commit hook ran");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_slot_to_runs_no_configured_required_filter() {
+        let (tmp, wts, repo, treehouse) = fixture();
+        std::fs::write(repo.path().join(".gitattributes"), "*.txt filter=broken\n").unwrap();
+        std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+        git(repo.path(), &["add", ".gitattributes", "a.txt"]);
+        git(repo.path(), &["commit", "-m", "one"]);
+        let wt = create_task_worktree(
+            &repo,
+            "filtered",
+            "HEAD",
+            &wts,
+            &BranchPrefix::default(),
+            &treehouse,
+            "filtered-workspace-1",
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("a.txt"), "two\n").unwrap();
+        git(repo.path(), &["commit", "-am", "two"]);
+        let target = git(repo.path(), &["rev-parse", "HEAD"]);
+        // Configured after the setup commits, so only the reset can reach it.
+        let marker = tmp.path().join("filter-ran");
+        let smudge = format!("touch '{}'; exit 1", marker.display());
+        git(repo.path(), &["config", "filter.broken.smudge", smudge.as_str()]);
+        git(repo.path(), &["config", "filter.broken.required", "true"]);
+
+        reset_slot_to(wt.path(), wt.branch(), &target).unwrap();
+
+        assert!(!marker.exists(), "the configured filter ran");
+        assert_eq!(std::fs::read_to_string(wt.path().join("a.txt")).unwrap(), "two\n");
+    }
+
+    #[test]
+    fn reset_slot_to_refuses_shared_attributes_before_writing() {
+        let (_tmp, wts, repo, treehouse) = fixture();
+        let wt = create_task_worktree(
+            &repo,
+            "attributed",
+            "HEAD",
+            &wts,
+            &BranchPrefix::default(),
+            &treehouse,
+            "attributed-workspace-1",
+        )
+        .unwrap();
+        let start = git(wt.path(), &["rev-parse", "HEAD"]);
+        std::fs::write(repo.path().join("base.txt"), "next\n").unwrap();
+        git(repo.path(), &["commit", "-am", "next"]);
+        let target = git(repo.path(), &["rev-parse", "HEAD"]);
+        let shared = repo.git_common_dir().join("info").join("attributes");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, "*.txt text\n").unwrap();
+
+        let error = reset_slot_to(wt.path(), wt.branch(), &target).unwrap_err();
+
+        assert!(matches!(error, Error::AttributesNotNeutralised { .. }), "{error:?}");
+        assert_eq!(git(wt.path(), &["rev-parse", "HEAD"]), start);
+        assert_eq!(std::fs::read_to_string(wt.path().join("base.txt")).unwrap(), "base\n");
     }
 
     #[test]

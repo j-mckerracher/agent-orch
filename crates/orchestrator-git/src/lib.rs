@@ -44,5 +44,5 @@ pub use review::ReviewGuard;
 pub use treehouse::{Released, SlotStatus, Treehouse, TreehouseSlotStatus};
 pub use worktree::{
     create_task_worktree, release_review_worktree, release_task_worktree, reopen_review_worktree,
-    reopen_task_worktree, slot_attached_to, slot_git_dirs, SlotDirs, TaskWorktree,
+    reopen_task_worktree, reset_slot_to, slot_attached_to, slot_git_dirs, SlotDirs, TaskWorktree,
 };

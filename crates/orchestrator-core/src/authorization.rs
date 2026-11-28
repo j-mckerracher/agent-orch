@@ -11,7 +11,7 @@
 //! else *proposes* against it.
 
 use crate::contract::{AutonomyPolicy, DeliveryPolicy, ExecutionTarget, VerificationPolicy};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The bounds a caller is authorized to grant. A proposal may stay within the
 /// envelope; it may never exceed it.
@@ -61,6 +61,10 @@ pub enum ActionKind {
     PullRequestCreate,
     /// Publish a report artifact (report-only delivery).
     ReportPublish,
+    /// Reset a candidate workspace to a commit a cloud run returned, and run the contract checks on
+    /// it. Nothing is delivered by it: the checks are its only effect. It is not a delivery,
+    /// so its approval is `ApprovalActionKind::CandidateCheck`.
+    CandidateCheck,
 }
 
 /// Where a gated operation applies. Typed so a destination change is a
@@ -68,7 +72,8 @@ pub enum ActionKind {
 /// reformat to slip past an equality check.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Destination {
-    /// Integrate into a named local branch of the primary checkout.
+    /// A named local branch. Delivery integrates into it. A candidate check names the review
+    /// branch its candidate came from.
     LocalBranch { branch: String },
     /// Open a PR against a named remote and target branch.
     PullRequest {
@@ -197,6 +202,32 @@ pub fn apply(approval: &Approval, action: &Action) -> Result<(), ApplyError> {
         .action
         .matches(action)
         .map_err(ApplyError::Mismatch)
+}
+
+/// The action a cloud candidate check is approved for (DPES-882): reset the candidate workspace of
+/// `attempt_id` in `run_id` to `candidate_commit`, the commit `review_branch` names, and run the
+/// contract checks on it. The pinned `base_sha` is bound too, so changing any input changes the action.
+pub fn candidate_check(
+    task_id: &str,
+    run_id: &str,
+    attempt_id: &str,
+    base_sha: &str,
+    review_branch: &str,
+    candidate_commit: &str,
+) -> Action {
+    Action {
+        kind: ActionKind::CandidateCheck,
+        destination: Destination::LocalBranch {
+            branch: review_branch.to_owned(),
+        },
+        parameters: BTreeMap::from([
+            ("attempt_id".to_owned(), attempt_id.to_owned()),
+            ("base_sha".to_owned(), base_sha.to_owned()),
+            ("run_id".to_owned(), run_id.to_owned()),
+        ]),
+        candidate_commit: candidate_commit.to_owned(),
+        task_id: task_id.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -348,5 +379,80 @@ mod tests {
         assert!(!e.execution_grants(ExecutionTarget::Cloud));
         e.execution.insert(ExecutionTarget::Cloud);
         assert!(e.execution_grants(ExecutionTarget::Cloud));
+    }
+
+    #[test]
+    fn a_candidate_check_changes_with_each_bound_input() {
+        let bound = candidate_check(
+            "task-1",
+            "run-1",
+            "attempt-1",
+            "base",
+            "cloud-review/run-1-a1",
+            "cand",
+        );
+        assert_eq!(
+            bound,
+            candidate_check(
+                "task-1",
+                "run-1",
+                "attempt-1",
+                "base",
+                "cloud-review/run-1-a1",
+                "cand"
+            )
+        );
+        for changed in [
+            candidate_check(
+                "task-2",
+                "run-1",
+                "attempt-1",
+                "base",
+                "cloud-review/run-1-a1",
+                "cand",
+            ),
+            candidate_check(
+                "task-1",
+                "run-2",
+                "attempt-1",
+                "base",
+                "cloud-review/run-1-a1",
+                "cand",
+            ),
+            candidate_check(
+                "task-1",
+                "run-1",
+                "attempt-2",
+                "base",
+                "cloud-review/run-1-a1",
+                "cand",
+            ),
+            candidate_check(
+                "task-1",
+                "run-1",
+                "attempt-1",
+                "other",
+                "cloud-review/run-1-a1",
+                "cand",
+            ),
+            candidate_check(
+                "task-1",
+                "run-1",
+                "attempt-1",
+                "base",
+                "cloud-review/run-1-a2",
+                "cand",
+            ),
+            candidate_check(
+                "task-1",
+                "run-1",
+                "attempt-1",
+                "base",
+                "cloud-review/run-1-a1",
+                "other",
+            ),
+        ] {
+            assert_ne!(bound, changed);
+        }
     }
 }
