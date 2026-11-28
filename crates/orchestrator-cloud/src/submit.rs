@@ -410,6 +410,9 @@ fn start(
         },
     });
     let mut answer = client.start_run(run_id, &body);
+    // An earlier attempt whose answer was lost or transient may have started the run. A refusal from a later attempt
+    // does not prove that it did not, so the outcome stays unknown.
+    let mut earlier_unknown = false;
     for _ in 1..START_ATTEMPTS {
         let transient = match &answer {
             Err(Error::NoAnswer) => true,
@@ -419,8 +422,19 @@ fn start(
         if !transient {
             break;
         }
+        earlier_unknown = true;
         answer = client.start_run(run_id, &body);
     }
+    let answer = match answer {
+        Ok(reply)
+            if earlier_unknown
+                && !(200..300).contains(&reply.status)
+                && !retryable_status(reply.status) =>
+        {
+            Err(Error::NoAnswer)
+        }
+        answer => answer,
+    };
     let started: StartReceipt = parse(answer?.into_body()?)?;
     Ok(started.state)
 }
@@ -965,6 +979,87 @@ mod tests {
             "the source is uploaded once; a replay past upload uploads nothing"
         );
         assert_eq!(starts, 1, "the run is started once");
+    }
+
+    #[test]
+    fn a_refused_start_after_a_lost_start_answer_stays_unknown() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let source = export(&dir);
+        let start_target = format!("/v1/runs/{RUN_ID}:start");
+        let mut starts = 0;
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") => Response::json(
+                    200,
+                    json!({"run": run_view("awaiting_upload"), "upload": upload_capability(&base)}),
+                ),
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("POST", target) if target == start_target => {
+                    starts += 1;
+                    // The first start's answer is lost, so the run may have started. The retry is refused.
+                    if starts == 1 {
+                        Response::hang_up()
+                    } else {
+                        Response::json(
+                            403,
+                            json!({"error": {
+                                "code": "start_refused",
+                                "message": "the run cannot start",
+                                "retryable": false,
+                            }}),
+                        )
+                    }
+                }
+                _ => not_found(),
+            }
+        });
+        let client = test_client(&server.base);
+        let outcome = submit(&client, &submit_request(source, Some(REQUEST_ID)))
+            .expect_err("the start is refused");
+        assert!(
+            matches!(outcome, Error::NoAnswer),
+            "a refusal after a lost start does not prove the run never started: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_start_with_no_earlier_answer_keeps_its_typed_refusal() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let source = export(&dir);
+        let start_target = format!("/v1/runs/{RUN_ID}:start");
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") => Response::json(
+                    200,
+                    json!({"run": run_view("awaiting_upload"), "upload": upload_capability(&base)}),
+                ),
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("POST", target) if target == start_target => Response::json(
+                    403,
+                    json!({"error": {
+                        "code": "start_refused",
+                        "message": "the run cannot start",
+                        "retryable": false,
+                    }}),
+                ),
+                _ => not_found(),
+            }
+        });
+        let client = test_client(&server.base);
+        let outcome = submit(&client, &submit_request(source, Some(REQUEST_ID)))
+            .expect_err("the start is refused");
+        assert!(
+            matches!(outcome, Error::Http { status: 403, retryable: false, .. }),
+            "a refusal that follows no lost answer keeps its type: {outcome:?}"
+        );
     }
 
     #[test]
