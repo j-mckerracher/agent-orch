@@ -1529,12 +1529,13 @@ fn a_manual_submit_whose_id_expired_replays_under_the_id_its_reply_names() {
 }
 
 #[test]
-fn a_replay_answers_with_the_same_keys_as_the_first_reply() {
+fn a_replay_answers_with_the_same_keys_and_status_as_the_first_reply() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uuid = submit::new_request_id();
-    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    // The service names its own status; the receipt reports the daemon's record, first reply and replay alike.
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID, "status": "accepted"})));
     let first = submit_with(
         &api,
         json!({"task_id": id, "request_uuid": &uuid}),
@@ -1561,6 +1562,8 @@ fn a_replay_answers_with_the_same_keys_as_the_first_reply() {
         .collect();
     assert_eq!(keys(&first), expected);
     assert_eq!(keys(&again), expected);
+    assert_eq!(first["status"], "running");
+    assert_eq!(again["status"], "running");
     assert_eq!(uploader.sent.borrow().len(), 1);
 }
 

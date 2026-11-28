@@ -470,17 +470,18 @@ impl DaemonApi {
             self.store
                 .start_cloud_run(task_id, run_id)
                 .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?;
-            // The service's status when it gave one; otherwise the state the start has just recorded.
-            let status = answer["status"]
-                .as_str()
-                .map_or_else(|| replay_status(TaskState::Running), str::to_owned);
             // An expired id was rotated during the submit; the reply names the stored id, so a replay matches it.
             let stored = self
                 .store
                 .cloud_request_uuid(task_id)
                 .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?
                 .ok_or(LaunchFailure::Fault(RpcError::Internal))?;
-            Ok(run_receipt(run_id, &stored, &status))
+            // The status a replay reports too: the recorded state. The service's view is `cloud.status`.
+            Ok(run_receipt(
+                run_id,
+                &stored,
+                &receipt_status(TaskState::Running),
+            ))
         });
         started.map_err(|failure| {
             record_run_failure(&self.store, &self.config.diagnostics, task_id, &failure);
@@ -522,7 +523,7 @@ impl DaemonApi {
         let run_id = self.store.cloud_run_id(task_id).map_err(map_store_error)?;
         match (run_id, stored, supplied) {
             (Some(run_id), Some(stored), Some(sent)) if sent == stored.as_str() => Ok(Some(
-                run_receipt(&run_id, &stored, &replay_status(task.state)),
+                run_receipt(&run_id, &stored, &receipt_status(task.state)),
             )),
             (Some(_), _, _) => Err(refused("request_uuid")),
             (None, _, _) if task.state != TaskState::Queued => Err(refused("task_id")),
@@ -1089,9 +1090,9 @@ fn record_run_failure(
     }
 }
 
-/// The status a replay reports: the task's state, lowercased. A replay answers from the daemon's own record, and
-/// the service's view of the run comes from `cloud.status`.
-fn replay_status(state: TaskState) -> String {
+/// The status every receipt reports: the task's state, lowercased. A receipt answers from the daemon's own record,
+/// and the service's view of the run comes from `cloud.status`.
+fn receipt_status(state: TaskState) -> String {
     serde_json::to_value(state)
         .ok()
         .and_then(|value| value.as_str().map(str::to_lowercase))
