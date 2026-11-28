@@ -436,6 +436,25 @@ const START_NOT_ACCEPTED: &str = "start_not_accepted";
 const NEW_REQUEST_ID_CODES: [&str; 3] =
     ["idempotency_expired", "upload_unknown", START_NOT_ACCEPTED];
 
+/// Whether a refused submit may have left a run under the stored request id, so only the cloud's settlement can say
+/// what happened: an upload that answered unknown, or a create that answered while its start did not (`cloud_error`
+/// maps the same two cases). Such a submit is not retried under a new id.
+fn awaits_settlement(error: &CloudError) -> bool {
+    match error {
+        CloudError::Http {
+            status: 200..=299,
+            retryable: false,
+            ..
+        } => true,
+        CloudError::Http {
+            code,
+            retryable: false,
+            ..
+        } => code == "upload_unknown" || code == START_NOT_ACCEPTED,
+        _ => false,
+    }
+}
+
 /// Maps a cloud failure to the IPC failure. A refusal and a service's typed code are safe to show,
 /// so they travel as the detail. Anything unexpected is `Internal`, and its cause goes to
 /// diagnostics. A submit whose answer was lost is `Internal` as well: retry it with the same
@@ -509,6 +528,9 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         ),
         CloudRefusal::SubmitRejected { .. } => {
             RpcError::InvalidParamsDetail("the cloud refused the submit".to_owned())
+        }
+        CloudRefusal::AwaitingSettlement => {
+            RpcError::InvalidParamsDetail(execution_guard::AWAITING_SETTLEMENT.to_owned())
         }
         CloudRefusal::LaunchNeedsReconciler => RpcError::InvalidParamsDetail(
             "the orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B)".to_owned(),
@@ -1010,6 +1032,9 @@ impl LaunchFailure {
     /// The reason the task's failure event journals.
     fn reason(&self) -> String {
         match self {
+            Self::Refused(CloudRefusal::AwaitingSettlement) => {
+                execution_guard::AWAITING_SETTLEMENT.to_owned()
+            }
             Self::Refused(refusal) => format!("{refusal:?}"),
             Self::Fault(error) => format!("{error:?}"),
         }
@@ -1377,7 +1402,8 @@ fn is_request_uuid(text: &str) -> bool {
 /// store and returns the count so far, so the bound holds across a restart: past `CLOUD_SUBMIT_ATTEMPTS`
 /// the launch is refused without sending. A lost answer, or a refusal the service marks retryable, is
 /// retried with the same request id and source, after a backoff that doubles from `CLOUD_SUBMIT_BACKOFF_SECS`.
-/// An expired id is replaced by what `rotate` returns. Any other refusal is permanent.
+/// An expired id is replaced by what `rotate` returns. A refusal whose outcome awaits settlement ends the launch as
+/// `AwaitingSettlement`; any other refusal is permanent.
 pub(super) fn submit_attempts(
     request: &mut submit::SubmitRequest,
     mut begin: impl FnMut() -> Result<u32, RpcError>,
@@ -1413,6 +1439,9 @@ pub(super) fn submit_attempts(
                     pause(backoff);
                     backoff *= 2;
                 }
+            }
+            Err(error) if awaits_settlement(&error) => {
+                return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement))
             }
             Err(error) => {
                 return Err(LaunchFailure::Refused(CloudRefusal::SubmitRejected {

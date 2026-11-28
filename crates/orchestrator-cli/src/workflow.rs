@@ -1156,6 +1156,14 @@ pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
                 "  {}\t{}\t{:?}",
                 attempt.attempt_number, attempt.id, attempt.state
             );
+            if attempt.failure_reason.as_deref()
+                == Some(orchestrator_core::execution_guard::AWAITING_SETTLEMENT)
+            {
+                println!(
+                    "    failure: the upload outcome is unknown and the run is awaiting settlement; \
+                     a retry resends the same request id, so it cannot start a second run"
+                );
+            }
         }
     }
     if task.sessions.is_empty() {

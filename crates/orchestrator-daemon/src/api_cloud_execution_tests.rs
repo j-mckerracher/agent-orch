@@ -2281,3 +2281,29 @@ fn a_task_whose_lost_answers_exhausted_its_attempts_submits_again_after_a_retry(
     assert_eq!(receipt["run_id"], json!(RUN_ID));
     assert_eq!(answered.sent.borrow().len(), 1);
 }
+
+#[test]
+fn a_retry_after_an_unknown_upload_or_an_unstarted_run_resends_the_same_request_id() {
+    fn refused_then_retried(refusal: fn() -> Result<Value, CloudError>) {
+        let (_repository, _directory, api) = granted_repository();
+        api.submit_task(submit_params(Some("cloud"))).unwrap();
+        let id = api.store.list().unwrap()[0].contract.id.clone();
+        let refused = Recorder::answering(refusal);
+        assert_eq!(
+            submit_with(&api, json!({"task_id": id}), &refused),
+            Err(RpcError::InvalidParamsDetail(
+                orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+            ))
+        );
+        api.store.retry_cloud_task(&id, "guard").unwrap();
+        let retried = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+        submit_with(&api, json!({"task_id": id}), &retried).unwrap();
+        assert_eq!(refused.sent.borrow().len(), 1);
+        assert_eq!(
+            retried.sent.borrow()[0].request_uuid,
+            refused.sent.borrow()[0].request_uuid
+        );
+    }
+    refused_then_retried(|| Err(http("upload_unknown")));
+    refused_then_retried(|| Err(http("start_not_accepted")));
+}
