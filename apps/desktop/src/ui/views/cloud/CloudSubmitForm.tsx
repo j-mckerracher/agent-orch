@@ -19,26 +19,26 @@ const FIELDS: readonly Field[] = [
   { key: "task_id", label: "Task id" },
 ];
 
+/** A new submit reports its task as running, so any other status means the run existed before this submit. */
+function submittedText(runId: string, status: string): string {
+  return status === "running" ? `Submitted ${runId}.` : `Run ${runId} already existed; its task is ${status}.`;
+}
+
 export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) => void }) {
   const { data, cloudRuns } = useServices();
   const { draft } = useStore(cloudRuns);
   const submit = useAction();
 
-  const send = (fresh: boolean) => {
-    const request = { task_id: draft.task_id.trim() };
-    if (fresh) data.discardCloudSubmitKey(request);
-    void submit.run("Submitting…", async (): Promise<Outcome> => {
-      const result = await data.submitCloudRun(request);
-      if (!result.ok) return { kind: "failed", text: cloudFailureText("Submit cloud run", result.error) };
-      cloudRuns.record(result.value.run_id, result.value.status);
-      onSubmitted(result.value.run_id);
-      return { kind: "saved", text: `Submitted ${result.value.run_id}.` };
-    });
-  };
-
   const submitRun = (event: FormEvent) => {
     event.preventDefault();
-    send(false);
+    void submit.run("Submitting…", async (): Promise<Outcome> => {
+      const result = await data.submitCloudRun({ task_id: draft.task_id.trim() });
+      if (!result.ok) return { kind: "failed", text: cloudFailureText("Submit cloud run", result.error) };
+      // The receipt reports the task's status, not the service's, so a new run has no state until its status is read.
+      cloudRuns.record(result.value.run_id, null);
+      onSubmitted(result.value.run_id);
+      return { kind: "saved", text: submittedText(result.value.run_id, result.value.status) };
+    });
   };
 
   return (
@@ -59,12 +59,9 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
       <Button type="submit" variant="primary" pending={submit.pending}>
         Submit run
       </Button>
-      <Button type="button" disabled={submit.pending} onClick={() => send(true)}>
-        Start new submission
-      </Button>
       <p className="cloud-form-note">
-        A retry resends the same request and does not duplicate a run. Start new submission mints a new request id,
-        which the daemon refuses for a task that already has one.
+        A retry sends the same task. The daemon owns the request id, so a retry replays the run it already made instead
+        of starting another.
       </p>
       <ActionStatus action={submit} />
     </form>

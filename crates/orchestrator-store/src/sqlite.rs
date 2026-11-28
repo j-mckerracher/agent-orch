@@ -8,6 +8,7 @@
 
 use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::AtomicI64;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -34,6 +35,11 @@ type DbJob = Box<dyn FnOnce(&tokio::runtime::Runtime, &SqlitePool) + Send + 'sta
 pub struct SqliteStore {
     sender: Option<SyncSender<DbJob>>,
     worker: Option<JoinHandle<()>>,
+    /// Where the next request-row sweep resumes (`release_finished_cloud_requests`). Kept in memory: after a restart
+    /// the sweep starts from the first row.
+    pub(crate) cloud_sweep_cursor: AtomicI64,
+    /// The rowid boundary of the sweep pass in progress, or 0 when no pass is in progress.
+    pub(crate) cloud_sweep_pass_end: AtomicI64,
 }
 
 impl SqliteStore {
@@ -74,6 +80,8 @@ impl SqliteStore {
                 Ok(Self {
                     sender: Some(sender),
                     worker: Some(worker),
+                    cloud_sweep_cursor: AtomicI64::new(0),
+                    cloud_sweep_pass_end: AtomicI64::new(0),
                 })
             }
             Err(error) => {

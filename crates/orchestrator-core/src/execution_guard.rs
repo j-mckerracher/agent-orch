@@ -14,6 +14,11 @@ pub struct CloudProtocol<'a> {
 /// The guard verdict an admitted cloud task journals: authority and capacity both passed (DPES-882).
 pub const GUARD_ADMITTED: &str = "admitted";
 
+/// The typed code of a cloud launch whose outcome awaits the cloud's settlement: an upload whose outcome is unknown,
+/// or a create that answered while its start did not. The run may exist under the stored request id. Clients key on
+/// this code, never on its text (DPES-881).
+pub const AWAITING_SETTLEMENT: &str = "awaiting_settlement";
+
 /// Why the cloud path refused a task, held it, or failed it. Only the capacity refusals are
 /// retryable: the same task may be submitted or dispatched again later without change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +51,10 @@ pub enum CloudRefusal {
     SubmitAttemptsExhausted { attempts: u32 },
     /// The service refused the submit with a code the protocol does not retry. Permanent.
     SubmitRejected { detail: String },
+    /// The upload's outcome is unknown, or a create answered while its start did not: the run may exist under the
+    /// stored request id, and only the cloud's settlement can say which. Permanent until then (DPES-881, DPES-882
+    /// Part B). While the outcome is unknown an expired id is not rotated, so the task waits here too.
+    AwaitingSettlement,
 }
 
 impl CloudRefusal {

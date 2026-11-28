@@ -40,7 +40,7 @@ async function fillSubmitForm(user: UserEvent): Promise<void> {
 describe("cloud runs panel", () => {
   it("submits through cloud.submit, lists the run, and reads its status", async () => {
     const fake = statusFake();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "created" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "running" });
     const user = await openAgents(fake);
     await fillSubmitForm(user);
     await user.click(screen.getByRole("button", { name: "Submit run" }));
@@ -51,7 +51,7 @@ describe("cloud runs panel", () => {
     expect(fake.callsTo("cloud.submit")).toEqual([
       {
         method: "cloud.submit",
-        params: { task_id: "DPES-881", request_uuid: expect.any(String) },
+        params: { task_id: "DPES-881" },
       },
     ]);
   });
@@ -123,31 +123,32 @@ describe("cloud runs panel", () => {
     expect(fake.callsTo("cloud.cancel")).toEqual([{ method: "cloud.cancel", params: { run_id: RUN } }]);
   });
 
-  it("starts a new submission under a new request id after an indeterminate failure", async () => {
+  it("retries the same task after an indeterminate failure, and the daemon replays the run it made", async () => {
     const fake = statusFake();
     fake.failNext("cloud.submit", { code: -32603, message: "internal" });
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000001", status: "created" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000001", status: "running" });
     const user = await openAgents(fake);
     await fillSubmitForm(user);
     await user.click(screen.getByRole("button", { name: "Submit run" }));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Start new submission" }));
+    await user.click(screen.getByRole("button", { name: "Submit run" }));
     expect(await screen.findByText(`Submitted ${RUN}.`)).toBeInTheDocument();
-    const [first, second] = fake.callsTo("cloud.submit").map((call) => (call.params as { request_uuid: string }).request_uuid);
-    expect(second).not.toBe(first);
+    expect(fake.callsTo("cloud.submit").map((call) => call.params)).toEqual([
+      { task_id: "DPES-881" },
+      { task_id: "DPES-881" },
+    ]);
   });
 
-  it("disables the form's fields and its new-submission action while a submit is pending", async () => {
+  it("disables the form's fields while a submit is pending", async () => {
     const fake = statusFake();
     fake.delayNext("cloud.submit", 200);
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "created" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "running" });
     const user = await openAgents(fake);
     await fillSubmitForm(user);
     await user.click(screen.getByRole("button", { name: "Submit run" }));
 
     await waitFor(() => expect(screen.getByLabelText("Task id")).toBeDisabled());
-    expect(screen.getByRole("button", { name: "Start new submission" })).toBeDisabled();
     expect(await screen.findByText(`Submitted ${RUN}.`)).toBeInTheDocument();
     expect(screen.getByLabelText("Task id")).toBeEnabled();
   });

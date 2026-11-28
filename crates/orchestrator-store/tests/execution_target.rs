@@ -379,3 +379,125 @@ fn an_expired_request_uuid_rotates_once_and_a_stale_rotation_is_refused() {
         Some("uuid-second")
     );
 }
+
+#[test]
+fn a_finished_tasks_request_row_is_released_a_page_at_a_time_and_an_unfinished_one_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    for id in ["done-1", "done-2", "done-3", "queued-1"] {
+        admit(&store, &cloud_contract(id, Some(ExecutionTarget::Cloud)));
+        store.ensure_cloud_request(id, "uuid-first").unwrap();
+    }
+    // done-1 and done-3 record a run. done-2 is an unresolved submit, so its row stays when its task is cancelled.
+    try_sql(
+        &path,
+        "UPDATE cloud_requests SET run_id = 'run-1' WHERE task_id IN ('done-1', 'done-3')",
+    );
+    for id in ["done-1", "done-2", "done-3"] {
+        store.cancel_cloud_task(id, "test").unwrap();
+    }
+
+    // Rows sweep in rowid order, two per call: the first page holds done-1 and done-2, the second holds done-3 and
+    // queued-1, and the third finds no row after queued-1, so it deletes nothing and the sweep starts over.
+    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 1);
+    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 1);
+    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 0);
+    assert_eq!(store.cloud_request_uuid("done-1").unwrap(), None);
+    assert_eq!(
+        store.cloud_request_uuid("done-2").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+    assert_eq!(store.cloud_request_uuid("done-3").unwrap(), None);
+    assert_eq!(
+        store.cloud_request_uuid("queued-1").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+}
+
+#[test]
+fn a_retry_is_refused_for_a_recorded_run_and_keeps_an_interrupted_upload_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    for id in ["started-1", "interrupted-1"] {
+        admit(&store, &cloud_contract(id, Some(ExecutionTarget::Cloud)));
+        store.ensure_cloud_request(id, "uuid-first").unwrap();
+    }
+    store.start_cloud_run("started-1", "run-one").unwrap();
+    store
+        .fail_cloud_task("started-1", "test", Some("uuid-first"))
+        .unwrap();
+    store
+        .fail_cloud_task("interrupted-1", "test", Some("uuid-first"))
+        .unwrap();
+
+    assert!(matches!(
+        store.retry_cloud_task("started-1", "guard"),
+        Err(StoreError::CloudRunRecorded { .. })
+    ));
+    store.retry_cloud_task("interrupted-1", "guard").unwrap();
+
+    assert_eq!(
+        store.cloud_request_uuid("started-1").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+    assert_eq!(
+        store.cloud_run_id("started-1").unwrap().as_deref(),
+        Some("run-one")
+    );
+    assert_eq!(
+        store
+            .cloud_request_uuid("interrupted-1")
+            .unwrap()
+            .as_deref(),
+        Some("uuid-first")
+    );
+}
+
+#[test]
+fn a_sweep_row_that_arrives_mid_pass_waits_for_the_next_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    admit(
+        &store,
+        &cloud_contract("done-1", Some(ExecutionTarget::Cloud)),
+    );
+    store.ensure_cloud_request("done-1", "uuid-first").unwrap();
+    admit(
+        &store,
+        &cloud_contract("queued-1", Some(ExecutionTarget::Cloud)),
+    );
+    store
+        .ensure_cloud_request("queued-1", "uuid-first")
+        .unwrap();
+    try_sql(
+        &path,
+        "UPDATE cloud_requests SET run_id = 'run-1' WHERE task_id = 'done-1'",
+    );
+    store.cancel_cloud_task("done-1", "test").unwrap();
+
+    // The pass covers rows 1 and 2, one row per call: it releases done-1, then finds queued-1 and ends.
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 1);
+    // done-2 arrives after the pass started, beyond its boundary, so the pass ends without it.
+    admit(
+        &store,
+        &cloud_contract("done-2", Some(ExecutionTarget::Cloud)),
+    );
+    store.ensure_cloud_request("done-2", "uuid-second").unwrap();
+    try_sql(
+        &path,
+        "UPDATE cloud_requests SET run_id = 'run-2' WHERE task_id = 'done-2'",
+    );
+    store.cancel_cloud_task("done-2", "test").unwrap();
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 0);
+    // The next pass starts at the new boundary: queued-1 is unfinished, so that call releases nothing, and then
+    // done-2 is released.
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 0);
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 1);
+    assert_eq!(store.cloud_request_uuid("done-2").unwrap(), None);
+    assert_eq!(
+        store.cloud_request_uuid("queued-1").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+}

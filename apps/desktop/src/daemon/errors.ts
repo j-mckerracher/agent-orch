@@ -2,7 +2,7 @@
  * Daemon and transport failures as one typed error.
  *
  * Codes come from `crates/orchestrator-ipc` (handshake -32001..-32004,
- * -32601, -32600) and `RpcError` (-32602, -32010..-32025, -32603). Messages
+ * -32601, -32600) and `RpcError` (-32602, -32010..-32029, -32603). Messages
  * from the daemon are sanitized and path-free; the UI still never renders a
  * token, which the webview does not hold.
  */
@@ -36,6 +36,7 @@ export type DaemonErrorKind =
   | "steer-refused"
   | "steer-not-writer"
   | "steer-unconfirmed"
+  | "capacity-exhausted"
   | "internal"
   | "timeout"
   | "disconnected"
@@ -69,26 +70,23 @@ const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
   [-32026]: "steer-refused",
   [-32027]: "steer-unconfirmed",
   [-32028]: "steer-not-writer",
+  [-32029]: "capacity-exhausted",
   [-32603]: "internal",
 };
 
 export class DaemonError extends Error {
   readonly kind: DaemonErrorKind;
   readonly code: number | null;
-  /** The daemon refused this request id for good (`data.new_request_id`), so a retry needs a new one. */
-  readonly newRequestId: boolean;
 
-  constructor(kind: DaemonErrorKind, message: string, code: number | null = null, newRequestId = false) {
+  constructor(kind: DaemonErrorKind, message: string, code: number | null = null) {
     super(message);
     this.name = "DaemonError";
     this.kind = kind;
     this.code = code;
-    this.newRequestId = newRequestId;
   }
 
-  static fromRpc(code: number, message: string, data?: unknown): DaemonError {
-    const flagged = (data as { new_request_id?: unknown } | null | undefined)?.new_request_id === true;
-    return new DaemonError(KIND_BY_CODE[code] ?? "protocol", message, code, flagged);
+  static fromRpc(code: number, message: string): DaemonError {
+    return new DaemonError(KIND_BY_CODE[code] ?? "protocol", message, code);
   }
 
   /**
@@ -139,6 +137,19 @@ export function isMissingFeature(error: DaemonError): boolean {
 /** Shown by the card and the Review view when this app did not start the running daemon (DPES-1105). */
 export const APPROVER_REQUIRED_NOTICE =
   "This app did not start the orchestrator service that is running, so it cannot approve or reject for it. Close the app and open it again once the service has stopped, about a minute after running work finishes. Nothing is lost.";
+
+/** The typed code a cloud submit answers with when its outcome awaits the cloud's settlement (DPES-881). */
+export const AWAITING_SETTLEMENT_CODE = "awaiting_settlement";
+/** What the screens say instead of that code: a run may already exist, so wait for settlement rather than start over. */
+export const AWAITING_SETTLEMENT_NOTICE =
+  "the upload outcome is unknown and the run is awaiting settlement, so a run may already exist. A new task would start a separate run. Wait for settlement instead.";
+
+/** The reason an attempt failed, as the screens show it: the awaiting-settlement code becomes its notice. */
+export function attemptFailureText(reason: string | undefined): string {
+  const trimmed = reason?.trim();
+  if (trimmed === AWAITING_SETTLEMENT_CODE) return AWAITING_SETTLEMENT_NOTICE;
+  return trimmed || "unavailable.";
+}
 
 export interface ErrorPresentation {
   reason: string;
@@ -253,6 +264,10 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   "steer-unconfirmed": {
     reason: "The daemon did not confirm the steer. The agent may or may not have received it.",
     nextStep: "Check the agent's output before sending the message again.",
+  },
+  "capacity-exhausted": {
+    reason: "Cloud capacity is full right now.",
+    nextStep: "Wait for a slot to free up, then try again.",
   },
   internal: {
     reason: "The daemon reported an internal error.",

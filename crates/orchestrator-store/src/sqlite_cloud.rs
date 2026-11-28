@@ -4,11 +4,13 @@
 //! query (`tasks_by_execution_target_state`) that stops at its limit, so its work does not grow with
 //! the number of tasks.
 
+use std::sync::atomic::Ordering;
+
 use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 
 use crate::sqlite_events::append_durable_event;
 use crate::sqlite_ops::{
-    apply_task_event_with_fields_in, bump_task_version, encode, update_attempt_state_in,
+    apply_task_event_with_fields_in, bump_task_version, decode, encode, update_attempt_state_in,
 };
 use crate::{SqliteStore, StoreError};
 
@@ -20,6 +22,23 @@ const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
 const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
      WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? AND rowid > ? \
      ORDER BY rowid LIMIT ?";
+/// The task's state with the request uuid and run id its request row holds, read in one statement so they agree.
+const CLOUD_SUBMIT_SNAPSHOT_SQL: &str =
+    "SELECT tasks.state, cloud_requests.request_uuid, cloud_requests.run_id \
+     FROM tasks LEFT JOIN cloud_requests ON cloud_requests.task_id = tasks.id WHERE tasks.id = ?";
+
+/// The highest rowid among the request rows, or null when there is none. It bounds one sweep pass.
+const CLOUD_REQUEST_MAX_ROWID_SQL: &str = "SELECT MAX(rowid) FROM cloud_requests";
+/// The last rowid of one sweep page: the page is the first `?` request rows after rowid `?` and up to rowid `?`, in
+/// rowid order. Null when no row lies in that range, which ends the pass.
+const CLOUD_REQUEST_PAGE_END_SQL: &str = "SELECT MAX(rowid) FROM \
+     (SELECT rowid FROM cloud_requests WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?)";
+/// Deletes the request rows of one page whose task is finished and whose run is recorded. A row with no run is an
+/// unresolved submit: its uuid may be the only handle on a remote run, so it stays. The rowid range keeps the scan to
+/// the page, and the `EXISTS` probes each row's task by its primary key.
+const RELEASE_FINISHED_CLOUD_REQUESTS_SQL: &str = "DELETE FROM cloud_requests \
+     WHERE rowid > ? AND rowid <= ? AND run_id IS NOT NULL \
+     AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = cloud_requests.task_id AND tasks.state IN (?, ?))";
 
 impl SqliteStore {
     /// How many tasks in `state` target the cloud, stopped at `cap + 1`. The count is exact up to
@@ -64,6 +83,51 @@ impl SqliteStore {
         })
     }
 
+    /// Sets or clears the record that an earlier send under `task_id`'s request id may have started a run the record
+    /// does not hold. A missing row is an error, as `start_cloud_run` treats it: the record must not be a silent no-op.
+    pub fn set_cloud_outcome_unknown(
+        &self,
+        task_id: &str,
+        unknown: bool,
+    ) -> Result<(), StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let stored =
+                sqlx::query("UPDATE cloud_requests SET outcome_unknown = ? WHERE task_id = ?")
+                    .bind(i64::from(unknown))
+                    .bind(task_id.clone())
+                    .execute(&pool)
+                    .await?;
+            if stored.rows_affected() != 1 {
+                return Err(StoreError::RecordNotFound {
+                    entity: "cloud_request",
+                    id: task_id,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether an earlier send under `task_id`'s request id may have started a run the record does not hold.
+    pub fn cloud_outcome_unknown(&self, task_id: &str) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let flag = sqlx::query_scalar::<_, i64>(
+                "SELECT outcome_unknown FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id.clone())
+            .fetch_optional(&pool)
+            .await?;
+            match flag {
+                Some(flag) => Ok(flag != 0),
+                None => Err(StoreError::RecordNotFound {
+                    entity: "cloud_request",
+                    id: task_id,
+                }),
+            }
+        })
+    }
+
     /// The run id the task's cloud run was started as, or `None` before its start.
     pub fn cloud_run_id(&self, task_id: &str) -> Result<Option<String>, StoreError> {
         let task_id = task_id.to_owned();
@@ -75,6 +139,26 @@ impl SqliteStore {
             .fetch_optional(&pool)
             .await?
             .flatten())
+        })
+    }
+
+    /// The task's state with the request uuid and the run id its request row holds, read in one statement so the three
+    /// agree. `None` when the task does not exist.
+    pub fn cloud_submit_snapshot(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<(TaskState, Option<String>, Option<String>)>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row: Option<(String, Option<String>, Option<String>)> =
+                sqlx::query_as(CLOUD_SUBMIT_SNAPSHOT_SQL)
+                    .bind(task_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            match row {
+                Some((state, uuid, run_id)) => Ok(Some((decode(&state)?, uuid, run_id))),
+                None => Ok(None),
+            }
         })
     }
 
@@ -153,19 +237,74 @@ impl SqliteStore {
         })
     }
 
+    /// Releases the request rows of finished tasks (`Succeeded` or `Cancelled`, the states `TaskState::is_terminal`
+    /// names) whose run is recorded, in one page of a sweep over the table, and returns how many it deleted. A call
+    /// reads at most `limit` rows, from where the last call stopped; past the last row the sweep starts again from the
+    /// first. A row with no run is an unresolved submit and stays, and so does a row of an unfinished task, so a
+    /// restarted daemon still resumes it.
+    pub fn release_finished_cloud_requests(&self, limit: usize) -> Result<usize, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let cursor = self.cloud_sweep_cursor.load(Ordering::Relaxed);
+        let pass_end = self.cloud_sweep_pass_end.load(Ordering::Relaxed);
+        let succeeded = encode(&TaskState::Succeeded)?;
+        let cancelled = encode(&TaskState::Cancelled)?;
+        let (cursor, pass_end, deleted) = self.call(move |pool| async move {
+            // A pass covers the rows that exist when it starts. A row that arrives later has a higher rowid, so it
+            // waits for the next pass and cannot keep this pass from ending.
+            let (after, end) = if pass_end == 0 {
+                let max: Option<i64> = sqlx::query_scalar(CLOUD_REQUEST_MAX_ROWID_SQL)
+                    .fetch_one(&pool)
+                    .await?;
+                (0, max.unwrap_or(0))
+            } else {
+                (cursor, pass_end)
+            };
+            if end == 0 {
+                return Ok((0, 0, 0));
+            }
+            let page_end: Option<i64> = sqlx::query_scalar(CLOUD_REQUEST_PAGE_END_SQL)
+                .bind(after)
+                .bind(end)
+                .bind(limit)
+                .fetch_one(&pool)
+                .await?;
+            // No row is left in this pass: it is over, and the next call starts another.
+            let Some(page_end) = page_end else {
+                return Ok((0, 0, 0));
+            };
+            let deleted = sqlx::query(RELEASE_FINISHED_CLOUD_REQUESTS_SQL)
+                .bind(after)
+                .bind(page_end)
+                .bind(succeeded)
+                .bind(cancelled)
+                .execute(&pool)
+                .await?
+                .rows_affected();
+            // The page reaching the boundary ends the pass; otherwise the next call continues from the page's end.
+            let pass_end = if page_end >= end { 0 } else { end };
+            Ok((page_end, pass_end, deleted))
+        })?;
+        self.cloud_sweep_cursor.store(cursor, Ordering::Relaxed);
+        self.cloud_sweep_pass_end.store(pass_end, Ordering::Relaxed);
+        Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
+    }
+
     /// Starts a cloud task as `run_id`: `Queued -> Running`, journaled as `ExecutionStarted` with the
-    /// run id. The run id lands on the request row, and the task's cloud attempt is recorded as
-    /// `Running`, all in one transaction with the state change (DPES-882).
+    /// run id. The run id lands on the request row, which also clears its record of a possibly unknown outcome
+    /// (DPES-881). The task's cloud attempt is recorded as `Running`, all in one transaction with the state change
+    /// (DPES-882).
     pub fn start_cloud_run(&self, task_id: &str, run_id: &str) -> Result<AuditEvent, StoreError> {
         let task_id = task_id.to_owned();
         let run_id = run_id.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let stored = sqlx::query("UPDATE cloud_requests SET run_id = ? WHERE task_id = ?")
-                .bind(run_id.clone())
-                .bind(task_id.clone())
-                .execute(&mut *transaction)
-                .await?;
+            let stored = sqlx::query(
+                "UPDATE cloud_requests SET run_id = ?, outcome_unknown = 0 WHERE task_id = ?",
+            )
+            .bind(run_id.clone())
+            .bind(task_id.clone())
+            .execute(&mut *transaction)
+            .await?;
             if stored.rows_affected() != 1 {
                 return Err(StoreError::RecordNotFound {
                     entity: "cloud_request",
@@ -638,5 +777,71 @@ mod tests {
             })
             .unwrap();
         assert_eq!((state, attempts), (encode(&TaskState::Queued).unwrap(), 0));
+    }
+
+    #[test]
+    fn an_upgraded_request_with_no_run_starts_unknown_and_a_new_row_does_not() {
+        use sqlx::migrate::Migrator;
+        use std::borrow::Cow;
+
+        static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            // The schema as migration 0096 leaves it: one request whose answer was lost, and one that ran.
+            let before_0097 = Migrator {
+                migrations: Cow::Owned(
+                    MIGRATIONS
+                        .iter()
+                        .filter(|m| m.version < 97)
+                        .cloned()
+                        .collect(),
+                ),
+                ..Migrator::DEFAULT
+            };
+            before_0097.run(&pool).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO projects (id, root_path, settings) VALUES ('p', '/repo', '{}');
+                 INSERT INTO tasks (id, project_id, state, contract_json, version) VALUES
+                    ('lost', 'p', '\"Queued\"', '{}', 1),
+                    ('ran', 'p', '\"Running\"', '{}', 1);
+                 INSERT INTO cloud_requests (task_id, request_uuid, attempts, run_id) VALUES
+                    ('lost', 'uuid-lost', 1, NULL),
+                    ('ran', 'uuid-ran', 1, 'run-1');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            MIGRATIONS.run(&pool).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO tasks (id, project_id, state, contract_json, version)
+                    VALUES ('new', 'p', '\"Queued\"', '{}', 1);
+                 INSERT INTO cloud_requests (task_id, request_uuid) VALUES ('new', 'uuid-new');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let flags: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT task_id, outcome_unknown FROM cloud_requests ORDER BY task_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                flags,
+                vec![
+                    ("lost".to_owned(), 1),
+                    ("new".to_owned(), 0),
+                    ("ran".to_owned(), 0),
+                ]
+            );
+        });
     }
 }
