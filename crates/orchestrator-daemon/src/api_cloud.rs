@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -260,9 +260,9 @@ fn cloud_error(error: CloudError) -> RpcError {
     }
 }
 
-/// The IPC answer to a refused cloud admission. Only a capacity refusal is transient
-/// (`CapacityExhausted`); a grant refusal is `Forbidden`; a request the protocol does not take is
-/// `InvalidParamsDetail`.
+/// The IPC answer to a refused cloud request. Only a capacity refusal is transient
+/// (`CapacityExhausted`); a grant refusal is `Forbidden`; a request the protocol does not take, or a
+/// submit the service will not accept, is a permanent `InvalidParamsDetail`.
 pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
     match refusal {
         CloudRefusal::Unauthorized => RpcError::Forbidden,
@@ -275,6 +275,9 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::BatchTooLarge { .. } => RpcError::InvalidParamsDetail(
             "the batch adds more cloud tasks than the queue can hold".to_owned(),
         ),
+        CloudRefusal::InvalidRequest {
+            field: "execution_target",
+        } => RpcError::InvalidParamsDetail("the task is not targeted at cloud".to_owned()),
         CloudRefusal::InvalidRequest { field } => RpcError::InvalidParamsDetail(format!(
             "the cloud protocol does not accept this {field}"
         )),
@@ -287,8 +290,11 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::OriginRepository { reason } => {
             RpcError::InvalidParamsDetail(reason.to_owned())
         }
-        CloudRefusal::SubmitAttemptsExhausted { .. } | CloudRefusal::SubmitRejected { .. } => {
-            RpcError::Internal
+        CloudRefusal::SubmitAttemptsExhausted { attempts } => RpcError::InvalidParamsDetail(
+            format!("the cloud did not accept the submit in {attempts} attempts"),
+        ),
+        CloudRefusal::SubmitRejected { .. } => {
+            RpcError::InvalidParamsDetail("the cloud refused the submit".to_owned())
         }
     }
 }
@@ -361,6 +367,36 @@ impl DaemonApi {
         execution_guard::run_slot(taken, limit).map_err(cloud_refusal)
     }
 
+    /// The uploads lock a commit that cancels `tasks` holds from its claim check to the commit (DPES-882). A cloud
+    /// task that is created or queued refuses the commit while an upload holds its claim. Holding the lock keeps any
+    /// claim from being taken until the commit is done, and a claim taken after it re-reads the task and finds it
+    /// cancelled. Local tasks take no lock.
+    pub(super) fn cloud_cancel_guard<'a, 't>(
+        &'a self,
+        tasks: impl IntoIterator<Item = &'t TaskRecord>,
+    ) -> Result<Option<MutexGuard<'a, BTreeSet<String>>>, RpcError> {
+        let cloud: Vec<&str> = tasks
+            .into_iter()
+            .filter(|task| {
+                matches!(task.state, TaskState::Created | TaskState::Queued)
+                    && task.contract.execution_target == Some(ExecutionTarget::Cloud)
+            })
+            .map(|task| task.contract.id.as_str())
+            .collect();
+        if cloud.is_empty() {
+            return Ok(None);
+        }
+        let uploads = self
+            .config
+            .cloud_uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cloud.iter().any(|id| uploads.contains(*id)) {
+            return Err(cloud_refusal(CloudRefusal::UploadInFlight));
+        }
+        Ok(Some(uploads))
+    }
+
     /// Starts a cloud run for the queued cloud task `request.task_id` (DPES-882 decision 008), the one daemon path
     /// that starts a run a caller names. Its guards run in the dispatcher's order, the task's own checks first.
     /// Nothing is exported or uploaded before the grant, the replay and id checks, the run room and the derived
@@ -390,14 +426,16 @@ impl DaemonApi {
             }));
         }
         self.cloud_grant(&task.contract.project_id, task.contract.kind)?;
+        // Derived and checked before the replay, so a replay that names a differing field is refused by name and
+        // uploads nothing (DPES-882 decision 008).
+        let derived =
+            derive_submit(&self.store, &self.config, &task).map_err(LaunchFailure::into_rpc)?;
+        check_supplied(request, &derived).map_err(cloud_refusal)?;
         if let Some(receipt) = self.replay_or_refuse(&task, supplied)? {
             return Ok(receipt);
         }
         // The fast refusal, in the protocol's order. The claim below decides the room again, under the lock.
         self.cloud_run_room()?;
-        let derived =
-            derive_submit(&self.store, &self.config, &task).map_err(LaunchFailure::into_rpc)?;
-        check_supplied(request, &derived).map_err(cloud_refusal)?;
         // Held until this call returns, on every path. The run room and the upload bound are decided under one
         // lock, so a refused take holds nothing and two paths cannot both take the last free run slot.
         let _claim = UploadClaim::take_upload(
@@ -504,13 +542,51 @@ impl Inner {
     /// allow (DPES-882). The tick only claims tasks: the grant, the export and every submit attempt, with
     /// its backoff, run on the worker.
     pub(crate) fn dispatch_cloud_tasks(&self) {
-        let caps = self.config.cloud_caps;
-        let diag = &self.config.diagnostics;
-        let running = match self
-            .store
-            .count_cloud_tasks(TaskState::Running, caps.max_concurrent)
-        {
-            Ok(running) => running,
+        dispatch_cloud_queue(&self.store, &self.config, &spawn_cloud_worker);
+    }
+}
+
+/// The thread a cloud worker runs on. Its name is what an operator sees in a thread dump.
+pub(super) fn spawn_cloud_worker(
+    work: Box<dyn FnOnce() + Send>,
+) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("cloud-submit".to_owned())
+        .spawn(work)
+}
+
+/// One dispatch pass over the queued cloud tasks, starting their workers through `spawn` (DPES-882).
+pub(super) fn dispatch_cloud_queue(
+    store: &Arc<SqliteStore>,
+    config: &ExecutorConfig,
+    spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+) {
+    let caps = config.cloud_caps;
+    let diag = &config.diagnostics;
+    let running = match store.count_cloud_tasks(TaskState::Running, caps.max_concurrent) {
+        Ok(running) => running,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_dispatch_unreadable",
+                &[("error", &error.to_string())],
+            );
+            return;
+        }
+    };
+    let budget = upload_budget(
+        caps.max_concurrent,
+        running,
+        uploads_in_flight(&config.cloud_uploads),
+    );
+    if budget == 0 {
+        return;
+    }
+    let mut started = 0;
+    let mut after = 0;
+    loop {
+        let page = match store.cloud_task_page(TaskState::Queued, after, CLOUD_DISPATCH_PAGE_SIZE) {
+            Ok(page) => page,
             Err(error) => {
                 diag.error(
                     "cloud",
@@ -520,59 +596,34 @@ impl Inner {
                 return;
             }
         };
-        let budget = upload_budget(
-            caps.max_concurrent,
-            running,
-            uploads_in_flight(&self.config.cloud_uploads),
-        );
-        if budget == 0 {
+        let Some(&(last, _)) = page.last() else {
             return;
-        }
-        let mut started = 0;
-        let mut after = 0;
-        loop {
-            let page =
-                match self
-                    .store
-                    .cloud_task_page(TaskState::Queued, after, CLOUD_DISPATCH_PAGE_SIZE)
-                {
-                    Ok(page) => page,
-                    Err(error) => {
-                        diag.error(
-                            "cloud",
-                            "cloud_dispatch_unreadable",
-                            &[("error", &error.to_string())],
-                        );
-                        return;
-                    }
-                };
-            let Some(&(last, _)) = page.last() else {
+        };
+        for (_, task_id) in page {
+            if started == budget {
                 return;
-            };
-            for (_, task_id) in page {
-                if started == budget {
+            }
+            match start_cloud_upload(store, config, task_id, spawn) {
+                // The worker is detached: the claim it holds, not its handle, is what the next tick reads.
+                Ok(Some(_worker)) => started += 1,
+                // A worker that did not start means the spawn is failing: the tick stops here, so it cannot
+                // page through the queue making claims it drops.
+                Ok(None) => return,
+                // A claim already holds this task, so its outcome is for a later tick to read.
+                Err(LaunchFailure::Refused(CloudRefusal::UploadInFlight)) => {}
+                // The run room or the upload bound is full: the rest of the queue waits for a later tick.
+                Err(LaunchFailure::Refused(_)) => return,
+                Err(LaunchFailure::Fault(error)) => {
+                    diag.error(
+                        "cloud",
+                        "cloud_dispatch_unreadable",
+                        &[("error", &format!("{error:?}"))],
+                    );
                     return;
                 }
-                match start_cloud_upload(&self.store, &self.config, task_id) {
-                    // The worker is detached: the claim it holds, not its handle, is what the next tick reads.
-                    Ok(Some(_worker)) => started += 1,
-                    Ok(None) => {}
-                    // A claim already holds this task, so its outcome is for a later tick to read.
-                    Err(LaunchFailure::Refused(CloudRefusal::UploadInFlight)) => {}
-                    // The run room or the upload bound is full: the rest of the queue waits for a later tick.
-                    Err(LaunchFailure::Refused(_)) => return,
-                    Err(LaunchFailure::Fault(error)) => {
-                        diag.error(
-                            "cloud",
-                            "cloud_dispatch_unreadable",
-                            &[("error", &format!("{error:?}"))],
-                        );
-                        return;
-                    }
-                }
             }
-            after = last;
         }
+        after = last;
     }
 }
 
@@ -583,6 +634,7 @@ pub(super) fn start_cloud_upload(
     store: &Arc<SqliteStore>,
     config: &ExecutorConfig,
     task_id: String,
+    spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
 ) -> Result<Option<JoinHandle<()>>, LaunchFailure> {
     let claim = UploadClaim::take_upload(
         &config.cloud_uploads,
@@ -592,14 +644,12 @@ pub(super) fn start_cloud_upload(
     )?;
     let worker_store = Arc::clone(store);
     let worker_config = config.clone();
-    let spawned = std::thread::Builder::new()
-        .name("cloud-submit".to_owned())
-        .spawn(move || {
-            // Takes the whole claim into the worker, so it is released when the worker returns.
-            let claim = claim;
-            submit_cloud_run(&worker_store, &worker_config, &claim.task_id);
-        });
-    match spawned {
+    let work = Box::new(move || {
+        // Takes the whole claim into the worker, so it is released when the worker returns.
+        let claim = claim;
+        submit_cloud_run(&worker_store, &worker_config, &claim.task_id);
+    });
+    match spawn(work) {
         Ok(worker) => Ok(Some(worker)),
         Err(error) => {
             config.diagnostics.error(
@@ -756,8 +806,11 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         }
     };
 
-    // A task another path has started or cancelled since it was queued is not this worker's to submit.
-    if task.state != TaskState::Queued {
+    // A task another path has started or cancelled since it was queued, or one not targeted at cloud, is not this
+    // worker's to submit. Nothing is exported or uploaded for it.
+    if task.state != TaskState::Queued
+        || task.contract.execution_target != Some(ExecutionTarget::Cloud)
+    {
         return;
     }
 

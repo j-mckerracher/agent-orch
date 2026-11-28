@@ -22,8 +22,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::cloud::{
-    origin_repository_from_url, start_cloud_upload, submit_attempts, submit_cloud_run_with,
-    LaunchFailure, SubmitParams, UploadClaim, Uploader,
+    dispatch_cloud_queue, origin_repository_from_url, spawn_cloud_worker, start_cloud_upload,
+    submit_attempts, submit_cloud_run_with, LaunchFailure, SubmitParams, UploadClaim, Uploader,
 };
 use orchestrator_cloud::limits::{
     CLOUD_DISPATCH_PAGE_SIZE, CLOUD_RUNTIME_SECONDS, CLOUD_SUBMIT_ATTEMPTS,
@@ -242,6 +242,10 @@ fn only_a_retryable_refusal_is_the_transient_capacity_error() {
         CloudRefusal::BatchTooLarge { limit: 1 },
         CloudRefusal::SourceTooLarge { bytes: 2, limit: 1 },
         CloudRefusal::InvalidRequest { field: "model" },
+        CloudRefusal::SubmitRejected {
+            detail: String::new(),
+        },
+        CloudRefusal::SubmitAttemptsExhausted { attempts: 1 },
     ];
     for refusal in refusals {
         let transient = matches!(cloud_refusal(refusal.clone()), RpcError::CapacityExhausted);
@@ -343,7 +347,7 @@ fn a_missing_cloud_setting_fails_the_task_before_any_export_or_upload() {
 #[test]
 fn an_origin_with_credentials_is_refused_and_never_stripped() {
     assert!(origin_repository_from_url(
-        concat!("https://", "x-access-token", ":", "ghp_secret", "@github.com/octo/demo.git")
+        concat!("https://", "x-access-token", ":", "fixture-value", "@github.com/octo/demo.git")
     )
     .is_err());
     assert!(origin_repository_from_url("https://user@github.com/octo/demo").is_err());
@@ -372,19 +376,16 @@ fn git(directory: &std::path::Path, args: &[&str]) {
 
 #[test]
 fn a_task_whose_origin_carries_credentials_fails_before_any_upload() {
-    let repository = tempfile::tempdir().unwrap();
-    git(repository.path(), &["init", "-q"]);
+    let (repository, _directory, api) = granted_repository();
     git(
         repository.path(),
         &[
             "remote",
-            "add",
+            "set-url",
             "origin",
             concat!("https://", "user", ":", "token", "@github.com/octo/demo.git"),
         ],
     );
-    let (_directory, api) = daemon();
-    project_at(&api, &repository.path().display().to_string(), true);
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
@@ -392,6 +393,14 @@ fn a_task_whose_origin_carries_credentials_fails_before_any_upload() {
     assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(uploader.sent.borrow().is_empty());
+    // The refusal is the origin's, not a missing setting or base commit: the journal names it.
+    let events = api.store.task_events_after(&id, 0, 100).unwrap();
+    let failed = events
+        .iter()
+        .find(|event| event.payload.get("reason").is_some())
+        .expect("the failure journals its reason");
+    let reason = failed.payload["reason"].as_str().unwrap();
+    assert!(reason.starts_with("OriginRepository"), "{reason}");
 }
 
 /// Stands in for the base resolver with a commit the test repository has. Admission pins it, and
@@ -1241,9 +1250,9 @@ fn a_non_cloud_task_is_refused_by_name_before_any_export_or_upload() {
     let before = journaled(&api, &id);
     assert_eq!(
         submit_with(&api, json!({"task_id": id}), &uploader),
-        Err(cloud_refusal(CloudRefusal::InvalidRequest {
-            field: "execution_target"
-        }))
+        Err(RpcError::InvalidParamsDetail(
+            "the task is not targeted at cloud".to_owned(),
+        )),
     );
     assert!(uploader.sent.borrow().is_empty());
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
@@ -1444,6 +1453,51 @@ fn a_replay_under_the_same_request_uuid_returns_the_run_without_an_upload() {
     assert_eq!(again["run_id"], first["run_id"]);
     assert_eq!(again["request_uuid"], uuid);
     assert_eq!(again["status"], "running");
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_replay_that_names_a_differing_field_is_refused_by_name_and_uploads_nothing() {
+    let (repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uuid = submit::new_request_id();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(
+        &api,
+        json!({"task_id": id, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap();
+    let before = journaled(&api, &id);
+    let differing = [
+        ("repo", json!("/elsewhere")),
+        ("commit", json!("f".repeat(40))),
+        ("target", json!("other-target")),
+        ("model", json!("other-model")),
+        ("origin_repository", json!("octo/other")),
+    ];
+    for (field, value) in differing {
+        let mut params = json!({"task_id": id, "request_uuid": &uuid});
+        params[field] = value;
+        assert_eq!(
+            submit_with(&api, params, &uploader),
+            Err(cloud_refusal(CloudRefusal::InvalidRequest { field })),
+            "{field}"
+        );
+    }
+    assert_eq!(uploader.sent.borrow().len(), 1);
+    assert_eq!(journaled(&api, &id), before);
+    // A replay whose supplied values all match still answers with the stored receipt.
+    let matching = json!({
+        "task_id": id,
+        "request_uuid": &uuid,
+        "repo": repository.path().display().to_string(),
+    });
+    assert_eq!(
+        submit_with(&api, matching, &uploader).unwrap()["run_id"],
+        RUN_ID
+    );
     assert_eq!(uploader.sent.borrow().len(), 1);
 }
 
@@ -1692,6 +1746,51 @@ fn a_held_claim_refuses_its_task_as_in_flight_and_a_full_bound_as_full_with_no_u
 }
 
 #[test]
+fn a_cancel_of_a_queued_cloud_task_is_refused_while_its_upload_holds_the_claim() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let claim = claim_for(&api, &id).unwrap();
+    // The upload holds the task's claim: the cancel is refused as in flight, and the task stays queued.
+    assert_eq!(api.cancel_task_inner(&id), Err(RpcError::CapacityExhausted));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    drop(claim);
+    // Once the claim is released the cancel commits, and a later claim finds the task cancelled.
+    api.cancel_task_inner(&id).unwrap();
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Cancelled);
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &uploader),
+        Err(cloud_refusal(CloudRefusal::InvalidRequest {
+            field: "task_id"
+        }))
+    );
+    assert!(uploader.sent.borrow().is_empty());
+    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_replacement_of_a_queued_cloud_source_is_refused_while_its_upload_holds_the_claim() {
+    let (_directory, api) = daemon();
+    project(&api, true);
+    let workstream = cloud_workstream(&api);
+    let source = cloud_add_task(&api, &workstream, "h-source");
+    let claim = claim_for(&api, &source).unwrap();
+    let replace = || {
+        api.dispatch(
+            "workstreams.set_task_policy",
+            policy_params(&workstream, &source, "h-policy"),
+        )
+    };
+    assert_eq!(replace(), Err(RpcError::CapacityExhausted));
+    assert_eq!(api.store.get(&source).unwrap().state, TaskState::Queued);
+    assert_eq!(api.store.list().unwrap().len(), 1);
+    drop(claim);
+    replace().unwrap();
+    assert_eq!(api.store.get(&source).unwrap().state, TaskState::Cancelled);
+}
+
+#[test]
 fn a_claim_the_dispatcher_holds_takes_the_last_run_slot_from_a_manual_submit() {
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_caps.max_concurrent = 1;
@@ -1843,7 +1942,9 @@ fn a_permanent_refusal_fails_the_task_and_releases_its_claim() {
     let uploader = Recorder::answering(|| Err(http("invalid_request")));
     assert_eq!(
         submit_with(&api, json!({"task_id": id}), &uploader),
-        Err(RpcError::Internal)
+        Err(RpcError::InvalidParamsDetail(
+            "the cloud refused the submit".to_owned(),
+        ))
     );
     assert_eq!(uploader.sent.borrow().len(), 1);
     assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
@@ -1876,11 +1977,47 @@ fn a_dispatch_worker_that_fails_releases_its_claim_when_it_returns() {
     let id = api.store.list().unwrap()[0].contract.id.clone();
     // Unconfigured, so the worker's connect refuses before any credential is read or any byte is sent.
     api.config.cloud = CloudConfig::default();
-    let worker = start_cloud_upload(&api.store, &api.config, id.clone())
+    let worker = start_cloud_upload(&api.store, &api.config, id.clone(), &spawn_cloud_worker)
         .unwrap()
         .expect("the worker thread starts");
     worker.join().expect("the worker returns");
     assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
+    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
+}
+
+/// A spawn that fails starts no worker: the tick stops at the first task it could not start, so it neither pages
+/// through the queue nor leaves a claim held.
+#[test]
+fn a_failed_worker_start_stops_the_dispatch_tick_and_claims_nothing() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let mut second = submit_params(Some("cloud"));
+    second["idempotency_key"] = json!("cloud-2");
+    api.submit_task(second).unwrap();
+    let starts = std::cell::Cell::new(0);
+    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+        starts.set(starts.get() + 1);
+        Err(std::io::Error::other("no thread"))
+    });
+    assert_eq!(starts.get(), 1);
+    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
+    for task in api.store.list().unwrap() {
+        assert_eq!(task.state, TaskState::Queued);
+    }
+}
+
+#[test]
+fn a_local_task_handed_to_the_dispatch_path_is_not_claimed_or_uploaded() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(local_params()).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let before = api.store.get(&id).unwrap().state;
+    assert_eq!(before, TaskState::Queued);
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert!(uploader.sent.borrow().is_empty());
+    assert_eq!(api.store.get(&id).unwrap().state, before);
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 

@@ -2016,6 +2016,14 @@ impl DaemonApi {
 
     fn cancel_task_record(&self, task_id: &str) -> Result<(), RpcError> {
         let task = self.store.get(task_id).map_err(map_store_error)?;
+        // A cloud task that may still be queued is cancelled under the uploads lock, which its claim takes too
+        // (DPES-882). The state is read again under the lock: a worker may have moved it on since the read above.
+        let _uploads = self.cloud_cancel_guard([&task])?;
+        let task = if _uploads.is_some() {
+            self.store.get(task_id).map_err(map_store_error)?
+        } else {
+            task
+        };
         match task.state {
             TaskState::Running => {
                 self.require_live_cancellation_owner(task_id)?;

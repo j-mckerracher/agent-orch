@@ -483,6 +483,8 @@ impl DaemonApi {
             .filter(|(task, _)| matches!(task.state, TaskState::Created | TaskState::Queued))
             .map(|(task, _)| task.contract.id.clone())
             .collect();
+        // The sources it cancels are held against their upload claims, as a cancel holds them (DPES-882).
+        let _uploads = self.cloud_cancel_guard(sources.iter().map(|(task, _)| task))?;
         let created = self
             .store
             .replace_tasks(TaskReplacement {
