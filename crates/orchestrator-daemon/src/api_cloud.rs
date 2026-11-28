@@ -215,6 +215,7 @@ impl DaemonApi {
         }
         let repository = self.project_repository(&params.repo)?;
         let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
+        let _slot = crate::executor::lock(&self.slot_gate);
         let (root, treehouse) = self.review_pool()?;
         let Some(slot) = leased_review_slot(&treehouse, &root, &repository, &params.branch)? else {
             return Ok(json!({"branch": params.branch, "status": "not_leased"}));
@@ -261,6 +262,8 @@ impl DaemonApi {
         repository: &Repository,
         review: &import::ReviewRef,
     ) -> Result<PathBuf, RpcError> {
+        // Under the slot gate, as task leases are: retention checks and cleans idle slots under it.
+        let _slot = crate::executor::lock(&self.slot_gate);
         let (root, treehouse) = self.review_pool()?;
         if let Some(slot) = leased_review_slot(&treehouse, &root, repository, &review.branch)? {
             if !slot_holds_review(&slot, review)? {
