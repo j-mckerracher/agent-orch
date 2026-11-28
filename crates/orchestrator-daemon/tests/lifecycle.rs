@@ -432,6 +432,7 @@ fn scenario(base: &Path) {
             .tasks_submit(json!({
                 "idempotency_key": "lifecycle-1",
                 "contract": {
+                    "execution_target": "local",
                     "project_id": project_id,
                     "parent_id": null,
                     "objective": "run until canceled",

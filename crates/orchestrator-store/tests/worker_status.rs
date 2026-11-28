@@ -99,6 +99,7 @@ fn run_task(store: &SqliteStore, id: &str) {
         model_selection: None,
         work_item: None,
         permission: Default::default(),
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
@@ -925,6 +926,7 @@ fn a_busy_task_takes_no_message_and_one_not_started_queues_it_for_the_launch() {
         model_selection: None,
         work_item: None,
         permission: Default::default(),
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();

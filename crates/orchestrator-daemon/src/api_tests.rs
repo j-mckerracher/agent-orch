@@ -23,6 +23,7 @@ fn submit_params(key: &str, objective: &str) -> Value {
     json!({
         "idempotency_key": key,
         "contract": {
+            "execution_target": "local",
             "project_id": "project-1",
             "parent_id": null,
             "objective": objective,
@@ -61,6 +62,7 @@ fn create_running_task(api: &DaemonApi, task_id: &str) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     api.store
@@ -329,6 +331,7 @@ fn task_submission_accepts_an_existing_parent() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     api.store
@@ -382,6 +385,7 @@ fn session_events_replay_task_and_only_selected_session_events() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     api.store
@@ -861,6 +865,7 @@ fn approval_resolution_uses_allowlisted_actor_and_is_idempotent() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     api.store

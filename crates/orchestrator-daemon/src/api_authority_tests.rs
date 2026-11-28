@@ -104,7 +104,7 @@ fn state(api: &DaemonApi, id: &str) -> ProposalState {
 
 fn propose_task(code: &str, objective: &str, delivery: &str) -> String {
     format!(
-        r#"{{"kind": "task.propose", "project": "{code}", "objective": "{objective}", "agent": "codex", "delivery": "{delivery}"}}"#
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "{objective}", "agent": "codex", "delivery": "{delivery}"}}"#
     )
 }
 
@@ -202,6 +202,7 @@ fn a_pull_request_task_stays_a_card_when_chat_pr_delivery_is_on_by_default() {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
     assert!(api.store.orchestrator_settings().unwrap().chat_pr_delivery);

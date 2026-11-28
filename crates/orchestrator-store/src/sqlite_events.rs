@@ -241,6 +241,29 @@ impl SqliteStore {
             }
         })
     }
+
+    /// Drops an unfinished claim so its key may run again. A claim that holds a reply is kept.
+    pub fn release_idempotency(
+        &self,
+        key: &str,
+        method: &str,
+        fingerprint: &str,
+    ) -> Result<(), StoreError> {
+        let (key, method, fingerprint) =
+            (key.to_owned(), method.to_owned(), fingerprint.to_owned());
+        self.call(move |pool| async move {
+            sqlx::query(
+                "DELETE FROM idempotency_records \
+                 WHERE key = ? AND method = ? AND fingerprint = ? AND result IS NULL",
+            )
+            .bind(key)
+            .bind(method)
+            .bind(fingerprint)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
 }
 
 pub(crate) async fn append_durable_event(

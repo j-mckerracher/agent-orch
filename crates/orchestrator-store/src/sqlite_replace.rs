@@ -7,15 +7,18 @@
 //! that records it.
 
 use orchestrator_core::assignment_profile::TaskAssignment;
-use orchestrator_core::contract::TaskContract;
+use orchestrator_core::contract::{ExecutionTarget, TaskContract};
+use orchestrator_core::execution_guard::{admission_capacity, CloudRefusal, GUARD_ADMITTED};
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
 use serde_json::json;
 use sqlx::{Sqlite, Transaction};
 
+use crate::sqlite_cloud::count_cloud_tasks_on;
 use crate::sqlite_events::append_durable_event;
 use crate::sqlite_lineage::{add_task_lineage_in, LineageRelation};
 use crate::sqlite_ops::{
-    apply_task_event_in, create_in, load_record, update_attempt_state_in, validate_task_id,
+    apply_task_event_in, apply_task_event_with_fields_in, create_in, load_record,
+    update_attempt_state_in, validate_task_id,
 };
 use crate::sqlite_workstreams::{link_task_in, WorkstreamStoreError};
 use crate::{SqliteStore, StoreError};
@@ -37,6 +40,9 @@ pub struct TaskReplacement {
     pub replacements: Vec<ReplacementTask>,
     /// Journal `policy.changed` on each replaced task, naming its replacement.
     pub journal_policy_change: bool,
+    /// The most cloud tasks the queue may hold: the effective bound (DPES-882). The batch's cloud
+    /// replacements must fit under it once the sources it cancels have left the queue.
+    pub cloud_queue_limit: usize,
 }
 
 /// Why a replace was refused. Either way the whole replace rolled back.
@@ -48,6 +54,8 @@ pub enum ReplaceError {
     Workstream(#[from] WorkstreamStoreError),
     #[error("task {0} started or has a live session, so it cannot be replaced")]
     SourceStarted(String),
+    #[error("cloud admission refused: {0:?}")]
+    Cloud(CloudRefusal),
 }
 
 impl SqliteStore {
@@ -77,12 +85,36 @@ async fn apply_replacement(
         validate_task_id(source_id)?;
         cancel_not_started(transaction, source_id).await?;
     }
+    // The batch's cloud replacements must fit once the sources cancelled above have left the queue.
+    // This count runs after those cancels, in this transaction, so a concurrent writer cannot take
+    // the room between the check and the admits (DPES-882).
+    let incoming = replace
+        .replacements
+        .iter()
+        .filter(|replacement| is_cloud(&replacement.contract))
+        .count();
+    if incoming > 0 {
+        let queued =
+            count_cloud_tasks_on(transaction, TaskState::Queued, replace.cloud_queue_limit).await?;
+        admission_capacity(queued, incoming, replace.cloud_queue_limit)
+            .map_err(ReplaceError::Cloud)?;
+    }
     let mut created = Vec::with_capacity(replace.replacements.len());
     for replacement in &replace.replacements {
         let task_id = replacement.contract.id.as_str();
         validate_task_id(&replacement.source_task_id)?;
         create_in(transaction, &replacement.contract, &replacement.assignment).await?;
-        apply_task_event_in(transaction, task_id, TaskEvent::Admit).await?;
+        if is_cloud(&replacement.contract) {
+            apply_task_event_with_fields_in(
+                transaction,
+                task_id,
+                TaskEvent::Admit,
+                &[("guard", GUARD_ADMITTED)],
+            )
+            .await?;
+        } else {
+            apply_task_event_in(transaction, task_id, TaskEvent::Admit).await?;
+        }
         link_task_in(
             transaction,
             &replace.workstream_id,
@@ -114,6 +146,11 @@ async fn apply_replacement(
     Ok(created)
 }
 
+/// Whether a replacement targets the cloud: its admission is guarded and journaled (DPES-882).
+fn is_cloud(contract: &TaskContract) -> bool {
+    contract.execution_target == Some(ExecutionTarget::Cloud)
+}
+
 /// Cancels a task that has not started: its non-terminal attempts first, then the task. The
 /// executor takes no gate, so a source that started or has a live session is refused here,
 /// inside the transaction that would cancel it.
@@ -135,8 +172,7 @@ async fn cancel_not_started(
         .iter()
         .filter(|attempt| !attempt.state.is_terminal())
     {
-        update_attempt_state_in(transaction, task_id, &attempt.id, AttemptState::Cancelled)
-            .await?;
+        update_attempt_state_in(transaction, task_id, &attempt.id, AttemptState::Cancelled).await?;
     }
     apply_task_event_in(transaction, task_id, TaskEvent::CancelRequested).await?;
     Ok(())

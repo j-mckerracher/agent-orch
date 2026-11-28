@@ -16,6 +16,7 @@ let projectId: string;
 
 const submission = (overrides: Partial<TaskSubmission> = {}): TaskSubmission => ({
   project_id: projectId,
+  execution_target: "local",
   parent_id: null,
   objective: "e2e objective",
   kind: "Implement",

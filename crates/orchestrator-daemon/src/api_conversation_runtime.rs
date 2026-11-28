@@ -1873,17 +1873,22 @@ mod mcp_gate_tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             title: None,
         };
         let task_1 = make_task("task-1", &a);
-        store.create(&task_1, &crate::base_resolver::test_assignment(&task_1)).unwrap();
+        store
+            .create(&task_1, &crate::base_resolver::test_assignment(&task_1))
+            .unwrap();
         store.link_task(&ws.id, "task-1", None).unwrap();
         assert_eq!(
             full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id.clone())),
             Some(repo_a.clone())
         );
         let task_2 = make_task("task-2", &b);
-        store.create(&task_2, &crate::base_resolver::test_assignment(&task_2)).unwrap();
+        store
+            .create(&task_2, &crate::base_resolver::test_assignment(&task_2))
+            .unwrap();
         store.link_task(&ws.id, "task-2", None).unwrap();
         assert_eq!(
             full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id)),

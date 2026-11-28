@@ -183,6 +183,7 @@ fn await_codex_catalog(client: &mut Rpc) {
 fn submit(client: &mut Rpc, project: &str, key: &str, extra: Value) -> Value {
     await_codex_catalog(client);
     let mut contract = json!({
+            "execution_target": "local",
         "project_id": project,
         "parent_id": null,
         "objective": format!("objective of {key}"),

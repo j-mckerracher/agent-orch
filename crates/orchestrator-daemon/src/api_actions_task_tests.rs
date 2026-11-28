@@ -36,7 +36,7 @@ pub(super) fn register_project(api: &DaemonApi, id: &str) {
 /// A `task.propose` action. `extra` is more fields, each with a leading comma.
 fn task_block(code: &str, objective: &str, extra: &str) -> String {
     format!(
-        r#"{{"kind": "task.propose", "project": "{code}", "objective": "{objective}", "agent": "codex"{extra}}}"#
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "{objective}", "agent": "codex"{extra}}}"#
     )
 }
 
@@ -48,7 +48,7 @@ fn approve_copilot_task(api: &DaemonApi, turn: &str, fields: &str) -> String {
         api,
         turn,
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"github-copilot"{fields}}}"#
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"{OBJECTIVE}","agent":"github-copilot"{fields}}}"#
         ),
     );
     let result = resolve(api, &ids[0], "approve", &format!("{turn}-approve")).unwrap();
@@ -164,7 +164,7 @@ fn proposed_tasks_use_dispatch_defaults_and_revisions_keep_recorded_choices() {
         &api,
         "defaults-turn",
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","objective":"Use defaults"}}, {}"#,
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"Use defaults"}}, {}"#,
             task_block(&code, "Explicit provider", "")
         ),
     );
@@ -233,6 +233,7 @@ pub(super) fn chat_submit(key: &str, objective: &str) -> TaskSubmitParams {
     TaskSubmitParams {
         idempotency_key: key.to_owned(),
         contract: TaskSubmission {
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             project_id: ALPHA.to_owned(),
             parent_id: None,
             objective: objective.to_owned(),
@@ -272,6 +273,7 @@ pub(super) fn chat_contract(id: &str, objective: &str) -> TaskContract {
         model_selection: None,
         permission: PermissionLevel::Auto,
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     }
 }
@@ -299,6 +301,7 @@ pub(super) fn submit_queued_at(
         json!({
             "idempotency_key": key,
             "contract": {
+                "execution_target": "local",
                 "project_id": ALPHA,
                 "parent_id": null,
                 "objective": objective,
@@ -1533,6 +1536,7 @@ fn a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names() {
     let dependency = proposed_task_id("dependency-proposal");
     for id in [&parent, &dependency] {
         let contract = orchestrator_core::contract::TaskContract {
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             id: id.clone(),
             project_id: ALPHA.to_owned(),
             parent_id: None,
@@ -1559,7 +1563,7 @@ fn a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names() {
         &api,
         "fields-turn",
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","dependencies":["{dependency}"],"parent_id":"{parent}","max_retries":3,"max_repairs":2}}"#
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","dependencies":["{dependency}"],"parent_id":"{parent}","max_retries":3,"max_repairs":2}}"#
         ),
     );
     let result = resolve(&api, &ids[0], "approve", "fields-approve").unwrap();
@@ -1582,7 +1586,7 @@ fn an_orchestrator_task_at_extended_or_full_is_a_card_that_runs_only_on_approval
             &api,
             &format!("elevated-{level}"),
             &format!(
-                r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"{level}"}}"#
+                r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"{level}"}}"#
             ),
         );
         let card = proposal(&api, &ids[0]);
@@ -1600,7 +1604,7 @@ fn a_proposed_task_with_a_missing_dependency_is_refused_before_it_is_admitted() 
         &api,
         "missing-dependency",
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","dependencies":["task-that-does-not-exist"]}}"#
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","dependencies":["task-that-does-not-exist"]}}"#
         ),
     );
     let result = resolve(&api, &ids[0], "approve", "missing-dependency-approve").unwrap();
@@ -1614,7 +1618,7 @@ fn codex_has_no_extended_task_so_the_proposal_is_refused_before_a_card_is_made()
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
     let block = format!(
-        r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","permission":"extended"}}"#
+        r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","permission":"extended"}}"#
     );
     let propose_action =
         match serde_json::from_str::<orchestrator_core::orchestrator_action::Action>(&block)
@@ -1638,7 +1642,7 @@ fn a_revision_keeps_the_permission_parent_and_attempt_limits_of_the_task_it_revi
         &api,
         "revise-origin",
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","max_retries":4,"max_repairs":3}}"#
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"{OBJECTIVE}","agent":"claude-code","permission":"auto","max_retries":4,"max_repairs":3}}"#
         ),
     );
     resolve(&api, &ids[0], "approve", "revise-origin-approve").unwrap();
@@ -1669,7 +1673,7 @@ fn a_proposal_naming_no_saved_work_class_fails_on_approval_without_making_a_task
         &api,
         "unknown-class",
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","work_class":"no-such-class"}}"#
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","objective":"{OBJECTIVE}","agent":"codex","work_class":"no-such-class"}}"#
         ),
     );
     let result = resolve(&api, &ids[0], "approve", "unknown-class-approve").unwrap();
@@ -1686,7 +1690,7 @@ fn a_proposed_task_title_is_persisted_and_used_in_proposal_target() {
         &api,
         "titled-propose",
         &format!(
-            r#"{{"kind":"task.propose","project":"{code}","title":"Create Phase 3 board.json","objective":"{OBJECTIVE}","agent":"codex"}}"#
+            r#"{{"kind":"task.propose","execution_target":"local","project":"{code}","title":"Create Phase 3 board.json","objective":"{OBJECTIVE}","agent":"codex"}}"#
         ),
     );
     resolve(&api, &ids[0], "approve", "titled-propose-approve").unwrap();
@@ -1707,4 +1711,110 @@ fn a_proposed_task_title_is_persisted_and_used_in_proposal_target() {
         cancelled["proposal"]["target"]["task_title"].as_str(),
         Some("Create Phase 3 board.json")
     );
+}
+
+/// Grants the test project cloud execution, or withholds it.
+fn set_cloud_grant(api: &DaemonApi, granted: bool) {
+    api.store
+        .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+            project_id: ALPHA.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: granted,
+        })
+        .unwrap();
+}
+
+/// A `task.propose` for a cloud run of `pi` on the protocol's model and effort.
+fn cloud_block(agent: &str) -> String {
+    format!(
+        r#"{{"kind": "task.propose", "execution_target": "cloud", "project": "{}", "objective": "{OBJECTIVE}", "agent": "{agent}", "model": "gemini-3.8-flash", "effort": "low"}}"#,
+        project_code(ALPHA)
+    )
+}
+
+/// A cloud capacity refusal leaves the proposal approved, and the same key runs it once a slot is free.
+#[test]
+fn a_cloud_proposal_refused_for_capacity_stays_approved_and_runs_once_capacity_frees() {
+    let (_directory, mut api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, true);
+    let limit = api.config.cloud_caps.max_queued;
+    api.config.cloud_caps.max_queued = 1;
+    let first = propose(&api, "t1", &cloud_block("pi"));
+    let second = propose(
+        &api,
+        "t2",
+        &cloud_block("pi").replace(OBJECTIVE, "Add a second test."),
+    );
+    assert_executed(
+        &resolve(&api, &first[0], "approve", "k-1").unwrap(),
+        &proposed_task_id(&first[0]),
+    );
+
+    assert_eq!(
+        resolve(&api, &second[0], "approve", "k-2"),
+        Err(RpcError::CapacityExhausted)
+    );
+    assert_eq!(proposal(&api, &second[0]).state, ProposalState::Approved);
+    assert_eq!(task_count(&api), 1);
+
+    api.config.cloud_caps.max_queued = limit;
+    let task_id = proposed_task_id(&second[0]);
+    assert_executed(
+        &resolve(&api, &second[0], "approve", "k-2").unwrap(),
+        &task_id,
+    );
+    assert_eq!(
+        api.store.get(&task_id).unwrap().contract.execution_target,
+        Some(ExecutionTarget::Cloud)
+    );
+}
+
+/// A refusal no capacity cures, a batch the queue can never hold, fails the proposal as before.
+#[test]
+fn a_cloud_proposal_no_queue_can_hold_fails_and_stays_failed() {
+    let (_directory, mut api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, true);
+    api.config.cloud_caps.max_queued = 0;
+    let ids = propose(&api, "t1", &cloud_block("pi"));
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "invalid");
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Failed);
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn a_cloud_proposal_without_a_grant_is_denied_and_writes_no_task() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, false);
+    let ids = propose(&api, "t1", &cloud_block("pi"));
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "action_denied");
+    assert_eq!(result["proposal"]["denial"], "execution_not_authorized");
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn a_cloud_proposal_naming_a_harness_the_protocol_refuses_is_denied_at_approval() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, true);
+    let ids = propose(&api, "t1", &cloud_block("codex"));
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "action_denied");
+    assert_eq!(result["proposal"]["denial"], "contract_invalid");
+    assert_eq!(task_count(&api), 0);
 }

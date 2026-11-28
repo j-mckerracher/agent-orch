@@ -715,6 +715,8 @@ export interface TaskSubmission extends TaskPolicyChoice {
   autonomy: AutonomyPolicy;
   max_retries: number;
   max_repairs: number;
+  /** DPES-882. The caller supplies this; `tasksSubmit` passes it through unchanged. The daemon refuses a missing target. */
+  execution_target?: "local" | "cloud";
   /** DPES-1126. Left out, the daemon picks Auto. Sent only when the daemon advertises `permission_levels`. */
   permission?: PermissionLevelWire;
   /** Optional; check it with `agents.validate_selection` first. At least one of model and effort. */
@@ -1724,23 +1726,15 @@ export interface CliGrantsRevokeResultWire {
   grant: CliGrantWire;
 }
 
-/** DPES-881 `cloud.submit` params (user-only). The daemon's configuration supplies the origin, invoker and bucket; no call can set them. */
+/**
+ * DPES-881 `cloud.submit` params (user-only). The daemon derives every other submit value from the task and its
+ * configuration, and refuses any present value that differs.
+ */
 export interface CloudSubmitParams {
-  repo: string;
-  commit: string;
-  task_file: string;
-  target: string;
-  harness: string;
-  model: string;
-  thinking: string;
-  toolchain_profile: string;
-  max_runtime_seconds: number;
   task_id: string;
-  workflow_correlation: string;
-  origin_repository: string;
-  assignment_id?: string | null;
+  assignment_id?: string;
   /** Keep one id across retries: after a lost answer, the same id replays the same run. */
-  request_uuid?: string | null;
+  request_uuid?: string;
 }
 
 /** `cloud.submit` result: the run the service created or replayed. */

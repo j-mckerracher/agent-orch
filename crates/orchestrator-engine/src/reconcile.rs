@@ -30,7 +30,7 @@ use orchestrator_runtime::reconcile::{
 };
 use orchestrator_store::{CancellationStatus, SqliteStore, Store};
 
-/// Reconciles every unfinished record against actual process, Git and delivery
+/// Reconciles every unfinished local record against actual process, Git and delivery
 /// state. `Ok` means scheduling may resume; `Err` carries every blocker.
 pub fn reconcile_before_scheduling(store: &SqliteStore) -> Result<(), String> {
     reconcile_before_scheduling_with(store, &Diagnostics::stderr())
@@ -48,8 +48,10 @@ pub fn reconcile_before_scheduling_with(
     // first could pair a stale mid-finish task with an owner that has since
     // closed, which reports a spurious blocker or a terminal-session error.
     let finishing = tasks_with_live_owner(store)?;
+    // Local records only: a cloud run has no local session, workspace or delivery step, so
+    // there is nothing here to resolve for it (DPES-882).
     let tasks = store
-        .list()
+        .list_local_tasks()
         .map_err(|error| format!("cannot list tasks for reconciliation: {error}"))?;
     let mut workspaces_by_task: BTreeMap<String, Vec<Workspace>> = BTreeMap::new();
     for workspace in store

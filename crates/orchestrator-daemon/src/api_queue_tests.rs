@@ -1,6 +1,7 @@
 use super::*;
+use crate::executor::local_scheduler_records;
 use orchestrator_core::contract::{
-    AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
+    AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::task::{Attempt, TaskEvent};
@@ -23,7 +24,13 @@ fn register(api: &DaemonApi, project_id: &str) {
         .unwrap();
 }
 
-fn create(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str]) {
+fn create_with_target(
+    api: &DaemonApi,
+    task_id: &str,
+    project_id: &str,
+    dependencies: &[&str],
+    target: ExecutionTarget,
+) {
     let contract = TaskContract {
         id: task_id.into(),
         project_id: project_id.into(),
@@ -40,6 +47,7 @@ fn create(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(target),
         title: None,
     };
     api.store
@@ -47,13 +55,53 @@ fn create(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str
         .unwrap();
 }
 
+fn create(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str]) {
+    create_with_target(
+        api,
+        task_id,
+        project_id,
+        dependencies,
+        ExecutionTarget::Local,
+    );
+}
+
 fn queue(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str]) {
     create(api, task_id, project_id, dependencies);
     api.store.transition(task_id, TaskEvent::Admit).unwrap();
 }
 
+fn queue_cloud(api: &DaemonApi, task_id: &str, project_id: &str, dependencies: &[&str]) {
+    create_with_target(
+        api,
+        task_id,
+        project_id,
+        dependencies,
+        ExecutionTarget::Cloud,
+    );
+    api.store.transition(task_id, TaskEvent::Admit).unwrap();
+}
+
 fn run(api: &DaemonApi, task_id: &str, project_id: &str) {
     queue(api, task_id, project_id, &[]);
+    start(api, task_id);
+}
+
+fn cloud_run(api: &DaemonApi, task_id: &str, project_id: &str) {
+    queue_cloud(api, task_id, project_id, &[]);
+    start(api, task_id);
+}
+
+fn succeed_cloud(api: &DaemonApi, task_id: &str, project_id: &str) {
+    cloud_run(api, task_id, project_id);
+    api.store
+        .transition(task_id, TaskEvent::CandidateReady)
+        .unwrap();
+    api.store
+        .transition(task_id, TaskEvent::VerificationOutcome { passed: true })
+        .unwrap();
+}
+
+fn start(api: &DaemonApi, task_id: &str) {
     api.store
         .add_attempt(
             task_id,
@@ -523,4 +571,61 @@ fn consistent_reading_reads_once_when_the_journal_is_still() {
     .unwrap();
 
     assert_eq!(reads, 1);
+}
+
+#[test]
+fn a_running_cloud_task_takes_no_local_capacity() {
+    let (_directory, mut api) = new_api();
+    api.config.limits = SchedulerLimits::new(Some(2), Some(5)).unwrap();
+    register(&api, "a");
+    run(&api, "local-run", "a");
+    cloud_run(&api, "cloud-run", "a");
+    queue(&api, "local-wait", "a", &[]);
+
+    let result = snapshot(&api);
+
+    assert_eq!(ids(&result["running"]), ["local-run"]);
+    let waiting = entry(&result, "local-wait");
+    assert_eq!(waiting["position"], 1);
+    assert_ne!(waiting["waiting_reason"], "global_cap");
+    assert_eq!(result["cloud"], json!({"running": 1, "queued": 0}));
+}
+
+#[test]
+fn a_queued_cloud_task_has_no_local_position_and_is_counted_apart() {
+    let (_directory, api) = new_api();
+    register(&api, "a");
+    queue(&api, "local-1", "a", &[]);
+    queue_cloud(&api, "cloud-1", "a", &[]);
+
+    let result = snapshot(&api);
+
+    assert_eq!(ids(&result["queued"]), ["local-1"]);
+    assert_eq!(entry(&result, "local-1")["position"], 1);
+    assert_eq!(result["cloud"], json!({"running": 0, "queued": 1}));
+}
+
+#[test]
+fn local_scheduling_reads_only_the_cloud_tasks_a_local_task_depends_on() {
+    let (_directory, api) = new_api();
+    register(&api, "a");
+    for index in 0..20 {
+        queue_cloud(&api, &format!("bulk-{index}"), "a", &[]);
+    }
+    queue_cloud(&api, "pending", "a", &[]);
+    succeed_cloud(&api, "done", "a");
+    queue(&api, "ready", "a", &["done"]);
+    queue(&api, "blocked", "a", &["pending"]);
+
+    let records = local_scheduler_records(&api.store).unwrap();
+    let read: Vec<&str> = records
+        .iter()
+        .map(|task| task.contract.id.as_str())
+        .collect();
+    assert_eq!(read, ["blocked", "done", "pending", "ready"]);
+
+    let result = snapshot(&api);
+    assert_eq!(entry(&result, "ready")["position"], 1);
+    assert_eq!(entry(&result, "blocked")["waiting_reason"], "dependency");
+    assert_eq!(result["cloud"]["queued"], 21);
 }

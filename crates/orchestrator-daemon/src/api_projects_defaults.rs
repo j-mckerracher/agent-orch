@@ -10,7 +10,8 @@
 //!   `idempotency_key`. A bad mode, check, focused check, prefix or base branch name is
 //!   `invalid_params`; a base branch the repository does not have is `invalid_params` too; an
 //!   unknown project is `not_found`; an archived project is `conflict`. Nothing is written on a
-//!   refusal. An omitted `focused_checks` keeps the marks whose checks are still configured.
+//!   refusal. An omitted `focused_checks` keeps the marks whose checks are still configured; an
+//!   omitted `cloud_execution` keeps the stored grant.
 //! - A project with no row, or one in `local-only`, runs exactly the fixed chat envelope. A
 //!   pull-request mode lets chat ask for `PullRequest` delivery only while the global
 //!   `chat_pr_delivery` setting is on (off by default). Both are loosenings only the user sets.
@@ -20,7 +21,7 @@
 use std::path::Path;
 
 use orchestrator_core::authorization::Authorization;
-use orchestrator_core::contract::{DeliveryPolicy, TaskKind, VerificationPolicy};
+use orchestrator_core::contract::{DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy};
 use orchestrator_core::orchestrator_action::{Action, ProposeTask};
 use orchestrator_core::policy_layers::{
     resolve, resolve_agent, EffectivePolicy, Resolved, TaskChoice,
@@ -75,6 +76,9 @@ struct SetParams {
     agent: Option<String>,
     #[serde(default)]
     rules: Option<String>,
+    /// Whether the project's tasks may run in the cloud (DPES-882). Absent keeps the stored grant.
+    #[serde(default)]
+    cloud_execution: Option<bool>,
     idempotency_key: String,
 }
 
@@ -97,6 +101,18 @@ fn saved_agent(agent: Option<&str>) -> Result<Option<String>, RpcError> {
         )));
     }
     Ok(Some(canonical.to_owned()))
+}
+
+/// The cloud grant a save stores: the request's value, or the stored grant when the request omits it
+/// (DPES-882). Reads the store, so it must run under the write gate.
+fn cloud_execution_to_save(store: &SqliteStore, request: &SetParams) -> Result<bool, RpcError> {
+    match request.cloud_execution {
+        Some(granted) => Ok(granted),
+        None => Ok(store
+            .project_defaults(&request.project_id)
+            .map_err(map_store_error)?
+            .is_some_and(|row| row.cloud_execution)),
+    }
 }
 
 /// Refusal text for a bad branch prefix. Names the rule only, never the prefix.
@@ -183,10 +199,25 @@ pub(super) fn revise_denial(
         return Some(Denial::Contract);
     }
     match envelope_for(store, Some(&old.contract.project_id), old.contract.kind) {
-        Ok(envelope) => {
-            (!envelope.delivery_grants(old.contract.delivery)).then_some(Denial::Delivery)
-        }
+        Ok(envelope) => revise_grant_denial(&envelope, &old.contract),
         Err(_) => Some(Denial::Delivery),
+    }
+}
+
+/// The refusal of a `task.revise` of `old` under `envelope`: its delivery and its execution target
+/// must both still be granted, and a task with no target is refused (DPES-882).
+fn revise_grant_denial(envelope: &Authorization, old: &TaskContract) -> Option<Denial> {
+    if !envelope.delivery_grants(old.delivery) {
+        Some(Denial::Delivery)
+    } else if old.execution_target.is_none() {
+        Some(Denial::ExecutionTargetMissing)
+    } else if !old
+        .execution_target
+        .is_some_and(|target| envelope.execution_grants(target))
+    {
+        Some(Denial::Execution)
+    } else {
+        None
     }
 }
 
@@ -198,6 +229,7 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "checks": row.checks,
         "focused_checks": row.focused_checks,
         "merge_method": row.merge_method,
+        "cloud_execution": row.cloud_execution,
         "agent": row.agent,
         "rules": row.rules,
     })
@@ -313,16 +345,6 @@ impl DaemonApi {
                 "the merge method must be merge, squash or rebase".to_owned(),
             )
         })?;
-        let defaults = ProjectDefaults {
-            mode,
-            base_branch: request.base_branch.clone(),
-            branch_prefix: request.branch_prefix.clone(),
-            checks: request.checks.clone(),
-            merge_method,
-        };
-        defaults
-            .validate()
-            .map_err(|error| RpcError::InvalidParamsDetail(error.to_string()))?;
         let agent = saved_agent(request.agent.as_deref())?;
         // The prefix is stored as `BranchPrefix::parse_for_project` reads it, and never as `orchestrator/`.
         let branch_prefix = match &request.branch_prefix {
@@ -347,12 +369,25 @@ impl DaemonApi {
             orchestrator_core::rules::validate_rules(text).map_err(|_| RpcError::InvalidParams)?;
         }
         let key = request.idempotency_key.clone();
-        idempotency::run(
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "projects.set_defaults",
             &key,
             &request,
+            || {
+                let defaults = ProjectDefaults {
+                    cloud_execution: cloud_execution_to_save(&self.store, &request)?,
+                    mode,
+                    base_branch: request.base_branch.clone(),
+                    branch_prefix: request.branch_prefix.clone(),
+                    checks: request.checks.clone(),
+                    merge_method,
+                };
+                defaults
+                    .validate()
+                    .map_err(|error| RpcError::InvalidParamsDetail(error.to_string()))
+            },
             || {
                 let project = self
                     .store
@@ -401,6 +436,7 @@ impl DaemonApi {
                     merge_method: merge_method.as_str().to_owned(),
                     agent: agent.clone(),
                     rules: rules.clone(),
+                    cloud_execution: cloud_execution_to_save(&self.store, &request)?,
                     updated_at: String::new(),
                 };
                 self.store
@@ -456,7 +492,7 @@ impl DaemonApi {
                     old.contract.kind,
                 )
                 .map_err(map_store_error)?;
-                Ok((!envelope.delivery_grants(old.contract.delivery)).then_some(Denial::Delivery))
+                Ok(revise_grant_denial(&envelope, &old.contract))
             }
             _ => Ok(None),
         }

@@ -36,20 +36,7 @@ const submission = (project: string, parent: string | null, deps: string[]) => (
   max_repairs: 1,
 });
 
-const cloudSubmission = (taskId: string) => ({
-  repo: "/repo",
-  commit: "0".repeat(40),
-  task_file: "task.md",
-  target: "target",
-  harness: "codex",
-  model: "model",
-  thinking: "high",
-  toolchain_profile: "standard",
-  max_runtime_seconds: 600,
-  task_id: taskId,
-  workflow_correlation: "corr",
-  origin_repository: "origin",
-});
+const cloudSubmission = (taskId: string) => ({ task_id: taskId });
 
 const ROWS: Row[] = [
   row("tasksGet", "tasks.get", (a) => a.tasksGet(FX), (a) => a.tasksGet(REAL)),
@@ -359,6 +346,16 @@ describe("A1b shared mutation boundaries", () => {
     expect(sentMethods(fake)).toEqual(["tasks.submit", "coordinator.propose"]);
     expect(fake.callsTo("tasks.submit")[0]?.params).toMatchObject({ contract });
     expect(fake.callsTo("coordinator.propose")[0]?.params).toEqual({ project_id: "/p", proposal, idempotency_key: "proposal-key" });
+  });
+
+  it("forwards the caller's execution target and sends none when the caller gives none", async () => {
+    const fake = new FakeDaemon();
+    const target = await api(fake);
+    await target.tasksSubmit("k-cloud", { ...contractWithIds(), execution_target: "cloud" });
+    await target.tasksSubmit("k-none", contractWithIds());
+    const [cloud, none] = fake.callsTo("tasks.submit");
+    expect(cloud?.params).toMatchObject({ contract: { execution_target: "cloud" } });
+    expect(none?.params).not.toHaveProperty("contract.execution_target");
   });
 
   it("forwards real candidates and approval IDs for both decisions", async () => {

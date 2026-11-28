@@ -31,7 +31,8 @@ const MAX_ARG_BYTES: usize = 256;
 const MAX_CHECKS_JSON_BYTES: usize = 4096;
 
 const COLUMNS: &str =
-    "project_id, mode, base_branch, branch_prefix, checks_json, merge_method, agent, rules, updated_at";
+    "project_id, mode, base_branch, branch_prefix, checks_json, merge_method, agent, rules, \
+     cloud_execution, updated_at";
 
 /// One project's defaults.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +50,8 @@ pub struct ProjectDefaultsRow {
     pub focused_checks: Vec<Vec<String>>,
     /// `merge`, `squash` or `rebase`.
     pub merge_method: String,
+    /// Whether a task of this project may run in the cloud (DPES-882). Off unless the user turns it on.
+    pub cloud_execution: bool,
     /// Canonical agent id; `None` inherits the machine's dispatch default agent.
     pub agent: Option<String>,
     /// Per-project user rules injected into orchestrator turns; `None` means unset.
@@ -68,6 +71,7 @@ impl ProjectDefaultsRow {
             checks: Vec::new(),
             focused_checks: Vec::new(),
             merge_method: "squash".to_owned(),
+            cloud_execution: false,
             agent: None,
             rules: None,
             updated_at: String::new(),
@@ -83,6 +87,7 @@ impl ProjectDefaultsRow {
             branch_prefix: self.branch_prefix.clone(),
             checks: self.checks.clone(),
             merge_method: MergeMethod::parse(&self.merge_method).unwrap_or_default(),
+            cloud_execution: self.cloud_execution,
         }
     }
 }
@@ -109,6 +114,7 @@ pub enum ProjectDefaultsError {
     Checks,
     FocusedChecks,
     Rules,
+    CloudNeedsPullRequestMode,
 }
 
 impl fmt::Display for ProjectDefaultsError {
@@ -129,6 +135,9 @@ impl fmt::Display for ProjectDefaultsError {
             Self::FocusedChecks => "a focused check must be one of the checks",
             Self::Rules => {
                 "project rules must be 1 to 4096 bytes with no control characters other than newline, carriage return, or tab"
+            }
+            Self::CloudNeedsPullRequestMode => {
+                "cloud execution needs a direct-pr or no-mistakes project, not local-only"
             }
         })
     }
@@ -193,6 +202,9 @@ fn checks_json(checks: &[Vec<String>], focused: &[Vec<String>]) -> Option<String
 fn validate(row: &ProjectDefaultsRow) -> Result<(), ProjectDefaultsError> {
     if !MODES.contains(&row.mode.as_str()) {
         return Err(ProjectDefaultsError::UnknownMode);
+    }
+    if row.cloud_execution && ProjectMode::parse(&row.mode) == Some(ProjectMode::LocalOnly) {
+        return Err(ProjectDefaultsError::CloudNeedsPullRequestMode);
     }
     if !MERGE_METHODS.contains(&row.merge_method.as_str()) {
         return Err(ProjectDefaultsError::UnknownMergeMethod);
@@ -259,12 +271,12 @@ impl SqliteStore {
             require_project(&mut transaction, &row.project_id).await?;
             sqlx::query(
                 "INSERT INTO project_defaults \
-                 (project_id, mode, base_branch, branch_prefix, checks_json, merge_method, agent, rules) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                 (project_id, mode, base_branch, branch_prefix, checks_json, merge_method, agent, rules, cloud_execution) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT(project_id) DO UPDATE SET mode = excluded.mode, \
                  base_branch = excluded.base_branch, branch_prefix = excluded.branch_prefix, \
                  checks_json = excluded.checks_json, merge_method = excluded.merge_method, \
-                 agent = excluded.agent, \
+                 agent = excluded.agent, cloud_execution = excluded.cloud_execution, \
                  rules = excluded.rules, updated_at = CURRENT_TIMESTAMP",
             )
             .bind(&row.project_id)
@@ -275,6 +287,7 @@ impl SqliteStore {
             .bind(&row.merge_method)
             .bind(&row.agent)
             .bind(&row.rules)
+            .bind(row.cloud_execution)
             .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;
@@ -373,7 +386,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             sqlx::query(
                 "UPDATE project_defaults SET mode = 'local-only', base_branch = NULL, \
-                 branch_prefix = NULL, checks_json = '[]', merge_method = 'squash', \
+                 branch_prefix = NULL, checks_json = '[]', merge_method = 'squash', cloud_execution = 0, \
                  rules = NULL, updated_at = CURRENT_TIMESTAMP WHERE project_id = ?",
             )
             .bind(&project_id)
@@ -431,6 +444,7 @@ fn decode_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectDefaultsRow, Store
         checks,
         focused_checks,
         merge_method: row.try_get("merge_method")?,
+        cloud_execution: row.try_get("cloud_execution")?,
         agent: row.try_get("agent")?,
         rules: row.try_get("rules")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
@@ -509,5 +523,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cleared.rules, None);
+    }
+
+    #[test]
+    fn cloud_execution_needs_a_pull_request_mode() {
+        let mut row = ProjectDefaultsRow::local("p1");
+        row.cloud_execution = true;
+        assert_eq!(validate(&row), Err(ProjectDefaultsError::CloudNeedsPullRequestMode));
+        row.mode = "direct-pr".to_owned();
+        assert_eq!(validate(&row), Ok(()));
     }
 }

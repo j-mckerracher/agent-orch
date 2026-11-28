@@ -75,6 +75,7 @@ mod tests {
                 model_selection: None,
                 permission,
                 work_item: None,
+                execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
                 title: None,
             },
             assignment: None,

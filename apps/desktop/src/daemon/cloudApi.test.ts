@@ -5,20 +5,7 @@ import { ALL_CAPABILITIES } from "./types";
 import { FakeDaemon } from "../test/fakeDaemon";
 
 const RUN = "run_0123456789abcdef0123456789abcdef";
-const SUBMIT = {
-  repo: "/repo",
-  commit: "0".repeat(40),
-  task_file: "task.md",
-  target: "target",
-  harness: "codex",
-  model: "model",
-  thinking: "high",
-  toolchain_profile: "standard",
-  max_runtime_seconds: 600,
-  task_id: "task-1",
-  workflow_correlation: "corr",
-  origin_repository: "origin",
-};
+const SUBMIT = { task_id: "task-1" };
 
 async function apiFor(fake: FakeDaemon): Promise<DaemonApi> {
   return new DaemonApi(new DaemonSession(await fake.open(ALL_CAPABILITIES), { requestTimeoutMs: 1000 }));
@@ -41,7 +28,7 @@ describe("DaemonApi cloud client (DPES-881)", () => {
     await expect(api.cloudLogs(RUN, "c1", 50)).resolves.toMatchObject({ caught_up: true, next_cursor: "c2" });
     await expect(api.cloudCancel(RUN)).resolves.toMatchObject({ state: "cancel_requested" });
     await expect(
-      api.cloudSourceExport({ repo: "/repo", commit: SUBMIT.commit, task_file: "task.md", out_dir: "/out" }),
+      api.cloudSourceExport({ repo: "/repo", commit: "0".repeat(40), task_file: "task.md", out_dir: "/out" }),
     ).resolves.toMatchObject({ archive_size: 3 });
     await expect(api.cloudFetch(RUN, "/out")).resolves.toMatchObject({ final_sha: "f" });
     await expect(api.cloudResultImport(RUN, "/repo")).resolves.toEqual({ branch: "cloud-review/x", sha: "f", base_sha: "b" });

@@ -231,7 +231,9 @@ pub enum EvidenceError {
     InvalidCommandWord { field: String },
     #[error("{field} looks like a credential, so the body is refused rather than redacted")]
     CredentialLike { field: String },
-    #[error("the verification record is for another commit than the candidate, so the body is refused rather than showing its result")]
+    #[error(
+        "the verification record is for another commit than the candidate, so the body is refused rather than showing its result"
+    )]
     RecordForOtherCommit,
 }
 

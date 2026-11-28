@@ -23,6 +23,7 @@ fn submit(api: &DaemonApi, permission: &str, commands: Value) -> Result<Value, R
         json!({
             "idempotency_key": format!("readiness-{permission}"),
             "contract": {
+                "execution_target": "local",
                 "project_id": "project-1",
                 "parent_id": null,
                 "objective": "verification readiness",

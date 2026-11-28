@@ -146,6 +146,7 @@ fn register_project_with_checks(fixture: &Fixture, mode: &str, checks: Vec<Vec<S
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
 }
@@ -220,6 +221,7 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     let base = git(&fixture.repo, &["rev-parse", "HEAD"]);

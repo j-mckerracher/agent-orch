@@ -225,6 +225,7 @@ fn dispatch_defaults_respect_explicit_choices_and_work_classes_without_mixing_mo
         let created = api.dispatch("workstreams.add_task", json!({
             "idempotency_key":key, "workstream_id":workstream["id"],
             "contract": {
+                "execution_target": "local",
                 "project_id":fixture.project_id(), "objective":"Review changes", "kind":"Investigate",
                 "dependencies":[], "verification":"None", "delivery":"ReportOnly",
                 "autonomy":"WorkspaceWrites", "max_retries":0, "max_repairs":0, "work_class":class,
@@ -279,6 +280,7 @@ fn submit_with(
     selection: Value,
 ) -> Result<Value, RpcError> {
     let mut contract = json!({
+        "execution_target": "local",
         "project_id": fixture.project_id(),
         "parent_id": null,
         "objective": format!("objective of {key}"),
@@ -1347,9 +1349,11 @@ fn admission_refuses_a_base_branch_that_names_no_commit() {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
     let contract = orchestrator_core::contract::TaskContract {
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         id: "missing-base".into(),
         project_id: fixture.project_id(),
         parent_id: None,

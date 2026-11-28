@@ -19,37 +19,13 @@ export interface CloudRunEntry {
   state: string | null;
 }
 
-/** The submit form's text, one string per field. `cloud.submit` takes the parsed values. */
+/** The submit form's text, one string per field. The daemon derives every other submit value. */
 export interface CloudSubmitDraft {
-  repo: string;
-  commit: string;
-  task_file: string;
-  origin_repository: string;
   task_id: string;
-  workflow_correlation: string;
-  target: string;
-  harness: string;
-  model: string;
-  thinking: string;
-  toolchain_profile: string;
-  max_runtime_seconds: string;
-  assignment_id: string;
 }
 
 export const emptyCloudDraft = (): CloudSubmitDraft => ({
-  repo: "",
-  commit: "",
-  task_file: "",
-  origin_repository: "",
   task_id: "",
-  workflow_correlation: "",
-  target: "",
-  harness: "",
-  model: "",
-  thinking: "",
-  toolchain_profile: "",
-  max_runtime_seconds: "",
-  assignment_id: "",
 });
 
 export interface CloudRunsSnapshot {

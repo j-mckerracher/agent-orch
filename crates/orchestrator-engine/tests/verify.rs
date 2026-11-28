@@ -184,6 +184,7 @@ fn create_task(
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     store
@@ -505,6 +506,7 @@ fn focus_first_check(store: &SqliteStore) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .expect("store focused checks");
 }

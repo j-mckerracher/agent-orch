@@ -56,6 +56,7 @@ fn contract(id: &str, project_id: &str, delivery: DeliveryPolicy) -> TaskContrac
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     }
 }
@@ -186,6 +187,7 @@ fn valid_proposal(project_id: &str) -> String {
         "tasks": [
             {"title": "First", "contract": contract("a", project_id, DeliveryPolicy::LocalReview)},
             {"title": "Second", "contract": {
+                "execution_target": "local",
                 "id": "b", "project_id": project_id, "parent_id": null,
                 "objective": "Second step", "kind": "Implement", "agent": "codex",
                 "dependencies": ["a"], "verification": "None", "delivery": "LocalReview",
@@ -477,6 +479,7 @@ fn invalid_proposals_report_stable_codes() {
     );
     let task = |id: &str, dependencies: Value| {
         json!({"title": id, "contract": {
+            "execution_target": "local",
             "id": id, "project_id": "project-1", "parent_id": null, "objective": id,
             "kind": "Implement", "agent": "codex", "dependencies": dependencies,
             "verification": "None", "delivery": "LocalReview",

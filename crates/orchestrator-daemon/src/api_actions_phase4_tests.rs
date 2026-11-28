@@ -607,6 +607,7 @@ fn approving_project_remove_archives_and_keeps_every_task() {
         json!({
             "idempotency_key": "s-3",
             "contract": {
+                "execution_target": "local",
                 "project_id": ALPHA,
                 "parent_id": null,
                 "objective": "More work",

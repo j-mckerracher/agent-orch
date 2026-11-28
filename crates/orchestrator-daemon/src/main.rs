@@ -27,7 +27,7 @@ mod turn_command;
 mod verification_readiness;
 
 use api::{admission::AdmissionConfig, DaemonApi};
-use executor::ExecutorConfig;
+use executor::{CloudCaps, ExecutorConfig};
 use orchestrator_diagnostics::{install_panic_hook, Diagnostics};
 use orchestrator_ipc::{ApproverSecret, Server, ServerConfig};
 use orchestrator_private_fs::DataDirectoryLock;
@@ -78,6 +78,7 @@ fn run() -> Result<(), String> {
     let (configured, approver_stdin) = parse_args(std::env::args_os().skip(1))?;
     // Validated before anything is read or created: a bad limit ends the start.
     let admission = AdmissionConfig::from_env()?;
+    let cloud_caps = CloudCaps::from_env()?;
     // Read before the lock, the token or the socket exist: a missing or malformed
     // secret ends the start with nothing left behind.
     let approver = if approver_stdin {
@@ -104,6 +105,7 @@ fn run() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let mut config = ExecutorConfig::for_data_dir(&data_dir);
     config.admission = admission;
+    config.cloud_caps = cloud_caps;
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);
     handler.start_grant_matcher();
     handler.start_landing();

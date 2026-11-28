@@ -27,6 +27,7 @@ fn task_action(code: &str, delivery: &str) -> String {
 fn task_action_for(code: &str, delivery: &str, objective: &str) -> String {
     json!({
         "kind": "task.propose",
+        "execution_target": "local",
         "project": code,
         "objective": objective,
         "agent": "codex",
@@ -68,6 +69,7 @@ fn set_row(api: &DaemonApi, mode: &str) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
 }
@@ -153,6 +155,7 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
             "base_branch": null,
             "branch_prefix": null,
             "checks": [],
+            "cloud_execution": false,
             "focused_checks": [],
             "merge_method": "squash",
             "agent": null,
@@ -402,6 +405,7 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
             "base_branch": "main",
             "branch_prefix": "team/",
             "checks": [["cargo", "test"]],
+            "cloud_execution": false,
             "focused_checks": [],
             "merge_method": "squash",
             "agent": null,
@@ -535,6 +539,7 @@ fn set_local_row(api: &DaemonApi) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
 }
@@ -551,6 +556,7 @@ fn inheriting_submit(project_id: &str) -> Value {
     json!({
         "idempotency_key": "inherit",
         "contract": {
+            "execution_target": "local",
             "project_id": project_id,
             "parent_id": null,
             "objective": OBJECTIVE,
@@ -879,11 +885,174 @@ fn set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing(
             "base_branch": null,
             "branch_prefix": null,
             "checks": [],
+            "cloud_execution": false,
             "focused_checks": [],
             "merge_method": "squash",
             "agent": null,
             "rules": null
         })
+    );
+}
+
+#[test]
+fn set_defaults_refuses_cloud_execution_on_a_local_only_project_and_stores_nothing() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let before = call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap();
+    assert_eq!(
+        call(
+            &api,
+            "projects.set_defaults",
+            set_params(
+                ALPHA,
+                "refuse-cloud",
+                json!({"mode": "local-only", "cloud_execution": true}),
+            ),
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "cloud execution needs a direct-pr or no-mistakes project, not local-only".to_owned()
+        ))
+    );
+    assert_eq!(
+        call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_cloud_flag_stored_on_a_local_only_project_grants_no_cloud_execution() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    // The store refuses the pair at write time, so nothing is stored and no cloud execution is granted.
+    let refused = api.store.set_project_defaults(&ProjectDefaultsRow {
+        project_id: ALPHA.to_owned(),
+        mode: "local-only".to_owned(),
+        base_branch: None,
+        branch_prefix: None,
+        checks: Vec::new(),
+        focused_checks: Vec::new(),
+        merge_method: "squash".to_owned(),
+        agent: None,
+        rules: None,
+        updated_at: String::new(),
+        cloud_execution: true,
+    });
+    assert!(refused.is_err());
+    let stored = api.store.project_defaults(ALPHA).unwrap();
+    assert!(!stored.is_some_and(|row| row.cloud_execution));
+    let envelope = envelope_for(&api.store, Some(ALPHA), TaskKind::Implement).unwrap();
+    assert!(!envelope.execution_grants(ExecutionTarget::Cloud));
+}
+
+/// The stored cloud grant of `project_id`, as `projects.get_defaults` reports it.
+fn cloud_grant(api: &DaemonApi, project_id: &str) -> Value {
+    call(
+        api,
+        "projects.get_defaults",
+        json!({"project_id": project_id}),
+    )
+    .unwrap()["defaults"]["cloud_execution"]
+        .clone()
+}
+
+#[test]
+fn set_defaults_without_cloud_execution_keeps_a_granted_project_granted() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    let saved = call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "keep-1", json!({"checks": [["cargo", "check"]]})),
+    )
+    .unwrap();
+
+    assert_eq!(saved["defaults"]["cloud_execution"], true);
+    assert_eq!(cloud_grant(&api, ALPHA), json!(true));
+}
+
+#[test]
+fn set_defaults_with_explicit_false_revokes_the_cloud_grant() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "revoke-1", json!({"cloud_execution": false})),
+    )
+    .unwrap();
+
+    assert_eq!(cloud_grant(&api, ALPHA), json!(false));
+}
+
+#[test]
+fn set_defaults_with_explicit_true_grants_the_cloud_grant() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    assert_eq!(cloud_grant(&api, ALPHA), json!(true));
+}
+
+#[test]
+fn set_defaults_without_cloud_execution_leaves_an_ungranted_project_ungranted() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "keep-1", json!({})),
+    )
+    .unwrap();
+
+    assert_eq!(cloud_grant(&api, ALPHA), json!(false));
+}
+
+#[test]
+fn set_defaults_without_cloud_execution_is_validated_against_the_stored_grant() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+
+    assert_eq!(
+        call(
+            &api,
+            "projects.set_defaults",
+            set_params(ALPHA, "refuse-1", json!({"mode": "local-only"}))
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "cloud execution needs a direct-pr or no-mistakes project, not local-only".to_owned()
+        ))
+    );
+    assert_eq!(
+        cloud_grant(&api, ALPHA),
+        json!(true),
+        "a refusal stores nothing"
     );
 }
 

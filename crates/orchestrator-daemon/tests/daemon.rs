@@ -350,6 +350,7 @@ fn blocker_contract() -> TaskContract {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     }
 }
@@ -460,6 +461,7 @@ fn daemon_clients_submit_cancel_and_resume_durable_events() {
     let params = json!({
         "idempotency_key": "client-submit-1",
         "contract": {
+            "execution_target": "local",
             "project_id": "project-1",
             "parent_id": null,
             "objective": "Persist this task across reconnects",
@@ -770,6 +772,7 @@ impl RunningAgentFixture {
             .tasks_submit(json!({
                 "idempotency_key": key,
                 "contract": {
+                    "execution_target": "local",
                     "project_id": self.repo.display().to_string(),
                     "parent_id": null,
                     "objective": "run until canceled",

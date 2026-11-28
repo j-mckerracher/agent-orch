@@ -4,7 +4,7 @@ use orchestrator_core::contract::{
 };
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{
-    Attempt, AttemptState, AuditEvent, Session, SessionState, TaskEvent, WaitReason,
+    Attempt, AttemptState, AuditEvent, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
 use orchestrator_engine::reconcile::reconcile_before_scheduling;
 use orchestrator_store::{SqliteStore, Store};
@@ -47,6 +47,7 @@ fn running_task_with_live_session() -> (TempDir, SqliteStore) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     store.create(&contract, &assignment_for(&contract)).unwrap();
@@ -117,4 +118,71 @@ fn cancelled_waiting_task_does_not_block_reconcile() {
 
     reconcile_before_scheduling(&store)
         .expect("a waiting worker has no process, so its cancel needs no run-owner confirmation");
+}
+
+/// A `Running` task with no session. A cloud task starts as a run, which also records its attempt.
+fn running_task_without_session(cloud: bool) -> (TempDir, SqliteStore) {
+    let temp = TempDir::new().unwrap();
+    let store = SqliteStore::new(&temp.path().join("store.sqlite")).unwrap();
+    store
+        .register_project(&Project {
+            id: "project-1".into(),
+            root_path: "/repo".into(),
+            settings: json!({}),
+        })
+        .unwrap();
+    let target = if cloud {
+        orchestrator_core::contract::ExecutionTarget::Cloud
+    } else {
+        orchestrator_core::contract::ExecutionTarget::Local
+    };
+    let contract = TaskContract {
+        id: "task-1".into(),
+        project_id: "project-1".into(),
+        parent_id: None,
+        objective: "verify candidate".into(),
+        kind: TaskKind::Implement,
+        agent: "test-agent".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 1,
+        max_repairs: 1,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(target),
+        title: None,
+    };
+    store.create(&contract, &assignment_for(&contract)).unwrap();
+    store.transition("task-1", TaskEvent::Admit).unwrap();
+    if cloud {
+        store.ensure_cloud_request("task-1", "request-1").unwrap();
+        store
+            .start_cloud_run("task-1", "run_0123456789abcdef0123456789abcdef")
+            .unwrap();
+    } else {
+        store
+            .transition("task-1", TaskEvent::ExecutionStarted)
+            .unwrap();
+    }
+    (temp, store)
+}
+
+#[test]
+fn a_running_cloud_task_without_a_local_session_does_not_block_reconcile() {
+    let (_temp, store) = running_task_without_session(true);
+    assert_eq!(store.get("task-1").unwrap().state, TaskState::Running);
+    reconcile_before_scheduling(&store).expect("a cloud run has no local session to recover");
+}
+
+#[test]
+fn a_running_local_task_without_a_session_still_blocks_reconcile() {
+    let (_temp, store) = running_task_without_session(false);
+    let blocker = reconcile_before_scheduling(&store).unwrap_err();
+    assert!(
+        blocker.contains("Running without an unfinished session"),
+        "{blocker}"
+    );
 }

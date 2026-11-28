@@ -48,8 +48,13 @@ use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter,
     CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
 };
+use orchestrator_cloud::limits::{
+    CLOUD_MAX_CONCURRENT_RUNS, CLOUD_MAX_QUEUED_TASKS, CLOUD_OVERRIDE_CEILING_FACTOR,
+    CLOUD_SOURCE_MAX_BYTES,
+};
+use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection};
-use orchestrator_core::contract::{ModelSelection, TaskKind};
+use orchestrator_core::contract::{ExecutionTarget, ModelSelection, TaskKind};
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
@@ -153,6 +158,14 @@ pub(crate) struct ExecutorConfig {
     pub(crate) steer: Arc<SteerRoutes>,
     /// The one motif-mcao-cloud service the `cloud.*` methods may reach (DPES-881).
     pub(crate) cloud: CloudConfig,
+    /// The cloud run settings a run needs beyond the origin and invoker. Until the daemon sets them, a
+    /// cloud task fails before any upload (DPES-882).
+    pub(crate) cloud_run: Result<CloudRunSettings, CloudRunSettingsError>,
+    /// The cloud caps in effect (DPES-882).
+    pub(crate) cloud_caps: CloudCaps,
+    /// Cloud tasks an upload holds (DPES-882), from a dispatch worker or a manual submit. Every clone of
+    /// this config shares the set, so both paths count the same uploads against the bound.
+    pub(crate) cloud_uploads: Arc<Mutex<BTreeSet<String>>>,
 }
 
 /// The cloud control origin, the invoker service account, and the storage bucket, each read once
@@ -174,6 +187,154 @@ impl CloudConfig {
             bucket: read("AGENT_ORCH_CLOUD_BUCKET"),
         }
     }
+}
+
+/// The cloud run settings a run needs beyond the origin and invoker: the target and the toolchain
+/// profile. The daemon reads them from its environment at startup and a caller never sets them. A value
+/// that is missing or invalid is kept as its error, which refuses each launch by name (DPES-882).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CloudRunSettings {
+    pub(crate) target: String,
+    pub(crate) toolchain_profile: String,
+}
+
+/// A cloud run setting the daemon's environment does not supply, or supplies invalid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CloudRunSettingsError {
+    Missing(&'static str),
+    Invalid(&'static str),
+}
+
+const CLOUD_TARGET_ENV: &str = "AGENT_ORCH_CLOUD_TARGET";
+const CLOUD_TOOLCHAIN_PROFILE_ENV: &str = "AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE";
+
+impl CloudRunSettings {
+    /// Reads and validates both settings with the client's rules. Nothing here panics: the daemon starts
+    /// whether or not they are set, and each launch is refused until they are.
+    pub(crate) fn from_env() -> Result<Self, CloudRunSettingsError> {
+        let read = |name: &'static str| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .ok_or(CloudRunSettingsError::Missing(name))
+        };
+        let target = read(CLOUD_TARGET_ENV)?;
+        if !is_target(&target) {
+            return Err(CloudRunSettingsError::Invalid(CLOUD_TARGET_ENV));
+        }
+        let toolchain_profile = read(CLOUD_TOOLCHAIN_PROFILE_ENV)?;
+        if !is_toolchain_profile(&toolchain_profile) {
+            return Err(CloudRunSettingsError::Invalid(CLOUD_TOOLCHAIN_PROFILE_ENV));
+        }
+        Ok(Self {
+            target,
+            toolchain_profile,
+        })
+    }
+}
+
+/// The cloud caps in effect (DPES-882): the named defaults, with the two counts overridable from the
+/// daemon's environment. The source limit is not overridable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CloudCaps {
+    pub(crate) max_concurrent: usize,
+    pub(crate) max_queued: usize,
+    pub(crate) source_max_bytes: u64,
+}
+
+impl Default for CloudCaps {
+    fn default() -> Self {
+        Self {
+            max_concurrent: CLOUD_MAX_CONCURRENT_RUNS,
+            max_queued: CLOUD_MAX_QUEUED_TASKS,
+            source_max_bytes: CLOUD_SOURCE_MAX_BYTES,
+        }
+    }
+}
+
+impl CloudCaps {
+    /// Reads the count overrides from the daemon environment. An unset name keeps its default; any
+    /// other value must be a whole number from 1 to the default times `CLOUD_OVERRIDE_CEILING_FACTOR`,
+    /// or the daemon refuses to start.
+    pub(crate) fn from_env() -> Result<Self, String> {
+        Self::from_vars(|name| std::env::var(name))
+    }
+
+    /// [`Self::from_env`] over any variable reader, so validation needs no process environment.
+    pub(crate) fn from_vars(
+        read: impl Fn(&str) -> Result<String, std::env::VarError>,
+    ) -> Result<Self, String> {
+        let defaults = Self::default();
+        Ok(Self {
+            max_concurrent: count_override(
+                &read,
+                "AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS",
+                defaults.max_concurrent,
+            )?,
+            max_queued: count_override(
+                &read,
+                "AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS",
+                defaults.max_queued,
+            )?,
+            ..defaults
+        })
+    }
+}
+
+/// One count override: unset keeps `default`; a set value is accepted only in `1..=default * CEILING`.
+fn count_override(
+    read: &impl Fn(&str) -> Result<String, std::env::VarError>,
+    name: &str,
+    default: usize,
+) -> Result<usize, String> {
+    let ceiling = default * CLOUD_OVERRIDE_CEILING_FACTOR;
+    let refused = || format!("{name} must be a whole number from 1 to {ceiling}");
+    match read(name) {
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Ok(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|value| (1..=ceiling).contains(value))
+            .ok_or_else(refused),
+        Err(std::env::VarError::NotUnicode(_)) => Err(refused()),
+    }
+}
+
+/// Where a task reads for the local scheduler (DPES-882). Only a local task keeps its state. A cloud
+/// task reads as `Created`: never startable, never counted against a local worker, and unsatisfied as
+/// a dependency until it succeeds, which keeps `Succeeded` so its dependents can start.
+pub(crate) fn local_scheduler_state(task: &TaskRecord) -> TaskState {
+    match task.contract.execution_target {
+        Some(ExecutionTarget::Local) => task.state,
+        _ if task.state == TaskState::Succeeded => TaskState::Succeeded,
+        _ => TaskState::Created,
+    }
+}
+
+/// The records the local scheduler reads (DPES-882): every local task, and each cloud task a local task
+/// depends on, looked up by id, so the cloud backlog is never loaded. A dependency with no record cannot
+/// satisfy its task, so it is left out.
+pub(crate) fn local_scheduler_records(store: &SqliteStore) -> Result<Vec<TaskRecord>, StoreError> {
+    let mut records = store.list_local_tasks()?;
+    let local: BTreeSet<String> = records
+        .iter()
+        .map(|task| task.contract.id.clone())
+        .collect();
+    let cloud_dependencies: BTreeSet<String> = records
+        .iter()
+        .flat_map(|task| task.contract.dependencies.iter())
+        .filter(|id| !local.contains(id.as_str()))
+        .cloned()
+        .collect();
+    for id in cloud_dependencies {
+        match store.get(&id) {
+            Ok(record) => records.push(record),
+            Err(StoreError::NotFound(_) | StoreError::InvalidTaskId(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    records.sort_by(|left, right| left.contract.id.cmp(&right.contract.id));
+    Ok(records)
 }
 
 /// No client waits on a launch, so its catalog check can wait for a slow CLI.
@@ -355,6 +516,9 @@ impl ExecutorConfig {
             locate_workflow_agent: workflow_agent::locate,
             steer: Arc::default(),
             cloud: CloudConfig::from_env(),
+            cloud_caps: CloudCaps::default(),
+            cloud_uploads: Arc::default(),
+            cloud_run: CloudRunSettings::from_env(),
         }
     }
 }
@@ -431,9 +595,9 @@ pub(crate) struct Executor {
     scheduler: Mutex<Option<JoinHandle<()>>>,
 }
 
-struct Inner {
-    store: Arc<SqliteStore>,
-    config: ExecutorConfig,
+pub(crate) struct Inner {
+    pub(crate) store: Arc<SqliteStore>,
+    pub(crate) config: ExecutorConfig,
     /// Leases every task worktree from the bundled pool.
     treehouse: Treehouse,
     /// True from a wake request until the next scheduling pass begins.
@@ -696,14 +860,14 @@ impl Executor {
     }
 }
 
-/// Ids of tasks recorded as Running, or `None` after logging why the store
+/// Ids of local tasks recorded as Running, or `None` after logging why the store
 /// could not be listed. Callers must not treat `None` as "nothing running".
 fn running_task_ids(
     store: &SqliteStore,
     diagnostics: &Diagnostics,
     context: &str,
 ) -> Option<Vec<String>> {
-    running_ids_from(store.list(), diagnostics, context)
+    running_ids_from(store.list_local_tasks(), diagnostics, context)
 }
 
 fn running_ids_from(
@@ -1000,7 +1164,7 @@ impl Inner {
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {
         let diag = &self.config.diagnostics;
         let (tasks, workspaces, projects) = match (
-            self.store.list(),
+            local_scheduler_records(&self.store),
             self.store.list_workspaces(),
             self.store.list_projects(),
         ) {
@@ -1037,7 +1201,7 @@ impl Inner {
             .iter()
             .map(|task| TaskSnapshot {
                 contract: &task.contract,
-                state: task.state,
+                state: local_scheduler_state(task),
                 // A retried task owns one workspace per attempt; the newest
                 // is the one that can conflict with other running work.
                 workspace: workspaces
@@ -1105,6 +1269,7 @@ impl Inner {
                 self.launch(task);
             }
         }
+        self.dispatch_cloud_tasks();
         if deferred.is_empty() {
             *last_started_project = plan.last_started_project;
         } else if launched_project.is_some() {
@@ -1161,6 +1326,57 @@ impl Inner {
         }
     }
 
+    /// Provisions the worktree of `workspace_id` for `task`, branched from its pinned base, or from
+    /// its project's base branch when unpinned (DPES-763).
+    fn provision_checkout(
+        &self,
+        task: &orchestrator_store::TaskRecord,
+        workspace_id: &str,
+        pinned_base: &Option<Option<String>>,
+    ) -> Result<Checkout, GitError> {
+        let store = &*self.store;
+        let task_id = task.contract.id.clone();
+        Repository::new(Path::new(&task.contract.project_id)).and_then(|repository| {
+            std::fs::create_dir_all(&self.config.worktrees_root).map_err(GitError::Io)?;
+            let root = std::fs::canonicalize(&self.config.worktrees_root).map_err(GitError::Io)?;
+            // A project's own base branch and prefix win over HEAD and the machine-wide
+            // prefix (DPES-1105). A task already running keeps the worktree it has.
+            let defaults = store
+                .project_defaults(&task.contract.project_id)
+                .map_err(|error| GitError::Io(std::io::Error::other(error.to_string())))?;
+            let prefix = match defaults
+                .as_ref()
+                .and_then(|row| row.branch_prefix.as_deref())
+            {
+                Some(value) => BranchPrefix::parse_for_project(value)?,
+                None => BranchPrefix::read(&self.config.data_dir)?,
+            };
+            // A pinned base is a full commit id checked at admission. Otherwise the project's
+            // base branch is checked again here, since the stored value passed a looser check.
+            let base_ref = match &pinned_base {
+                Some(Some(commit)) => commit.clone(),
+                _ => base_refspec(defaults.as_ref().and_then(|row| row.base_branch.as_deref()))?,
+            };
+            // The slot gate keeps a cleanup from removing the slot between lease and record.
+            let _slot = lock(&self.slot_gate);
+            let worktree = create_task_worktree(
+                &repository,
+                &task_id,
+                &base_ref,
+                &root,
+                &prefix,
+                &self.treehouse,
+                workspace_id,
+            )?;
+            self.note_slot_use(worktree.path(), &task.contract.project_id);
+            Ok(Checkout {
+                path: worktree.path().to_path_buf(),
+                branch: worktree.branch().to_string(),
+                base_commit: worktree.base_sha().to_string(),
+            })
+        })
+    }
+
     fn prepare(
         self: &Arc<Self>,
         task: &orchestrator_store::TaskRecord,
@@ -1197,48 +1413,7 @@ impl Inner {
         let checkout = if in_place {
             in_place_checkout(&task.contract.project_id)
         } else {
-            Repository::new(Path::new(&task.contract.project_id)).and_then(|repository| {
-                std::fs::create_dir_all(&self.config.worktrees_root).map_err(GitError::Io)?;
-                let root =
-                    std::fs::canonicalize(&self.config.worktrees_root).map_err(GitError::Io)?;
-                // A project's own base branch and prefix win over HEAD and the machine-wide
-                // prefix (DPES-1105). A task already running keeps the worktree it has.
-                let defaults = store
-                    .project_defaults(&task.contract.project_id)
-                    .map_err(|error| GitError::Io(std::io::Error::other(error.to_string())))?;
-                let prefix = match defaults
-                    .as_ref()
-                    .and_then(|row| row.branch_prefix.as_deref())
-                {
-                    Some(value) => BranchPrefix::parse_for_project(value)?,
-                    None => BranchPrefix::read(&self.config.data_dir)?,
-                };
-                // A pinned base is a full commit id checked at admission. Otherwise the project's
-                // base branch is checked again here, since the stored value passed a looser check.
-                let base_ref = match &pinned_base {
-                    Some(Some(commit)) => commit.clone(),
-                    _ => {
-                        base_refspec(defaults.as_ref().and_then(|row| row.base_branch.as_deref()))?
-                    }
-                };
-                // The slot gate keeps a cleanup from removing the slot between lease and record.
-                let _slot = lock(&self.slot_gate);
-                let worktree = create_task_worktree(
-                    &repository,
-                    &task_id,
-                    &base_ref,
-                    &root,
-                    &prefix,
-                    &self.treehouse,
-                    &workspace_id,
-                )?;
-                self.note_slot_use(worktree.path(), &task.contract.project_id);
-                Ok(Checkout {
-                    path: worktree.path().to_path_buf(),
-                    branch: worktree.branch().to_string(),
-                    base_commit: worktree.base_sha().to_string(),
-                })
-            })
+            self.provision_checkout(task, &workspace_id, &pinned_base)
         };
         store
             .add_attempt(
@@ -3615,7 +3790,10 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
     use orchestrator_runtime::reconcile::{observe_owner_process, observe_process};
     use orchestrator_runtime::supervisor::process_group_alive;
 
-    let (Ok(tasks), Ok(owners)) = (store.list(), store.open_cancellation_owners()) else {
+    let (Ok(tasks), Ok(owners)) = (
+        store.list_local_tasks(),
+        store.open_cancellation_owners(),
+    ) else {
         return;
     };
     let owned: BTreeSet<String> = owners
@@ -3626,10 +3804,9 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
         })
         .map(|owner| owner.task_id)
         .collect();
-    for task in tasks
-        .iter()
-        .filter(|task| task.state == TaskState::Running && !owned.contains(&task.contract.id))
-    {
+    for task in tasks.iter().filter(|task| {
+        task.state == TaskState::Running && !owned.contains(&task.contract.id)
+    }) {
         for session in task
             .sessions
             .iter()
@@ -3720,6 +3897,78 @@ mod running_listing_tests {
         assert_eq!(join_or_unknown(None), "unknown");
         assert_eq!(join_or_unknown(Some(&one)), "a,b");
         assert_eq!(join_or_unknown(Some(&[])), "");
+    }
+
+    /// The pre-gate passes list local records only: a cloud record they cannot decode neither
+    /// blocks the gate nor fails the running listing (DPES-882).
+    #[test]
+    fn pre_gate_reads_skip_a_cloud_record_they_cannot_decode() {
+        use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+        use orchestrator_core::contract::{
+            AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind,
+            VerificationPolicy,
+        };
+        use orchestrator_core::records::Project;
+        use sqlx::Connection;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("store.sqlite");
+        let store = SqliteStore::new(&path).unwrap();
+        store
+            .register_project(&Project {
+                id: "project-1".into(),
+                root_path: "/repo".into(),
+                settings: serde_json::json!({}),
+            })
+            .unwrap();
+        let contract = TaskContract {
+            id: "task-cloud".into(),
+            project_id: "project-1".into(),
+            parent_id: None,
+            objective: "verify candidate".into(),
+            kind: TaskKind::Implement,
+            agent: "pi".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::ReportOnly,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            execution_target: Some(ExecutionTarget::Cloud),
+            title: None,
+        };
+        let assignment = TaskAssignment::provisional(
+            AssignmentProfile::Standard,
+            &contract,
+            "1111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        store.create(&contract, &assignment).unwrap();
+        // Corrupt the cloud record: the full listing now fails on it.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let url = format!("sqlite://{}", path.display());
+                let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+                sqlx::query("UPDATE tasks SET state = '\"NotAState\"' WHERE id = 'task-cloud'")
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+            });
+        assert!(store.list().is_err());
+
+        let diagnostics = Diagnostics::memory();
+        assert_eq!(
+            running_task_ids(&store, &diagnostics, "before_recovery_gate"),
+            Some(Vec::new())
+        );
+        assert_eq!(reconcile_before_scheduling_with(&store, &diagnostics), Ok(()));
+        assert!(diagnostics.lines().is_empty());
     }
 }
 

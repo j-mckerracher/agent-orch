@@ -15,8 +15,8 @@
 
 use crate::authorization::Authorization;
 use crate::contract::{
-    validate_proposal, AutonomyPolicy, DeliveryPolicy, TaskKind, TaskProposal, Validation,
-    VerificationPolicy,
+    validate_proposal, AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskKind, TaskProposal,
+    Validation, VerificationPolicy,
 };
 use crate::landing::MergeRefusal;
 use crate::orchestrator_action::ProposeTask;
@@ -40,6 +40,7 @@ pub fn chat_task_envelope() -> Authorization {
             .into_iter()
             .collect(),
         verification: VerificationPolicy::None,
+        execution: [ExecutionTarget::Local].into_iter().collect(),
     }
 }
 
@@ -59,6 +60,9 @@ pub fn in_place_envelope() -> Authorization {
 /// `{ReportOnly, LocalReview}`, plus `PullRequest` only for a pull-request mode with
 /// `chat_pr_delivery` on, and the project's verification. A pull-request mode with the
 /// setting off changes the card, never what chat may ask.
+/// A pull-request project that turns on cloud execution adds `Cloud` to an `Implement` task only;
+/// a local-only project never gets it, stored or not. An `Investigate` task never runs in the
+/// cloud, because its result has no candidate commit to import.
 pub fn task_envelope_for(
     defaults: Option<&ProjectDefaults>,
     chat_pr_delivery: bool,
@@ -80,6 +84,10 @@ pub fn task_envelope_for(
             };
             if chat_pr_delivery && defaults.mode.delivery() == DeliveryPolicy::PullRequest {
                 envelope.delivery.insert(DeliveryPolicy::PullRequest);
+            }
+            // A stored grant never reaches a local-only project (DPES-882 decision 003).
+            if defaults.cloud_execution && defaults.mode.delivery() == DeliveryPolicy::PullRequest {
+                envelope.execution.insert(ExecutionTarget::Cloud);
             }
             envelope
         }
@@ -108,6 +116,7 @@ pub fn task_proposal(action: &ProposeTask, envelope: &Authorization) -> TaskProp
         autonomy: envelope.autonomy,
         max_retries: action.max_retries.unwrap_or(CHAT_TASK_MAX_RETRIES),
         max_repairs: action.max_repairs.unwrap_or(CHAT_TASK_MAX_REPAIRS),
+        execution_target: action.execution_target,
     }
 }
 
@@ -118,6 +127,10 @@ pub enum Denial {
     Autonomy,
     Verification,
     Delivery,
+    /// The envelope does not grant the task's execution target.
+    Execution,
+    /// The proposal names no execution target, so it is not read as an ungranted target.
+    ExecutionTargetMissing,
     Contract,
     /// A `delivery.merge` that would be refused now. The key is the refusal's code, such as
     /// `checks_red`.
@@ -134,6 +147,8 @@ impl Denial {
             Self::Autonomy => "autonomy_not_authorized",
             Self::Verification => "verification_not_authorized",
             Self::Delivery => "delivery_not_authorized",
+            Self::Execution => "execution_not_authorized",
+            Self::ExecutionTargetMissing => "execution_target_missing",
             Self::Contract => "contract_invalid",
             Self::Merge(refusal) => refusal.code(),
             Self::Memory(denial) => denial.as_str(),
@@ -148,7 +163,7 @@ pub fn check_task(action: &ProposeTask, envelope: &Authorization) -> Result<(), 
 
 /// Maps the verdict on `proposal` to a denial. A `Denied` verdict names no
 /// field, so the key comes from comparing the fields in the order
-/// `validate_proposal` checks them: autonomy, verification, then delivery.
+/// `validate_proposal` checks them: autonomy, verification, delivery, then execution.
 /// An `Invalid` verdict is a contract denial.
 fn refuse(proposal: &TaskProposal, envelope: &Authorization) -> Result<(), Denial> {
     match validate_proposal(proposal, envelope) {
@@ -158,8 +173,12 @@ fn refuse(proposal: &TaskProposal, envelope: &Authorization) -> Result<(), Denia
             Denial::Autonomy
         } else if proposal.verification != envelope.verification {
             Denial::Verification
-        } else {
+        } else if !envelope.delivery_grants(proposal.delivery) {
             Denial::Delivery
+        } else if proposal.execution_target.is_none() {
+            Denial::ExecutionTargetMissing
+        } else {
+            Denial::Execution
         }),
     }
 }
@@ -201,7 +220,64 @@ mod tests {
             max_retries: None,
             max_repairs: None,
             profile: None,
+            execution_target: Some(ExecutionTarget::Local),
         }
+    }
+
+    #[test]
+    fn cloud_is_granted_only_to_implement_tasks_of_a_project_that_turns_it_on() {
+        let on = ProjectDefaults {
+            mode: ProjectMode::DirectPr,
+            cloud_execution: true,
+            ..ProjectDefaults::LOCAL
+        };
+        let cloud = ExecutionTarget::Cloud;
+        assert!(task_envelope_for(Some(&on), false, TaskKind::Implement).execution_grants(cloud));
+        assert!(!task_envelope_for(Some(&on), false, TaskKind::Investigate).execution_grants(cloud));
+        assert!(
+            !task_envelope_for(Some(&ProjectDefaults::LOCAL), false, TaskKind::Implement)
+                .execution_grants(cloud)
+        );
+        assert!(!task_envelope_for(None, false, TaskKind::Implement).execution_grants(cloud));
+        assert!(!chat_task_envelope().execution_grants(cloud));
+        assert!(!in_place_envelope().execution_grants(cloud));
+    }
+
+    #[test]
+    fn a_stored_cloud_grant_never_reaches_a_local_only_project() {
+        let stored = ProjectDefaults {
+            cloud_execution: true,
+            ..ProjectDefaults::LOCAL
+        };
+        for chat_pr_delivery in [false, true] {
+            let envelope = task_envelope_for(Some(&stored), chat_pr_delivery, TaskKind::Implement);
+            assert!(!envelope.execution_grants(ExecutionTarget::Cloud));
+        }
+    }
+
+    #[test]
+    fn a_cloud_proposal_without_a_grant_is_refused_under_the_execution_key() {
+        let mut action = propose(DeliveryPolicy::LocalReview);
+        action.execution_target = Some(ExecutionTarget::Cloud);
+        assert_eq!(
+            check_task(&action, &chat_task_envelope()),
+            Err(Denial::Execution)
+        );
+        assert_eq!(Denial::Execution.as_str(), "execution_not_authorized");
+    }
+
+    #[test]
+    fn a_proposal_that_names_no_target_is_refused_under_its_own_key() {
+        let mut action = propose(DeliveryPolicy::LocalReview);
+        action.execution_target = None;
+        assert_eq!(
+            check_task(&action, &chat_task_envelope()),
+            Err(Denial::ExecutionTargetMissing)
+        );
+        assert_eq!(
+            Denial::ExecutionTargetMissing.as_str(),
+            "execution_target_missing"
+        );
     }
 
     fn commands() -> VerificationPolicy {
@@ -250,6 +326,7 @@ mod tests {
             autonomy: AutonomyPolicy::ApprovalRequired,
             delivery: [DeliveryPolicy::ReportOnly].into_iter().collect(),
             verification: VerificationPolicy::None,
+            execution: [ExecutionTarget::Local].into_iter().collect(),
         };
         for setting in [false, true] {
             assert_eq!(
@@ -425,6 +502,7 @@ mod tests {
             autonomy: AutonomyPolicy::WorkspaceWrites,
             max_retries: CHAT_TASK_MAX_RETRIES,
             max_repairs: CHAT_TASK_MAX_REPAIRS,
+            execution_target: Some(ExecutionTarget::Local),
         };
         let verdict = |proposal: &TaskProposal| validate_proposal(proposal, &envelope);
 

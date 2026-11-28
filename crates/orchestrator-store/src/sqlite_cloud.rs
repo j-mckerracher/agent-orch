@@ -1,0 +1,584 @@
+//! Cloud-target tasks (DPES-882): bounded counts and windowed reads over the rows whose contract
+//! names `cloud`, the start that records the cloud run id, the end of a cloud attempt that never
+//! started, and the request uuid each submit replays. Each count and page is an index-backed
+//! query (`tasks_by_execution_target_state`) that stops at its limit, so its work does not grow with
+//! the number of tasks.
+
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
+
+use crate::sqlite_events::append_durable_event;
+use crate::sqlite_ops::{
+    apply_task_event_with_fields_in, bump_task_version, encode, update_attempt_state_in,
+};
+use crate::{SqliteStore, StoreError};
+
+/// Cloud-target tasks in one state, stopped at `cap + 1`: the `LIMIT` bounds the index visits.
+const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
+     WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? \
+     LIMIT ?)";
+/// One keyset page of cloud-target tasks in one state, oldest rowid first.
+const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
+     WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? AND rowid > ? \
+     ORDER BY rowid LIMIT ?";
+
+impl SqliteStore {
+    /// How many tasks in `state` target the cloud, stopped at `cap + 1`. The count is exact up to
+    /// `cap`, and `cap + 1` means more than `cap`. The query visits at most `cap + 1` index entries.
+    pub fn count_cloud_tasks(&self, state: TaskState, cap: usize) -> Result<usize, StoreError> {
+        self.call(move |pool| async move {
+            let mut connection = pool.acquire().await?;
+            count_cloud_tasks_on(&mut connection, state, cap).await
+        })
+    }
+
+    /// Up to `limit` `(rowid, id)` pairs of cloud-target tasks in `state` with `rowid` above
+    /// `after_rowid`, oldest first. Keyset paging: pass the last rowid of a page as the next cursor.
+    pub fn cloud_task_page(
+        &self,
+        state: TaskState,
+        after_rowid: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        let state = encode(&state)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            Ok(sqlx::query_as::<_, (i64, String)>(CLOUD_TASK_PAGE_SQL)
+                .bind(state)
+                .bind(after_rowid)
+                .bind(limit)
+                .fetch_all(&pool)
+                .await?)
+        })
+    }
+
+    /// The request uuid every submit of `task_id` replays, or `None` before its first submit.
+    pub fn cloud_request_uuid(&self, task_id: &str) -> Result<Option<String>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?)
+        })
+    }
+
+    /// The run id the task's cloud run was started as, or `None` before its start.
+    pub fn cloud_run_id(&self, task_id: &str) -> Result<Option<String>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, Option<String>>(
+                "SELECT run_id FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?
+            .flatten())
+        })
+    }
+
+    /// Creates the request row for `task_id` with `candidate_uuid` unless one exists, then returns the
+    /// stored uuid. The first uuid wins, so a restarted daemon replays it (DPES-882 decision 002-3).
+    pub fn ensure_cloud_request(
+        &self,
+        task_id: &str,
+        candidate_uuid: &str,
+    ) -> Result<String, StoreError> {
+        let task_id = task_id.to_owned();
+        let candidate_uuid = candidate_uuid.to_owned();
+        self.call(move |pool| async move {
+            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM tasks WHERE id = ?")
+                .bind(task_id.clone())
+                .fetch_optional(&pool)
+                .await?;
+            if exists.is_none() {
+                return Err(StoreError::NotFound(task_id));
+            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO cloud_requests (task_id, request_uuid) VALUES (?, ?)",
+            )
+            .bind(task_id.clone())
+            .bind(candidate_uuid)
+            .execute(&pool)
+            .await?;
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await?)
+        })
+    }
+
+    /// Counts one attempt against `task_id` durably, before the attempt is made, and returns the new count.
+    pub fn begin_cloud_attempt(&self, task_id: &str) -> Result<u32, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let attempts: Option<i64> = sqlx::query_scalar(
+                "UPDATE cloud_requests SET attempts = attempts + 1 WHERE task_id = ? RETURNING attempts",
+            )
+            .bind(task_id.clone())
+            .fetch_optional(&pool)
+            .await?;
+            let attempts = attempts.ok_or(StoreError::RecordNotFound {
+                entity: "cloud_request",
+                id: task_id,
+            })?;
+            Ok(u32::try_from(attempts).unwrap_or(u32::MAX))
+        })
+    }
+
+    /// Replaces the stored uuid `expired` with `fresh` after an `idempotency_expired` refusal. Returns
+    /// `false` when the stored uuid has already moved on, so the caller re-reads it.
+    pub fn rotate_cloud_request_uuid(
+        &self,
+        task_id: &str,
+        expired: &str,
+        fresh: &str,
+    ) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        let expired = expired.to_owned();
+        let fresh = fresh.to_owned();
+        self.call(move |pool| async move {
+            let updated = sqlx::query(
+                "UPDATE cloud_requests SET request_uuid = ? WHERE task_id = ? AND request_uuid = ?",
+            )
+            .bind(fresh)
+            .bind(task_id)
+            .bind(expired)
+            .execute(&pool)
+            .await?;
+            Ok(updated.rows_affected() == 1)
+        })
+    }
+
+    /// Starts a cloud task as `run_id`: `Queued -> Running`, journaled as `ExecutionStarted` with the
+    /// run id. The run id lands on the request row, and the task's cloud attempt is recorded as
+    /// `Running`, all in one transaction with the state change (DPES-882).
+    pub fn start_cloud_run(&self, task_id: &str, run_id: &str) -> Result<AuditEvent, StoreError> {
+        let task_id = task_id.to_owned();
+        let run_id = run_id.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let stored = sqlx::query("UPDATE cloud_requests SET run_id = ? WHERE task_id = ?")
+                .bind(run_id.clone())
+                .bind(task_id.clone())
+                .execute(&mut *transaction)
+                .await?;
+            if stored.rows_affected() != 1 {
+                return Err(StoreError::RecordNotFound {
+                    entity: "cloud_request",
+                    id: task_id,
+                });
+            }
+            record_cloud_attempt(&mut transaction, &task_id, AttemptState::Running, None).await?;
+            let audit = apply_task_event_with_fields_in(
+                &mut transaction,
+                &task_id,
+                TaskEvent::ExecutionStarted,
+                &[("run_id", run_id.as_str())],
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
+    }
+
+    /// Fails a cloud task: `Queued -> Failed`, or `Running -> Failed` with its running attempt
+    /// settled `Failed` in the same transaction. The journal records the `reason` and, when one
+    /// exists, the request uuid the task was submitted under (DPES-882).
+    pub fn fail_cloud_task(
+        &self,
+        task_id: &str,
+        reason: &str,
+        request_uuid: Option<&str>,
+    ) -> Result<AuditEvent, StoreError> {
+        let task_id = task_id.to_owned();
+        let reason = reason.to_owned();
+        let mut fields = vec![("reason", reason.clone())];
+        if let Some(request_uuid) = request_uuid {
+            fields.push(("request_uuid", request_uuid.to_owned()));
+        }
+        self.call(move |pool| async move {
+            let borrowed: Vec<(&str, &str)> = fields
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            require_cloud_task(&mut transaction, &task_id).await?;
+            let event = match running_attempt_id(&mut transaction, &task_id).await? {
+                Some(attempt_id) => {
+                    update_attempt_state_in(
+                        &mut transaction,
+                        &task_id,
+                        &attempt_id,
+                        AttemptState::Failed,
+                    )
+                    .await?;
+                    sqlx::query(
+                        "UPDATE attempts SET failure_reason = ? WHERE task_id = ? AND id = ?",
+                    )
+                    .bind(&reason)
+                    .bind(&task_id)
+                    .bind(&attempt_id)
+                    .execute(&mut *transaction)
+                    .await?;
+                    TaskEvent::ExecutionFailed
+                }
+                // A launch that failed before its run started still counts one attempt against the retry bound.
+                None => {
+                    record_cloud_attempt(
+                        &mut transaction,
+                        &task_id,
+                        AttemptState::Failed,
+                        Some(&reason),
+                    )
+                    .await?;
+                    TaskEvent::CloudLaunchFailed
+                }
+            };
+            let audit =
+                apply_task_event_with_fields_in(&mut transaction, &task_id, event, &borrowed)
+                    .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
+    }
+
+    /// Cancels a queued cloud task whose grant was revoked: `Queued -> Cancelled`, journaled with the
+    /// refusal `reason` (DPES-882 dispatch step 1).
+    pub fn cancel_cloud_task(&self, task_id: &str, reason: &str) -> Result<AuditEvent, StoreError> {
+        self.transition_cloud(
+            task_id,
+            TaskEvent::CancelRequested,
+            vec![("reason", reason.to_owned())],
+        )
+    }
+
+    /// Admits a cloud task, journaling the guard verdict beside the admit (DPES-882). The verdict is
+    /// the caller's: the daemon passes it only after its pre-submission guard has passed.
+    pub fn admit_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
+        self.transition_cloud(task_id, TaskEvent::Admit, vec![("guard", guard.to_owned())])
+    }
+
+    /// Queues a cloud task again, `Failed | VerificationFailed -> Queued`, journaling the guard verdict
+    /// and the target beside the retry (DPES-882). The verdict is the caller's, as for `admit_cloud_task`.
+    pub fn retry_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
+        let task_id = task_id.to_owned();
+        let guard = guard.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            require_cloud_task(&mut transaction, &task_id).await?;
+            // A recorded run belongs to the service: a requeue would start a second run for the task.
+            let run_id = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT run_id FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(&task_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .flatten();
+            if run_id.is_some() {
+                return Err(StoreError::CloudRunRecorded { task_id });
+            }
+            // The new submits count their attempts from zero; the request uuid stays, so a lost reply replays it.
+            sqlx::query("UPDATE cloud_requests SET attempts = 0 WHERE task_id = ?")
+                .bind(&task_id)
+                .execute(&mut *transaction)
+                .await?;
+            let audit = apply_task_event_with_fields_in(
+                &mut transaction,
+                &task_id,
+                TaskEvent::RetryRequested,
+                &[("guard", guard.as_str()), ("execution_target", "cloud")],
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
+    }
+
+    /// One transition with its journal fields, in one transaction with the state change.
+    fn transition_cloud(
+        &self,
+        task_id: &str,
+        event: TaskEvent,
+        fields: Vec<(&'static str, String)>,
+    ) -> Result<AuditEvent, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let borrowed: Vec<(&str, &str)> = fields
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            require_cloud_task(&mut transaction, &task_id).await?;
+            let audit =
+                apply_task_event_with_fields_in(&mut transaction, &task_id, event, &borrowed)
+                    .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
+    }
+}
+
+/// [`SqliteStore::count_cloud_tasks`] on a connection the caller holds, so a transaction counts the rows it
+/// has already written. The count is bounded by `cap` as there.
+pub(crate) async fn count_cloud_tasks_on(
+    connection: &mut sqlx::SqliteConnection,
+    state: TaskState,
+    cap: usize,
+) -> Result<usize, StoreError> {
+    let state = encode(&state)?;
+    let limit = i64::try_from(cap.saturating_add(1)).unwrap_or(i64::MAX);
+    let count: i64 = sqlx::query_scalar(COUNT_CLOUD_TASKS_SQL)
+        .bind(state)
+        .bind(limit)
+        .fetch_one(connection)
+        .await?;
+    Ok(usize::try_from(count).unwrap_or(0))
+}
+
+/// The id of the task's running attempt, if it has one: the newest attempt in `Running`.
+async fn running_attempt_id(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task_id: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(sqlx::query_scalar::<_, String>(
+        "SELECT id FROM attempts WHERE task_id = ? AND state = ? \
+         ORDER BY attempt_number DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(encode(&AttemptState::Running)?)
+    .fetch_optional(&mut **transaction)
+    .await?)
+}
+
+/// Refuses `task_id` unless its contract names the cloud: a cloud writer never touches a local task (DPES-882).
+/// It runs first in the writer's `BEGIN IMMEDIATE` transaction, so it checks the target the write lands on.
+async fn require_cloud_task(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task_id: &str,
+) -> Result<(), StoreError> {
+    let target = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT json_extract(contract_json, '$.execution_target') FROM tasks WHERE id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    match target {
+        None => Err(StoreError::NotFound(task_id.to_owned())),
+        Some(Some(target)) if target == "cloud" => Ok(()),
+        Some(_) => Err(StoreError::RecordNotFound {
+            entity: "cloud task",
+            id: task_id.to_owned(),
+        }),
+    }
+}
+
+/// Records a cloud attempt numbered after the task's last one, journaled as `attempt.created`. A started run records a
+/// `Running` attempt; a launch that fails before its run records a `Failed` one with its reason (DPES-882).
+async fn record_cloud_attempt(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task_id: &str,
+    state: AttemptState,
+    failure_reason: Option<&str>,
+) -> Result<(), StoreError> {
+    let number = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(MAX(attempt_number), 0) + 1 FROM attempts WHERE task_id = ?",
+    )
+    .bind(task_id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    let attempt_id = format!("{task_id}-cloud-a{number}");
+    sqlx::query(
+        "INSERT INTO attempts (id, task_id, attempt_number, state, failure_reason) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&attempt_id)
+    .bind(task_id)
+    .bind(number)
+    .bind(encode(&state)?)
+    .bind(failure_reason)
+    .execute(&mut **transaction)
+    .await?;
+    bump_task_version(transaction, task_id).await?;
+    let payload = serde_json::json!({
+        "attempt_id": &attempt_id,
+        "attempt_number": number,
+        "state": state,
+    });
+    append_durable_event(transaction, task_id, None, "attempt.created", &payload).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CLOUD_TASK_PAGE_SQL, COUNT_CLOUD_TASKS_SQL};
+    use crate::sqlite_ops::encode;
+    use crate::{SqliteStore, StoreError};
+    use orchestrator_core::task::TaskState;
+
+    /// `EXPLAIN QUERY PLAN` rows; the plan step is the `detail` column.
+    type PlanRow = (i64, i64, i64, String);
+
+    /// The plan steps of the count SQL, bound as `count_cloud_tasks` binds it.
+    fn count_plan(store: &SqliteStore) -> Vec<String> {
+        let state = encode(&TaskState::Queued).unwrap();
+        store
+            .call(|pool| async move {
+                let rows: Vec<PlanRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "EXPLAIN QUERY PLAN {COUNT_CLOUD_TASKS_SQL}"
+                )))
+                .bind(state)
+                .bind(256_i64)
+                .fetch_all(&pool)
+                .await?;
+                Ok(rows.into_iter().map(|row| row.3).collect::<Vec<String>>())
+            })
+            .unwrap()
+    }
+
+    /// The plan steps of the keyset page SQL, bound as `cloud_task_page` binds it.
+    fn page_plan(store: &SqliteStore) -> Vec<String> {
+        let state = encode(&TaskState::Queued).unwrap();
+        store
+            .call(|pool| async move {
+                let rows: Vec<PlanRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "EXPLAIN QUERY PLAN {CLOUD_TASK_PAGE_SQL}"
+                )))
+                .bind(state)
+                .bind(0_i64)
+                .bind(256_i64)
+                .fetch_all(&pool)
+                .await?;
+                Ok(rows.into_iter().map(|row| row.3).collect::<Vec<String>>())
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn the_count_and_the_keyset_page_read_through_the_target_state_index() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let count = count_plan(&store);
+        let page = page_plan(&store);
+        for (name, plan) in [("count", &count), ("page", &page)] {
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("tasks_by_execution_target_state")),
+                "the {name} plan does not use the target-state index: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN tasks")),
+                "the {name} plan scans every task: {plan:?}"
+            );
+        }
+        assert!(
+            !page.iter().any(|step| step.contains("TEMP B-TREE")),
+            "the page sorts its matches instead of reading them in rowid order: {page:?}"
+        );
+    }
+
+    #[test]
+    fn a_very_large_cloud_queue_stays_bounded() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let state = encode(&TaskState::Queued).unwrap();
+        store
+            .call(|pool| async move {
+                let mut transaction = pool.begin().await?;
+                sqlx::query(
+                    "INSERT INTO projects (id, root_path, settings) \
+                     VALUES ('p1', '/work/p1', '{}')",
+                )
+                .execute(&mut *transaction)
+                .await?;
+                for index in 0..5_000 {
+                    sqlx::query(
+                        "INSERT INTO tasks (id, project_id, state, contract_json, version) \
+                         VALUES (?, 'p1', ?, ?, 1)",
+                    )
+                    .bind(format!("task-{index:05}"))
+                    .bind(state.as_str())
+                    .bind(r#"{"execution_target":"cloud"}"#)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+                transaction.commit().await?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(
+            store.count_cloud_tasks(TaskState::Queued, 100).unwrap(),
+            101
+        );
+
+        let first = store.cloud_task_page(TaskState::Queued, 0, 50).unwrap();
+        let cursor = first.last().unwrap().0;
+        let second = store
+            .cloud_task_page(TaskState::Queued, cursor, 50)
+            .unwrap();
+        assert_eq!(first.len(), 50);
+        assert_eq!(second.len(), 50);
+        let rows: Vec<(i64, String)> = first.into_iter().chain(second).collect();
+        assert!(
+            rows.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "the pages are not in rowid order"
+        );
+        // Rowids follow insertion order, so the two pages read task-00000..task-00099 exactly.
+        let ids: Vec<String> = rows.into_iter().map(|(_, id)| id).collect();
+        let expected: Vec<String> = (0..100).map(|index| format!("task-{index:05}")).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn the_cloud_writers_refuse_a_local_task_before_any_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let queued = encode(&TaskState::Queued).unwrap();
+        store
+            .call(|pool| async move {
+                sqlx::query(
+                    "INSERT INTO projects (id, root_path, settings) \
+                     VALUES ('p1', '/work/p1', '{}')",
+                )
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO tasks (id, project_id, state, contract_json, version) \
+                     VALUES ('local-1', 'p1', ?, ?, 1)",
+                )
+                .bind(queued)
+                .bind(r#"{"execution_target":"local"}"#)
+                .execute(&pool)
+                .await?;
+                Ok(())
+            })
+            .unwrap();
+
+        let refusals = [
+            store.fail_cloud_task("local-1", "run lost", None).unwrap_err(),
+            store.cancel_cloud_task("local-1", "revoked").unwrap_err(),
+            store.admit_cloud_task("local-1", "admitted").unwrap_err(),
+            store.retry_cloud_task("local-1", "admitted").unwrap_err(),
+        ];
+        for refusal in &refusals {
+            assert!(
+                matches!(refusal, StoreError::RecordNotFound { entity: "cloud task", .. }),
+                "{refusal:?}"
+            );
+        }
+        let (state, attempts): (String, i64) = store
+            .call(|pool| async move {
+                let row: (String, i64) = sqlx::query_as(
+                    "SELECT state, (SELECT COUNT(*) FROM attempts WHERE task_id = 'local-1') \
+                     FROM tasks WHERE id = 'local-1'",
+                )
+                .fetch_one(&pool)
+                .await?;
+                Ok(row)
+            })
+            .unwrap();
+        assert_eq!((state, attempts), (encode(&TaskState::Queued).unwrap(), 0));
+    }
+}

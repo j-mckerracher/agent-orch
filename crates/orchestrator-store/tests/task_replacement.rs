@@ -37,6 +37,7 @@ fn contract(id: &str) -> TaskContract {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     }
 }
@@ -61,7 +62,10 @@ fn store_with_queued_source() -> (tempfile::TempDir, SqliteStore) {
         })
         .unwrap();
     store
-        .create_workstream(&Workstream::new(WORKSTREAM, "Initiative", "").unwrap(), "user")
+        .create_workstream(
+            &Workstream::new(WORKSTREAM, "Initiative", "").unwrap(),
+            "user",
+        )
         .unwrap();
     store
         .create(&contract(SOURCE), &assignment_for(&contract(SOURCE)))
@@ -83,6 +87,7 @@ fn policy_replace() -> TaskReplacement {
             note: NOTE.into(),
         }],
         journal_policy_change: true,
+        cloud_queue_limit: 100,
     }
 }
 
@@ -135,7 +140,9 @@ fn policy_replace_commits_cancel_replacement_link_lineage_and_policy_change_toge
     assert_eq!(lineage.relation, LineageRelation::RevisedFrom);
     assert_eq!(lineage.added_intent.as_deref(), Some(NOTE));
     assert!(linked_tasks(&store).contains(&REPLACEMENT.to_owned()));
-    let journal = store.task_events_after(SOURCE, 0, 100).expect("source journal");
+    let journal = store
+        .task_events_after(SOURCE, 0, 100)
+        .expect("source journal");
     let change = journal.last().expect("policy change row");
     assert_eq!(change.kind, "policy.changed");
     assert_eq!(change.payload, json!({"replacement_task_id": REPLACEMENT}));
@@ -206,5 +213,36 @@ fn replace_refuses_a_source_that_started_before_the_transaction() {
         .expect_err("started source is refused");
     assert!(matches!(&error, ReplaceError::SourceStarted(task_id) if task_id == SOURCE));
     assert_eq!(state_of(&store, SOURCE), TaskState::Running);
-    assert!(matches!(store.get(REPLACEMENT), Err(StoreError::NotFound(_))));
+    assert!(matches!(
+        store.get(REPLACEMENT),
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_rolls_back() {
+    let (_directory, store) = store_with_queued_source();
+    let cloud = |id: &str| {
+        let mut contract = contract(id);
+        contract.execution_target = Some(orchestrator_core::contract::ExecutionTarget::Cloud);
+        ReplacementTask {
+            assignment: assignment_for(&contract),
+            contract,
+            source_task_id: SOURCE.into(),
+            note: NOTE.into(),
+        }
+    };
+    let mut batch = policy_replace();
+    batch.replacements = vec![cloud("batch-1"), cloud("batch-2")];
+    batch.cloud_queue_limit = 1;
+    assert!(matches!(
+        store.replace_tasks(batch),
+        Err(ReplaceError::Cloud(
+            orchestrator_core::execution_guard::CloudRefusal::BatchTooLarge { limit: 1 }
+        ))
+    ));
+    // The source's cancel ran first in the same transaction, so the refusal leaves it queued.
+    assert_eq!(state_of(&store, SOURCE), TaskState::Queued);
+    assert!(store.get("batch-1").is_err());
+    assert_eq!(linked_tasks(&store), vec![SOURCE.to_owned()]);
 }

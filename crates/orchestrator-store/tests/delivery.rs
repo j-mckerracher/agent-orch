@@ -41,6 +41,7 @@ fn create_task(store: &SqliteStore, id: &str, profile: AssignmentProfile) {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     store
@@ -523,6 +524,7 @@ fn all_delivery_steps_survive_reopen() {
         model_selection: None,
         permission: Default::default(),
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     store

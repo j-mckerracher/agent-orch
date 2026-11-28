@@ -152,6 +152,7 @@ fn make_task(api: &DaemonApi, id: &str, kind: TaskKind, project: &str) -> String
         model_selection: None,
         permission: PermissionLevel::Restricted,
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     api.store
@@ -232,6 +233,7 @@ fn snapshot(api: &DaemonApi) -> String {
 fn task_block(project: &str, objective: &str, promote_from: &str) -> String {
     json!({
         "kind": "task.propose",
+        "execution_target": "local",
         "project": project,
         "objective": objective,
         "agent": "codex",

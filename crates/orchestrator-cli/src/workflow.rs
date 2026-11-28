@@ -363,6 +363,7 @@ pub async fn run_task(
         model_selection: None,
         permission: TASK_DEFAULT_PERMISSION,
         work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     };
     let base_commit = repository
@@ -2319,6 +2320,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             title: None,
         };
         let assignment = TaskAssignment::provisional(
@@ -3444,6 +3446,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             title: None,
         };
         let assignment = TaskAssignment::provisional(

@@ -65,6 +65,7 @@ fn task_stderr_reaches_output_tail_and_limit_applies() {
         .tasks_submit(json!({
             "idempotency_key": "output-tail",
             "contract": {
+                "execution_target": "local",
                 "project_id": project_id,
                 "parent_id": null,
                 "objective": "[fake:stderr] reply after one diagnostic line",

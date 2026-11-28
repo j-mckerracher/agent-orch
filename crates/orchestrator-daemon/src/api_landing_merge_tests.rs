@@ -133,6 +133,7 @@ fn set_method(l: &Landing, method: &str) {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
 }

@@ -8,6 +8,7 @@
 
 use std::sync::MutexGuard;
 
+use orchestrator_cloud::submit;
 use orchestrator_core::charter::ReportVerb;
 use orchestrator_core::memory::{self, MemoryKind, MemoryScope};
 use orchestrator_core::orchestrator_action::{Action, AutonomyRefusal, ProposeTask, ReviseTask};
@@ -108,6 +109,17 @@ impl From<RpcError> for ActionError {
 impl From<StoreError> for ActionError {
     fn from(error: StoreError) -> Self {
         Self::Rpc(map_store_error(error))
+    }
+}
+
+/// What one execution stores under its key. A capacity refusal wrote nothing, so it is
+/// returned as the typed refusal: the key is released and the proposal stays approved.
+/// Any other failure is a terminal code.
+fn settle(result: Result<String, ActionError>) -> Result<Value, RpcError> {
+    match result {
+        Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
+        Err(ActionError::Rpc(RpcError::CapacityExhausted)) => Err(RpcError::CapacityExhausted),
+        Err(error) => Ok(json!({"error_code": error.code()})),
     }
 }
 
@@ -639,14 +651,35 @@ impl ProposeExec {
         idempotency::stable_id("task", &self.submit.idempotency_key)
     }
 
+    /// The cloud guard a task passes before it is written or admitted: authority, protocol, then a queue
+    /// slot (DPES-882). A local task passes.
+    fn cloud_guard(api: &DaemonApi, contract: &TaskContract) -> Result<(), RpcError> {
+        if contract.execution_target != Some(ExecutionTarget::Cloud) {
+            return Ok(());
+        }
+        api.cloud_admission(
+            &contract.project_id,
+            contract.kind,
+            &contract.agent,
+            contract.model_selection.as_ref(),
+        )
+    }
+
     /// Makes the task, admits it, links it and wakes the executor. Every step is safe
     /// to repeat, so a rerun after a stop only does what is still missing.
     fn run(&self, api: &DaemonApi) -> Result<String, ActionError> {
         let task_id = self.task_id();
         let link = self.link_target(api)?;
-        // A stopped run may have created the task and never admitted it.
-        let created = match find_task(api, &task_id)? {
-            Some(task) => task.state == TaskState::Created,
+        // A stopped run may have created the task and never admitted it. Either way a cloud task passes
+        // the cloud guard before it is written or admitted (DPES-882).
+        let (created, target) = match find_task(api, &task_id)? {
+            Some(task) => {
+                let pending = task.state == TaskState::Created;
+                if pending {
+                    Self::cloud_guard(api, &task.contract)?;
+                }
+                (pending, task.contract.execution_target)
+            }
             None => {
                 Self::preflight(api, link.as_ref())?;
                 self.preflight_owner(api)?;
@@ -662,8 +695,9 @@ impl ProposeExec {
                 // defaults were checked on save; the executor rechecks before launching.
                 let checked =
                     api.checked_contract_without_catalog(&submit, &submit.idempotency_key)?;
+                Self::cloud_guard(api, &checked.contract)?;
                 api.store.create(&checked.contract, &checked.assignment)?;
-                true
+                (true, checked.contract.execution_target)
             }
         };
         // The owner is written before the task is admitted, so no event of a coordinator's task
@@ -678,7 +712,7 @@ impl ProposeExec {
         // is checked against the owner just written.
         if created {
             self.record_origin(api, &task_id)?;
-            api.store.transition(&task_id, TaskEvent::Admit)?;
+            api.admit_written(&task_id, target)?;
         }
         if let Some(record) = &self.delivery_override {
             api.store
@@ -891,9 +925,14 @@ pub(super) fn task_denial(
     if dependency_missing(store, &propose.dependencies) {
         return Some(orchestrator_core::task_envelope::Denial::Contract);
     }
+    // A cloud run is judged by the cloud protocol, not by the local task mappings (DPES-882).
+    let cloud = propose.execution_target == Some(ExecutionTarget::Cloud);
+    if cloud && cloud_harness_refused(propose) {
+        return Some(orchestrator_core::task_envelope::Denial::Contract);
+    }
     // A level the agent has no task mapping for is refused now, so the orchestrator hears of it in
     // its next snapshot rather than when the user approves a card that cannot run.
-    if let Some(level) = propose.permission {
+    if let Some(level) = propose.permission.filter(|_| !cloud) {
         if orchestrator_agents::permission::task_profile(&propose.agent, level).is_none() {
             return Some(orchestrator_core::task_envelope::Denial::Contract);
         }
@@ -908,6 +947,12 @@ pub(super) fn task_denial(
         .is_some_and(|(scout, own)| scout == own);
     (!same_project || propose.task_kind != TaskKind::Implement)
         .then_some(orchestrator_core::task_envelope::Denial::Contract)
+}
+
+/// Whether the cloud protocol refuses a cloud proposal's harness, the list cloud admission checks at
+/// execution. The model and effort are not judged here: a dispatch default may still fill them (DPES-882).
+fn cloud_harness_refused(propose: &ProposeTask) -> bool {
+    propose.agent != "default" && !submit::HARNESSES.contains(&propose.agent.as_str())
 }
 
 /// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task
@@ -1658,25 +1703,29 @@ impl DaemonApi {
             // record, which would keep a retryable failure for good. The proposal outcome
             // is the record: only an approved proposal runs.
             return match exec.run(self) {
-                Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
                 Err(ActionError::Retry) => Err(RpcError::Internal),
-                Err(error) => Ok(json!({"error_code": error.code()})),
+                result => settle(result),
             };
         }
         let method = execution.method();
         let params = execution.params()?;
         match idempotency::run_locked(held, &self.store, method, key, &params, || {
-            Ok(self.outcome(execution, actor))
+            self.outcome(execution, actor)
         }) {
             Err(RpcError::IdempotencyInProgress) => {
                 // A failed read proves nothing either way, and the write may already
                 // have committed, so the claim stays open and the next start retries.
                 let found = execution
                     .effect_exists(self, actor)
-                    .map_err(|error| internal("actions", &format!("{error:?}")))?;
+                    .map_err(|error| match error {
+                        ActionError::Rpc(RpcError::CapacityExhausted) => {
+                            RpcError::CapacityExhausted
+                        }
+                        error => internal("actions", &format!("{error:?}")),
+                    })?;
                 let reply = match found {
                     Some(result_ref) => json!({"result_ref": result_ref}),
-                    None => self.outcome(execution, actor),
+                    None => self.outcome(execution, actor)?,
                 };
                 idempotency::complete_interrupted_locked(
                     held,
@@ -1691,12 +1740,10 @@ impl DaemonApi {
         }
     }
 
-    /// What one run stores under its key: the record it made, or the code it failed with.
-    fn outcome(&self, execution: &Execution, actor: &str) -> Value {
-        match execution.run(self, actor) {
-            Ok(result_ref) => json!({"result_ref": result_ref}),
-            Err(error) => json!({"error_code": error.code()}),
-        }
+    /// What one run stores under its key: the record it made, or the code it failed with. A capacity
+    /// refusal is returned instead: it wrote nothing, so the key is released and the proposal stays approved.
+    fn outcome(&self, execution: &Execution, actor: &str) -> Result<Value, RpcError> {
+        settle(execution.run(self, actor))
     }
 
     /// Turns one proposal into the change it names. `parent` is the proposal an
@@ -1964,6 +2011,7 @@ impl DaemonApi {
                 submit: TaskSubmitParams {
                     idempotency_key: key,
                     contract: TaskSubmission {
+                        execution_target: old.contract.execution_target,
                         profile: Some(profile_for_copy(old.assignment.as_ref())),
                         project_id: old.contract.project_id,
                         parent_id: old.contract.parent_id,
@@ -2079,6 +2127,7 @@ impl DaemonApi {
             submit: TaskSubmitParams {
                 idempotency_key: key,
                 contract: TaskSubmission {
+                    execution_target: propose.execution_target,
                     project_id,
                     parent_id: propose.parent_id,
                     objective: propose.objective,

@@ -155,6 +155,7 @@ mod tests {
 
     fn submit_params(key: &str, work_item: Option<Value>) -> Value {
         let mut contract = json!({
+            "execution_target": "local",
             "project_id": "project-1",
             "parent_id": null,
             "objective": "Implement the intake",
@@ -280,6 +281,7 @@ mod tests {
                 "autonomy",
                 "delivery",
                 "dependencies",
+                "execution_target",
                 "id",
                 "kind",
                 "max_repairs",

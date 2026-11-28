@@ -94,6 +94,9 @@ pub enum TaskEvent {
     VerificationOutcome { passed: bool },
     /// Origin: engine (supervisor), on an uncaught execution failure.
     ExecutionFailed,
+    /// Origin: engine (cloud dispatch), when a queued cloud run is refused before its upload starts.
+    /// Legal only from `Queued`, so a local task's stale `ExecutionFailed` is still refused.
+    CloudLaunchFailed,
     /// Origin: engine (recovery path) or authorized user request. Creates a
     /// fresh [`Attempt`]; the failed attempt is preserved. Only legal from
     /// `Failed` or `VerificationFailed`.
@@ -146,8 +149,8 @@ pub enum AuditEvent {
     /// `Verifying -> VerificationFailed` on a failing
     /// [`TaskEvent::VerificationOutcome`] with no repair allowance left.
     VerificationFailed,
-    /// `Running -> Failed` on [`TaskEvent::ExecutionFailed`] with no retry
-    /// allowance left.
+    /// `Running -> Failed` on [`TaskEvent::ExecutionFailed`] with no retry allowance left, or
+    /// `Queued -> Failed` on [`TaskEvent::CloudLaunchFailed`] when a cloud run is refused before its upload starts.
     ExecutionFailed,
     /// `Failed | VerificationFailed -> Queued` on [`TaskEvent::RetryRequested`].
     RetryScheduled,
@@ -221,6 +224,12 @@ const MOVE: &[(TaskState, TaskEvent, TaskState, AuditEvent)] = &[
     (
         TaskState::Running,
         TaskEvent::ExecutionFailed,
+        TaskState::Failed,
+        AuditEvent::ExecutionFailed,
+    ),
+    (
+        TaskState::Queued,
+        TaskEvent::CloudLaunchFailed,
         TaskState::Failed,
         AuditEvent::ExecutionFailed,
     ),
@@ -528,7 +537,7 @@ mod tests {
         ]
     }
 
-    fn all_events() -> [TaskEvent; 13] {
+    fn all_events() -> [TaskEvent; 14] {
         [
             TaskEvent::Admit,
             TaskEvent::ExecutionStarted,
@@ -536,6 +545,7 @@ mod tests {
             TaskEvent::VerificationOutcome { passed: true },
             TaskEvent::VerificationOutcome { passed: false },
             TaskEvent::ExecutionFailed,
+            TaskEvent::CloudLaunchFailed,
             TaskEvent::RetryRequested,
             TaskEvent::CancelRequested,
             TaskEvent::CancellationConfirmed,
@@ -548,6 +558,23 @@ mod tests {
             TaskEvent::ResumeStarted,
             TaskEvent::FollowUpRequested,
         ]
+    }
+
+    #[test]
+    fn a_cloud_run_refused_before_upload_fails_from_queued_and_a_local_one_does_not() {
+        assert_eq!(
+            transition(TaskState::Queued, TaskEvent::CloudLaunchFailed),
+            Ok((TaskState::Failed, AuditEvent::ExecutionFailed))
+        );
+        assert!(transition(TaskState::Queued, TaskEvent::ExecutionFailed).is_err());
+        for state in all_states() {
+            if state != TaskState::Queued {
+                assert!(
+                    transition(state, TaskEvent::CloudLaunchFailed).is_err(),
+                    "cloud launch failure accepted from {state:?}"
+                );
+            }
+        }
     }
 
     #[test]

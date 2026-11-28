@@ -59,6 +59,7 @@ mod sqlite_attempts;
 mod sqlite_authority;
 mod sqlite_brief;
 mod sqlite_cli_permissions;
+mod sqlite_cloud;
 mod sqlite_conversation_usage;
 mod sqlite_conversations;
 mod sqlite_coordinators;
@@ -286,6 +287,10 @@ pub enum StoreError {
     /// The session has no record.
     #[error("session {session_id} not found for task {task_id}")]
     NoSession { session_id: String, task_id: String },
+    /// A cloud task with a recorded run cannot be requeued: the run belongs to the service, so a
+    /// requeue would start a second one (DPES-882).
+    #[error("cloud task {task_id} has a recorded run and cannot be retried")]
+    CloudRunRecorded { task_id: String },
     /// A terminal attempt cannot be updated; the history is preserved.
     #[error("attempt {attempt_id} is terminal ({state:?}) and immutable")]
     TerminalAttempt {
@@ -872,6 +877,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             title: None,
         }
     }

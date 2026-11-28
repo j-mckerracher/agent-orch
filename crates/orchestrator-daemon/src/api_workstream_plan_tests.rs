@@ -90,6 +90,7 @@ fn add_task_admits_and_links_one_task_and_a_replay_returns_the_same_task() {
         "workstream_id": workstream,
         "objective_id": objective,
         "contract": {
+            "execution_target": "local",
             "project_id": ALPHA,
             "objective": "New work",
             "kind": "Implement",
@@ -128,6 +129,7 @@ fn add_task_to_a_foreign_objective_or_an_archived_workstream_creates_no_task() {
             "workstream_id": workstream,
             "objective_id": objective,
             "contract": {
+                "execution_target": "local",
                 "project_id": ALPHA,
                 "objective": "New work",
                 "kind": "Implement",
@@ -267,6 +269,7 @@ fn split_refuses_a_task_an_unfinished_task_depends_on() {
         json!({
             "idempotency_key": "dependent",
             "contract": {
+                "execution_target": "local",
                 "project_id": ALPHA,
                 "objective": "Needs the original",
                 "kind": "Implement",
@@ -300,6 +303,7 @@ fn combine_merges_tasks_into_one_with_their_outside_dependencies() {
         json!({
             "idempotency_key": "s-2",
             "contract": {
+                "execution_target": "local",
                 "project_id": ALPHA,
                 "objective": "Second",
                 "kind": "Implement",
@@ -496,6 +500,7 @@ fn submit_with_profile(api: &DaemonApi, key: &str, profile: &str) -> String {
         json!({
             "idempotency_key": key,
             "contract": {
+                "execution_target": "local",
                 "project_id": ALPHA,
                 "objective": format!("Work {key}"),
                 "kind": "Implement",

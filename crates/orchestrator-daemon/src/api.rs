@@ -4,6 +4,8 @@
 //! and worktree paths; durable mutations use the shared idempotency executor.
 //! Updated: 2026-11-08T12:21:37-07:00.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
@@ -18,7 +20,7 @@ use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::contract::{
-    self, AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind,
+    self, AutonomyPolicy, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
     VerificationPolicy,
 };
 use orchestrator_core::identity::ProcessClassification;
@@ -176,6 +178,9 @@ struct TaskSubmission {
     /// submission that names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<AssignmentProfile>,
+    /// Where the task runs: `local` or `cloud` (DPES-882). Required: a submission without one is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution_target: Option<ExecutionTarget>,
 }
 
 /// A submission that passed every admission check: the contract it makes and the assignment
@@ -741,12 +746,13 @@ impl RpcHandler for DaemonApi {
         if *closed {
             return true;
         }
-        let Ok(tasks) = self.store.list() else {
+        let Ok(active) = self
+            .store
+            .count_tasks_in_states(&[TaskState::Running, TaskState::Verifying])
+        else {
             return false;
         };
-        let busy = tasks
-            .iter()
-            .any(|task| matches!(task.state, TaskState::Running | TaskState::Verifying))
+        let busy = active > 0
             || self.conversations.has_active_turns()
             || self
                 .executor
@@ -767,11 +773,9 @@ impl RpcHandler for DaemonApi {
         {
             return true;
         }
-        self.store.list().map_or(true, |tasks| {
-            tasks
-                .iter()
-                .any(|task| matches!(task.state, TaskState::Running | TaskState::Verifying))
-        })
+        self.store
+            .count_tasks_in_states(&[TaskState::Running, TaskState::Verifying])
+            .map_or(true, |active| active > 0)
     }
 }
 
@@ -925,6 +929,11 @@ impl DaemonApi {
 
     fn submit_task(&self, params: Value) -> Result<Value, RpcError> {
         let mut request: TaskSubmitParams = parse_params(params)?;
+        // The target is named before anything is read or replayed (DPES-882).
+        let target = request
+            .contract
+            .execution_target
+            .ok_or_else(target_required)?;
         if !request.contract.agent.trim().is_empty() {
             request.contract.agent = canonical_agent_id(&request.contract.agent)
                 .ok_or(RpcError::InvalidParams)?
@@ -944,13 +953,34 @@ impl DaemonApi {
             idempotency_key: key.clone(),
             contract: resolved,
         };
-        idempotency::run(
+        // The contract is checked before the cloud guard, as ProposeExec does, so a refused project
+        // or dependency is named rather than Forbidden or CapacityExhausted. The guard hands the
+        // checked task to the write, so the checks run once.
+        let checked = Cell::new(None);
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "tasks.submit",
             &key,
             &request,
-            || self.submit_task_inner(&resolved, &key, selection_catalog.as_ref()),
+            || {
+                let task = self.checked_contract(&resolved, &key, selection_catalog.as_ref())?;
+                if target == ExecutionTarget::Cloud {
+                    let contract = &task.contract;
+                    self.cloud_admission(
+                        &contract.project_id,
+                        contract.kind,
+                        &contract.agent,
+                        contract.model_selection.as_ref(),
+                    )?;
+                }
+                checked.set(Some(task));
+                Ok(())
+            },
+            || {
+                let task = checked.take().ok_or(RpcError::Internal)?;
+                self.admit_contract(&task)
+            },
         )
     }
 
@@ -965,18 +995,24 @@ impl DaemonApi {
         // Both metadata reads must fit under the 2 s IPC deadline.
         let deadline = Instant::now() + Duration::from_millis(1700);
         let resolved = self.resolve_dispatch_defaults(submission)?;
-        let selection_catalog = self
-            .selection_catalog(&resolved.agent, resolved.model_selection.as_ref())
-            .inspect_err(|_| {
-                if let Some(class) = &resolved.work_class {
-                    eprintln!(
-                        "orchestrator-daemon: work class {} could not be checked against the catalog",
-                        crate::executor::log_safe(class)
-                    );
-                }
-            })?;
-        // A store-only API has no task launcher and does not probe host executables.
-        if self.executor.is_some() {
+        // A cloud task's model and thinking level are checked against the cloud protocol, not the
+        // local catalog (DPES-882).
+        let selection_catalog = match resolved.execution_target {
+            Some(ExecutionTarget::Cloud) => None,
+            _ => self
+                .selection_catalog(&resolved.agent, resolved.model_selection.as_ref())
+                .inspect_err(|_| {
+                    if let Some(class) = &resolved.work_class {
+                        eprintln!(
+                            "orchestrator-daemon: work class {} could not be checked against the catalog",
+                            crate::executor::log_safe(class)
+                        );
+                    }
+                })?,
+        };
+        // A store-only API has no task launcher and does not probe host executables. A cloud task
+        // runs in the cloud, so no host CLI gates it (DPES-882).
+        if self.executor.is_some() && resolved.execution_target != Some(ExecutionTarget::Cloud) {
             self.check_submission_cli(
                 &resolved,
                 deadline.saturating_duration_since(Instant::now()),
@@ -1127,9 +1163,11 @@ impl DaemonApi {
         Ok(resolved)
     }
 
-    /// The submit write. `key` seeds the task id, and the
-    /// caller holds the idempotency gate. `selection_catalog` is the catalog read the caller
-    /// made before taking the gate; it is `None` when the request names no model selection.
+    /// The submit write without the cloud guard, for tests that make a task under the gate.
+    /// `key` seeds the task id, and the caller holds the idempotency gate. `selection_catalog`
+    /// is the catalog read the caller made before taking the gate; it is `None` when the request
+    /// names no model selection.
+    #[cfg(test)]
     fn submit_task_inner(
         &self,
         request: &TaskSubmitParams,
@@ -1149,7 +1187,8 @@ impl DaemonApi {
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
     ) -> Result<CheckedTask, RpcError> {
         let checked = self.checked_contract_without_catalog(request, key)?;
-        if let Some(selection) = &checked.contract.model_selection {
+        let local = checked.contract.execution_target == Some(ExecutionTarget::Local);
+        if let Some(selection) = checked.contract.model_selection.as_ref().filter(|_| local) {
             let catalog = selection_catalog.ok_or(RpcError::Internal)?;
             self.check_selection(request.contract.work_class.as_deref(), catalog, selection)?;
         }
@@ -1161,6 +1200,11 @@ impl DaemonApi {
         request: &TaskSubmitParams,
         key: &str,
     ) -> Result<CheckedTask, RpcError> {
+        // Every task write comes through here: an absent target is refused before anything is read or
+        // written, so no path makes a task without naming where it runs (DPES-882).
+        if request.contract.execution_target.is_none() {
+            return Err(target_required());
+        }
         // The executor always launches a writing agent, so a policy
         // that denies workspace writes cannot be honored. Refuse it
         // rather than run an agent with more access than requested.
@@ -1181,7 +1225,9 @@ impl DaemonApi {
         // created for it. This includes the task default for an agent with no
         // mapping at any level, such as Pi. Restricted always takes the existing
         // path, so an explicit Restricted task for such an agent still fails at launch.
-        if permission != PermissionLevel::Restricted
+        // A cloud run runs no local task profile, so the cloud protocol alone judges it (DPES-882).
+        if request.contract.execution_target != Some(ExecutionTarget::Cloud)
+            && permission != PermissionLevel::Restricted
             && orchestrator_agents::permission::task_profile(&agent, permission).is_none()
         {
             self.config.diagnostics.warn(
@@ -1221,6 +1267,7 @@ impl DaemonApi {
             model_selection: request.contract.model_selection.clone(),
             permission,
             work_item: request.contract.work_item.clone(),
+            execution_target: request.contract.execution_target,
             title: request.contract.title.clone(),
         };
         // A task in the home directory leaves nothing to review or land.
@@ -1366,14 +1413,29 @@ impl DaemonApi {
         )))
     }
 
+    /// Admits a task a write just made: a cloud task through the journaled admit its guard permits, any
+    /// other through the plain admit. The caller ran the cloud guard before the write (DPES-882).
+    pub(super) fn admit_written(
+        &self,
+        task_id: &str,
+        target: Option<ExecutionTarget>,
+    ) -> Result<(), StoreError> {
+        let admitted = if target == Some(ExecutionTarget::Cloud) {
+            self.store
+                .admit_cloud_task(task_id, orchestrator_core::execution_guard::GUARD_ADMITTED)
+        } else {
+            self.store.transition(task_id, TaskEvent::Admit)
+        };
+        admitted.map(|_| ())
+    }
+
     /// Creates and admits a contract `checked_contract` built, then wakes the executor.
     fn admit_contract(&self, checked: &CheckedTask) -> Result<Value, RpcError> {
         let id = &checked.contract.id;
         self.store
             .create(&checked.contract, &checked.assignment)
             .map_err(map_store_error)?;
-        self.store
-            .transition(id, TaskEvent::Admit)
+        self.admit_written(id, checked.contract.execution_target)
             .map_err(map_store_error)?;
         self.wake_executor();
         let record = self.store.get(id).map_err(map_store_error)?;
@@ -1423,9 +1485,19 @@ impl DaemonApi {
         {
             return Err(RpcError::Conflict);
         }
-        self.store
-            .transition(task_id, TaskEvent::RetryRequested)
-            .map_err(map_store_error)?;
+        // A cloud retry is queued again, so it needs the grant and a queue slot first. A refusal here
+        // leaves the task and its attempts as they were (DPES-882).
+        if task.contract.execution_target == Some(ExecutionTarget::Cloud) {
+            self.cloud_grant(&task.contract.project_id, task.contract.kind)?;
+            self.cloud_queue_room(1)?;
+            self.store
+                .retry_cloud_task(task_id, orchestrator_core::execution_guard::GUARD_ADMITTED)
+                .map_err(map_store_error)?;
+        } else {
+            self.store
+                .transition(task_id, TaskEvent::RetryRequested)
+                .map_err(map_store_error)?;
+        }
         self.wake_executor();
         let record = self.store.get(task_id).map_err(map_store_error)?;
         self.task_json(&record)
@@ -1447,6 +1519,9 @@ impl DaemonApi {
             &request,
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                if task.contract.execution_target != Some(ExecutionTarget::Local) {
+                    return Err(RpcError::Conflict);
+                }
                 let executor = self.executor.as_ref().ok_or(RpcError::Conflict)?;
                 if task.state != TaskState::Queued
                     || executor.dispatch_state().1
@@ -1591,22 +1666,40 @@ impl DaemonApi {
     }
 
     fn validate_scheduler(&self, candidate: &TaskContract) -> Result<(), RpcError> {
-        let existing = self.store.list().map_err(map_store_error)?;
-        let workspaces = self.store.list_workspaces().map_err(map_store_error)?;
-        let mut contracts: Vec<_> = existing.iter().map(|task| task.contract.clone()).collect();
-        contracts.push(candidate.clone());
-        let snapshots: Vec<_> = contracts
+        // Reads only the closure: a stored task cannot depend on a new candidate, so no cycle reaches it.
+        let mut closure = Vec::new();
+        let mut seen = HashSet::new();
+        let mut pending = candidate.dependencies.clone();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let task = match self.store.get(&id) {
+                Ok(task) => task,
+                Err(StoreError::NotFound(_) | StoreError::InvalidTaskId(_)) => continue,
+                Err(error) => return Err(map_store_error(error)),
+            };
+            pending.extend(task.contract.dependencies.iter().cloned());
+            let workspace = self
+                .store
+                .workspaces_for_task(&id)
+                .map_err(map_store_error)?
+                .into_iter()
+                .next();
+            closure.push((task, workspace));
+        }
+        let snapshots: Vec<_> = closure
             .iter()
-            .map(|contract| TaskSnapshot {
-                contract,
-                state: existing
-                    .iter()
-                    .find(|task| task.contract.id == contract.id)
-                    .map_or(TaskState::Created, |task| task.state),
-                workspace: workspaces
-                    .iter()
-                    .find(|workspace| workspace.task_id == contract.id),
+            .map(|(task, workspace)| TaskSnapshot {
+                contract: &task.contract,
+                state: task.state,
+                workspace: workspace.as_ref(),
             })
+            .chain(std::iter::once(TaskSnapshot {
+                contract: candidate,
+                state: TaskState::Created,
+                workspace: None,
+            }))
             .collect();
         Scheduler::new(
             SchedulerSnapshot {
@@ -1949,6 +2042,7 @@ impl DaemonApi {
     /// A running task only has its cancellation requested; the owner confirms later. A
     /// verifying task is cancelled at once, and its verification run is interrupted. A waiting
     /// task is cancelled at once; its worktree stays as any cancelled task's does.
+    /// A running cloud task is refused: `cloud.cancel` cancels its run (DPES-882).
     pub(super) fn cancel_task_inner(&self, task_id: &str) -> Result<Value, RpcError> {
         self.cancel_task_record(task_id)?;
         let record = self.store.get(task_id).map_err(map_store_error)?;
@@ -1957,8 +2051,23 @@ impl DaemonApi {
 
     fn cancel_task_record(&self, task_id: &str) -> Result<(), RpcError> {
         let task = self.store.get(task_id).map_err(map_store_error)?;
+        // A cloud task that may still be queued is cancelled under the uploads lock, which its claim takes too
+        // (DPES-882). The state is read again under the lock: a worker may have moved it on since the read above.
+        let _uploads = self.cloud_cancel_guard([&task])?;
+        let task = if _uploads.is_some() {
+            self.store.get(task_id).map_err(map_store_error)?
+        } else {
+            task
+        };
         match task.state {
             TaskState::Running => {
+                // A cloud run has no local cancellation owner; its cancel is the remote one.
+                if task.contract.execution_target == Some(ExecutionTarget::Cloud) {
+                    return Err(RpcError::InvalidParamsDetail(
+                        "a running cloud task is cancelled with cloud.cancel, not tasks.cancel"
+                            .to_owned(),
+                    ));
+                }
                 self.require_live_cancellation_owner(task_id)?;
                 return match self
                     .store
@@ -2644,6 +2753,11 @@ fn agent_entry(
     }
 }
 
+/// The refusal for a task write that names no execution target: `local` or `cloud` is required (DPES-882).
+fn target_required() -> RpcError {
+    RpcError::InvalidParamsDetail(contract::EXECUTION_TARGET_REQUIRED.to_owned())
+}
+
 fn map_store_error(error: StoreError) -> RpcError {
     match error {
         StoreError::NotFound(_)
@@ -2659,6 +2773,10 @@ fn map_store_error(error: StoreError) -> RpcError {
         | StoreError::IllegalTransition(_)
         | StoreError::NoActiveCancellationOwner { .. }
         | StoreError::CancellationConflict { .. } => RpcError::Conflict,
+        StoreError::CloudRunRecorded { .. } => RpcError::InvalidParamsDetail(
+            "the cloud task has a recorded run; reconcile that run before retrying the task"
+                .to_owned(),
+        ),
         other => internal("store", &other),
     }
 }
@@ -2749,6 +2867,9 @@ mod brief;
 mod cli_grants;
 #[path = "api_cloud.rs"]
 mod cloud;
+#[cfg(test)]
+#[path = "api_cloud_execution_tests.rs"]
+mod cloud_execution_tests;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "api_conversation_orphans.rs"]

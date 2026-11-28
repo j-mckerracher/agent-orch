@@ -41,6 +41,7 @@ const TASK_CONTRACT_FIELDS: &[&str] = &[
     "autonomy",
     "max_retries",
     "max_repairs",
+    "execution_target",
 ];
 
 #[derive(Debug, Deserialize)]

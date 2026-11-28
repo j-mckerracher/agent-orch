@@ -32,8 +32,13 @@ fn task_action(code: &str, objective: &str) -> String {
 }
 
 fn task_action_with(code: &str, objective: &str, fields: Value) -> String {
-    let mut action =
-        json!({"kind": "task.propose", "project": code, "objective": objective, "agent": "codex"});
+    let mut action = json!({
+        "kind": "task.propose",
+        "execution_target": "local",
+        "project": code,
+        "objective": objective,
+        "agent": "codex"
+    });
     action
         .as_object_mut()
         .unwrap()
@@ -438,6 +443,7 @@ fn a_workstream_grant_cannot_start_a_task_on_a_foreign_project() {
     let in_workstream = |root: &str, objective: &str| {
         json!({
             "kind": "task.propose",
+            "execution_target": "local",
             "project": project_code(root),
             "objective": objective,
             "agent": "codex",
@@ -683,6 +689,7 @@ fn a_grant_approval_still_hits_the_project_defaults_recheck() {
         "t1",
         &json!({
             "kind": "task.propose",
+            "execution_target": "local",
             "project": code,
             "objective": "Scout then review.",
             "agent": "codex",
@@ -710,6 +717,7 @@ fn a_grant_approval_still_hits_the_project_defaults_recheck() {
             agent: None,
             rules: None,
             updated_at: String::new(),
+            cloud_execution: false,
         })
         .unwrap();
     let pull_request = propose(
@@ -717,6 +725,7 @@ fn a_grant_approval_still_hits_the_project_defaults_recheck() {
         "t2",
         &json!({
             "kind": "task.propose",
+            "execution_target": "local",
             "project": code,
             "objective": "Open a pull request.",
             "agent": "codex",

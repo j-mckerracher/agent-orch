@@ -1917,7 +1917,14 @@ pub(crate) async fn update_attempt_state_in(
         .await?;
     bump_task_version(transaction, task_id).await?;
     let payload = serde_json::json!({"attempt_id": attempt_id, "state": state});
-    append_durable_event(transaction, task_id, None, "attempt.state_changed", &payload).await
+    append_durable_event(
+        transaction,
+        task_id,
+        None,
+        "attempt.state_changed",
+        &payload,
+    )
+    .await
 }
 
 impl Store for SqliteStore {
@@ -1948,18 +1955,7 @@ impl Store for SqliteStore {
     }
 
     fn list(&self) -> Result<Vec<TaskRecord>, StoreError> {
-        self.call(|pool| async move {
-            let mut transaction = pool.begin().await?;
-            let task_ids = sqlx::query_scalar::<_, String>("SELECT id FROM tasks ORDER BY id")
-                .fetch_all(&mut *transaction)
-                .await?;
-            let mut records = Vec::with_capacity(task_ids.len());
-            for task_id in task_ids {
-                records.push(load_record(&mut transaction, &task_id).await?);
-            }
-            transaction.commit().await?;
-            Ok(records)
-        })
+        self.list_records("SELECT id FROM tasks ORDER BY id")
     }
 
     fn transition(&self, task_id: &str, event: TaskEvent) -> Result<AuditEvent, StoreError> {
@@ -2299,6 +2295,55 @@ impl Store for SqliteStore {
     }
 }
 
+impl SqliteStore {
+    /// Every task whose contract names the local target, in task-id order. The local scheduler reads
+    /// these and no other cloud-target record (DPES-882).
+    pub fn list_local_tasks(&self) -> Result<Vec<TaskRecord>, StoreError> {
+        self.list_records(
+            "SELECT id FROM tasks WHERE json_extract(contract_json, '$.execution_target') = 'local' \
+             ORDER BY id",
+        )
+    }
+
+    /// How many tasks are in one of `states`, counted by one SQL `COUNT`: no task record is loaded.
+    /// An empty `states` counts none.
+    pub fn count_tasks_in_states(&self, states: &[TaskState]) -> Result<usize, StoreError> {
+        if states.is_empty() {
+            return Ok(0);
+        }
+        let states = states.iter().map(encode).collect::<Result<Vec<String>, StoreError>>()?;
+        let placeholders = vec!["?"; states.len()].join(", ");
+        // Safe to assert: `placeholders` holds only `?` marks, and every state is bound.
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM tasks WHERE state IN ({placeholders})"
+        ));
+        self.call(move |pool| async move {
+            let mut query = sqlx::query_scalar(sql);
+            for state in states {
+                query = query.bind(state);
+            }
+            let count: i64 = query.fetch_one(&pool).await?;
+            Ok(usize::try_from(count).unwrap_or(0))
+        })
+    }
+
+    /// The records of the task ids `sql` selects, loaded in one transaction.
+    fn list_records(&self, sql: &'static str) -> Result<Vec<TaskRecord>, StoreError> {
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            let task_ids = sqlx::query_scalar::<_, String>(sql)
+                .fetch_all(&mut *transaction)
+                .await?;
+            let mut records = Vec::with_capacity(task_ids.len());
+            for task_id in task_ids {
+                records.push(load_record(&mut transaction, &task_id).await?);
+            }
+            transaction.commit().await?;
+            Ok(records)
+        })
+    }
+}
+
 pub(crate) async fn load_record(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
@@ -2380,6 +2425,17 @@ pub(crate) async fn apply_task_event_in(
     task_id: &str,
     event: TaskEvent,
 ) -> Result<AuditEvent, StoreError> {
+    apply_task_event_with_fields_in(transaction, task_id, event, &[]).await
+}
+
+/// `apply_task_event_in`, journaling `fields` beside the state change: the cloud run id a start
+/// names, a refusal reason, or a request uuid (DPES-882).
+pub(crate) async fn apply_task_event_with_fields_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    event: TaskEvent,
+    fields: &[(&str, &str)],
+) -> Result<AuditEvent, StoreError> {
     let current = current_task_state(transaction, task_id).await?;
     let (next, audit) = task_transition(current, event)?;
     // A worker's own question must be closed before its work counts as done: the guard behind
@@ -2408,7 +2464,21 @@ pub(crate) async fn apply_task_event_in(
     if event == TaskEvent::RetryRequested {
         journal_relaunch(transaction, task_id).await?;
     }
-    let payload = serde_json::json!({"audit": &audit, "state": &next});
+    let mut payload = serde_json::json!({"audit": &audit, "state": &next});
+    if matches!(event, TaskEvent::Admit | TaskEvent::ExecutionStarted) {
+        let target: Option<String> = sqlx::query_scalar(
+            "SELECT json_extract(contract_json, '$.execution_target') FROM tasks WHERE id = ?",
+        )
+        .bind(task_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        if let Some(target) = target {
+            payload["execution_target"] = serde_json::json!(target);
+        }
+    }
+    for (key, value) in fields {
+        payload[*key] = serde_json::json!(value);
+    }
     append_durable_event(transaction, task_id, None, "task.transition", &payload).await?;
     Ok(audit)
 }
@@ -2533,6 +2603,7 @@ mod tests {
             model_selection: None,
             permission: Default::default(),
             work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             title: None,
         }
     }
@@ -2776,5 +2847,45 @@ mod tests {
                 ],
             }
         );
+    }
+
+    #[test]
+    fn count_tasks_in_states_counts_only_the_given_states() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        store
+            .call(|pool| async move {
+                sqlx::query(
+                    "INSERT INTO projects (id, root_path, settings) \
+                     VALUES ('p1', '/work/p1', '{}')",
+                )
+                .execute(&pool)
+                .await?;
+                for (id, state) in [
+                    ("a", TaskState::Queued),
+                    ("b", TaskState::Queued),
+                    ("c", TaskState::Running),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO tasks (id, project_id, state, contract_json, version) \
+                         VALUES (?, 'p1', ?, '{}', 1)",
+                    )
+                    .bind(id)
+                    .bind(encode(&state)?)
+                    .execute(&pool)
+                    .await?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.count_tasks_in_states(&[TaskState::Queued]).unwrap(), 2);
+        assert_eq!(
+            store
+                .count_tasks_in_states(&[TaskState::Queued, TaskState::Running])
+                .unwrap(),
+            3
+        );
+        assert_eq!(store.count_tasks_in_states(&[TaskState::Succeeded]).unwrap(), 0);
+        assert_eq!(store.count_tasks_in_states(&[]).unwrap(), 0);
     }
 }
