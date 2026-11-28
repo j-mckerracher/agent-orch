@@ -5,14 +5,13 @@
 //! The owner and the repository name also refuse a credential shape, because
 //! their grammars admit lowercase letters, digits and hyphens.
 //!
-//! A verification command renders as its program name and its first subcommand
-//! word, and nothing else. Each word must match an allowlist: a lowercase
-//! `[a-z][a-z0-9-]*` word of at most `MAX_COMMAND_WORD_BYTES` bytes, with no
-//! credential shape. Flags, values, paths, URLs, headers and assignments fail the
-//! allowlist, so they never render. A value that fails a check refuses the whole
-//! build, and the error names the field but never the value. The build refuses
-//! rather than redacts: a redacted body would look complete while hiding that a
-//! value was rejected.
+//! A verification command renders as its program name and nothing else. The name
+//! must match an allowlist: a lowercase `[a-z][a-z0-9-]*` word of at most
+//! `MAX_COMMAND_WORD_BYTES` bytes, with no credential shape. Arguments and
+//! subcommands have no field in the input, so they never render. A value that
+//! fails a check refuses the whole build, and the error names the field but never
+//! the value. The build refuses rather than redacts: a redacted body would look
+//! complete while hiding that a value was rejected.
 //!
 //! The section order and checklist text follow the organization's pull request
 //! template. `tests/fixtures/org_pr_template.md` is the snapshot that the golden
@@ -37,9 +36,9 @@ pub const MAX_PR_BODY_BYTES: usize = 65_536;
 pub const VERIFICATION_LIST_BUDGET_BYTES: usize = 48 * 1024;
 /// Byte budget for the CI run link list.
 pub const RUN_LIST_BUDGET_BYTES: usize = 8 * 1024;
-/// Longest program or subcommand word the body renders, in bytes.
+/// Longest program name the body renders, in bytes.
 pub const MAX_COMMAND_WORD_BYTES: usize = 32;
-/// Bytes allowed after the first letter of a command word. With that letter, this
+/// Bytes allowed after the first letter of a program name. With that letter, this
 /// is the pattern `[a-z][a-z0-9-]*`, capped at `MAX_COMMAND_WORD_BYTES`.
 const COMMAND_WORD_BODY_BYTES: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-";
 
@@ -70,6 +69,9 @@ const CREDENTIAL_PREFIXES: &[&str] = &[
 ];
 /// The fixed Testing line. The cloud manifest marks its tests as self-reported.
 const SELF_REPORTED_LINE: &str = "Tests were self-reported by the cloud run. The manifest marks them `self-reported` and `independent_verification` is false, so they are not independent verification.";
+/// Stated under the verification list. Each command is shown by its program name only,
+/// so a passing line does not show which checks ran.
+const COMMAND_PREFIX_NOTE: &str = "Each command is shown by its program name only. Arguments are omitted, so a line such as `cargo` does not show which checks ran.";
 
 /// A Jira work-item key such as `DPES-880`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,15 +174,12 @@ pub enum TestProvenance {
     SelfReportedByCloudRun,
 }
 
-/// One verification command as the verification store recorded it. The caller passes
-/// the program and its first subcommand word only, never the argv that follows them.
+/// One verification command as the verification store recorded it. Only the program name
+/// reaches the body: the verifier's arguments have no field here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationOutcome {
     /// Program name, a bare word such as `cargo`. A path, a flag or a value is refused.
     pub program: String,
-    /// First subcommand word, such as `test`, or `None` when the command has none. A flag
-    /// or a value is refused, so pass `None` when the next token is a flag.
-    pub subcommand: Option<String>,
     /// Process outcome, recorded beside the exit code: output-capture failure is `Failed` with exit 0.
     pub status: CommandStatus,
     /// Exit code, or `None` when the process was killed or never started.
@@ -288,10 +287,6 @@ fn changes(evidence: &Evidence) -> String {
     )
 }
 
-/// Stated under the verification list. Each command is shown as its program and first
-/// subcommand word only, so a passing line does not show whether the full suite ran.
-const COMMAND_PREFIX_NOTE: &str = "Each command is shown as its program and first subcommand word only. Arguments are omitted, so a line such as `cargo test` does not show whether the full suite ran.";
-
 fn testing(tests: TestProvenance, outcomes: &[ScreenedOutcome<'_>]) -> String {
     let TestProvenance::SelfReportedByCloudRun = tests;
     let mut section = format!("## Testing\n\n{SELF_REPORTED_LINE}");
@@ -335,7 +330,7 @@ fn workflow_runs(evidence: &Evidence) -> String {
 
 fn key_decisions(evidence: &Evidence) -> String {
     format!(
-        "## Key Decisions (AI Agents only)\n\n- Candidate `{}` is cloud run `{}`, attempt {}, on base `{}`. Import status: {}.\n- Tests are recorded as self-reported, because the cloud manifest marks them so.\n- Command names render through an allowlist: the program and its first subcommand word, each a lowercase word. Values, flags, URLs and headers never render. A value that fails the screen stops the build instead of being redacted.",
+        "## Key Decisions (AI Agents only)\n\n- Candidate `{}` is cloud run `{}`, attempt {}, on base `{}`. Import status: {}.\n- Tests are recorded as self-reported, because the cloud manifest marks them so.\n- A command renders as its program name only, which must be a lowercase word. Arguments never render, because the input has no field for them. A value that fails the screen stops the build instead of being redacted.",
         evidence.candidate.as_str(),
         evidence.run.as_str(),
         evidence.attempt,
@@ -367,10 +362,9 @@ fn checklist() -> String {
     format!("## Checklist\n\n{}", groups.join("\n\n"))
 }
 
-/// A verification outcome whose command words have passed screening. It borrows the input.
+/// A verification outcome whose program name has passed screening. It borrows the input.
 struct ScreenedOutcome<'a> {
     program: &'a str,
-    subcommand: Option<&'a str>,
     status: CommandStatus,
     exit_status: Option<i32>,
     duration_ms: u64,
@@ -386,14 +380,8 @@ fn screen_outcomes(
             let program = screen_word(&outcome.program, || {
                 format!("verification[{index}].program")
             })?;
-            let subcommand = outcome
-                .subcommand
-                .as_deref()
-                .map(|word| screen_word(word, || format!("verification[{index}].subcommand")))
-                .transpose()?;
             Ok(ScreenedOutcome {
                 program,
-                subcommand,
                 status: outcome.status,
                 exit_status: outcome.exit_status,
                 duration_ms: outcome.duration_ms,
@@ -438,16 +426,13 @@ fn is_credential_shaped(text: &str) -> bool {
 }
 
 fn outcome_line(outcome: &ScreenedOutcome<'_>) -> String {
-    let command = match outcome.subcommand {
-        Some(word) => format!("{} {word}", outcome.program),
-        None => outcome.program.to_owned(),
-    };
     let exit = match outcome.exit_status {
         Some(code) => format!("exit {code}"),
         None => "no exit status".to_owned(),
     };
     format!(
-        "- {command} - {}, {exit}, {} ms",
+        "- {} - {}, {exit}, {} ms",
+        outcome.program,
         status_label(outcome.status),
         outcome.duration_ms
     )
