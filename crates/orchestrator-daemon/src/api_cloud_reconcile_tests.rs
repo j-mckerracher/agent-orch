@@ -921,3 +921,26 @@ fn a_cancel_during_preparation_stops_the_reset() {
         "a cancelled preparation leaves the workspace at its base"
     );
 }
+
+#[test]
+fn a_queued_entry_that_cannot_start_keeps_its_place_and_later_entries_still_start() {
+    let entry = |task: &str| (task.to_owned(), format!("run-{task}"));
+    let mut queue = VecDeque::new();
+    enqueue(&mut queue, vec![entry("a"), entry("b"), entry("c")]);
+    enqueue(&mut queue, vec![entry("b"), entry("d")]);
+    assert_eq!(queue.len(), 4, "an entry is queued once");
+    let mut free = 1;
+    let mut attempted = Vec::new();
+    start_in_order(&mut queue, |(task, _)| {
+        attempted.push(task.clone());
+        if task != "a" && free > 0 {
+            free -= 1;
+            true
+        } else {
+            false
+        }
+    });
+    assert_eq!(attempted, ["a", "b", "c", "d"]);
+    let waiting: Vec<&str> = queue.iter().map(|(task, _)| task.as_str()).collect();
+    assert_eq!(waiting, ["a", "c", "d"]);
+}

@@ -6,6 +6,7 @@
 //! is granted: only a granted candidate is reset into its workspace and checked. The cloud service is
 //! reached only through `RunPort`, so tests run on a fake.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -641,41 +642,52 @@ impl Inner {
             .cursor
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut ready = reconcile_cloud_runs(
+        let ready = reconcile_cloud_runs(
             &self.store,
             &self.config.diagnostics,
             || connect(&self.config.cloud),
             &mut cursor,
         );
         drop(cursor);
-        let turn = self.cloud_reconcile.turns.fetch_add(1, Ordering::Relaxed);
-        rotate_turn(&mut ready, turn);
-        for (task_id, run_id) in ready {
-            self.start_cloud_import(task_id, run_id);
-        }
+        let mut imports = self
+            .cloud_reconcile
+            .import_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        enqueue(&mut imports, ready);
+        start_in_order(&mut imports, |(task_id, run_id)| {
+            self.start_cloud_import(task_id.clone(), run_id.clone())
+        });
+        drop(imports);
         let mut verifying = self
             .cloud_reconcile
             .verifying
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut granted = decide_candidates(&self.store, &self.config.diagnostics, &mut verifying);
+        let granted = decide_candidates(&self.store, &self.config.diagnostics, &mut verifying);
         drop(verifying);
-        rotate_turn(&mut granted, turn);
-        for (task_id, approval_id) in granted {
-            self.start_candidate_check(task_id, approval_id);
-        }
+        let mut checks = self
+            .cloud_reconcile
+            .check_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        enqueue(&mut checks, granted);
+        start_in_order(&mut checks, |(task_id, approval_id)| {
+            self.start_candidate_check(task_id.clone(), approval_id.clone())
+        });
+        drop(checks);
     }
 
-    /// Starts the worker that imports `run_id` into `task_id`, if an import slot is free and no worker
-    /// holds the task. A task not started stays Running, and the next pass finds its run succeeded again.
-    fn start_cloud_import(self: &Arc<Self>, task_id: String, run_id: String) {
+    /// Starts the worker that imports `run_id` into `task_id`, if an import slot is free and no worker holds
+    /// the task. Returns whether it started: a run not started stays queued (DPES-882).
+    fn start_cloud_import(self: &Arc<Self>, task_id: String, run_id: String) -> bool {
         let imports = &self.cloud_reconcile.imports;
         if imports.lock().unwrap_or_else(PoisonError::into_inner).len() >= CLOUD_IMPORT_CONCURRENCY
         {
-            return;
+            return false;
         }
         let Some(claim) = UploadClaim::take(imports, &task_id) else {
-            return;
+            return false;
         };
         let inner = Arc::clone(self);
         let spawned = thread::Builder::new()
@@ -687,12 +699,16 @@ impl Inner {
                 drop(claim);
                 settle_import(&inner.store, &inner.config.diagnostics, &task_id, outcome);
             });
-        if let Err(error) = spawned {
-            self.config.diagnostics.error(
-                "cloud",
-                "cloud_import_unstarted",
-                &[("error", &error.to_string())],
-            );
+        match spawned {
+            Ok(_) => true,
+            Err(error) => {
+                self.config.diagnostics.error(
+                    "cloud",
+                    "cloud_import_unstarted",
+                    &[("error", &error.to_string())],
+                );
+                false
+            }
         }
     }
 
@@ -711,16 +727,16 @@ impl Inner {
         import_candidate(&self.store, &port, &approvals, task_id, run_id)
     }
 
-    /// Starts the checks of the granted candidate `task_id`, if a check slot is free (DPES-882). The
-    /// worker prepares the candidate under its approval, then runs the checks. A candidate not started
-    /// stays `Verifying` with its approval granted, so the next pass finds it again.
-    fn start_candidate_check(self: &Arc<Self>, task_id: String, approval_id: String) {
+    /// Starts the checks of the granted candidate `task_id`, if a check slot is free (DPES-882). The worker
+    /// prepares the candidate under its approval, then runs the checks. Returns whether it started: a candidate
+    /// not started stays queued, and `Verifying` with its approval granted, until a later pass starts it.
+    fn start_candidate_check(self: &Arc<Self>, task_id: String, approval_id: String) -> bool {
         let checks = &self.cloud_reconcile.checks;
         if checks.lock().unwrap_or_else(PoisonError::into_inner).len() >= CLOUD_CHECK_CONCURRENCY {
-            return;
+            return false;
         }
         let Some(claim) = UploadClaim::take(checks, &task_id) else {
-            return;
+            return false;
         };
         let inner = Arc::clone(self);
         let spawned = thread::Builder::new()
@@ -757,21 +773,40 @@ impl Inner {
                 }
                 drop(claim);
             });
-        if let Err(error) = spawned {
-            self.config.diagnostics.error(
-                "cloud",
-                "cloud_check_unstarted",
-                &[("error", &error.to_string())],
-            );
+        match spawned {
+            Ok(_) => true,
+            Err(error) => {
+                self.config.diagnostics.error(
+                    "cloud",
+                    "cloud_check_unstarted",
+                    &[("error", &error.to_string())],
+                );
+                false
+            }
         }
     }
 }
 
-/// Starts a pass's dispatch from the entry `turn` selects, so an entry that keeps failing to start cannot hold
-/// the free slots against the entries behind it (DPES-882).
-fn rotate_turn<T>(entries: &mut [T], turn: usize) {
-    if !entries.is_empty() {
-        entries.rotate_left(turn % entries.len());
+/// Queues the entries not waiting already, behind those waiting. An entry is identified by its task id (DPES-882).
+fn enqueue(queue: &mut VecDeque<(String, String)>, found: Vec<(String, String)>) {
+    for entry in found {
+        if !queue.iter().any(|(queued, _)| *queued == entry.0) {
+            queue.push_back(entry);
+        }
+    }
+}
+
+/// Starts the waiting entries in queue order while `start` accepts them, and keeps each refused entry in its
+/// place. A refused entry does not stop the entries behind it from starting (DPES-882).
+fn start_in_order(
+    queue: &mut VecDeque<(String, String)>,
+    mut start: impl FnMut(&(String, String)) -> bool,
+) {
+    let waiting = std::mem::take(queue);
+    for entry in waiting {
+        if !start(&entry) {
+            queue.push_back(entry);
+        }
     }
 }
 

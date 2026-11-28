@@ -25,7 +25,7 @@
 //! its task `Running` until the next daemon start reconciles it, and agent
 //! output is consumed but not persisted beyond the lifecycle events.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -607,8 +607,10 @@ pub(crate) struct CloudReconcile {
     pub(crate) imports: Arc<Mutex<BTreeSet<String>>>,
     /// Approved candidates whose checks run now, by task id (DPES-882 approval gate).
     pub(crate) checks: Arc<Mutex<BTreeSet<String>>>,
-    /// Dispatch passes started so far. Each pass starts its imports and checks from the entry this selects.
-    pub(crate) turns: AtomicUsize,
+    /// Succeeded runs whose import has not started, in the order they were found (DPES-882).
+    pub(crate) import_queue: Mutex<VecDeque<(String, String)>>,
+    /// Granted candidates whose checks have not started, in the order they were granted (DPES-882).
+    pub(crate) check_queue: Mutex<VecDeque<(String, String)>>,
 }
 
 pub(crate) struct Inner {
@@ -961,10 +963,14 @@ impl Inner {
         self.wake.notify_all();
     }
 
-    /// Registers a verification run for `task_id`, or returns `None` when one is
-    /// already in flight. The entry exists before the run reads any state.
+    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight or the daemon
+    /// is stopping. The entry exists before the run reads any state.
     pub(crate) fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
         let mut verifying = lock(&self.verifying);
+        // Shutdown sets `stop` and then sweeps this map under the same lock, so a claim taken after the sweep is refused.
+        if self.stop.load(Ordering::SeqCst) {
+            return None;
+        }
         if verifying.contains_key(task_id) {
             return None;
         }
