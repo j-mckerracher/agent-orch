@@ -74,6 +74,9 @@ pub enum Error {
     #[error("worktree {path:?} is outside the worktrees root {root:?}; it was not returned")]
     WorktreeOutsideRoot { path: PathBuf, root: PathBuf },
 
+    #[error("the shared attributes file {path} holds rules, which a review checkout cannot switch off; remove them, or review a repository without them")]
+    AttributesNotNeutralised { path: PathBuf },
+
     #[error("worktree HEAD mismatch at {path}: expected {expected}, found {found}")]
     HeadMismatch {
         path: PathBuf,

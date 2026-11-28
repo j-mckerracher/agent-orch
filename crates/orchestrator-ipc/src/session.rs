@@ -577,7 +577,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "cloud.cancel"
         | "cloud.fetch"
         | "cloud.source_export"
-        | "cloud.result_import" => Some(Capability::Cloud),
+        | "cloud.result_import"
+        | "cloud.review_checkout"
+        | "cloud.review_release" => Some(Capability::Cloud),
         "queue.snapshot" => Some(Capability::Queue),
         "workstreams.create"
         | "workstreams.list"

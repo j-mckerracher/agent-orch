@@ -39,6 +39,12 @@ const ZERO_OID: &str = "0000000000000000000000000000000000000000";
 const MAX_TREE_ENTRIES: usize = 50_000;
 const MAX_TREE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_PATH_BYTES: usize = 1024;
+/// A `.gitattributes` token that names a driver: `filter`, `diff` or `merge`, bare or with a value.
+/// Git reads an attribute after whitespace, or directly after the closing quote of a quoted pattern.
+const DRIVER_ATTRIBUTE: &str = r#"(^|[[:space:]"])(filter|diff|merge)([[:space:]=]|$)"#;
+/// Every attributes file at any depth, in any letter case. A case-insensitive volume reads
+/// `.GITATTRIBUTES` as `.gitattributes`, so the match ignores case.
+const ATTRIBUTES_FILES: &str = ":(glob,icase)**/.gitattributes";
 
 /// A verified result. `bundle` is the verified return bundle, written under the destination.
 /// `result` is the RunResultDocument JSON as the service sent it.
@@ -286,6 +292,7 @@ pub fn create_review_ref(repo: &Path, fetched: &FetchedResult) -> Result<ReviewR
     };
     if let Some(current) = ref_sha(repo, &reference)? {
         return if current == fetched.final_sha {
+            check_returned_tree(repo, &fetched.final_sha)?;
             Ok(review)
         } else {
             Err(refused(
@@ -332,18 +339,7 @@ pub fn create_review_ref(repo: &Path, fetched: &FetchedResult) -> Result<ReviewR
             "the fetched objects do not hold the bundle's final commit",
         ));
     }
-    let listing = run(
-        slot_git_command(repo).args([
-            "ls-tree",
-            "-r",
-            "-l",
-            "-z",
-            "--full-tree",
-            fetched.final_sha.as_str(),
-        ]),
-        "ls-tree",
-    )?;
-    check_tree(&listing)?;
+    check_returned_tree(repo, &fetched.final_sha)?;
 
     // shortcut: no import journal or lock; a crash after the fetch and before update-ref leaves
     // unreferenced objects and no ref, and a rerun repairs it, so upgrade before the import writes
@@ -523,6 +519,45 @@ fn check_tree(listing: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a returned tree whose `.gitattributes` names a `filter=`, `diff=` or `merge=` driver.
+/// Git runs such a driver from the laptop's own config when it checks out or diffs the tree, so an
+/// attribute that names one must never reach a checkout. Unset and unspecified forms (`-diff`,
+/// `!filter`) name no driver and pass. Git searches the blobs without a checkout.
+fn check_attribute_drivers(repo: &Path, sha: &str) -> Result<()> {
+    let output = slot_git_command(repo)
+        .args([
+            "grep",
+            "--quiet",
+            "--text",
+            "--extended-regexp",
+            "-e",
+            DRIVER_ATTRIBUTE,
+            sha,
+            "--",
+            ATTRIBUTES_FILES,
+        ])
+        .output()
+        .map_err(|_| local("git could not be started"))?;
+    match output.status.code() {
+        Some(0) => Err(refused(
+            "the returned work sets a git filter, diff or merge driver in .gitattributes",
+        )),
+        Some(1) => Ok(()),
+        _ => Err(local("git grep failed on the local repository")),
+    }
+}
+
+/// Applies the strict tree profile and the driver refusal to a returned commit. Every review ref
+/// goes through here, including one that already exists, so a ref an earlier build left is checked.
+fn check_returned_tree(repo: &Path, sha: &str) -> Result<()> {
+    let listing = run(
+        slot_git_command(repo).args(["ls-tree", "-r", "-l", "-z", "--full-tree", sha]),
+        "ls-tree",
+    )?;
+    check_tree(&listing)?;
+    check_attribute_drivers(repo, sha)
+}
+
 /// Refuses empty, oversized, backslashed, drive- or stream-syntax (`:`), traversing, and `.git`
 /// paths. Empty components also cover absolute paths and doubled or trailing slashes.
 fn check_path(path: &str) -> Result<()> {
@@ -634,6 +669,12 @@ mod tests {
 
     impl Repos {
         fn new(mode: &str) -> Self {
+            Self::with_entries(&[("returned", mode, "returned\n")])
+        }
+
+        /// A base, and one commit above it on `run-work` whose tree holds `entries`, each given as
+        /// (path, mode, content). The bundle carries that commit with the base as its prerequisite.
+        fn with_entries(entries: &[(&str, &str, &str)]) -> Self {
             let dir = tempfile::tempdir().expect("a temp dir");
             let (src, local) = (dir.path().join("src"), dir.path().join("local"));
             fs::create_dir_all(&src).expect("the source repository");
@@ -642,10 +683,15 @@ mod tests {
             git(&src, &["commit", "-q", "--allow-empty", "-m", "base"]);
             let base = git(&src, &["rev-parse", "HEAD"]);
             git(&src, &["update-ref", "refs/heads/run-base", &base]);
-            fs::write(src.join("returned.txt"), "returned\n").expect("the returned file");
-            let blob = git(&src, &["hash-object", "-w", "returned.txt"]);
-            let entry = format!("{mode},{blob},returned");
-            git(&src, &["update-index", "--add", "--cacheinfo", &entry]);
+            for (path, mode, content) in entries {
+                let file = src.join(path);
+                fs::create_dir_all(file.parent().expect("a file has a parent"))
+                    .expect("the entry's directory");
+                fs::write(&file, content).expect("the returned file");
+                let blob = git(&src, &["hash-object", "-w", path]);
+                let entry = format!("{mode},{blob},{path}");
+                git(&src, &["update-index", "--add", "--cacheinfo", &entry]);
+            }
             git(&src, &["commit", "-q", "-m", "final"]);
             let tip = git(&src, &["rev-parse", "HEAD"]);
             git(&src, &["update-ref", "refs/heads/run-work", &tip]);
@@ -679,6 +725,18 @@ mod tests {
 
         fn out(&self) -> PathBuf {
             self.dir.path().join("out")
+        }
+
+        /// The fetched result that a verified run would give for this repository's bundle.
+        fn fetched(&self) -> FetchedResult {
+            FetchedResult {
+                run_id: RUN.to_owned(),
+                attempt: 1,
+                base_sha: self.base.clone(),
+                final_sha: self.tip.clone(),
+                bundle: self.dir.path().join("return.bundle"),
+                result: json!({"outcome": "succeeded"}),
+            }
         }
     }
 
@@ -895,5 +953,88 @@ mod tests {
         let fetched = fetch_from(remote, &repos.out()).expect("a verified result");
         assert!(create_review_ref(&repos.local, &fetched).is_err());
         assert_eq!(review_sha(&repos.local), None);
+    }
+
+    #[test]
+    fn a_returned_driver_in_any_attributes_file_is_refused_and_no_ref_is_written() {
+        for (path, content) in [
+            (".gitattributes", "*.bin filter=lfs\n"),
+            (".gitattributes", "\"a b\"filter=custom\n"),
+            ("nested/.gitattributes", "*.txt diff=custom\n"),
+            ("nested/.gitattributes", "*.txt merge=custom\n"),
+        ] {
+            let repos = Repos::with_entries(&[
+                (path, "100644", content),
+                ("returned", "100644", "returned\n"),
+            ]);
+            let refused = create_review_ref(&repos.local, &repos.fetched());
+            assert!(
+                matches!(refused, Err(Error::Refused(_))),
+                "{path}: {refused:?}"
+            );
+            assert_eq!(review_sha(&repos.local), None);
+        }
+    }
+
+    #[test]
+    fn a_driver_in_an_attributes_file_of_another_letter_case_is_refused() {
+        let repos = Repos::with_entries(&[
+            (".GITATTRIBUTES", "100644", "*.bin filter=custom\n"),
+            ("returned", "100644", "returned\n"),
+        ]);
+        let refused = create_review_ref(&repos.local, &repos.fetched());
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+        assert_eq!(review_sha(&repos.local), None);
+    }
+
+    #[test]
+    fn a_returned_symlink_is_refused_even_when_the_review_ref_already_exists() {
+        let repos = Repos::with_entries(&[
+            ("link", "120000", "returned"),
+            ("returned", "100644", "returned\n"),
+        ]);
+        let bundle = repos.dir.path().join("return.bundle");
+        git(
+            &repos.local,
+            &["fetch", "-q", path_str(&bundle), "refs/heads/run-work"],
+        );
+        let reference = format!("refs/heads/cloud-review/{RUN}-a1");
+        git(&repos.local, &["update-ref", &reference, &repos.tip]);
+        let refused = create_review_ref(&repos.local, &repos.fetched());
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+        assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
+    }
+
+    #[test]
+    fn a_driver_is_refused_even_when_the_review_ref_already_exists() {
+        // A ref an earlier build left at the same commit must not skip the tree check.
+        let repos = Repos::with_entries(&[
+            (".gitattributes", "100644", "*.bin filter=lfs\n"),
+            ("returned", "100644", "returned\n"),
+        ]);
+        let bundle = repos.dir.path().join("return.bundle");
+        git(
+            &repos.local,
+            &["fetch", "-q", path_str(&bundle), "refs/heads/run-work"],
+        );
+        let reference = format!("refs/heads/cloud-review/{RUN}-a1");
+        git(&repos.local, &["update-ref", &reference, &repos.tip]);
+        let refused = create_review_ref(&repos.local, &repos.fetched());
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+        assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
+    }
+
+    #[test]
+    fn attributes_that_name_no_driver_still_import() {
+        let repos = Repos::with_entries(&[
+            (
+                ".gitattributes",
+                "100644",
+                "*.png binary\n*.bin -filter !diff\n",
+            ),
+            ("returned", "100644", "returned\n"),
+        ]);
+        let review = create_review_ref(&repos.local, &repos.fetched()).expect("the review ref");
+        assert_eq!(review.sha, repos.tip);
     }
 }

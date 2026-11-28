@@ -26,6 +26,7 @@ pub mod pr_evidence;
 mod process;
 pub mod reconcile;
 mod repository;
+mod review;
 #[cfg(test)]
 mod test_support;
 mod treehouse;
@@ -39,8 +40,9 @@ pub use branch_prefix::{
 pub use error::Error;
 pub use git::{slot_git_command, AGENT_EMAIL, AGENT_NAME, TASK_GIT_GUARD_ENV};
 pub use repository::Repository;
+pub use review::ReviewGuard;
 pub use treehouse::{Released, SlotStatus, Treehouse, TreehouseSlotStatus};
 pub use worktree::{
-    create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
-    slot_git_dirs, SlotDirs, TaskWorktree,
+    create_task_worktree, release_review_worktree, release_task_worktree, reopen_review_worktree,
+    reopen_task_worktree, slot_attached_to, slot_git_dirs, SlotDirs, TaskWorktree,
 };
