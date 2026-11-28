@@ -1382,7 +1382,18 @@
    "api::wake_events::tests::a_notice_names_the_request_the_user_made_for_the_task",
    "api::wake::tests::a_workstream_stall_journals_from_its_own_record_and_not_from_the_global_copy",
    "api::wake_events::tests::a_stall_for_a_long_task_id_keeps_its_subject_short_and_journals_the_full_id",
-   "api::wake_events::tests::a_stall_keeps_the_whole_task_id_as_its_subject_when_it_fits_the_wake_table"
+   "api::wake_events::tests::a_stall_keeps_the_whole_task_id_as_its_subject_when_it_fits_the_wake_table",
+   "api::cloud::tests::a_branch_checked_out_in_another_slot_is_refused_and_not_moved",
+   "api::cloud::tests::a_changed_file_released_dirty_is_not_run_through_the_laptop_clean_filter",
+   "api::cloud::tests::a_dirty_release_is_refused_and_reported_and_the_slot_stays_leased",
+   "api::cloud::tests::a_failed_run_gets_no_checkout_and_no_ref",
+   "api::cloud::tests::a_driver_in_the_returned_attributes_is_refused_before_checkout",
+   "api::cloud::tests::a_local_attribute_macro_setting_a_filter_is_not_honoured_by_a_checkout",
+   "api::cloud::tests::a_review_release_is_refused_while_the_shared_attributes_hold_rules",
+   "api::cloud::tests::a_shared_attributes_file_with_rules_refuses_the_checkout_before_anything_is_written",
+   "api::cloud::tests::a_slot_whose_head_left_the_review_branch_is_refused_not_reused",
+   "api::cloud::tests::an_unregistered_repo_is_refused_before_anything_is_fetched_or_written",
+   "api::cloud::tests::two_checkouts_of_one_run_return_one_slot"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -1612,7 +1623,9 @@
    "maintenance::tests::removing_a_dependency_folder_never_follows_a_link_inside_it",
    "maintenance::tests::ignored_dependency_folders_are_removed_and_their_bytes_reported",
    "treehouse::tests::destroy_refuses_a_leased_slot_and_keeps_it",
-   "treehouse::tests::status_shows_a_lease_then_a_return_and_destroy_removes_the_slot"
+   "treehouse::tests::status_shows_a_lease_then_a_return_and_destroy_removes_the_slot",
+   "review::tests::a_dotted_driver_name_is_kept_whole_so_its_commands_are_emptied",
+   "review::tests::a_named_filter_has_its_commands_emptied_and_is_not_required"
   ],
   "cli-cleanup-safety": [
    "cleanup_refuses_staged_deleted_and_unlanded_work_in_a_landed_worktree",
