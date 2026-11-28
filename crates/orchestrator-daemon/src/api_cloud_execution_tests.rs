@@ -2320,3 +2320,23 @@ fn a_task_only_submit_replays_its_stored_receipt_after_the_origin_is_gone() {
     assert_eq!(replayed, first);
     assert_eq!(uploader.sent.borrow().len(), 1);
 }
+
+#[test]
+fn an_expired_id_after_an_unknown_outcome_waits_for_settlement_instead_of_rotating() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    let stored = api.store.cloud_request_uuid(&id).unwrap();
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let expired = Recorder::answering(|| Err(http("idempotency_expired")));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &expired),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert_eq!(expired.sent.borrow().len(), 1);
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), stored);
+}

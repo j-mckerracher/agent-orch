@@ -1364,20 +1364,61 @@ fn run_request(
     }
 }
 
-/// Submits `request` under the retry rules, counting each attempt durably on `task_id` (DPES-882 decision 002-3).
+/// Submits `request` under the retry rules, counting each attempt durably on `task_id` (DPES-882 decision 002-3), and
+/// keeping the record of an unknown outcome beside the count (DPES-881).
 fn submit_with_retries<U: Uploader>(
     store: &SqliteStore,
     task_id: &str,
     request: &mut submit::SubmitRequest,
     uploader: &U,
 ) -> Result<Value, LaunchFailure> {
-    submit_attempts(
+    // The first store error while recording an outcome. The launch fails with it: without the record an expired id
+    // could be rotated over a run that may exist.
+    let record_failure = std::cell::RefCell::new(None);
+    let answer = submit_attempts(
         request,
         || store.begin_cloud_attempt(task_id).map_err(map_store_error),
-        |sent| uploader.upload(sent),
+        |sent| {
+            let outcome = uploader.upload(sent);
+            if let Err(error) = record_send_outcome(store, task_id, &outcome) {
+                record_failure.borrow_mut().get_or_insert(error);
+            }
+            outcome
+        },
         |expired, fresh| rotate_request_uuid(store, task_id, expired, fresh),
         |pause| uploader.pause(pause),
-    )
+    );
+    match record_failure.into_inner() {
+        Some(error) => Err(LaunchFailure::Fault(map_store_error(error))),
+        None => answer,
+    }
+}
+
+/// Keeps the record of whether a send under the stored request id may have started a run the record does not hold
+/// (DPES-881). An answer that starts or replays the run clears it, an unknown outcome sets it, and a definitive refusal
+/// leaves it, since an earlier send may still have started one.
+fn record_send_outcome(
+    store: &SqliteStore,
+    task_id: &str,
+    outcome: &Result<Value, CloudError>,
+) -> Result<(), StoreError> {
+    match outcome {
+        Ok(_) => store.set_cloud_outcome_unknown(task_id, false),
+        Err(error) if unknown_outcome(error) => store.set_cloud_outcome_unknown(task_id, true),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Whether a send leaves its outcome unknown: no answer, a retryable refusal, or a refusal that awaits settlement.
+fn unknown_outcome(error: &CloudError) -> bool {
+    matches!(
+        error,
+        CloudError::NoAnswer
+            | CloudError::Http {
+                retryable: true,
+                ..
+            }
+    ) || awaits_settlement(error)
 }
 
 /// The run id a submit's receipt names.
@@ -1446,13 +1487,14 @@ fn is_request_uuid(text: &str) -> bool {
 /// store and returns the count so far, so the bound holds across a restart: past `CLOUD_SUBMIT_ATTEMPTS`
 /// the launch is refused without sending. A lost answer, or a refusal the service marks retryable, is
 /// retried with the same request id and source, after a backoff that doubles from `CLOUD_SUBMIT_BACKOFF_SECS`.
-/// An expired id is replaced by what `rotate` returns. A refusal whose outcome awaits settlement ends the launch as
-/// `AwaitingSettlement`; any other refusal is permanent.
+/// An expired id is replaced by what `rotate` returns, unless `rotate` refuses it: while an earlier send's outcome is
+/// unknown, the launch ends as `AwaitingSettlement`. A refusal whose outcome awaits settlement ends the launch the same
+/// way; any other refusal is permanent.
 pub(super) fn submit_attempts(
     request: &mut submit::SubmitRequest,
     mut begin: impl FnMut() -> Result<u32, RpcError>,
     mut send: impl FnMut(&submit::SubmitRequest) -> Result<Value, CloudError>,
-    mut rotate: impl FnMut(&str, &str) -> Result<String, RpcError>,
+    mut rotate: impl FnMut(&str, &str) -> Result<String, LaunchFailure>,
     mut pause: impl FnMut(Duration),
 ) -> Result<Value, LaunchFailure> {
     let mut backoff = Duration::from_secs(CLOUD_SUBMIT_BACKOFF_SECS);
@@ -1496,14 +1538,21 @@ pub(super) fn submit_attempts(
     }
 }
 
-/// Swaps an expired request id for `fresh` while the stored id is still `expired`. Otherwise another
-/// attempt already rotated it, so the stored id is the one to replay (DPES-882 decision 002-3).
+/// Swaps an expired request id for `fresh` while the stored id is still `expired`. Otherwise another attempt already
+/// rotated it, so the stored id is the one to replay (DPES-882 decision 002-3). An earlier send whose outcome is unknown
+/// keeps the id: a fresh one could start a second run, so the launch waits for settlement (DPES-881).
 fn rotate_request_uuid(
     store: &SqliteStore,
     task_id: &str,
     expired: &str,
     fresh: &str,
-) -> Result<String, RpcError> {
+) -> Result<String, LaunchFailure> {
+    if store
+        .cloud_outcome_unknown(task_id)
+        .map_err(map_store_error)?
+    {
+        return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
+    }
     if store
         .rotate_cloud_request_uuid(task_id, expired, fresh)
         .map_err(map_store_error)?
@@ -1513,7 +1562,7 @@ fn rotate_request_uuid(
     store
         .cloud_request_uuid(task_id)
         .map_err(map_store_error)?
-        .ok_or(RpcError::Internal)
+        .ok_or(LaunchFailure::Fault(RpcError::Internal))
 }
 
 /// The `owner/name` of the project repository's `origin` remote (DPES-882 decision 002-1). A repository

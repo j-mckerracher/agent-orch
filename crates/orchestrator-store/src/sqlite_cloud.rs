@@ -83,6 +83,37 @@ impl SqliteStore {
         })
     }
 
+    /// Records whether an earlier send under `task_id`'s request id may have started a run the record does not hold.
+    pub fn set_cloud_outcome_unknown(
+        &self,
+        task_id: &str,
+        unknown: bool,
+    ) -> Result<(), StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query("UPDATE cloud_requests SET outcome_unknown = ? WHERE task_id = ?")
+                .bind(i64::from(unknown))
+                .bind(task_id)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+    }
+
+    /// Whether an earlier send under `task_id`'s request id may have started a run the record does not hold.
+    pub fn cloud_outcome_unknown(&self, task_id: &str) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, i64>(
+                "SELECT outcome_unknown FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?
+            .is_some_and(|flag| flag != 0))
+        })
+    }
+
     /// The run id the task's cloud run was started as, or `None` before its start.
     pub fn cloud_run_id(&self, task_id: &str) -> Result<Option<String>, StoreError> {
         let task_id = task_id.to_owned();
