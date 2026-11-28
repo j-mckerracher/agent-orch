@@ -433,6 +433,9 @@ fn start(
         {
             Err(Error::NoAnswer)
         }
+        Err(Error::Http {
+            retryable: false, ..
+        }) if earlier_unknown => Err(Error::NoAnswer),
         answer => answer,
     };
     let started: StartReceipt = parse(answer?.into_body()?)?;
@@ -1023,6 +1026,46 @@ mod tests {
         assert!(
             matches!(outcome, Error::NoAnswer),
             "a refusal after a lost start does not prove the run never started: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_token_exchange_after_a_lost_start_answer_stays_unknown() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let source = export(&dir);
+        let start_target = format!("/v1/runs/{RUN_ID}:start");
+        let mut id_tokens = 0;
+        let server = fake::serve(move |request| {
+            if request.target.contains(":generateIdToken") {
+                id_tokens += 1;
+                // First two token exchanges serve create and the first start; the retry's IAM exchange fails 403.
+                if id_tokens >= 3 {
+                    return Response::json(
+                        403,
+                        json!({"error": {"message": "iam denied"}}),
+                    );
+                }
+            }
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") => Response::json(
+                    200,
+                    json!({"run": run_view("awaiting_upload"), "upload": upload_capability(&base)}),
+                ),
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("POST", target) if target == start_target => Response::hang_up(),
+                _ => not_found(),
+            }
+        });
+        let client = test_client(&server.base);
+        let outcome = submit(&client, &submit_request(source, Some(REQUEST_ID)))
+            .expect_err("the retry token mint is refused");
+        assert!(
+            matches!(outcome, Error::NoAnswer),
+            "a 403 during token mint after a lost start does not prove the run never started: {outcome:?}"
         );
     }
 
