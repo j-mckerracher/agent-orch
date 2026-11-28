@@ -994,7 +994,10 @@ mod tests {
             ("returned", "100644", "returned\n"),
         ]);
         let bundle = repos.dir.path().join("return.bundle");
-        git(&repos.local, &["fetch", "-q", path_str(&bundle), "refs/heads/run-work"]);
+        git(
+            &repos.local,
+            &["fetch", "-q", path_str(&bundle), "refs/heads/run-work"],
+        );
         let reference = format!("refs/heads/cloud-review/{RUN}-a1");
         git(&repos.local, &["update-ref", &reference, &repos.tip]);
         let refused = create_review_ref(&repos.local, &repos.fetched());

@@ -289,7 +289,9 @@ impl DaemonApi {
                     .branch_checked_out(&review.branch)
                     .map_err(|error| internal("cloud", &error))?;
                 if in_use {
-                    return Err(RpcError::InvalidParamsDetail(REVIEW_BRANCH_IN_USE.to_owned()));
+                    return Err(RpcError::InvalidParamsDetail(
+                        REVIEW_BRANCH_IN_USE.to_owned(),
+                    ));
                 }
                 let worktree = reopen_task_worktree(
                     repository,
@@ -926,7 +928,11 @@ mod tests {
     fn a_slot_whose_head_left_the_review_branch_is_refused_not_reused() {
         let (directory, api) = new_api(configured("https://control.example.invalid"));
         let repository = registered_project(&api, directory.path());
-        let fetched = returned_run(directory.path(), &repository, &[("returned.txt", "returned\n")]);
+        let fetched = returned_run(
+            directory.path(),
+            &repository,
+            &[("returned.txt", "returned\n")],
+        );
         let checkout = api.checkout_review(&repository, &fetched).unwrap();
         let slot = PathBuf::from(checkout["path"].as_str().unwrap());
         git(&slot, &["switch", "-q", "--detach"]);
