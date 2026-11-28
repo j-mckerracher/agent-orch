@@ -54,21 +54,30 @@ const CREDENTIAL_PREFIXES: &[&str] = &[
     "ya29.",
     "xoxb-",
     "xoxp-",
+    "sk-ant-",
+    "sk-proj-",
     "-----BEGIN",
 ];
-/// Names of signed-URL parameters and credential assignments. Matched case-insensitively.
-const CREDENTIAL_MARKERS: &[&str] = &[
-    "signature=",
-    "x-amz-",
-    "x-goog-",
-    "token=",
-    "password=",
-    "passwd=",
-    "secret=",
-    "api_key=",
-    "apikey=",
-    "bearer ",
-    "authorization:",
+/// Parameter names of signed URLs and authorization headers. Matched case-insensitively.
+/// Secret options and assignments are matched by `SENSITIVE_KEY_SUFFIXES` instead.
+const CREDENTIAL_MARKERS: &[&str] = &["x-amz-", "x-goog-", "bearer ", "authorization:"];
+/// Ends of option and assignment names whose value is a secret, matched on the name with
+/// separators removed and case folded: `--api-key`, `AWS_SECRET_ACCESS_KEY`, and the SAS `sig`.
+const SENSITIVE_KEY_SUFFIXES: &[&str] = &[
+    "accesskey",
+    "apikey",
+    "authorization",
+    "bearer",
+    "credential",
+    "credentials",
+    "passwd",
+    "password",
+    "privatekey",
+    "secret",
+    "secretkey",
+    "sig",
+    "signature",
+    "token",
 ];
 /// The fixed Testing line. The cloud manifest marks its tests as self-reported.
 const SELF_REPORTED_LINE: &str = "Tests were self-reported by the cloud run. The manifest marks them `self-reported` and `independent_verification` is false, so they are not independent verification.";
@@ -406,7 +415,8 @@ fn screen_text(value: &str, max_bytes: usize) -> Result<&str, TextFault> {
         .any(|prefix| text.contains(prefix))
         || CREDENTIAL_MARKERS
             .iter()
-            .any(|marker| lowered.contains(marker));
+            .any(|marker| lowered.contains(marker))
+        || names_a_secret(text);
     if credential {
         return Err(TextFault::Credential);
     }
@@ -440,6 +450,35 @@ fn looks_like_host_and_path(token: &str) -> bool {
         && labels
             .last()
             .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// True when a word names a secret: `--key value`, `--key=value`, or `KEY=value`.
+fn names_a_secret(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.iter().enumerate().any(|(index, word)| {
+        let bare = word.trim_start_matches('-');
+        let (key, assigned) = match bare.split_once('=') {
+            Some((key, _value)) => (key, true),
+            None => (bare, false),
+        };
+        let option_value = word.starts_with('-')
+            && words
+                .get(index + 1)
+                .is_some_and(|next| !next.starts_with('-'));
+        is_secret_key(key) && (assigned || option_value)
+    })
+}
+
+/// True when the name, with separators removed and case folded, ends with a sensitive suffix.
+fn is_secret_key(key: &str) -> bool {
+    let folded: String = key
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    SENSITIVE_KEY_SUFFIXES
+        .iter()
+        .any(|suffix| folded.ends_with(suffix))
 }
 
 /// Backslash-escapes every ASCII punctuation character, so no Markdown construct

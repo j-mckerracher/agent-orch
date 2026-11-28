@@ -151,6 +151,34 @@ fn relative_paths_and_dashed_flags_are_not_taken_for_urls() {
 }
 
 #[test]
+fn sensitive_options_assignments_and_provider_keys_are_refused() {
+    let names = [
+        "cargo run -- --password example-value",
+        "cargo run -- --api-key=example-value",
+        "AWS_SECRET_ACCESS_KEY=example-value cargo test",
+        "cargo test sig=example-value",
+        concat!("sk", "-ant-", "example"),
+    ];
+    for name in names {
+        let err = build(evidence(vec![outcome(name, Some(0), 1)])).unwrap_err();
+        assert_eq!(
+            err,
+            EvidenceError::CredentialLike {
+                field: "verification[0].name".to_owned()
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_option_names_are_not_taken_for_secrets() {
+    let name = "cargo test -- --test-threads 1 --exact password_reset_flow --max-tokens 4";
+
+    assert!(build(evidence(vec![outcome(name, Some(0), 1)])).is_ok());
+}
+
+#[test]
 fn a_credential_shaped_value_is_refused_and_never_reaches_the_error() {
     // Split so the source holds no contiguous token-shaped literal for secret scanners.
     let token = concat!("ghp", "_", "0123456789abcdefghijklmnopqrstuvwxyz");
