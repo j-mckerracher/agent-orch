@@ -388,10 +388,18 @@ fn looks_sensitive_visible(text: &str) -> bool {
     text.split_whitespace().any(|word| {
         let word =
             word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | ',' | ';'));
-        TOKEN_PREFIXES.iter().any(|prefix| word.starts_with(prefix))
-            || is_slack_token_start(word)
-            || (word.starts_with("AKIA") && word.len() >= 16)
+        starts_with_token_prefix(word)
     })
+}
+
+/// True when `word` begins with a credential shape: a known token prefix, a Slack token
+/// (`xox`, one letter, `-`), or an AWS access key (`AKIA`, 16 bytes or more). Only the start
+/// of the word counts, so an ordinary name that merely contains a prefix is not a token.
+/// `looks_sensitive` and the PR evidence screen both use this rule.
+pub fn starts_with_token_prefix(word: &str) -> bool {
+    TOKEN_PREFIXES.iter().any(|prefix| word.starts_with(prefix))
+        || is_slack_token_start(word)
+        || (word.starts_with("AKIA") && word.len() >= 16)
 }
 
 /// `xox`, one letter, then `-`: the Slack token family (`xoxb-`, `xoxa-`, `xoxs-`).
