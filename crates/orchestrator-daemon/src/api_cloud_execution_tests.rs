@@ -887,8 +887,12 @@ fn authority_refuses_before_capacity_when_both_fail() {
     let (_directory, mut api) = daemon();
     project(&api, false);
     api.config.cloud_caps.max_queued = 0;
+    let selection = orchestrator_core::contract::ModelSelection {
+        model: Some(submit::MODELS[0].to_owned()),
+        effort: Some(submit::THINKING_LEVELS[0].to_owned()),
+    };
     assert_eq!(
-        api.cloud_admission(PROJECT, TaskKind::Implement, "pi", None),
+        api.cloud_admission(PROJECT, TaskKind::Implement, "pi", Some(&selection)),
         Err(RpcError::Forbidden)
     );
     assert!(api.store.list().unwrap().is_empty());
@@ -1061,12 +1065,17 @@ fn a_replacement_that_cancels_no_queued_cloud_source_is_refused_at_a_full_queue(
 }
 
 #[test]
-fn an_ungranted_cloud_task_with_a_model_the_protocol_refuses_is_forbidden_not_invalid() {
+fn an_ungranted_cloud_task_with_a_model_the_protocol_refuses_is_invalid_not_forbidden() {
     let (_directory, api) = daemon();
     project(&api, false);
     let mut body = submit_params(Some("cloud"));
     body["contract"]["model_selection"] = json!({"model": "not-a-model", "effort": "low"});
-    assert_eq!(api.submit_task(body), Err(RpcError::Forbidden));
+    assert_eq!(
+        api.submit_task(body),
+        Err(RpcError::InvalidParamsDetail(
+            "the cloud protocol does not accept this model".to_owned()
+        ))
+    );
     assert!(api.store.list().unwrap().is_empty());
 }
 
@@ -1163,6 +1172,7 @@ fn a_missing_or_invalid_setting_fails_the_task_with_the_setting_named() {
     ] {
         let (_directory, mut api) = daemon();
         project(&api, true);
+        api.config.cloud = configured_cloud();
         api.config.cloud_run = Err(refusal);
         api.submit_task(submit_params(Some("cloud"))).unwrap();
         let id = api.store.list().unwrap()[0].contract.id.clone();

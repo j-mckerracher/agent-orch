@@ -298,7 +298,7 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
 
 impl DaemonApi {
     /// The guard a cloud task passes before anything is written for it (DPES-882), in the approved
-    /// order: authority, then protocol, then one free slot in the queue. Refusals are returned, not stored.
+    /// order: protocol, then authority, then one free slot in the queue. Refusals are returned, not stored.
     pub(super) fn cloud_admission(
         &self,
         project_id: &str,
@@ -310,7 +310,7 @@ impl DaemonApi {
         self.cloud_queue_room(1)
     }
 
-    /// Authority, then protocol: the refusals no capacity cures (DPES-882). A replacement runs this
+    /// Protocol, then authority: the refusals no capacity cures (DPES-882). A replacement runs this
     /// for each cloud task it makes, before its batch is written; the queue room is checked in the store.
     pub(super) fn cloud_permission(
         &self,
@@ -319,7 +319,6 @@ impl DaemonApi {
         agent: &str,
         selection: Option<&ModelSelection>,
     ) -> Result<(), RpcError> {
-        self.cloud_grant(project_id, kind)?;
         let protocol = CloudProtocol {
             harnesses: &submit::HARNESSES,
             models: &submit::MODELS,
@@ -331,7 +330,8 @@ impl DaemonApi {
             selection.and_then(|selection| selection.effort.as_deref()),
             &protocol,
         )
-        .map_err(cloud_refusal)
+        .map_err(cloud_refusal)?;
+        self.cloud_grant(project_id, kind)
     }
 
     /// Authority: the grant the task's project and kind earn from its current defaults (DPES-882 decision 001).
@@ -851,9 +851,9 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
     record_run_failure(store, diag, task_id, &failure);
 }
 
-/// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the run settings,
-/// the origin repository, the export and its size check, then the submit under the retry rules. Nothing
-/// is uploaded unless every earlier step passes. Returns the run id the service issued.
+/// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the transfer config,
+/// the run settings, the origin repository, the export and its size check, then the submit under the
+/// retry rules. Nothing is uploaded unless every earlier step passes. Returns the run id the service issued.
 fn launch<U: Uploader>(
     store: &SqliteStore,
     config: &ExecutorConfig,
@@ -861,6 +861,7 @@ fn launch<U: Uploader>(
     task: &TaskRecord,
     connect: impl FnOnce() -> Result<U, RpcError>,
 ) -> Result<String, LaunchFailure> {
+    require_transfer_config(&config.cloud)?;
     let derived = derive_submit(store, config, task)?;
     with_scratch(|scratch| {
         let exported = export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
@@ -893,8 +894,6 @@ struct Derived {
     task_id: String,
     workflow_correlation: String,
     origin_repository: String,
-    /// A task carries no assignment identity, so none is derived.
-    assignment_id: Option<String>,
 }
 
 /// Derives the submit values of `task` (DPES-882 decision 008). Launch and `cloud.submit` both derive them here,
@@ -951,7 +950,6 @@ fn derive_submit(
         task_id: contract.id.clone(),
         workflow_correlation: contract.id.clone(),
         origin_repository,
-        assignment_id: None,
     })
 }
 
@@ -989,13 +987,8 @@ fn check_supplied(supplied: &SubmitParams, derived: &Derived) -> Result<(), Clou
             "origin_repository",
             agrees(&supplied.origin_repository, &derived.origin_repository),
         ),
-        (
-            "assignment_id",
-            supplied
-                .assignment_id
-                .as_ref()
-                .is_none_or(|id| derived.assignment_id.as_ref() == Some(id)),
-        ),
+        // No caller assignment id is accepted yet (DPES-882 decision 015): a present one is refused by name.
+        ("assignment_id", supplied.assignment_id.is_none()),
     ];
     match checks.into_iter().find(|(_, agree)| !agree) {
         Some((field, _)) => Err(CloudRefusal::InvalidRequest { field }),
@@ -1037,7 +1030,7 @@ fn run_request(
         task_id: derived.task_id,
         workflow_correlation: derived.workflow_correlation,
         origin_repository: derived.origin_repository,
-        assignment_id: derived.assignment_id,
+        assignment_id: None,
         request_uuid: Some(request_uuid),
     }
 }
