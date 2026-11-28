@@ -1405,7 +1405,7 @@
    "api::cloud_execution_tests::a_durable_count_past_the_cap_is_refused_without_sending",
    "api::cloud_execution_tests::a_cloud_submission_without_a_grant_is_forbidden_and_writes_no_task",
    "api::cloud_execution_tests::a_cloud_submission_is_not_refused_by_a_host_cli_it_never_launches",
-   "api::cloud_execution_tests::a_different_request_uuid_or_none_for_a_task_with_a_run_is_refused_by_name",
+   "api::cloud_execution_tests::a_different_request_uuid_is_refused_by_name_and_no_request_uuid_replays_the_run",
    "api::cloud_execution_tests::a_dispatch_claim_refuses_the_manual_submit_and_both_paths_count_one_bound",
    "api::cloud_execution_tests::a_failed_cloud_submit_retries_with_a_fresh_attempt_budget_and_the_next_submit_sends",
    "api::cloud_execution_tests::a_field_the_daemon_derives_is_refused_by_name_when_it_differs",
