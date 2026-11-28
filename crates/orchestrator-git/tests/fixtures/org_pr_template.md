@@ -1,3 +1,5 @@
+<!-- Verbatim copy of mc-innersource/.github PULL_REQUEST_TEMPLATE.md, fetched 2026-11-28. Only these two comment lines are ours. -->
+<!-- markdownlint-disable MD026 MD033 -->
 <details>
 <summary>Instructions for AI Agents</summary>
 
