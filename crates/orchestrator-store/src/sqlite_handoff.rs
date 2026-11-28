@@ -223,9 +223,11 @@ impl SqliteStore {
     }
 
     /// Moves a receipt to `to` and returns it. `Failed` takes a reason code, 1 to 64 characters of
-    /// `a-z`, `0-9` and `_`; no other state takes one. A move to the state the receipt already has
-    /// returns it unchanged. An edge the state machine does not have is refused with
-    /// `IllegalTransition`, and an unknown receipt fails with `RecordNotFound`.
+    /// `a-z`, `0-9` and `_`; no other state takes one. `PrPending` is reserved for
+    /// [`Self::issue_handoff_pr`] so only the one caller that wins that compare-and-set may push
+    /// and create the pull request. A move to the state the receipt already has returns it
+    /// unchanged. An edge the state machine does not have is refused with `IllegalTransition`, and
+    /// an unknown receipt fails with `RecordNotFound`.
     pub fn advance_handoff_receipt(
         &self,
         task_id: &str,
@@ -234,6 +236,9 @@ impl SqliteStore {
         to: HandoffState,
         reason: Option<&str>,
     ) -> Result<HandoffReceipt, StoreError> {
+        if to == HandoffState::PrPending {
+            return Err(HandoffError::IllegalTransition.into());
+        }
         if (to == HandoffState::Failed) != reason.is_some()
             || reason.is_some_and(|code| !valid_reason(code))
         {
@@ -377,7 +382,9 @@ fn valid_run_id(value: &str) -> bool {
 }
 
 fn valid_branch(value: &str) -> bool {
-    (1..=MAX_BRANCH_CHARS).contains(&value.len()) && !value.bytes().any(|b| b.is_ascii_control())
+    !value.is_empty()
+        && value.chars().count() <= MAX_BRANCH_CHARS
+        && !value.chars().any(char::is_control)
 }
 
 fn valid_reason(value: &str) -> bool {
@@ -392,7 +399,9 @@ async fn claim_new(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     binding: &HandoffBinding,
 ) -> Result<HandoffClaim, StoreError> {
-    // The run must be the one the task started: DPES-882 Part B records it on the request row.
+    // The run must be the one the task started: DPES-882 Part B records it on cloud_requests and
+    // journals ExecutionStarted with payload.run_id in durable_events. Check durable_events too so
+    // a claim still succeeds if a retention sweep (DPES-881) already cleared cloud_requests.
     let started = sqlx::query_scalar::<_, Option<String>>(
         "SELECT run_id FROM cloud_requests WHERE task_id = ?",
     )
@@ -400,7 +409,25 @@ async fn claim_new(
     .fetch_optional(&mut **transaction)
     .await?
     .flatten();
-    if started.as_deref() != Some(binding.run_id.as_str()) {
+    let matched = if started.as_deref() == Some(binding.run_id.as_str()) {
+        true
+    } else if started.is_some() {
+        false
+    } else {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM durable_events \
+             WHERE task_id = ? AND kind = 'task.transition' \
+               AND json_extract(payload, '$.audit') = 'ExecutionStarted' \
+               AND json_extract(payload, '$.run_id') = ? \
+             LIMIT 1",
+        )
+        .bind(&binding.task_id)
+        .bind(&binding.run_id)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .is_some()
+    };
+    if !matched {
         return Err(StoreError::RecordNotFound {
             entity: "cloud_run",
             id: binding.run_id.clone(),

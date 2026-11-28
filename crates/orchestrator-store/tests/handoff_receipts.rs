@@ -15,12 +15,12 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::Project;
 use orchestrator_core::task::TaskEvent;
 use orchestrator_store::{
-    HandoffBinding, HandoffClaim, HandoffError, HandoffReceipt, HandoffState, SqliteStore, Store,
-    StoreError, HANDOFF_PAGE_SIZE,
+    HANDOFF_PAGE_SIZE, HandoffBinding, HandoffClaim, HandoffError, HandoffReceipt, HandoffState,
+    SqliteStore, Store, StoreError,
 };
 use serde_json::json;
-use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
+use sqlx::sqlite::SqliteConnectOptions;
 
 const PROJECT: &str = "project-cloud";
 const RUN: &str = "run_0123456789abcdef0123456789abcdef";
@@ -294,11 +294,15 @@ fn the_store_refuses_every_edge_the_state_machine_does_not_have() {
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Failed, Some("Bad Code"))
         .unwrap_err();
     assert_eq!(HandoffError::of(&error), Some(HandoffError::BadReason));
-    // Adopted cannot go back to pending, nor skip ahead to pr_opened.
+    // Adopted cannot go back to pending, skip to pr_opened, or bypass issue_handoff_pr for pr_pending.
     store
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
         .unwrap();
-    for to in [HandoffState::Pending, HandoffState::PrOpened] {
+    for to in [
+        HandoffState::Pending,
+        HandoffState::PrPending,
+        HandoffState::PrOpened,
+    ] {
         let error = store
             .advance_handoff_receipt("cloud-1", RUN, 1, to, None)
             .unwrap_err();
@@ -326,9 +330,66 @@ fn the_triggers_refuse_an_illegal_edge_a_binding_change_a_settled_change_and_a_d
             .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
             .unwrap(),
     );
+    // A second connection cannot insert directly into a non-pending state or with version != 1.
+    start_cloud_task(&store, "cloud-direct", RUN);
+    let direct_opened = raw_exec(
+        &path,
+        "INSERT INTO handoff_receipts \
+         (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, version) \
+         VALUES ('cloud-direct', 'run_0123456789abcdef0123456789abcdef', 1, \
+         '1111111111111111111111111111111111111111', \
+         '2222222222222222222222222222222222222222', 'feat/cloud-candidate-a', 'pr_opened', 1)",
+    )
+    .unwrap_err();
+    assert!(
+        direct_opened.contains("start in pending"),
+        "{direct_opened}"
+    );
+    let direct_version = raw_exec(
+        &path,
+        "INSERT INTO handoff_receipts \
+         (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, version) \
+         VALUES ('cloud-direct', 'run_0123456789abcdef0123456789abcdef', 1, \
+         '1111111111111111111111111111111111111111', \
+         '2222222222222222222222222222222222222222', 'feat/cloud-candidate-a', 'pending', 2)",
+    )
+    .unwrap_err();
+    assert!(
+        direct_version.contains("start in pending"),
+        "{direct_version}"
+    );
+    let replaced = raw_exec(
+        &path,
+        "INSERT OR REPLACE INTO handoff_receipts \
+         (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, version) \
+         VALUES ('cloud-1', 'run_0123456789abcdef0123456789abcdef', 1, \
+         '3333333333333333333333333333333333333333', \
+         '4444444444444444444444444444444444444444', 'feat/replaced', 'pending', 1)",
+    )
+    .unwrap_err();
+    assert!(replaced.contains("already taken"), "{replaced}");
+    // State change without version bump, or version bump without state change, is refused.
+    let no_bump = raw_exec(
+        &path,
+        "UPDATE handoff_receipts SET state = 'adopted' WHERE task_id = 'cloud-1'",
+    )
+    .unwrap_err();
+    assert!(
+        no_bump.contains("illegal handoff receipt transition"),
+        "{no_bump}"
+    );
+    let fake_bump = raw_exec(
+        &path,
+        "UPDATE handoff_receipts SET version = version + 1 WHERE task_id = 'cloud-1'",
+    )
+    .unwrap_err();
+    assert!(
+        fake_bump.contains("illegal handoff receipt transition"),
+        "{fake_bump}"
+    );
     let skipped = raw_exec(
         &path,
-        "UPDATE handoff_receipts SET state = 'pr_opened' WHERE task_id = 'cloud-1'",
+        "UPDATE handoff_receipts SET state = 'pr_opened', version = version + 1 WHERE task_id = 'cloud-1'",
     )
     .unwrap_err();
     assert!(
@@ -426,6 +487,20 @@ fn a_claim_needs_the_run_the_task_started_and_the_tasks_newest_attempt() {
             .unwrap(),
     );
     assert_eq!(receipt.binding.attempt, 2);
+    // A retention sweep that clears cloud_requests does not break claiming a started run.
+    admit(&store, "cloud-swept");
+    store.start_cloud_run("cloud-swept", RUN).unwrap();
+    raw_exec(
+        &directory.path().join("store.sqlite"),
+        "DELETE FROM cloud_requests WHERE task_id = 'cloud-swept'",
+    )
+    .unwrap();
+    let swept_receipt = claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-swept", RUN, 1))
+            .unwrap(),
+    );
+    assert_eq!(swept_receipt.binding.run_id, RUN);
 }
 
 #[test]
@@ -451,7 +526,7 @@ fn a_task_with_an_open_receipt_takes_no_second_one_and_the_database_refuses_one_
         .claim_handoff_receipt(&binding("cloud-1", RUN, 2))
         .unwrap_err();
     assert_eq!(HandoffError::of(&error), Some(HandoffError::TaskBusy));
-    // The database refuses a second open receipt for the task even when the store is bypassed.
+    // The database refuses a second active receipt for the task even when the store is bypassed.
     let refused = raw_exec(
         &path,
         "INSERT INTO handoff_receipts \
@@ -461,7 +536,25 @@ fn a_task_with_an_open_receipt_takes_no_second_one_and_the_database_refuses_one_
          '2222222222222222222222222222222222222222', 'feat/cloud-candidate-a', 'pending')",
     )
     .unwrap_err();
-    assert!(refused.contains("UNIQUE constraint failed"), "{refused}");
+    assert!(refused.contains("already taken"), "{refused}");
+    // Once pr_opened is reached, a second receipt for the same task is still refused at the DB layer.
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    assert!(store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::PrOpened, None)
+        .unwrap();
+    let after_open = raw_exec(
+        &path,
+        "INSERT INTO handoff_receipts \
+         (task_id, run_id, attempt, base_sha, candidate_sha, branch, state) \
+         VALUES ('cloud-1', 'run_0123456789abcdef0123456789abcdef', 2, \
+         '1111111111111111111111111111111111111111', \
+         '2222222222222222222222222222222222222222', 'feat/cloud-candidate-a', 'pending')",
+    )
+    .unwrap_err();
+    assert!(after_open.contains("already taken"), "{after_open}");
 }
 
 #[test]
@@ -501,6 +594,13 @@ fn a_malformed_binding_is_refused_before_anything_is_written() {
         ),
         (
             HandoffBinding {
+                branch: "feat/nel\u{0085}char".to_owned(),
+                ..binding("cloud-1", RUN, 1)
+            },
+            HandoffError::BadBranch,
+        ),
+        (
+            HandoffBinding {
                 branch: String::new(),
                 ..binding("cloud-1", RUN, 1)
             },
@@ -512,6 +612,16 @@ fn a_malformed_binding_is_refused_before_anything_is_written() {
         assert_eq!(HandoffError::of(&error), Some(expected), "{bad:?}");
     }
     assert_eq!(store.handoff_receipt("cloud-1", RUN, 1).unwrap(), None);
+    // Multi-byte UTF-8 branch names under 255 characters are accepted (matching pull_requests).
+    let utf8_branch = format!("feat/{}/{}", "é".repeat(64), "é".repeat(64));
+    let utf8_binding = HandoffBinding {
+        branch: utf8_branch,
+        ..binding("cloud-1", RUN, 1)
+    };
+    assert!(matches!(
+        store.claim_handoff_receipt(&utf8_binding).unwrap(),
+        HandoffClaim::Claimed(_)
+    ));
 }
 
 #[test]
@@ -538,12 +648,16 @@ fn a_page_of_receipts_is_bounded_and_reads_in_rowid_order() {
         .unwrap();
     assert_eq!(second.len(), 1);
     assert!(second[0].0 > cursor);
-    assert!(store
-        .handoff_receipt_page(HandoffState::Pending, second[0].0)
-        .unwrap()
-        .is_empty());
-    assert!(store
-        .handoff_receipt_page(HandoffState::Failed, 0)
-        .unwrap()
-        .is_empty());
+    assert!(
+        store
+            .handoff_receipt_page(HandoffState::Pending, second[0].0)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .handoff_receipt_page(HandoffState::Failed, 0)
+            .unwrap()
+            .is_empty()
+    );
 }

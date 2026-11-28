@@ -33,17 +33,35 @@ CREATE TABLE handoff_receipts (
     CHECK ((state = 'failed') = (reason IS NOT NULL))
 );
 
--- At most one open receipt per task, and at most one pull request per task.
-CREATE UNIQUE INDEX handoff_receipts_one_open
+-- At most one non-failed (open or pr_opened) receipt per task: a second PR cannot be authorized
+-- once one is open or opened, while a failed receipt still lets a new key be claimed.
+CREATE UNIQUE INDEX handoff_receipts_one_active
     ON handoff_receipts(task_id)
-    WHERE state IN ('pending', 'adopted', 'pr_pending');
-
-CREATE UNIQUE INDEX handoff_receipts_one_pr
-    ON handoff_receipts(task_id)
-    WHERE state = 'pr_opened';
+    WHERE state IN ('pending', 'adopted', 'pr_pending', 'pr_opened');
 
 -- Serves the keyset pages by state. Every index entry ends in the rowid, so a page reads in rowid order.
 CREATE INDEX handoff_receipts_by_state ON handoff_receipts(state);
+
+-- Every new receipt starts in pending at version 1, and may not replace an existing key or coexist
+-- with an open or pr_opened receipt for the same task (even under INSERT OR REPLACE when
+-- recursive_triggers is off).
+CREATE TRIGGER handoff_receipts_start_pending
+BEFORE INSERT ON handoff_receipts
+WHEN NEW.state != 'pending' OR NEW.version != 1
+BEGIN
+    SELECT RAISE(ABORT, 'new handoff receipts start in pending at version 1');
+END;
+
+CREATE TRIGGER handoff_receipts_no_replace
+BEFORE INSERT ON handoff_receipts
+WHEN EXISTS (
+    SELECT 1 FROM handoff_receipts
+    WHERE (task_id = NEW.task_id AND run_id = NEW.run_id AND attempt = NEW.attempt)
+       OR (task_id = NEW.task_id AND state IN ('pending', 'adopted', 'pr_pending', 'pr_opened'))
+)
+BEGIN
+    SELECT RAISE(ABORT, 'handoff receipt key or active task slot is already taken');
+END;
 
 -- The binding never changes: the key and the three values fixed under it.
 CREATE TRIGGER handoff_receipts_binding_fixed
@@ -53,13 +71,17 @@ BEGIN
 END;
 
 -- pending -> adopted | failed; adopted -> pr_pending | failed; pr_pending -> pr_opened | failed.
--- A move to the state a row already has is not an edge: the store returns the row unchanged.
+-- Every state change increments version by exactly 1; a non-state update keeps version unchanged.
 CREATE TRIGGER handoff_receipts_transitions
-BEFORE UPDATE OF state ON handoff_receipts
-WHEN NOT ((OLD.state = 'pending' AND NEW.state IN ('adopted', 'failed'))
-       OR (OLD.state = 'adopted' AND NEW.state IN ('pr_pending', 'failed'))
-       OR (OLD.state = 'pr_pending' AND NEW.state IN ('pr_opened', 'failed'))
-       OR OLD.state = NEW.state)
+BEFORE UPDATE OF state, version ON handoff_receipts
+WHEN NOT (
+    (OLD.state = NEW.state AND NEW.version = OLD.version)
+    OR (NEW.version = OLD.version + 1 AND (
+        (OLD.state = 'pending' AND NEW.state IN ('adopted', 'failed'))
+        OR (OLD.state = 'adopted' AND NEW.state IN ('pr_pending', 'failed'))
+        OR (OLD.state = 'pr_pending' AND NEW.state IN ('pr_opened', 'failed'))
+    ))
+)
 BEGIN
     SELECT RAISE(ABORT, 'illegal handoff receipt transition');
 END;
