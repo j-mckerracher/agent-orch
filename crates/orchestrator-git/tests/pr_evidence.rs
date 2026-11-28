@@ -127,6 +127,30 @@ fn a_signed_url_in_a_command_name_refuses_the_body() {
 }
 
 #[test]
+fn a_schemeless_or_protocol_relative_signed_url_refuses_the_body() {
+    for name in [
+        "curl account.blob.core.windows.net/c/o?sv=2024&sig=abc",
+        "curl //storage.example/o",
+    ] {
+        let err = build(evidence(vec![outcome(name, Some(0), 1)])).unwrap_err();
+        assert_eq!(
+            err,
+            EvidenceError::UrlLike {
+                field: "verification[0].name".to_owned()
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn relative_paths_and_dashed_flags_are_not_taken_for_urls() {
+    let name = "./target/debug/deps/pr_evidence --test-threads=1 crates/orchestrator-git/tests/pr_evidence.rs";
+
+    assert!(build(evidence(vec![outcome(name, Some(0), 1)])).is_ok());
+}
+
+#[test]
 fn a_credential_shaped_value_is_refused_and_never_reaches_the_error() {
     // Split so the source holds no contiguous token-shaped literal for secret scanners.
     let token = concat!("ghp", "_", "0123456789abcdefghijklmnopqrstuvwxyz");

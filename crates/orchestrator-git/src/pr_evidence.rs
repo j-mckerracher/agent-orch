@@ -397,10 +397,10 @@ fn screen_text(value: &str, max_bytes: usize) -> Result<&str, TextFault> {
     if text.is_empty() || text.len() > max_bytes || !printable {
         return Err(TextFault::Invalid);
     }
-    let lowered = text.to_ascii_lowercase();
-    if lowered.contains("://") {
+    if has_url_shape(text) {
         return Err(TextFault::Url);
     }
+    let lowered = text.to_ascii_lowercase();
     let credential = CREDENTIAL_PREFIXES
         .iter()
         .any(|prefix| text.contains(prefix))
@@ -411,6 +411,35 @@ fn screen_text(value: &str, max_bytes: usize) -> Result<&str, TextFault> {
         return Err(TextFault::Credential);
     }
     Ok(text)
+}
+
+/// True for text that carries a URL: a scheme, a protocol-relative `//`, a `host.tld/path`
+/// form, or a query with `key=value` pairs. A schemeless signed URL matches one of these.
+fn has_url_shape(text: &str) -> bool {
+    text.contains("://")
+        || text.contains("//")
+        || text
+            .find('?')
+            .is_some_and(|query| text[query..].contains('='))
+        || text.split_whitespace().any(looks_like_host_and_path)
+}
+
+/// True for `label.label.tld/...`: a dotted host whose last label is alphabetic, before the first slash.
+fn looks_like_host_and_path(token: &str) -> bool {
+    let Some((host, _path)) = token.split_once('/') else {
+        return false;
+    };
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && labels
+            .last()
+            .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
 /// Backslash-escapes every ASCII punctuation character, so no Markdown construct
