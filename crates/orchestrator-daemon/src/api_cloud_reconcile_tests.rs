@@ -21,9 +21,7 @@ use orchestrator_core::contract::{
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
 use orchestrator_diagnostics::Diagnostics;
-use orchestrator_engine::verify::{
-    pending_verifications, verify_attempt, verify_attempt_bound, Verified,
-};
+use orchestrator_engine::verify::{pending_verifications, verify_attempt_bound, Verified};
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{SqliteStore, Store};
@@ -556,10 +554,11 @@ fn a_granted_candidate_is_reset_to_its_commit_and_only_then_checked() {
         c.review
     );
 
-    let verified = verify_attempt(
+    let verified = verify_attempt_bound(
         &c.store,
         "task-1",
         "task-1-cloud-a1",
+        Some(c.review.as_str()),
         &AtomicBool::new(false),
     );
     assert!(
@@ -941,4 +940,41 @@ fn a_queued_entry_that_cannot_start_keeps_its_place_and_later_entries_still_star
     assert_eq!(attempted, ["a", "b", "c", "d"]);
     let waiting: Vec<&str> = queue.iter().map(|(task, _)| task.as_str()).collect();
     assert_eq!(waiting, ["a", "c", "d"]);
+}
+
+#[test]
+fn import_retry_budget_fails_at_the_limit_clears_on_settle_and_isolates_tasks() {
+    let mut retries = BTreeMap::new();
+    for _ in 1..CLOUD_IMPORT_RETRY_LIMIT {
+        assert!(matches!(
+            bound_import_retry(&mut retries, "task-a", Err(ImportError::Retry)),
+            Err(ImportError::Retry)
+        ));
+    }
+    // Another task's count is independent and does not disturb task-a.
+    assert!(matches!(
+        bound_import_retry(&mut retries, "task-b", Err(ImportError::Retry)),
+        Err(ImportError::Retry)
+    ));
+    assert!(matches!(
+        &bound_import_retry(&mut retries, "task-a", Err(ImportError::Retry)),
+        Err(ImportError::Fail(reason)) if reason.contains(&CLOUD_IMPORT_RETRY_LIMIT.to_string())
+    ));
+    assert!(!retries.contains_key("task-a"));
+    assert_eq!(retries.get("task-b"), Some(&1));
+
+    // A success clears a task's count, so a later retry starts from one again.
+    assert!(bound_import_retry(&mut retries, "task-b", Ok(())).is_ok());
+    assert!(!retries.contains_key("task-b"));
+
+    // A permanent failure also clears the count.
+    assert!(matches!(
+        bound_import_retry(&mut retries, "task-c", Err(ImportError::Retry)),
+        Err(ImportError::Retry)
+    ));
+    assert!(matches!(
+        &bound_import_retry(&mut retries, "task-c", Err(ImportError::Fail("bad".to_owned()))),
+        Err(ImportError::Fail(reason)) if reason == "bad"
+    ));
+    assert!(!retries.contains_key("task-c"));
 }
