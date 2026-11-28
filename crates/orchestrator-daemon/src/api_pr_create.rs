@@ -8,7 +8,8 @@
 //! 1. The grant is checked against the candidate, task, run, attempt, base, branch and repository as
 //!    they are now. A moved commit or any other drift refuses it. The task must be a succeeded cloud
 //!    task that was not discarded, whose envelope grants the pull request delivery, in a pull request
-//!    mode, with a passing verifier record for the candidate commit.
+//!    mode, with a passing verifier record for the candidate commit. The project's repository must not
+//!    be MCAO's own upstream, which the project never publishes to.
 //! 2. The handoff receipt is claimed for that binding. A receipt already `pr_opened` or `failed` is a
 //!    no-op, and a `pr_pending` one belongs to an earlier attempt, which reconciliation settles.
 //! 3. The candidate worktree must be clean and at the approved commit, the remote must push to the
@@ -51,6 +52,7 @@ use orchestrator_store::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::landing_api::is_own_upstream;
 use super::projects_defaults::envelope_for;
 use super::DaemonApi;
 
@@ -165,6 +167,9 @@ impl DaemonApi {
         let remote = self
             .repo_for_project(&task.contract.project_id)
             .map_err(|_| "no_remote")?;
+        if is_own_upstream(&remote) {
+            return Ok(());
+        }
         let action = bind_repository(
             authorization::pull_request_create(
                 task_id,
@@ -289,6 +294,9 @@ impl DaemonApi {
         let remote = self
             .repo_for_project(&task.contract.project_id)
             .map_err(|_| "no_remote")?;
+        if is_own_upstream(&remote) {
+            return Err("own_upstream");
+        }
         let expected = bind_repository(
             authorization::pull_request_create(
                 task_id,
@@ -460,10 +468,13 @@ impl DaemonApi {
             _ => return Err("unknown"),
         };
         let view = self.github.view(remote, number).map_err(|_| "unknown")?;
+        // Settling a pull request this call created: the repository name must match the one bound.
+        let canonical = format!("https://github.com/{remote}/pull/{}", view.number);
         if view.state != PrState::Open
             || view.head_branch != candidate.branch
             || view.base_branch != candidate.target
             || view.head_sha != candidate.commit
+            || !view.url.eq_ignore_ascii_case(&canonical)
         {
             return Err("readback_mismatch");
         }

@@ -455,10 +455,21 @@ fn plain(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
-/// Whether `url` is the pull request's own page on github.com. Case-insensitive, because the
-/// host canonicalises the repository name.
+/// Whether `url` is a pull request page on github.com for `number`, under `repo`'s owner. The
+/// repository name is not compared: after a rename the host reports the canonical URL under the new
+/// name. A caller that settles a pull request it created compares the name itself.
 fn is_pull_request_url(url: &str, repo: &RepoRef, number: u64) -> bool {
-    url.eq_ignore_ascii_case(&format!("https://github.com/{repo}/pull/{number}"))
+    let Some(path) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(owner), Some(name), Some("pull"), Some(found), None)
+            if owner.eq_ignore_ascii_case(repo.owner())
+                && !name.is_empty()
+                && found == number.to_string()
+    )
 }
 
 fn parse_json(stdout: &[u8]) -> Result<Value, GitHubError> {
@@ -1092,6 +1103,13 @@ mod tests {
         let json = view_json("OPEN", "MERGEABLE", "null");
         let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
         assert_eq!(view.url, "https://github.com/octo/demo/pull/7");
+    }
+
+    #[test]
+    fn github_parse_view_accepts_the_canonical_url_after_a_rename() {
+        let json = view_json("OPEN", "MERGEABLE", "null").replace("octo/demo", "octo/renamed");
+        let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
+        assert_eq!(view.url, "https://github.com/octo/renamed/pull/7");
     }
 
     #[test]

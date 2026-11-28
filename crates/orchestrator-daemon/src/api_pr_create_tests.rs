@@ -473,3 +473,12 @@ fn a_local_only_project_requests_no_pull_request_approval() {
     assert!(!requested);
     assert!(pr.created().is_empty());
 }
+
+#[test]
+fn an_own_upstream_project_requests_no_pull_request_approval() {
+    let pr = ready();
+    pr.github
+        .set_repo(RepoRef::parse("mc-innersource", "motif-mcao").unwrap());
+    pr.api.pr_create_pending();
+    assert_eq!(pr.requested_pull_request(), None);
+}
