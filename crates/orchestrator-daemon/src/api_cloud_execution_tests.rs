@@ -2266,3 +2266,18 @@ fn a_submit_that_names_a_different_id_than_its_task_holds_is_refused_and_uploads
     );
     assert!(uploader.sent.borrow().is_empty());
 }
+
+#[test]
+fn a_task_whose_lost_answers_exhausted_its_attempts_submits_again_after_a_retry() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    assert_eq!(lost.sent.borrow().len(), 3);
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let answered = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let receipt = submit_with(&api, json!({"task_id": id}), &answered).unwrap();
+    assert_eq!(receipt["run_id"], json!(RUN_ID));
+    assert_eq!(answered.sent.borrow().len(), 1);
+}
