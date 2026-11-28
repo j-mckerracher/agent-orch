@@ -52,8 +52,9 @@ pub enum CloudRefusal {
     /// The service refused the submit with a code the protocol does not retry. Permanent.
     SubmitRejected { detail: String },
     /// The upload's outcome is unknown, or a create answered while its start did not: the run may exist under the
-    /// stored request id, and only the cloud's settlement can say which. A retry resends that id, so it cannot start a
-    /// second run. Permanent until then (DPES-881, DPES-882 Part B).
+    /// stored request id, and only the cloud's settlement can say which. Permanent until then (DPES-881, DPES-882
+    /// Part B). A retry resends the stored id, but an expired id is still rotated by `submit_attempts`, which can start
+    /// a second run after an unknown outcome. That path is open for a decision.
     AwaitingSettlement,
     /// The orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B): a run it started would
     /// have no one to settle it. Permanent until then. A user's `cloud.submit` is not refused by it.

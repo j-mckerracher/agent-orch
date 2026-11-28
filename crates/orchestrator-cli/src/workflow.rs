@@ -1160,8 +1160,8 @@ pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
                 == Some(orchestrator_core::execution_guard::AWAITING_SETTLEMENT)
             {
                 println!(
-                    "    failure: the upload outcome is unknown and the run is awaiting settlement; \
-                     a retry resends the same request id, so it cannot start a second run"
+                    "    failure: the upload outcome is unknown and the run is awaiting settlement, so a run may already \
+                     exist. A new task would start a separate run. Wait for settlement instead."
                 );
             }
         }
