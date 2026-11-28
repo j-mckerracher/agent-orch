@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use orchestrator_cloud::{auth, import, source, submit, Client, Error as CloudError};
 use orchestrator_git::{
-    is_safe_branch_name, release_task_worktree, reopen_task_worktree, slot_git_command, Released,
-    Treehouse,
+    is_safe_branch_name, release_review_worktree, reopen_review_worktree, slot_git_command,
+    Released, ReviewGuard, Treehouse,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -220,24 +220,26 @@ impl DaemonApi {
         let Some(slot) = leased_review_slot(&treehouse, &root, &repository, &params.branch)? else {
             return Ok(json!({"branch": params.branch, "status": "not_leased"}));
         };
-        let status = match release_task_worktree(&treehouse, &root, &slot, &params.branch)
-            .map_err(|error| internal("cloud", &error))?
-        {
-            Released::Returned => {
-                // The return is the last use, so idle time counts from here rather than the lease.
-                let path = slot.display().to_string();
-                let project = repository.path().display().to_string();
-                let now = unix_now_ms();
-                self.store
-                    .record_worktree_use(&path, &project, now)
-                    .map_err(|error| internal("cloud", &error))?;
-                self.store
-                    .mark_worktree_released(&path, now)
-                    .map_err(|error| internal("cloud", &error))?;
-                "returned"
-            }
-            Released::Dirty => "dirty",
-        };
+        let review_guard = ReviewGuard::for_repository(&repository).map_err(review_error)?;
+        let status =
+            match release_review_worktree(&treehouse, &root, &slot, &params.branch, &review_guard)
+                .map_err(review_error)?
+            {
+                Released::Returned => {
+                    // The return is the last use, so idle time counts from here, not the lease.
+                    let path = slot.display().to_string();
+                    let project = repository.path().display().to_string();
+                    let now = unix_now_ms();
+                    self.store
+                        .record_worktree_use(&path, &project, now)
+                        .map_err(|error| internal("cloud", &error))?;
+                    self.store
+                        .mark_worktree_released(&path, now)
+                        .map_err(|error| internal("cloud", &error))?;
+                    "returned"
+                }
+                Released::Dirty => "dirty",
+            };
         Ok(json!({
             "branch": params.branch,
             "status": status,
@@ -256,8 +258,9 @@ impl DaemonApi {
             return Err(RpcError::InvalidParamsDetail(RUN_NOT_SUCCEEDED.to_owned()));
         }
         let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
+        let review_guard = ReviewGuard::for_repository(repository).map_err(review_error)?;
         let review = import::create_review_ref(repository.path(), fetched).map_err(cloud_error)?;
-        let slot = self.lease_review_slot(repository, &review)?;
+        let slot = self.lease_review_slot(repository, &review, &review_guard)?;
         Ok(json!({
             "branch": review.branch,
             "sha": review.sha,
@@ -273,6 +276,7 @@ impl DaemonApi {
         &self,
         repository: &Repository,
         review: &import::ReviewRef,
+        review_guard: &ReviewGuard,
     ) -> Result<PathBuf, RpcError> {
         // Under the slot gate, as task leases are: retention checks and cleans idle slots under it.
         let _slot = crate::executor::lock(&self.slot_gate);
@@ -293,15 +297,16 @@ impl DaemonApi {
                         REVIEW_BRANCH_IN_USE.to_owned(),
                     ));
                 }
-                let worktree = reopen_task_worktree(
+                let worktree = reopen_review_worktree(
                     repository,
                     &review.branch,
                     &review.base_sha,
                     &root,
                     &treehouse,
                     &review.branch,
+                    review_guard,
                 )
-                .map_err(|error| internal("cloud", &error))?;
+                .map_err(review_error)?;
                 worktree.path().to_path_buf()
             }
         };
@@ -395,6 +400,20 @@ const REVIEW_SLOT_MOVED: &str = "review_slot_moved";
 const NOT_REVIEW_BRANCH: &str = "not_review_branch";
 /// Serializes review checkouts and releases, so two calls for one branch cannot both lease a slot.
 static REVIEW_CHECKOUTS: Mutex<()> = Mutex::new(());
+
+/// The code for a review that a shared attributes file would make unsafe to check out.
+const ATTRIBUTES_NOT_NEUTRALISED: &str = "attributes_not_neutralised";
+
+/// Maps a failure of a review step: a refusal the user can act on travels as its code, anything
+/// else is internal and its cause goes to diagnostics.
+fn review_error(error: orchestrator_git::Error) -> RpcError {
+    match error {
+        orchestrator_git::Error::AttributesNotNeutralised { .. } => {
+            RpcError::InvalidParamsDetail(ATTRIBUTES_NOT_NEUTRALISED.to_owned())
+        }
+        other => internal("cloud", &other),
+    }
+}
 
 /// Refuses a call that moves an archive when the origin, invoker or bucket is unset, before
 /// anything is sent.
@@ -1101,5 +1120,126 @@ mod tests {
         );
         assert_eq!(api.cloud_result_import(params).unwrap_err(), not_registered);
         assert!(!api.config.worktrees_root.join(".treehouse").exists());
+    }
+
+    /// A filter command that records its run by appending to `marker`, then passes its input on.
+    fn marker_filter(marker: &Path) -> String {
+        format!(
+            "sh -c 'printf ran >> {}; cat'",
+            marker.display().to_string().replace('\\', "/")
+        )
+    }
+
+    #[test]
+    fn a_local_attribute_macro_setting_a_filter_is_not_honoured_by_a_checkout() {
+        let (directory, api) = new_api(configured("https://control.example.invalid"));
+        let repository = registered_project(&api, directory.path());
+        let macros = directory.path().join("macros");
+        fs::write(&macros, "[attr]lfs filter=evil\n*.bin lfs\n").unwrap();
+        git(
+            repository.path(),
+            &["config", "core.attributesFile", path_str(&macros)],
+        );
+        let marker = directory.path().join("ran");
+        let filter = marker_filter(&marker);
+        git(
+            repository.path(),
+            &["config", "filter.evil.smudge", filter.as_str()],
+        );
+        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
+
+        let checkout = api.checkout_review(&repository, &fetched).unwrap();
+
+        assert!(!marker.exists(), "the laptop's filter ran on returned code");
+        let slot = PathBuf::from(checkout["path"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(slot.join("data.bin")).unwrap(), "raw\n");
+    }
+
+    #[test]
+    fn a_changed_file_released_dirty_is_not_run_through_the_laptop_clean_filter() {
+        let (directory, api) = new_api(configured("https://control.example.invalid"));
+        let repository = registered_project(&api, directory.path());
+        let macros = directory.path().join("macros");
+        fs::write(&macros, "*.bin lfs\n").unwrap();
+        git(
+            repository.path(),
+            &["config", "core.attributesFile", path_str(&macros)],
+        );
+        let marker = directory.path().join("ran");
+        let filter = marker_filter(&marker);
+        git(
+            repository.path(),
+            &["config", "filter.lfs.clean", filter.as_str()],
+        );
+        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
+        let checkout = api.checkout_review(&repository, &fetched).unwrap();
+        let slot = fs::canonicalize(checkout["path"].as_str().unwrap()).unwrap();
+        // The same size, so git must hash the file to see the change.
+        fs::write(slot.join("data.bin"), "raz\n").unwrap();
+        let release = json!({
+            "repo": repository.path().display().to_string(),
+            "branch": review_branch(),
+        });
+
+        assert_eq!(
+            api.cloud_review_release(release).unwrap()["status"],
+            "dirty"
+        );
+        assert!(
+            !marker.exists(),
+            "the laptop's clean filter ran on returned code"
+        );
+        assert_eq!(
+            leased_slots(&api, &repository, &review_branch()),
+            vec![slot]
+        );
+    }
+
+    #[test]
+    fn a_shared_attributes_file_with_rules_refuses_the_checkout_before_anything_is_written() {
+        let (directory, api) = new_api(configured("https://control.example.invalid"));
+        let repository = registered_project(&api, directory.path());
+        let shared = repository.git_common_dir().join("info").join("attributes");
+        fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        fs::write(&shared, "*.bin filter=lfs\n").unwrap();
+        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
+
+        assert_eq!(
+            api.checkout_review(&repository, &fetched).unwrap_err(),
+            RpcError::InvalidParamsDetail(ATTRIBUTES_NOT_NEUTRALISED.to_owned())
+        );
+        assert!(no_review_ref(&repository));
+        assert!(leased_slots(&api, &repository, &review_branch()).is_empty());
+    }
+
+    #[test]
+    fn a_review_release_is_refused_while_the_shared_attributes_hold_rules() {
+        let (directory, api) = new_api(configured("https://control.example.invalid"));
+        let repository = registered_project(&api, directory.path());
+        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
+        let checkout = api.checkout_review(&repository, &fetched).unwrap();
+        let slot = fs::canonicalize(checkout["path"].as_str().unwrap()).unwrap();
+        let shared = repository.git_common_dir().join("info").join("attributes");
+        fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        fs::write(&shared, "*.bin filter=lfs\n").unwrap();
+        let release = json!({
+            "repo": repository.path().display().to_string(),
+            "branch": review_branch(),
+        });
+
+        assert_eq!(
+            api.cloud_review_release(release.clone()).unwrap_err(),
+            RpcError::InvalidParamsDetail(ATTRIBUTES_NOT_NEUTRALISED.to_owned())
+        );
+        assert_eq!(
+            leased_slots(&api, &repository, &review_branch()),
+            vec![slot]
+        );
+
+        fs::remove_file(&shared).unwrap();
+        assert_eq!(
+            api.cloud_review_release(release).unwrap()["status"],
+            "returned"
+        );
     }
 }
