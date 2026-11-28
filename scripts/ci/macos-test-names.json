@@ -1460,7 +1460,8 @@
    "api::projects_defaults_tests::set_defaults_refuses_cloud_execution_on_a_local_only_project_and_stores_nothing",
    "executor::tests::a_cloud_source_over_its_size_limit_fails_the_task_before_any_upload",
    "executor::tests::a_queued_cloud_task_whose_grant_is_revoked_before_dispatch_is_cancelled_without_an_upload",
-   "executor::tests::a_running_cloud_task_reads_as_created_to_the_local_scheduler"
+   "executor::tests::a_running_cloud_task_reads_as_created_to_the_local_scheduler",
+   "api::cloud_execution_tests::a_retried_task_whose_run_had_started_gets_a_fresh_run_when_it_is_submitted_again"
   ],
   "coordinator-review": [
    "coordinator_conversation_survives_daemon_restart_and_grants_no_authority",
@@ -2351,7 +2352,8 @@
    "an_expired_request_uuid_rotates_once_and_a_stale_rotation_is_refused",
    "a_legacy_task_without_a_target_reads_as_local_and_its_assignment_is_unchanged",
    "a_queue_of_5000_cloud_tasks_is_counted_and_paged_in_bounded_windows",
-   "a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_rolls_back"
+   "a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_rolls_back",
+   "a_retry_drops_the_request_row_of_a_run_that_started_and_keeps_an_interrupted_upload_id"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
