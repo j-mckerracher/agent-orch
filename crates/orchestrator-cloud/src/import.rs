@@ -292,7 +292,7 @@ pub fn create_review_ref(repo: &Path, fetched: &FetchedResult) -> Result<ReviewR
     };
     if let Some(current) = ref_sha(repo, &reference)? {
         return if current == fetched.final_sha {
-            check_attribute_drivers(repo, &fetched.final_sha)?;
+            check_returned_tree(repo, &fetched.final_sha)?;
             Ok(review)
         } else {
             Err(refused(
@@ -339,19 +339,7 @@ pub fn create_review_ref(repo: &Path, fetched: &FetchedResult) -> Result<ReviewR
             "the fetched objects do not hold the bundle's final commit",
         ));
     }
-    let listing = run(
-        slot_git_command(repo).args([
-            "ls-tree",
-            "-r",
-            "-l",
-            "-z",
-            "--full-tree",
-            fetched.final_sha.as_str(),
-        ]),
-        "ls-tree",
-    )?;
-    check_tree(&listing)?;
-    check_attribute_drivers(repo, &fetched.final_sha)?;
+    check_returned_tree(repo, &fetched.final_sha)?;
 
     // shortcut: no import journal or lock; a crash after the fetch and before update-ref leaves
     // unreferenced objects and no ref, and a rerun repairs it, so upgrade before the import writes
@@ -557,6 +545,17 @@ fn check_attribute_drivers(repo: &Path, sha: &str) -> Result<()> {
         Some(1) => Ok(()),
         _ => Err(local("git grep failed on the local repository")),
     }
+}
+
+/// Applies the strict tree profile and the driver refusal to a returned commit. Every review ref
+/// goes through here, including one that already exists, so a ref an earlier build left is checked.
+fn check_returned_tree(repo: &Path, sha: &str) -> Result<()> {
+    let listing = run(
+        slot_git_command(repo).args(["ls-tree", "-r", "-l", "-z", "--full-tree", sha]),
+        "ls-tree",
+    )?;
+    check_tree(&listing)?;
+    check_attribute_drivers(repo, sha)
 }
 
 /// Refuses empty, oversized, backslashed, drive- or stream-syntax (`:`), traversing, and `.git`
@@ -986,6 +985,21 @@ mod tests {
         let refused = create_review_ref(&repos.local, &repos.fetched());
         assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
         assert_eq!(review_sha(&repos.local), None);
+    }
+
+    #[test]
+    fn a_returned_symlink_is_refused_even_when_the_review_ref_already_exists() {
+        let repos = Repos::with_entries(&[
+            ("link", "120000", "returned"),
+            ("returned", "100644", "returned\n"),
+        ]);
+        let bundle = repos.dir.path().join("return.bundle");
+        git(&repos.local, &["fetch", "-q", path_str(&bundle), "refs/heads/run-work"]);
+        let reference = format!("refs/heads/cloud-review/{RUN}-a1");
+        git(&repos.local, &["update-ref", &reference, &repos.tip]);
+        let refused = create_review_ref(&repos.local, &repos.fetched());
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+        assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
     }
 
     #[test]
