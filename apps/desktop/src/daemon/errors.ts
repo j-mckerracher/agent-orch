@@ -2,7 +2,7 @@
  * Daemon and transport failures as one typed error.
  *
  * Codes come from `crates/orchestrator-ipc` (handshake -32001..-32004,
- * -32601, -32600) and `RpcError` (-32602, -32010..-32025, -32603). Messages
+ * -32601, -32600) and `RpcError` (-32602, -32010..-32029, -32603). Messages
  * from the daemon are sanitized and path-free; the UI still never renders a
  * token, which the webview does not hold.
  */
@@ -36,6 +36,7 @@ export type DaemonErrorKind =
   | "steer-refused"
   | "steer-not-writer"
   | "steer-unconfirmed"
+  | "capacity-exhausted"
   | "internal"
   | "timeout"
   | "disconnected"
@@ -69,26 +70,23 @@ const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
   [-32026]: "steer-refused",
   [-32027]: "steer-unconfirmed",
   [-32028]: "steer-not-writer",
+  [-32029]: "capacity-exhausted",
   [-32603]: "internal",
 };
 
 export class DaemonError extends Error {
   readonly kind: DaemonErrorKind;
   readonly code: number | null;
-  /** The daemon refused this request id for good (`data.new_request_id`), so a retry needs a new one. */
-  readonly newRequestId: boolean;
 
-  constructor(kind: DaemonErrorKind, message: string, code: number | null = null, newRequestId = false) {
+  constructor(kind: DaemonErrorKind, message: string, code: number | null = null) {
     super(message);
     this.name = "DaemonError";
     this.kind = kind;
     this.code = code;
-    this.newRequestId = newRequestId;
   }
 
-  static fromRpc(code: number, message: string, data?: unknown): DaemonError {
-    const flagged = (data as { new_request_id?: unknown } | null | undefined)?.new_request_id === true;
-    return new DaemonError(KIND_BY_CODE[code] ?? "protocol", message, code, flagged);
+  static fromRpc(code: number, message: string): DaemonError {
+    return new DaemonError(KIND_BY_CODE[code] ?? "protocol", message, code);
   }
 
   /**
@@ -253,6 +251,10 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   "steer-unconfirmed": {
     reason: "The daemon did not confirm the steer. The agent may or may not have received it.",
     nextStep: "Check the agent's output before sending the message again.",
+  },
+  "capacity-exhausted": {
+    reason: "The cloud has no free run or upload slot right now.",
+    nextStep: "Wait for a run to finish, then try again. Nothing was created.",
   },
   internal: {
     reason: "The daemon reported an internal error.",

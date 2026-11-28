@@ -24,21 +24,15 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
   const { draft } = useStore(cloudRuns);
   const submit = useAction();
 
-  const send = (fresh: boolean) => {
-    const request = { task_id: draft.task_id.trim() };
-    if (fresh) data.discardCloudSubmitKey(request);
+  const submitRun = (event: FormEvent) => {
+    event.preventDefault();
     void submit.run("Submitting…", async (): Promise<Outcome> => {
-      const result = await data.submitCloudRun(request);
+      const result = await data.submitCloudRun({ task_id: draft.task_id.trim() });
       if (!result.ok) return { kind: "failed", text: cloudFailureText("Submit cloud run", result.error) };
       cloudRuns.record(result.value.run_id, result.value.status);
       onSubmitted(result.value.run_id);
       return { kind: "saved", text: `Submitted ${result.value.run_id}.` };
     });
-  };
-
-  const submitRun = (event: FormEvent) => {
-    event.preventDefault();
-    send(false);
   };
 
   return (
@@ -59,12 +53,9 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
       <Button type="submit" variant="primary" pending={submit.pending}>
         Submit run
       </Button>
-      <Button type="button" disabled={submit.pending} onClick={() => send(true)}>
-        Start new submission
-      </Button>
       <p className="cloud-form-note">
-        A retry resends the same request and does not duplicate a run. Start new submission mints a new request id,
-        which the daemon refuses for a task that already has one.
+        A retry sends the same task. The daemon owns the request id, so a retry replays the run it already made instead
+        of starting another.
       </p>
       <ActionStatus action={submit} />
     </form>

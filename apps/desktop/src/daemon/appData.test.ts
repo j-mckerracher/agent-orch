@@ -858,15 +858,9 @@ describe("AppData output tail", () => {
 
 describe("AppData cloud run actions (DPES-881)", () => {
   const RUN = "run_0123456789abcdef0123456789abcdef";
-  const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const cloudSubmission = { task_id: "task-1" };
-  /** The request ids the fake received for `cloud.submit`, in call order. */
-  const requestIds = (fake: FakeDaemon): unknown[] =>
-    fake.callsTo("cloud.submit").map(({ params }) =>
-      params !== null && typeof params === "object" && "request_uuid" in params ? params.request_uuid : undefined,
-    );
 
-  it("submits with a version 7 request id and returns the daemon's receipt", async () => {
+  it("submits the task and returns the daemon's receipt, naming no request id", async () => {
     const fake = new FakeDaemon();
     fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
     const { connection, data } = setup(fake);
@@ -876,123 +870,37 @@ describe("AppData cloud run actions (DPES-881)", () => {
     const result = await data.submitCloudRun(cloudSubmission);
 
     expect(result).toEqual({ ok: true, value: { run_id: RUN, request_uuid: "x", status: "queued" } });
-    expect(requestIds(fake)[0]).toMatch(UUID_V7);
+    expect(fake.callsTo("cloud.submit").map(({ params }) => params)).toEqual([{ task_id: "task-1" }]);
   });
 
-  it("keeps the request id after a definitive failure, so a retry resumes the same submission, and mints a new one after a success", async () => {
+  it("sends a retry of the same task with no request id, so the daemon replays the id its task holds", async () => {
     const fake = new FakeDaemon();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
-    const { connection, data } = setup(fake);
-    connection.start();
-    await until(() => status(connection) === "connected");
-
-    fake.failNext("cloud.submit", { code: -32012, message: "forbidden" });
-    const first = await data.submitCloudRun(cloudSubmission);
-    expect(!first.ok && first.error.kind).toBe("forbidden");
-    expect((await data.submitCloudRun(cloudSubmission)).ok).toBe(true);
-    expect(requestIds(fake)[1]).toBe(requestIds(fake)[0]);
-
-    await data.submitCloudRun(cloudSubmission);
-    expect(requestIds(fake)[2]).not.toBe(requestIds(fake)[1]);
-  });
-
-  it.each(["idempotency_expired", "start_not_accepted", "upload_unknown"])(
-    "mints a new request id after the %s refusal, which the daemon flags as one the same id can never get past",
-    async (code) => {
-      const fake = new FakeDaemon();
-      fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
-      const { connection, data } = setup(fake);
-      connection.start();
-      await until(() => status(connection) === "connected");
-
-      fake.failNext("cloud.submit", { code: -32602, message: code, data: { new_request_id: true } });
-      const refused = await data.submitCloudRun(cloudSubmission);
-      expect(!refused.ok && refused.error.kind).toBe("invalid-params");
-      await data.submitCloudRun(cloudSubmission);
-
-      expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
-    },
-  );
-
-  it("keeps the request id after an unflagged refusal, since the app reads the daemon's flag, not the message", async () => {
-    const fake = new FakeDaemon();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
-    const { connection, data } = setup(fake);
-    connection.start();
-    await until(() => status(connection) === "connected");
-
-    fake.failNext("cloud.submit", { code: -32602, message: "upload_unknown" });
-    await data.submitCloudRun(cloudSubmission);
-    await data.submitCloudRun(cloudSubmission);
-
-    expect(requestIds(fake)[1]).toBe(requestIds(fake)[0]);
-  });
-
-  it("keeps the request id after an internal failure, since the daemon may have created the run", async () => {
-    const fake = new FakeDaemon();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
-    const { connection, data } = setup(fake);
-    connection.start();
-    await until(() => status(connection) === "connected");
-
     fake.failNext("cloud.submit", { code: -32603, message: "internal error" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+
     const first = await data.submitCloudRun(cloudSubmission);
     expect(!first.ok && first.error.kind).toBe("internal");
-    await data.submitCloudRun(cloudSubmission);
+    expect((await data.submitCloudRun(cloudSubmission)).ok).toBe(true);
 
-    expect(requestIds(fake)[1]).toBe(requestIds(fake)[0]);
+    expect(fake.callsTo("cloud.submit").map(({ params }) => params)).toEqual([
+      { task_id: "task-1" },
+      { task_id: "task-1" },
+    ]);
   });
 
-  it("mints a new request id when a failed submission is followed by different params", async () => {
+  it("reports a capacity refusal as capacity-exhausted, which is not an indeterminate outcome", async () => {
     const fake = new FakeDaemon();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
+    fake.failNext("cloud.submit", { code: -32029, message: "cloud capacity is exhausted; retry later" });
     const { connection, data } = setup(fake);
     connection.start();
     await until(() => status(connection) === "connected");
 
-    fake.failNext("cloud.submit", { code: -32602, message: "invalid params" });
-    await data.submitCloudRun(cloudSubmission);
-    await data.submitCloudRun({ ...cloudSubmission, assignment_id: "assignment-2" });
-
-    expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
-  });
-
-  it("keeps a failed submission's request id while another submission runs in between", async () => {
-    const fake = new FakeDaemon();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
-    const { connection, data } = setup(fake);
-    connection.start();
-    await until(() => status(connection) === "connected");
-
-    fake.failNext("cloud.submit", { code: -32012, message: "forbidden" });
-    await data.submitCloudRun(cloudSubmission);
-    await data.submitCloudRun({ ...cloudSubmission, task_id: "task-2" });
-    await data.submitCloudRun(cloudSubmission);
-
-    expect(requestIds(fake)[2]).toBe(requestIds(fake)[0]);
-    expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
-  });
-
-  it("settles a request id only while it is still current, so an older success cannot clear a newer key", async () => {
-    const fake = new FakeDaemon();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
-    fake.delayNext("cloud.submit", 500);
-    const { connection, data } = setup(fake);
-    connection.start();
-    await until(() => status(connection) === "connected");
-
-    // A is slow. B is refused for good, which clears the key. C fails and keeps its key. A succeeds last.
-    const slow = data.submitCloudRun(cloudSubmission);
-    await until(() => fake.callsTo("cloud.submit").length === 1);
-    fake.failNext("cloud.submit", { code: -32602, message: "idempotency_expired", data: { new_request_id: true } });
-    await data.submitCloudRun(cloudSubmission);
-    fake.failNext("cloud.submit", { code: -32603, message: "internal error" });
-    await data.submitCloudRun(cloudSubmission);
-    expect((await slow).ok).toBe(true);
-
-    await data.submitCloudRun(cloudSubmission);
-    expect(requestIds(fake)[2]).not.toBe(requestIds(fake)[0]);
-    expect(requestIds(fake)[3]).toBe(requestIds(fake)[2]);
+    const result = await data.submitCloudRun(cloudSubmission);
+    expect(!result.ok && result.error.kind).toBe("capacity-exhausted");
+    expect(!result.ok && result.error.indeterminate).toBe(false);
   });
 
   it("sends the submit on a connection of its own and closes it, leaving the main connection up", async () => {
@@ -1064,21 +972,6 @@ describe("AppData cloud run actions (DPES-881)", () => {
     const { data } = setup(new FakeDaemon());
     const result = await data.cloudRunStatus(RUN);
     expect(!result.ok && result.error.kind).toBe("disconnected");
-  });
-
-  it("discards a stored submit key on demand so the next submit mints a new id", async () => {
-    const fake = new FakeDaemon();
-    fake.failNext("cloud.submit", { code: -32603, message: "internal" });
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "x", status: "queued" });
-    const { connection, data } = setup(fake);
-    connection.start();
-    await until(() => status(connection) === "connected");
-
-    await data.submitCloudRun(cloudSubmission);
-    data.discardCloudSubmitKey(cloudSubmission);
-    await data.submitCloudRun(cloudSubmission);
-
-    expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
   });
 
   it("reads status and log and cancels each on a connection of its own", async () => {
