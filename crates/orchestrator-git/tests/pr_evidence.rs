@@ -68,23 +68,19 @@ fn headings_match_the_vendored_org_template() {
     assert_eq!(headings(&body), headings(TEMPLATE));
 }
 
-#[test]
-fn every_checkbox_line_is_verbatim_from_the_template() {
-    let body = build(evidence(Vec::new())).unwrap();
-    let template_lines: Vec<&str> = TEMPLATE.lines().collect();
-
-    let boxes: Vec<&str> = body
-        .lines()
+/// The checkbox lines of a document with every box unchecked, so only text and order are compared.
+fn checkboxes(text: &str) -> Vec<String> {
+    text.lines()
         .filter(|line| line.starts_with("- ["))
-        .collect();
-    assert_eq!(boxes.len(), 13 + 6 + 5 + 2 + 7);
-    for line in boxes {
-        let unchecked = line.replacen("- [x]", "- [ ]", 1);
-        assert!(
-            template_lines.contains(&unchecked.as_str()),
-            "not verbatim in the template: {line}"
-        );
-    }
+        .map(|line| line.replacen("- [x]", "- [ ]", 1))
+        .collect()
+}
+
+#[test]
+fn checkbox_lines_match_the_template_in_order() {
+    let body = build(evidence(Vec::new())).unwrap();
+
+    assert_eq!(checkboxes(&body), checkboxes(TEMPLATE));
     assert_eq!(body.matches("- [x] ").count(), 1);
     assert!(body.contains("- [x] `feat` - new feature or capability"));
 }
