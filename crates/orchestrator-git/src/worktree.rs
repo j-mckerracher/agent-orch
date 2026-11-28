@@ -5,6 +5,7 @@ use crate::error::{stderr_detail, Error};
 use crate::git::{git, slot_git, slot_git_command};
 use crate::git_path;
 use crate::repository::Repository;
+use crate::review::ReviewGuard;
 use crate::treehouse::{Released, Treehouse, MAX_TREES};
 
 /// Task-owned branch worktree, created at the resolved base commit.
@@ -159,6 +160,44 @@ pub fn reopen_task_worktree(
     }
 }
 
+/// Lease a treehouse slot and check out the review `branch` in it under `guard`. The branch must
+/// already exist: a missing one is refused, never made at the primary checkout's HEAD. On failure
+/// the lease is returned, as [`reopen_task_worktree`] does.
+pub fn reopen_review_worktree(
+    repo: &Repository,
+    branch: &str,
+    base_sha: &str,
+    worktrees_root: &Path,
+    treehouse: &Treehouse,
+    lease_holder: &str,
+    guard: &ReviewGuard,
+) -> Result<TaskWorktree, Error> {
+    repo.worktrees_root_is_outside(worktrees_root)?;
+    let worktrees_root = &git_path::for_git(worktrees_root);
+    ensure_worktree_path_fits(
+        &deepest_slot_path(worktrees_root, repo.path()),
+        cfg!(windows).then_some(WINDOWS_MAX_WORKTREE_PATH),
+    )?;
+    repo.resolve_base_ref(&format!("refs/heads/{branch}"))?;
+    let path = treehouse.get(worktrees_root, repo.path(), None, lease_holder)?;
+    let mut switch = slot_git_command(&path);
+    guard.apply(&mut switch);
+    let output = switch.args(["switch", branch]).output()?;
+    if output.status.success() {
+        return Ok(TaskWorktree {
+            path,
+            branch: branch.to_owned(),
+            base_sha: base_sha.to_owned(),
+        });
+    }
+    let _ = release_review_worktree(treehouse, worktrees_root, &path, lease_holder, guard);
+    Err(Error::Git {
+        step: "switch to review branch",
+        status: output.status,
+        stderr: stderr_detail(&output.stderr),
+    })
+}
+
 /// Return the slot at `path` to the treehouse pool, while `lease_holder` still
 /// holds it. `path` must lie under `worktrees_root`.
 ///
@@ -170,6 +209,33 @@ pub fn release_task_worktree(
     path: &Path,
     lease_holder: &str,
 ) -> Result<Released, Error> {
+    let root = slot_root(worktrees_root, path)?;
+    treehouse.ret(&root, path, lease_holder)
+}
+
+/// Return the review slot at `path` to the pool, under `guard`, while `lease_holder` still holds
+/// it. `path` must lie under `worktrees_root`.
+///
+/// The changes are read under `guard` first, so a changed file is never hashed with the laptop's
+/// filters. A dirty slot is reported as [`Released::Dirty`] and stays leased, and treehouse does not
+/// look at it. A slot with no changes goes back through treehouse, whose status then finds the index
+/// current.
+pub fn release_review_worktree(
+    treehouse: &Treehouse,
+    worktrees_root: &Path,
+    path: &Path,
+    lease_holder: &str,
+    guard: &ReviewGuard,
+) -> Result<Released, Error> {
+    let root = slot_root(worktrees_root, path)?;
+    if slot_has_changes_under(path, guard)? {
+        return Ok(Released::Dirty);
+    }
+    treehouse.ret(&root, path, lease_holder)
+}
+
+/// The worktrees root in git's form, after checking that `path` lies under it.
+fn slot_root(worktrees_root: &Path, path: &Path) -> Result<PathBuf, Error> {
     let root = git_path::for_git(worktrees_root);
     let inside = std::fs::canonicalize(path)?.starts_with(std::fs::canonicalize(&root)?);
     if !inside {
@@ -178,7 +244,30 @@ pub fn release_task_worktree(
             root,
         });
     }
-    treehouse.ret(&root, path, lease_holder)
+    Ok(root)
+}
+
+/// Whether the slot at `path` has an uncommitted or untracked change, read under `guard`. The index
+/// is refreshed first, under the guard, so the stat data treehouse reads next is current.
+fn slot_has_changes_under(path: &Path, guard: &ReviewGuard) -> Result<bool, Error> {
+    let mut refresh = slot_git_command(path);
+    guard.apply(&mut refresh);
+    // Git exits 1 when files differ, and the status below reports them. Only a failure to run git
+    // is an error here.
+    refresh.args(["update-index", "-q", "--refresh"]).output()?;
+    let mut status = slot_git_command(path);
+    guard.apply(&mut status);
+    let output = status
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::Git {
+            step: "review slot status",
+            status: output.status,
+            stderr: stderr_detail(&output.stderr),
+        });
+    }
+    Ok(!output.stdout.is_empty())
 }
 
 /// The local branch treehouse should cut the slot from: `base_ref` when it names
