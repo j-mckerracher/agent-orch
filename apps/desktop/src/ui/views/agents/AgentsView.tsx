@@ -43,7 +43,7 @@ export function AgentsView() {
             </div>
           </div>
         </header>
-        <TaskList work={model.work} live={model.live} onOpen={open} onRetry={model.reloadWork} />
+        <TaskList work={model.work} live={model.live} cloud={model.cloud} onOpen={open} onRetry={model.reloadWork} />
         <CloudRunsPanel />
       </>
     );

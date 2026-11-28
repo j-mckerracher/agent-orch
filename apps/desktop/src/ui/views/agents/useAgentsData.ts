@@ -2,7 +2,7 @@
 import { useMemo } from "react";
 import type { SourceResult } from "../../../sources/types";
 import { useGate, useServices, useSource, useStore } from "../../services";
-import { rowsFromDaemon, rowsFromPreview, type WorkRow } from "./model";
+import { cloudWorkRows, rowsFromDaemon, rowsFromPreview, type CloudWorkRow, type WorkRow } from "./model";
 
 export type Load<T> =
   | { status: "loading" }
@@ -15,6 +15,8 @@ export interface AgentsData {
   /** True when the sources are daemon-backed; wireframe and fixture values never appear then. */
   live: boolean;
   work: Load<WorkRow[]>;
+  /** Cloud runs this session, read-only. The daemon keeps no run list, so the desktop's own run list is the source. */
+  cloud: CloudWorkRow[];
   reloadWork: () => void;
 }
 
@@ -34,8 +36,10 @@ export const asLoad = <T, U>(result: { state: "loading" } | SourceResult<T>, map
 };
 
 export function useAgentsData(): AgentsData {
-  const { data, sources } = useServices();
+  const { data, sources, cloudRuns } = useServices();
   const snapshot = useStore(data);
+  const { runs } = useStore(cloudRuns);
+  const cloud = useMemo(() => cloudWorkRows(runs), [runs]);
   const gate = useGate();
   const live = sources.execution.provenance.kind === "daemon";
 
@@ -65,6 +69,7 @@ export function useAgentsData(): AgentsData {
   return {
     live,
     work,
+    cloud,
     reloadWork: () => void data.refreshAll(),
   };
 }
