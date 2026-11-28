@@ -1420,11 +1420,16 @@ fn submit_with_retries<U: Uploader>(
         |expired, fresh| rotate_request_uuid(store, task_id, expired, fresh),
         |pause| uploader.pause(pause),
     );
-    // The attempts ran out. A stored unknown outcome means a run may exist, so the launch waits for settlement.
-    if let Err(LaunchFailure::Refused(CloudRefusal::SubmitAttemptsExhausted { .. })) = &answer {
-        if store.cloud_outcome_unknown(task_id).map_err(map_store_error)? {
-            return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
-        }
+    // A stored unknown outcome means an earlier send may have started a run, so neither exhausted attempts nor a
+    // later permanent refusal proves no run exists: report awaiting settlement so the UI and CLI warn the user.
+    if matches!(
+        &answer,
+        Err(LaunchFailure::Refused(
+            CloudRefusal::SubmitAttemptsExhausted { .. } | CloudRefusal::SubmitRejected { .. }
+        ))
+    ) && store.cloud_outcome_unknown(task_id).map_err(map_store_error)?
+    {
+        return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
     }
     answer
 }

@@ -2473,3 +2473,28 @@ fn lost_answers_that_exhaust_the_attempts_wait_for_settlement() {
     );
     assert_eq!(lost.sent.borrow().len(), 3);
 }
+
+#[test]
+fn a_lost_answer_followed_by_a_permanent_refusal_waits_for_settlement() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let refused = Recorder::answering(|| Err(http("invalid_request")));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &refused),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert_eq!(refused.sent.borrow().len(), 1);
+    let task = api.store.get(&id).unwrap();
+    assert_eq!(
+        task.attempts
+            .last()
+            .and_then(|attempt| attempt.failure_reason.as_deref()),
+        Some(orchestrator_core::execution_guard::AWAITING_SETTLEMENT)
+    );
+}
