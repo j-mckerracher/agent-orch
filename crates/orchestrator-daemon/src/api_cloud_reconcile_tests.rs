@@ -48,6 +48,8 @@ enum Reply {
     Credentials,
     /// A refusal that the same call does not pass on.
     NotFound,
+    /// A refusal that does not say whether the run ended, such as a grant the service no longer honours.
+    Forbidden,
 }
 
 /// What the fake service answers for one import.
@@ -101,6 +103,12 @@ impl RunPort for FakeRuns {
             })),
             Reply::NoAnswer => Err(CloudError::NoAnswer),
             Reply::Credentials => Err(CloudError::Credentials("token refresh failed".to_owned())),
+            Reply::Forbidden => Err(CloudError::Http {
+                status: 403,
+                code: "forbidden".to_owned(),
+                message: String::new(),
+                retryable: false,
+            }),
             Reply::NotFound => Err(CloudError::Http {
                 status: 404,
                 code: "not_found".to_owned(),
@@ -437,6 +445,22 @@ fn a_transient_poll_error_keeps_its_task_running_and_a_permanent_one_fails_it_wi
     assert_eq!(store.get("task-c").unwrap().state, TaskState::Running);
     assert_eq!(store.get("task-p").unwrap().state, TaskState::Failed);
     assert!(failure_reason(&store, "task-p").contains("NotFound"));
+}
+
+#[test]
+fn a_refused_status_keeps_its_run_unresolved_until_the_service_settles_it() {
+    let temp = TempDir::new().unwrap();
+    let store = store_for(&temp, temp.path());
+    start_cloud_task(&store, "task-1", "run-1", BASE);
+    let fake = FakeRuns::default();
+    fake.reply("run-1", Reply::Forbidden);
+    let mut cursor = 0;
+    assert!(pass(&store, &fake, &mut cursor).is_empty());
+    assert_eq!(store.get("task-1").unwrap().state, TaskState::Running);
+    fake.reply("run-1", Reply::State("cancelled"));
+    let mut cursor = 0;
+    assert!(pass(&store, &fake, &mut cursor).is_empty());
+    assert_eq!(store.get("task-1").unwrap().state, TaskState::Failed);
 }
 
 #[test]
