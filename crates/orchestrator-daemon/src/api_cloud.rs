@@ -172,10 +172,12 @@ impl DaemonApi {
         let params: ImportParams = parse_params(params)?;
         check_run_id(&params.run_id)?;
         ensure_transfer_configured(&self.config.cloud)?;
-        let repository = self.registered_repository(&params.repo)?;
+        self.registered_repository(&params.repo)?;
         let client = connect(&self.config.cloud)?;
         with_scratch(|scratch| {
             let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
+            // Checked again after the fetch, so a project archived meanwhile gains no ref.
+            let repository = self.registered_repository(&params.repo)?;
             let review =
                 import::create_review_ref(repository.path(), &fetched).map_err(cloud_error)?;
             Ok(json!({
@@ -193,10 +195,11 @@ impl DaemonApi {
         let params: ImportParams = parse_params(params)?;
         check_run_id(&params.run_id)?;
         ensure_transfer_configured(&self.config.cloud)?;
-        let repository = self.registered_repository(&params.repo)?;
+        self.registered_repository(&params.repo)?;
         let client = connect(&self.config.cloud)?;
         with_scratch(|scratch| {
             let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
+            let repository = self.registered_repository(&params.repo)?;
             self.checkout_review(&repository, &fetched)
         })
     }
