@@ -745,7 +745,7 @@ fn a_started_cloud_run_records_its_running_attempt_in_the_start_transaction() {
 }
 
 #[test]
-fn a_refused_cloud_start_records_no_attempt_and_no_run_id() {
+fn a_refused_cloud_start_records_one_failed_attempt_and_no_run_id() {
     let temp = TempDir::new().unwrap();
     let store = store_for(&temp, temp.path());
     let contract = cloud_contract("task-1");
@@ -760,7 +760,14 @@ fn a_refused_cloud_start_records_no_attempt_and_no_run_id() {
         .fail_cloud_task("task-1", "refused before the start", None)
         .unwrap();
     assert!(store.start_cloud_run("task-1", "run-1").is_err());
-    assert!(store.attempts_for_task("task-1").unwrap().is_empty());
+    // A launch refused before its run started counts one attempt against the retry bound (base policy).
+    let attempts = store.attempts_for_task("task-1").unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].state, AttemptState::Failed);
+    assert_eq!(
+        attempts[0].failure_reason.as_deref(),
+        Some("refused before the start")
+    );
     assert_eq!(store.cloud_run_id("task-1").unwrap(), None);
 }
 
