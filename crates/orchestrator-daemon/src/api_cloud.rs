@@ -994,7 +994,17 @@ pub(super) fn start_cloud_upload(
     spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
 ) -> Result<Option<JoinHandle<()>>, LaunchFailure> {
     // Authority first: a task whose grant is gone is not a launch, so its worker cancels it and uploads nothing.
+    // When launch is off (DPES-882 Part B), a granted task still runs its pre-upload checks (settings, origin,
+    // source size) before refusing as retryable, so permanently invalid tasks fail before any upload while valid
+    // tasks stay queued for the reconciler without claiming a worker thread.
     if !ORCHESTRATOR_LAUNCH_ENABLED && task_grant_holds(store, task_id)? {
+        let task = store.get(task_id).map_err(map_store_error)?;
+        ensure_transfer_configured(&config.cloud)?;
+        let derived = derive_submit(store, config, &task)?;
+        with_scratch(|scratch| {
+            export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
+            Ok::<_, LaunchFailure>(())
+        })?;
         return Err(LaunchFailure::Refused(CloudRefusal::LaunchNeedsReconciler));
     }
     let claim = UploadClaim::take_upload(
@@ -1207,20 +1217,15 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         DispatchGate::Wait(_) => return,
         DispatchGate::Proceed => {}
     }
-    // The launch is off until the run reconciler ships (DPES-882 Part B): a run started here would have no one to
-    // settle it, even when the grant is back after the dispatcher read it absent. The refusal is retryable: the
-    // worker's claim drops when it ends, so the task stays queued for a later pass.
-    if !ORCHESTRATOR_LAUNCH_ENABLED {
-        return;
-    }
     let failure = match launch(store, config, task_id, &task, connect) {
         Ok(run_id) => match store.start_cloud_run(task_id, &run_id) {
             Ok(_) => return,
             Err(error) => LaunchFailure::Fault(map_store_error(error)),
         },
+        Err(LaunchFailure::Refused(refusal)) if refusal.retryable() => return,
         Err(failure) => failure,
     };
-    record_run_failure(store, diag, task_id, &failure);
+    record_run_failure(store, &config.diagnostics, task_id, &failure);
 }
 
 /// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the transfer config,
@@ -1237,6 +1242,12 @@ fn launch<U: Uploader>(
     let derived = derive_submit(store, config, task)?;
     with_scratch(|scratch| {
         let exported = export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
+        // The launch is off until the run reconciler ships (DPES-882 Part B): a run started here would have no one
+        // to settle it. Refusing here, after pre-upload checks and before any request id or upload, leaves valid
+        // tasks queued while missing settings or oversized sources still fail permanently before any upload.
+        if !ORCHESTRATOR_LAUNCH_ENABLED {
+            return Err(LaunchFailure::Refused(CloudRefusal::LaunchNeedsReconciler));
+        }
         let uploader = connect()?;
         // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
         let request_uuid = store
