@@ -1,10 +1,12 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { DaemonError } from "../../../daemon/errors";
 import { FakeDaemon, mkEvent, mkSession, mkTask } from "../../../test/fakeDaemon";
 import App from "../../../App";
 import { createServices } from "../../createServices";
+import { CLOUD_RUNS_LIMIT } from "../../cloudRuns";
 import { mountAgents } from "./harness";
+import { CLOUD_WORKER_PAGE_SIZE } from "./model";
 import { agentsGlobalViews } from "./register";
 
 const REPO = "/work/repo";
@@ -719,5 +721,79 @@ describe("Agents, fixture mode", () => {
     await user.click(detail.getByRole("tab", { name: "Event feed" }));
     await user.selectOptions(detail.getByRole("combobox", { name: "Filter raw trace" }), "ExecutionStarted");
     expect(within(detail.getByRole("table", { name: "Execution feed" })).queryByText("agent.message")).not.toBeInTheDocument();
+  });
+});
+
+describe("Agents, cloud workers", () => {
+  const runId = (n: number) => `run_${n.toString(16).padStart(32, "0")}`;
+
+  it("lists each cloud run under the task tabs, read-only, with its last state, and marks each local task Local", async () => {
+    const { services } = await liveView();
+    act(() => {
+      services.cloudRuns.record(runId(1), "running");
+      services.cloudRuns.record(runId(2), null);
+    });
+    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
+    expect(section.getByRole("heading", { name: "Cloud workers 2" })).toBeInTheDocument();
+    const [newest, older] = section.getAllByTestId("agents-cloud-row");
+    expect(within(newest!).getByText(runId(2))).toBeInTheDocument();
+    expect(within(newest!).getByText("state not checked")).toBeInTheDocument();
+    expect(within(older!).getByText(runId(1))).toBeInTheDocument();
+    expect(within(older!).getByText("running")).toBeInTheDocument();
+    expect(within(older!).getByText("Cloud")).toBeInTheDocument();
+    expect(section.queryByRole("button", { name: new RegExp(runId(1)) })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("button", { name: /^objective of t-run/ })).getByText("Local")).toBeInTheDocument();
+  });
+
+  it("shows no cloud section while no cloud run was submitted or opened", async () => {
+    await liveView();
+    expect(screen.queryByRole("region", { name: "Cloud workers" })).not.toBeInTheDocument();
+  });
+
+  it("pages the cloud workers a page at a time, until every run the list holds is shown", async () => {
+    const { services, user } = await liveView();
+    act(() => {
+      for (let n = 0; n < CLOUD_RUNS_LIMIT; n++) services.cloudRuns.record(runId(n), "running");
+    });
+    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
+    expect(section.queryAllByTestId("agents-cloud-row")).toHaveLength(CLOUD_WORKER_PAGE_SIZE);
+    await user.click(section.getByRole("button", { name: `Show ${CLOUD_WORKER_PAGE_SIZE} more` }));
+    expect(section.queryAllByTestId("agents-cloud-row")).toHaveLength(2 * CLOUD_WORKER_PAGE_SIZE);
+    await user.click(section.getByRole("button", { name: `Show ${CLOUD_RUNS_LIMIT - 2 * CLOUD_WORKER_PAGE_SIZE} more` }));
+    expect(section.queryAllByTestId("agents-cloud-row")).toHaveLength(CLOUD_RUNS_LIMIT);
+    expect(section.queryByRole("button", { name: /^Show / })).not.toBeInTheDocument();
+  });
+
+  it("filters the cloud workers with the search box, by run id or state", async () => {
+    const { services, user } = await liveView();
+    act(() => {
+      services.cloudRuns.record(runId(1), "running");
+      services.cloudRuns.record(runId(2), "succeeded");
+    });
+    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
+    const search = screen.getByRole("searchbox", { name: "Filter tasks or agents" });
+    await user.type(search, "succeeded");
+    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(1);
+    expect(section.getByText(runId(2))).toBeInTheDocument();
+    await user.clear(search);
+    await user.type(search, "no-such-run");
+    expect(section.getByText("No cloud workers match the filter.")).toBeInTheDocument();
+  });
+
+  it("lists and filters cloud workers while there are no local tasks", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: REPO }];
+    fake.tasks = [];
+    const { services, user } = await mountAgents(fake, { live: true });
+    act(() => {
+      services.cloudRuns.record(runId(1), "running");
+      services.cloudRuns.record(runId(2), "succeeded");
+    });
+    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
+    expect(screen.getByText("No tasks")).toBeInTheDocument();
+    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(2);
+    await user.type(screen.getByRole("searchbox", { name: "Filter tasks or agents" }), "succeeded");
+    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(1);
+    expect(section.getByText(runId(2))).toBeInTheDocument();
   });
 });
