@@ -10,7 +10,7 @@ use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 
 use crate::sqlite_events::append_durable_event;
 use crate::sqlite_ops::{
-    apply_task_event_with_fields_in, bump_task_version, encode, update_attempt_state_in,
+    apply_task_event_with_fields_in, bump_task_version, decode, encode, update_attempt_state_in,
 };
 use crate::{SqliteStore, StoreError};
 
@@ -22,6 +22,11 @@ const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
 const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
      WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? AND rowid > ? \
      ORDER BY rowid LIMIT ?";
+/// The task's state with the request uuid and run id its request row holds, read in one statement so they agree.
+const CLOUD_SUBMIT_SNAPSHOT_SQL: &str =
+    "SELECT tasks.state, cloud_requests.request_uuid, cloud_requests.run_id \
+     FROM tasks LEFT JOIN cloud_requests ON cloud_requests.task_id = tasks.id WHERE tasks.id = ?";
+
 /// The highest rowid among the request rows, or null when there is none. It bounds one sweep pass.
 const CLOUD_REQUEST_MAX_ROWID_SQL: &str = "SELECT MAX(rowid) FROM cloud_requests";
 /// The last rowid of one sweep page: the page is the first `?` request rows after rowid `?` and up to rowid `?`, in
@@ -89,6 +94,26 @@ impl SqliteStore {
             .fetch_optional(&pool)
             .await?
             .flatten())
+        })
+    }
+
+    /// The task's state with the request uuid and the run id its request row holds, read in one statement so the three
+    /// agree. `None` when the task does not exist.
+    pub fn cloud_submit_snapshot(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<(TaskState, Option<String>, Option<String>)>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row: Option<(String, Option<String>, Option<String>)> =
+                sqlx::query_as(CLOUD_SUBMIT_SNAPSHOT_SQL)
+                    .bind(task_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            match row {
+                Some((state, uuid, run_id)) => Ok(Some((decode(&state)?, uuid, run_id))),
+                None => Ok(None),
+            }
         })
     }
 

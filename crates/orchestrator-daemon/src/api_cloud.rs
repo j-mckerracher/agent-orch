@@ -736,24 +736,21 @@ impl DaemonApi {
     ) -> Result<Option<Value>, RpcError> {
         let task_id = task.contract.id.as_str();
         let refused = |field: &'static str| cloud_refusal(CloudRefusal::InvalidRequest { field });
-        let stored = self
+        // One read of the task's state and its request row, so the status, the uuid and the run agree (DPES-881).
+        let (state, stored, run_id) = self
             .store
-            .cloud_request_uuid(task_id)
-            .map_err(map_store_error)?;
-        let run_id = self.store.cloud_run_id(task_id).map_err(map_store_error)?;
+            .cloud_submit_snapshot(task_id)
+            .map_err(map_store_error)?
+            .ok_or_else(|| refused("task_id"))?;
         match (run_id, stored, supplied) {
             // The daemon owns the id (DPES-882 decision 008): a caller that names none gets the id its task holds.
             (Some(run_id), Some(stored), sent)
                 if sent.is_none_or(|sent| sent == stored.as_str()) =>
             {
-                Ok(Some(run_receipt(
-                    &run_id,
-                    &stored,
-                    &receipt_status(task.state),
-                )))
+                Ok(Some(run_receipt(&run_id, &stored, &receipt_status(state))))
             }
             (Some(_), _, _) => Err(refused("request_uuid")),
-            (None, _, _) if task.state != TaskState::Queued => Err(refused("task_id")),
+            (None, _, _) if state != TaskState::Queued => Err(refused("task_id")),
             (None, Some(stored), Some(sent)) if sent != stored.as_str() => {
                 Err(refused("request_uuid"))
             }
