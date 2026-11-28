@@ -314,8 +314,13 @@ fn testing(tests: TestProvenance, record: Option<&ScreenedRecord<'_>>) -> String
         };
         section.push_str(&format!("\n\nVerification commands recorded: 0. {reason}"));
     } else {
-        let lines: Vec<String> = record.outcomes.iter().map(outcome_line).collect();
         section.push_str("\n\n");
+        section.push_str(&command_results(&record.outcomes));
+        section.push_str("\n\n");
+        // Failures first, so a cut list still names them. The sort is stable.
+        let mut ordered: Vec<&ScreenedOutcome<'_>> = record.outcomes.iter().collect();
+        ordered.sort_by_key(|outcome| outcome.status == CommandStatus::Passed);
+        let lines: Vec<String> = ordered.into_iter().map(outcome_line).collect();
         section.push_str(&list_block(
             "Verification commands recorded",
             &lines,
@@ -325,6 +330,38 @@ fn testing(tests: TestProvenance, record: Option<&ScreenedRecord<'_>>) -> String
         section.push_str(COMMAND_PREFIX_NOTE);
     }
     section
+}
+
+/// Counts every status across all outcomes. The count sits outside the budgeted list, so a
+/// cut list cannot hide a failure, a timeout or a skipped check.
+fn command_results(outcomes: &[ScreenedOutcome<'_>]) -> String {
+    const STATUSES: [CommandStatus; 7] = [
+        CommandStatus::Passed,
+        CommandStatus::Failed,
+        CommandStatus::TimedOut,
+        CommandStatus::Untrusted,
+        CommandStatus::InvalidTimeout,
+        CommandStatus::Skipped,
+        CommandStatus::SpawnFailed,
+    ];
+    let mut parts = Vec::new();
+    let mut counted = 0;
+    for status in STATUSES {
+        let count = outcomes
+            .iter()
+            .filter(|outcome| outcome.status == status)
+            .count();
+        counted += count;
+        if count > 0 {
+            parts.push(format!("{count} {}", status_label(status)));
+        }
+    }
+    debug_assert_eq!(
+        counted,
+        outcomes.len(),
+        "STATUSES must name every CommandStatus"
+    );
+    format!("Command results: {}.", parts.join(", "))
 }
 
 fn workflow_runs(evidence: &Evidence) -> String {

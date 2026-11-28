@@ -323,10 +323,13 @@ fn identical_input_builds_identical_bytes() {
 #[test]
 fn a_large_outcome_list_is_counted_and_stays_under_the_body_limit() {
     // Both budgeted lists overflow, and the repository name is the longest the grammar admits.
+    // One failure comes last, past the budget, and must still be named.
     let total = 10_000;
-    let outcomes = (0..total)
+    let mut outcomes: Vec<VerificationOutcome> = (0..total)
         .map(|index| outcome(&format!("tool{index:07}"), Some(0), 1))
         .collect();
+    outcomes.push(outcome("failing-check", Some(1), 1));
+    let recorded = total + 1;
     let mut input = evidence(outcomes);
     input.repo = RepoSlug::parse(&"a".repeat(39), &"b".repeat(100)).unwrap();
     input.ci_run_ids = (0..total)
@@ -336,6 +339,8 @@ fn a_large_outcome_list_is_counted_and_stays_under_the_body_limit() {
     let body = build(input).unwrap();
 
     assert!(body.len() <= MAX_PR_BODY_BYTES);
+    assert!(body.contains("Command results: 10000 passed, 1 failed."));
+    assert!(body.contains("- failing-check - failed, exit 1, 1 ms"));
     let listed = body
         .lines()
         .filter(|line| line.starts_with("- ") && line.ends_with(" ms"))
@@ -344,11 +349,11 @@ fn a_large_outcome_list_is_counted_and_stays_under_the_body_limit() {
         .lines()
         .filter(|line| line.starts_with("- https://github.com/"))
         .count();
-    assert!(listed > 0 && listed < total);
+    assert!(listed > 0 && listed < recorded);
     assert!(linked > 0 && linked < total);
     assert!(body.contains(&format!(
-        "Verification commands recorded: {total}. Listed {listed}; {} not listed",
-        total - listed
+        "Verification commands recorded: {recorded}. Listed {listed}; {} not listed",
+        recorded - listed
     )));
     assert!(body.contains(&format!(
         "CI run links: {total}. Listed {linked}; {} not listed",
