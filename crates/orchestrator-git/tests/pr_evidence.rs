@@ -227,21 +227,25 @@ fn only_the_program_name_renders() {
 
 #[test]
 fn a_credential_shaped_program_name_is_refused_and_never_reaches_the_error() {
-    // A lowercase provider token passes the allowlist, so the credential check must refuse it.
+    // Lowercase provider tokens and short provider forms pass the allowlist, so the shared
+    // token-prefix rule must refuse them.
     let token = concat!("glp", "at-", "abcdefghijklmnopqrst");
-    let err = build(evidence(vec![
-        outcome("glab", Some(0), 1),
-        outcome(token, Some(0), 1),
-    ]))
-    .unwrap_err();
+    for program in [token, "sk-abc", "xoxa-1", "sk-proj-abcdefgh"] {
+        let err = build(evidence(vec![
+            outcome("glab", Some(0), 1),
+            outcome(program, Some(0), 1),
+        ]))
+        .unwrap_err();
 
-    assert_eq!(
-        err,
-        EvidenceError::CredentialLike {
-            field: "verification[1].program".to_owned()
-        }
-    );
-    assert!(!err.to_string().contains(token));
+        assert_eq!(
+            err,
+            EvidenceError::CredentialLike {
+                field: "verification[1].program".to_owned()
+            },
+            "{program}"
+        );
+        assert!(!err.to_string().contains(program));
+    }
 }
 
 #[test]
@@ -364,9 +368,20 @@ fn ci_run_ids_become_run_links_and_none_is_stated() {
         .contains("No CI run links were supplied"));
 
     input.ci_run_ids = vec![42];
-    let body = build(input).unwrap();
-
+    let body = build(input.clone()).unwrap();
     assert!(body.contains("- https://github.com/mc-innersource/motif-mcao/actions/runs/42"));
+
+    // Names that contain a token fragment, but do not start with one, still get their links.
+    for name in ["CaseyJones", "surveyJS-demo", "my-npm_tools"] {
+        input.repo = RepoSlug::parse("mc-innersource", name).unwrap();
+        let body = build(input.clone()).unwrap();
+        assert!(
+            body.contains(&format!(
+                "- https://github.com/mc-innersource/{name}/actions/runs/42"
+            )),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -390,25 +405,40 @@ fn identifiers_accept_only_their_grammar() {
 
 #[test]
 fn a_credential_shaped_identifier_is_refused() {
-    // A lowercase owner passes the owner grammar, so the run links would publish the token.
-    let token = concat!("glp", "at-", "abcdefghijklmnopqrst");
+    // A provider token at the start of the owner or the repository name is refused, and the
+    // error holds none of it.
+    let glpat = concat!("glp", "at-", "abcdefghijklmnopqrst");
+    let slack = concat!("xox", "a-", "1234567890");
+    let sk_name = format!("{}{}", concat!("sk", "-"), "a".repeat(48));
 
-    let owner = RepoSlug::parse(token, "motif-mcao").unwrap_err();
-    let name = RepoSlug::parse("mc-innersource", concat!("npm", "_", "motif")).unwrap_err();
-
-    assert_eq!(
-        owner,
-        EvidenceError::CredentialLike {
-            field: "repository owner".to_owned()
-        }
-    );
-    assert_eq!(
-        name,
-        EvidenceError::CredentialLike {
-            field: "repository name".to_owned()
-        }
-    );
-    assert!(!owner.to_string().contains(token));
+    let cases = [
+        (
+            RepoSlug::parse(glpat, "motif-mcao"),
+            "repository owner",
+            glpat,
+        ),
+        (
+            RepoSlug::parse(slack, "motif-mcao"),
+            "repository owner",
+            slack,
+        ),
+        (
+            RepoSlug::parse("mc-innersource", &sk_name),
+            "repository name",
+            sk_name.as_str(),
+        ),
+    ];
+    for (result, field, secret) in cases {
+        let err = result.unwrap_err();
+        assert_eq!(
+            err,
+            EvidenceError::CredentialLike {
+                field: field.to_owned()
+            },
+            "{secret}"
+        );
+        assert!(!err.to_string().contains(secret));
+    }
 }
 
 #[test]

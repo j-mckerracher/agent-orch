@@ -2,12 +2,12 @@
 //!
 //! The body is generated from typed fields only, so no text returned by a cloud
 //! run reaches it. Identifiers parse into newtypes that accept one grammar each.
-//! The owner and the repository name also refuse a credential shape, because
-//! their grammars admit lowercase letters, digits and hyphens.
+//! The owner and the repository name also refuse a token prefix at their start,
+//! because their grammars admit lowercase letters, digits and hyphens.
 //!
 //! A verification command renders as its program name and nothing else. The name
 //! must match an allowlist: a lowercase `[a-z][a-z0-9-]*` word of at most
-//! `MAX_COMMAND_WORD_BYTES` bytes, with no credential shape. Arguments and
+//! `MAX_COMMAND_WORD_BYTES` bytes, with no token prefix at its start. Arguments and
 //! subcommands have no field in the input, so they never render. A value that
 //! fails a check refuses the whole build, and the error names the field but never
 //! the value. The build refuses rather than redacts: a redacted body would look
@@ -24,6 +24,7 @@ mod template;
 use std::num::NonZeroU32;
 
 use crate::verification::CommandStatus;
+use orchestrator_core::memory::starts_with_token_prefix;
 use orchestrator_core::work_item::{is_jira_key, is_owner, is_repo};
 use thiserror::Error;
 
@@ -46,27 +47,6 @@ const COMMAND_WORD_BODY_BYTES: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-";
 const JIRA_BROWSE_URL: &str = "https://mccdh.atlassian.net/browse/";
 /// Prefix of the CI run links in the Workflow Runs section.
 const GITHUB_URL: &str = "https://github.com/";
-/// Credential prefixes in the forms providers issue them. A value is refused when
-/// it contains one anywhere, matched case-sensitively.
-const CREDENTIAL_PREFIXES: &[&str] = &[
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "ghr_",
-    "github_pat_",
-    "glpat-",
-    "npm_",
-    "eyJ",
-    "AKIA",
-    "AIza",
-    "ya29.",
-    "xoxb-",
-    "xoxp-",
-    "sk-ant-",
-    "sk-proj-",
-    "-----BEGIN",
-];
 /// The fixed Testing line. The cloud manifest marks its tests as self-reported.
 const SELF_REPORTED_LINE: &str = "Tests were self-reported by the cloud run. The manifest marks them `self-reported` and `independent_verification` is false, so they are not independent verification.";
 /// Stated under the verification list. Each command is shown by its program name only,
@@ -136,10 +116,10 @@ impl RepoSlug {
         if !(is_owner(owner) && is_repo(name)) {
             return Err(EvidenceError::InvalidIdentifier { kind: "repository" });
         }
-        // Both grammars admit lowercase letters, digits and hyphens, so a provider
-        // token can pass them, and the run links would then publish it.
+        // Both grammars admit lowercase letters, digits and hyphens, so a provider token
+        // can pass them and the run links would publish it. The shared rule checks the start.
         for (field, value) in [("repository owner", owner), ("repository name", name)] {
-            if is_credential_shaped(value) {
+            if starts_with_token_prefix(value) {
                 return Err(EvidenceError::CredentialLike {
                     field: field.to_owned(),
                 });
@@ -396,7 +376,7 @@ fn screen_word(word: &str, field: impl FnOnce() -> String) -> Result<&str, Evide
     if !is_command_word(word) {
         return Err(EvidenceError::InvalidCommandWord { field: field() });
     }
-    if is_credential_shaped(word) {
+    if starts_with_token_prefix(word) {
         return Err(EvidenceError::CredentialLike { field: field() });
     }
     Ok(word)
@@ -415,14 +395,6 @@ fn is_command_word(word: &str) -> bool {
         }
         None => false,
     }
-}
-
-/// True when `text` contains a known credential prefix. Matching anywhere, not only at the
-/// start, fails closed.
-fn is_credential_shaped(text: &str) -> bool {
-    CREDENTIAL_PREFIXES
-        .iter()
-        .any(|prefix| text.contains(prefix))
 }
 
 fn outcome_line(outcome: &ScreenedOutcome<'_>) -> String {
