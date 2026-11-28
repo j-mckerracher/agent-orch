@@ -286,7 +286,7 @@ pub enum MergeClaim {
     Busy(MergeAttempt),
 }
 
-fn valid_sha(value: &str) -> bool {
+pub(crate) fn valid_sha(value: &str) -> bool {
     value.len() == 40
         && value
             .bytes()
@@ -896,7 +896,7 @@ async fn read_merge(
     row.as_ref().map(merge_from_row).transpose()
 }
 
-fn small(row: &SqliteRow, column: &str) -> Result<u32, StoreError> {
+pub(crate) fn small(row: &SqliteRow, column: &str) -> Result<u32, StoreError> {
     let value: i64 = row.try_get(column)?;
     u32::try_from(value).map_err(|_| corrupt(format!("{column} is out of range")))
 }

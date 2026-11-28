@@ -65,6 +65,7 @@ mod sqlite_conversations;
 mod sqlite_coordinators;
 mod sqlite_delivery;
 mod sqlite_grants;
+mod sqlite_handoff;
 mod sqlite_history;
 mod sqlite_holds;
 mod sqlite_lineage;
@@ -108,6 +109,9 @@ pub use sqlite_coordinators::{
 };
 pub use sqlite_delivery::{DeliveryOutcome, DeliveryStepRecord};
 pub use sqlite_grants::{GrantClaimError, GrantError, GrantEvent, GrantEventKind, GrantOutcome};
+pub use sqlite_handoff::{
+    HandoffBinding, HandoffClaim, HandoffError, HandoffReceipt, HandoffState, HANDOFF_PAGE_SIZE,
+};
 pub use sqlite_history::{AuditRecord, ClearOutcome, CoordinatorChange, CoordinatorScope};
 pub use sqlite_holds::{DecisionHold, HoldError, HoldState, HoldSubject};
 pub use sqlite_lineage::{LineageError, LineageRelation, TaskLineage};
