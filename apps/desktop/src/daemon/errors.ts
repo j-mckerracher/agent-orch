@@ -253,8 +253,8 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
     nextStep: "Check the agent's output before sending the message again.",
   },
   "capacity-exhausted": {
-    reason: "The cloud has no free run or upload slot right now.",
-    nextStep: "Wait for a run to finish, then try again. Nothing was created.",
+    reason: "The cloud has no free slot, or an upload for this task is already running.",
+    nextStep: "This request created nothing. Refresh the task before you retry, since a running upload may still create its run.",
   },
   internal: {
     reason: "The daemon reported an internal error.",
