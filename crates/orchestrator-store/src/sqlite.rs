@@ -38,6 +38,8 @@ pub struct SqliteStore {
     /// Where the next request-row sweep resumes (`release_finished_cloud_requests`). Kept in memory: after a restart
     /// the sweep starts from the first row.
     pub(crate) cloud_sweep_cursor: AtomicI64,
+    /// The rowid boundary of the sweep pass in progress, or 0 when no pass is in progress.
+    pub(crate) cloud_sweep_pass_end: AtomicI64,
 }
 
 impl SqliteStore {
@@ -79,6 +81,7 @@ impl SqliteStore {
                     sender: Some(sender),
                     worker: Some(worker),
                     cloud_sweep_cursor: AtomicI64::new(0),
+                    cloud_sweep_pass_end: AtomicI64::new(0),
                 })
             }
             Err(error) => {

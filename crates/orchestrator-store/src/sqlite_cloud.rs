@@ -22,10 +22,12 @@ const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
 const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
      WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? AND rowid > ? \
      ORDER BY rowid LIMIT ?";
-/// The last rowid of one sweep page: the page is the first `?` request rows after rowid `?`, in rowid order. Null when
-/// no row lies after it, which ends the sweep.
+/// The highest rowid among the request rows, or null when there is none. It bounds one sweep pass.
+const CLOUD_REQUEST_MAX_ROWID_SQL: &str = "SELECT MAX(rowid) FROM cloud_requests";
+/// The last rowid of one sweep page: the page is the first `?` request rows after rowid `?` and up to rowid `?`, in
+/// rowid order. Null when no row lies in that range, which ends the pass.
 const CLOUD_REQUEST_PAGE_END_SQL: &str = "SELECT MAX(rowid) FROM \
-     (SELECT rowid FROM cloud_requests WHERE rowid > ? ORDER BY rowid LIMIT ?)";
+     (SELECT rowid FROM cloud_requests WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?)";
 /// Deletes the request rows of one page whose task is finished and whose run is recorded. A row with no run is an
 /// unresolved submit: its uuid may be the only handle on a remote run, so it stays. The rowid range keeps the scan to
 /// the page, and the `EXISTS` probes each row's task by its primary key.
@@ -172,30 +174,48 @@ impl SqliteStore {
     /// restarted daemon still resumes it.
     pub fn release_finished_cloud_requests(&self, limit: usize) -> Result<usize, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let after = self.cloud_sweep_cursor.load(Ordering::Relaxed);
+        let cursor = self.cloud_sweep_cursor.load(Ordering::Relaxed);
+        let pass_end = self.cloud_sweep_pass_end.load(Ordering::Relaxed);
         let succeeded = encode(&TaskState::Succeeded)?;
         let cancelled = encode(&TaskState::Cancelled)?;
-        let (end, deleted) = self.call(move |pool| async move {
-            let end: Option<i64> = sqlx::query_scalar(CLOUD_REQUEST_PAGE_END_SQL)
+        let (cursor, pass_end, deleted) = self.call(move |pool| async move {
+            // A pass covers the rows that exist when it starts. A row that arrives later has a higher rowid, so it
+            // waits for the next pass and cannot keep this pass from ending.
+            let (after, end) = if pass_end == 0 {
+                let max: Option<i64> = sqlx::query_scalar(CLOUD_REQUEST_MAX_ROWID_SQL)
+                    .fetch_one(&pool)
+                    .await?;
+                (0, max.unwrap_or(0))
+            } else {
+                (cursor, pass_end)
+            };
+            if end == 0 {
+                return Ok((0, 0, 0));
+            }
+            let page_end: Option<i64> = sqlx::query_scalar(CLOUD_REQUEST_PAGE_END_SQL)
                 .bind(after)
+                .bind(end)
                 .bind(limit)
                 .fetch_one(&pool)
                 .await?;
-            let deleted = match end {
-                Some(end) => sqlx::query(RELEASE_FINISHED_CLOUD_REQUESTS_SQL)
-                    .bind(after)
-                    .bind(end)
-                    .bind(succeeded)
-                    .bind(cancelled)
-                    .execute(&pool)
-                    .await?
-                    .rows_affected(),
-                None => 0,
+            // No row is left in this pass: it is over, and the next call starts another.
+            let Some(page_end) = page_end else {
+                return Ok((0, 0, 0));
             };
-            Ok((end, deleted))
+            let deleted = sqlx::query(RELEASE_FINISHED_CLOUD_REQUESTS_SQL)
+                .bind(after)
+                .bind(page_end)
+                .bind(succeeded)
+                .bind(cancelled)
+                .execute(&pool)
+                .await?
+                .rows_affected();
+            // The page reaching the boundary ends the pass; otherwise the next call continues from the page's end.
+            let pass_end = if page_end >= end { 0 } else { end };
+            Ok((page_end, pass_end, deleted))
         })?;
-        self.cloud_sweep_cursor
-            .store(end.unwrap_or(0), Ordering::Relaxed);
+        self.cloud_sweep_cursor.store(cursor, Ordering::Relaxed);
+        self.cloud_sweep_pass_end.store(pass_end, Ordering::Relaxed);
         Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
     }
 

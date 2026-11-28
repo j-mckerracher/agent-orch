@@ -453,3 +453,51 @@ fn a_retry_is_refused_for_a_recorded_run_and_keeps_an_interrupted_upload_id() {
         Some("uuid-first")
     );
 }
+
+#[test]
+fn a_sweep_row_that_arrives_mid_pass_waits_for_the_next_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    admit(
+        &store,
+        &cloud_contract("done-1", Some(ExecutionTarget::Cloud)),
+    );
+    store.ensure_cloud_request("done-1", "uuid-first").unwrap();
+    admit(
+        &store,
+        &cloud_contract("queued-1", Some(ExecutionTarget::Cloud)),
+    );
+    store
+        .ensure_cloud_request("queued-1", "uuid-first")
+        .unwrap();
+    try_sql(
+        &path,
+        "UPDATE cloud_requests SET run_id = 'run-1' WHERE task_id = 'done-1'",
+    );
+    store.cancel_cloud_task("done-1", "test").unwrap();
+
+    // The pass covers rows 1 and 2, one row per call: it releases done-1, then finds queued-1 and ends.
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 1);
+    // done-2 arrives after the pass started, beyond its boundary, so the pass ends without it.
+    admit(
+        &store,
+        &cloud_contract("done-2", Some(ExecutionTarget::Cloud)),
+    );
+    store.ensure_cloud_request("done-2", "uuid-second").unwrap();
+    try_sql(
+        &path,
+        "UPDATE cloud_requests SET run_id = 'run-2' WHERE task_id = 'done-2'",
+    );
+    store.cancel_cloud_task("done-2", "test").unwrap();
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 0);
+    // The next pass starts at the new boundary: queued-1 is unfinished, so that call releases nothing, and then
+    // done-2 is released.
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 0);
+    assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 1);
+    assert_eq!(store.cloud_request_uuid("done-2").unwrap(), None);
+    assert_eq!(
+        store.cloud_request_uuid("queued-1").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+}
