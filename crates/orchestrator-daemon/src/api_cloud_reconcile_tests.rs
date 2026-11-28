@@ -598,6 +598,44 @@ fn a_candidate_slot_switched_to_another_branch_is_refused_before_any_write() {
 }
 
 #[test]
+fn a_reset_candidate_slot_holds_no_stale_untracked_or_ignored_files() {
+    let c = candidate();
+    c.fake.import_answers([Imported::Review(c.review_ref())]);
+    c.import();
+    let approval_id = c.grant();
+    prepare_candidate(
+        &c.store,
+        "task-1",
+        &approval_id,
+        &AtomicBool::new(false),
+        |_, id, _| provision_at_base(&c.repo, &c.base, &c.root, id),
+    )
+    .unwrap();
+    let workspace = c.store.workspaces_for_task("task-1").unwrap().remove(0);
+    let slot = Path::new(&workspace.path);
+    // Leftovers of an interrupted check: an untracked file and an ignored output.
+    std::fs::create_dir_all(c.repo.join(".git").join("info")).unwrap();
+    std::fs::write(
+        c.repo.join(".git").join("info").join("exclude"),
+        "ignored.log\n",
+    )
+    .unwrap();
+    std::fs::write(slot.join("stale.txt"), "left by an interrupted check").unwrap();
+    std::fs::write(slot.join("ignored.log"), "ignored output").unwrap();
+
+    prepare_candidate(
+        &c.store,
+        "task-1",
+        &approval_id,
+        &AtomicBool::new(false),
+        |_, _, _| panic!("an existing workspace is reused, not provisioned"),
+    )
+    .unwrap();
+    assert!(!slot.join("stale.txt").exists());
+    assert!(!slot.join("ignored.log").exists());
+}
+
+#[test]
 fn an_ungranted_candidate_is_neither_provisioned_nor_reset() {
     let c = candidate();
     c.fake.import_answers([Imported::Review(c.review_ref())]);

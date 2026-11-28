@@ -393,23 +393,52 @@ fn switch_to_new_branch(path: &Path, branch: &str, sha: &str) -> Result<(), Erro
     Ok(())
 }
 
-/// Points the branch checked out in the slot at `path` at `sha`, files included. For a slot the daemon
-/// provisioned for one attempt that holds no work of its own: the reset discards whatever the slot holds.
+/// Points the branch checked out in the slot at `path` at `sha`, files included, and removes what the slot
+/// holds beyond that commit: untracked and ignored files, so a check starts from a clean tree. For a slot the
+/// daemon provisioned for one attempt that holds no work of its own: the reset discards whatever the slot holds.
 /// A slot that no longer has `branch` checked out belongs to another lease, so nothing is written to it.
 pub fn reset_slot_to(path: &Path, branch: &str, sha: &str) -> Result<(), Error> {
-    let head = slot_git("read slot branch", path, ["symbolic-ref", "--quiet", "HEAD"]).ok();
+    let head = slot_git(
+        "read slot branch",
+        path,
+        ["symbolic-ref", "--quiet", "HEAD"],
+    )
+    .ok();
     if head.as_deref() != Some(format!("refs/heads/{branch}").as_str()) {
         return Err(Error::SlotDisplaced {
             path: path.to_path_buf(),
             branch: branch.to_owned(),
         });
     }
-    slot_git(
-        "reset slot to commit",
+    let guard = ReviewGuard::for_repository(&Repository::new(path)?)?;
+    guarded_slot_git(
+        &guard,
         path,
+        "reset slot to commit",
         ["reset", "--hard", "--quiet", sha],
-    )
-    .map(|_| ())
+    )?;
+    guarded_slot_git(&guard, path, "clean slot", ["clean", "-ffdx", "--quiet"])
+}
+
+/// [`slot_git`] under `guard`, so the run applies the repository's own attributes and filters and nothing
+/// from the laptop's configuration.
+fn guarded_slot_git<const N: usize>(
+    guard: &ReviewGuard,
+    path: &Path,
+    step: &'static str,
+    args: [&str; N],
+) -> Result<(), Error> {
+    let mut command = slot_git_command(path);
+    guard.apply(&mut command);
+    let output = command.args(args).output()?;
+    if !output.status.success() {
+        return Err(Error::Git {
+            step,
+            status: output.status,
+            stderr: stderr_detail(&output.stderr),
+        });
+    }
+    Ok(())
 }
 
 /// True when git reports that the branch already exists, i.e. a concurrent
