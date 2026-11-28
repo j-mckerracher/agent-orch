@@ -379,3 +379,25 @@ fn an_expired_request_uuid_rotates_once_and_a_stale_rotation_is_refused() {
         Some("uuid-second")
     );
 }
+
+#[test]
+fn a_finished_tasks_request_row_is_released_a_page_at_a_time_and_an_unfinished_one_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    for id in ["done-1", "done-2", "done-3", "queued-1"] {
+        admit(&store, &cloud_contract(id, Some(ExecutionTarget::Cloud)));
+        store.ensure_cloud_request(id, "uuid-first").unwrap();
+    }
+    for id in ["done-1", "done-2", "done-3"] {
+        store.cancel_cloud_task(id, "test").unwrap();
+    }
+
+    assert_eq!(store.purge_finished_cloud_requests(2).unwrap(), 2);
+    assert_eq!(store.purge_finished_cloud_requests(2).unwrap(), 1);
+    assert_eq!(store.purge_finished_cloud_requests(2).unwrap(), 0);
+    assert_eq!(store.cloud_request_uuid("done-1").unwrap(), None);
+    assert_eq!(
+        store.cloud_request_uuid("queued-1").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+}

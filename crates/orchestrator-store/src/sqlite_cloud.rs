@@ -20,6 +20,12 @@ const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
 const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
      WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? AND rowid > ? \
      ORDER BY rowid LIMIT ?";
+/// The request rows of finished tasks, at most the bound given last. Finished means `Succeeded` or `Cancelled`, the
+/// states `TaskState::is_terminal` names. The join reads each row's task through its primary key.
+const PURGE_FINISHED_CLOUD_REQUESTS_SQL: &str = "DELETE FROM cloud_requests WHERE rowid IN (\
+     SELECT cloud_requests.rowid FROM cloud_requests \
+     JOIN tasks ON tasks.id = cloud_requests.task_id \
+     WHERE tasks.state IN (?, ?) LIMIT ?)";
 
 impl SqliteStore {
     /// How many tasks in `state` target the cloud, stopped at `cap + 1`. The count is exact up to
@@ -150,6 +156,24 @@ impl SqliteStore {
             .execute(&pool)
             .await?;
             Ok(updated.rows_affected() == 1)
+        })
+    }
+
+    /// Deletes up to `limit` request rows whose task is finished. Such a task is never queued again, so its id is
+    /// never replayed; a row of an unfinished task stays, so a restarted daemon still resumes it. The caller pages by
+    /// calling again while the count reaches `limit`.
+    pub fn purge_finished_cloud_requests(&self, limit: usize) -> Result<usize, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let succeeded = encode(&TaskState::Succeeded)?;
+        let cancelled = encode(&TaskState::Cancelled)?;
+        self.call(move |pool| async move {
+            let deleted = sqlx::query(PURGE_FINISHED_CLOUD_REQUESTS_SQL)
+                .bind(succeeded)
+                .bind(cancelled)
+                .bind(limit)
+                .execute(&pool)
+                .await?;
+            Ok(usize::try_from(deleted.rows_affected()).unwrap_or(usize::MAX))
         })
     }
 

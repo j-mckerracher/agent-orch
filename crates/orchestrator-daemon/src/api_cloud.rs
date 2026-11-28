@@ -21,8 +21,8 @@ use super::projects_defaults::envelope_for;
 use super::*;
 use crate::executor::{CloudConfig, CloudRunSettingsError, ExecutorConfig, Inner};
 use orchestrator_cloud::limits::{
-    CLOUD_DISPATCH_PAGE_SIZE, CLOUD_RUNTIME_SECONDS, CLOUD_SUBMIT_ATTEMPTS,
-    CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
+    CLOUD_DISPATCH_PAGE_SIZE, CLOUD_REQUEST_PURGE_PAGE, CLOUD_RUNTIME_SECONDS,
+    CLOUD_SUBMIT_ATTEMPTS, CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
 };
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, StoreError, TaskRecord};
@@ -106,8 +106,8 @@ impl DaemonApi {
     }
 
     /// Starts a cloud run for a queued cloud task (DPES-882 decision 008). The call names the task, and the daemon
-    /// derives every other submit value. Keep the `request_uuid` across retries: after a lost answer, the same id
-    /// replays the run it made.
+    /// derives every other submit value. The daemon owns the request id: a call that names none gets the id its
+    /// task holds, so a retry after a lost answer or a restart replays the run it made.
     pub(super) fn cloud_submit(&self, params: Value) -> Result<Value, RpcError> {
         let params: SubmitParams = parse_params(params)?;
         self.submit_cloud_run_for_task(&params)
@@ -522,14 +522,22 @@ impl DaemonApi {
             .map_err(map_store_error)?;
         let run_id = self.store.cloud_run_id(task_id).map_err(map_store_error)?;
         match (run_id, stored, supplied) {
-            (Some(run_id), Some(stored), Some(sent)) if sent == stored.as_str() => Ok(Some(
-                run_receipt(&run_id, &stored, &receipt_status(task.state)),
-            )),
+            // The daemon owns the id (DPES-882 decision 008): a caller that names none gets the id its task holds.
+            (Some(run_id), Some(stored), sent)
+                if sent.is_none_or(|sent| sent == stored.as_str()) =>
+            {
+                Ok(Some(run_receipt(
+                    &run_id,
+                    &stored,
+                    &receipt_status(task.state),
+                )))
+            }
             (Some(_), _, _) => Err(refused("request_uuid")),
             (None, _, _) if task.state != TaskState::Queued => Err(refused("task_id")),
             (None, Some(stored), Some(sent)) if sent != stored.as_str() => {
                 Err(refused("request_uuid"))
             }
+            // No run yet: a caller that names no id resumes under the stored one, which `ensure_cloud_request` keeps.
             (None, _, _) => Ok(None),
         }
     }
@@ -561,6 +569,14 @@ pub(super) fn dispatch_cloud_queue(
 ) {
     let caps = config.cloud_caps;
     let diag = &config.diagnostics;
+    // A finished task is never queued again, so its request row is released: one bounded page per tick (DPES-881).
+    if let Err(error) = store.purge_finished_cloud_requests(CLOUD_REQUEST_PURGE_PAGE) {
+        diag.error(
+            "cloud",
+            "cloud_request_purge_failed",
+            &[("error", &error.to_string())],
+        );
+    }
     let running = match store.count_cloud_tasks(TaskState::Running, caps.max_concurrent) {
         Ok(running) => running,
         Err(error) => {

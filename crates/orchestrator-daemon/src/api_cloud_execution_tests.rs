@@ -1588,7 +1588,7 @@ fn a_replay_answers_with_the_same_keys_and_status_as_the_first_reply() {
 }
 
 #[test]
-fn a_different_request_uuid_or_none_for_a_task_with_a_run_is_refused_by_name() {
+fn a_different_request_uuid_is_refused_by_name_and_no_request_uuid_replays_the_run() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
@@ -1615,10 +1615,9 @@ fn a_different_request_uuid_or_none_for_a_task_with_a_run_is_refused_by_name() {
         ),
         Err(refused())
     );
-    assert_eq!(
-        submit_with(&api, json!({"task_id": id}), &uploader),
-        Err(refused())
-    );
+    let replayed = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(replayed["request_uuid"], json!(first));
+    assert_eq!(replayed["run_id"], json!(RUN_ID));
     assert_eq!(uploader.sent.borrow().len(), 1);
     assert_eq!(journaled(&api, &id), before);
 }
@@ -2148,4 +2147,53 @@ fn a_dispatch_claim_refuses_the_manual_submit_and_both_paths_count_one_bound() {
     assert_eq!(uploads.lock().unwrap().len(), 1);
     drop(second);
     assert!(uploads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_submit_that_names_no_request_id_replays_the_run_its_task_already_has() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let first = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    let replayed = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(replayed, first);
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_submit_that_names_no_request_id_resumes_under_the_id_its_task_stores() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let stored = "0190f000-0000-7000-8000-00000000000a";
+    api.store.ensure_cloud_request(&id, stored).unwrap();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    let sent = uploader.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].request_uuid.as_deref(), Some(stored));
+}
+
+#[test]
+fn a_submit_that_names_a_different_id_than_its_task_holds_is_refused_and_uploads_nothing() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    api.store
+        .ensure_cloud_request(&id, "0190f000-0000-7000-8000-00000000000a")
+        .unwrap();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let refused = submit_with(
+        &api,
+        json!({"task_id": id, "request_uuid": "0190f000-0000-7000-8000-00000000000b"}),
+        &uploader,
+    );
+    assert_eq!(
+        refused,
+        Err(RpcError::InvalidParamsDetail(
+            "the cloud protocol does not accept this request_uuid".to_owned()
+        ))
+    );
+    assert!(uploader.sent.borrow().is_empty());
 }
