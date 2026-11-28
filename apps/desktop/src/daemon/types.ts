@@ -1729,13 +1729,11 @@ export interface CliGrantsRevokeResultWire {
 
 /**
  * DPES-881 `cloud.submit` params (user-only). The daemon derives every other submit value from the task and its
- * configuration, and refuses any present value that differs.
+ * configuration, and refuses any present value that differs. The daemon owns the request id, so the app names none.
  */
 export interface CloudSubmitParams {
   task_id: string;
   assignment_id?: string;
-  /** Keep one id across retries: after a lost answer, the same id replays the same run. */
-  request_uuid?: string;
 }
 
 /** `cloud.submit` result: the run the service created or replayed. */

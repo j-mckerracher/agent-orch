@@ -669,6 +669,7 @@ fn a_lost_answer_is_retried_with_the_same_uuid_and_the_same_source() {
     let receipt = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |attempt| {
             sent.push((
                 attempt.request_uuid.clone(),
@@ -680,6 +681,7 @@ fn a_lost_answer_is_retried_with_the_same_uuid_and_the_same_source() {
                 Ok(json!({"run_id": RUN_ID}))
             }
         },
+        |_| Ok(()),
         |_, _| panic!("a lost answer mints no fresh request id"),
         |pause| pauses.push(pause),
     )
@@ -697,10 +699,12 @@ fn exhausted_lost_answers_are_a_refusal_and_back_off_by_doubling() {
     let failure = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |_| {
             sent += 1;
             Err(CloudError::NoAnswer)
         },
+        |_| Ok(()),
         |_, _| panic!("no expired id"),
         |pause| pauses.push(pause),
     )
@@ -724,6 +728,7 @@ fn an_expired_request_id_is_rotated_and_the_rotated_id_is_submitted_again() {
     let receipt = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |attempt| {
             sent.push(attempt.request_uuid.clone());
             if sent.len() == 1 {
@@ -732,6 +737,7 @@ fn an_expired_request_id_is_rotated_and_the_rotated_id_is_submitted_again() {
                 Ok(json!({"run_id": RUN_ID}))
             }
         },
+        |_| Ok(()),
         |expired, fresh| {
             assert_eq!(expired, "uuid-1");
             rotated.push(fresh.to_owned());
@@ -756,10 +762,12 @@ fn a_durable_count_past_the_cap_is_refused_without_sending() {
     let failure = submit_attempts(
         &mut request,
         || Ok(CLOUD_SUBMIT_ATTEMPTS + 1),
+        || Ok(()),
         |_| {
             sent += 1;
             Ok(json!({}))
         },
+        |_| Ok(()),
         |_, _| panic!("no rotation past the cap"),
         |_| {},
     )
@@ -778,10 +786,12 @@ fn any_other_refusal_is_permanent_with_no_retry_and_no_new_uuid() {
     let failure = submit_attempts(
         &mut request,
         attempt_counter(),
+        || Ok(()),
         |_| {
             sent += 1;
             Err(http("invalid_request"))
         },
+        |_| Ok(()),
         |_, _| panic!("a permanent refusal mints no fresh request id"),
         |_| {},
     )
@@ -791,6 +801,43 @@ fn any_other_refusal_is_permanent_with_no_retry_and_no_new_uuid() {
         failure,
         LaunchFailure::Refused(CloudRefusal::SubmitRejected { .. })
     ));
+}
+
+#[test]
+fn a_send_is_not_made_when_its_outcome_cannot_be_marked_unknown() {
+    let mut request = submit_request();
+    let failure = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        || Err(LaunchFailure::Fault(RpcError::Internal)),
+        |_| panic!("no send goes out before its outcome is marked unknown"),
+        |_| Ok(()),
+        |_, _| panic!("no rotation without a marked outcome"),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(matches!(failure, LaunchFailure::Fault(RpcError::Internal)));
+}
+
+#[test]
+fn a_failed_settlement_after_an_unknown_outcome_stops_before_another_send_or_rotation() {
+    let mut request = submit_request();
+    let mut sent = 0;
+    let failure = submit_attempts(
+        &mut request,
+        attempt_counter(),
+        || Ok(()),
+        |_| {
+            sent += 1;
+            Err(CloudError::NoAnswer)
+        },
+        |_| Err(LaunchFailure::Fault(RpcError::Internal)),
+        |_, _| panic!("a launch whose outcome is unrecorded mints no fresh request id"),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(sent, 1);
+    assert!(matches!(failure, LaunchFailure::Fault(RpcError::Internal)));
 }
 
 #[test]
@@ -1745,7 +1792,7 @@ fn a_replay_answers_with_the_same_keys_and_status_as_the_first_reply() {
 }
 
 #[test]
-fn a_different_request_uuid_or_none_for_a_task_with_a_run_is_refused_by_name() {
+fn a_different_request_uuid_is_refused_by_name_and_no_request_uuid_replays_the_run() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
@@ -1772,10 +1819,9 @@ fn a_different_request_uuid_or_none_for_a_task_with_a_run_is_refused_by_name() {
         ),
         Err(refused())
     );
-    assert_eq!(
-        submit_with(&api, json!({"task_id": id}), &uploader),
-        Err(refused())
-    );
+    let replayed = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(replayed["request_uuid"], json!(first));
+    assert_eq!(replayed["run_id"], json!(RUN_ID));
     assert_eq!(uploader.sent.borrow().len(), 1);
     assert_eq!(journaled(&api, &id), before);
 }
@@ -2288,4 +2334,167 @@ fn a_dispatch_claim_refuses_the_manual_submit_and_both_paths_count_one_bound() {
     assert_eq!(uploads.lock().unwrap().len(), 1);
     drop(second);
     assert!(uploads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_submit_that_names_no_request_id_replays_the_run_its_task_already_has() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let first = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    let replayed = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(replayed, first);
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_submit_that_names_no_request_id_resumes_under_the_id_its_task_stores() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let stored = "0190f000-0000-7000-8000-00000000000a";
+    api.store.ensure_cloud_request(&id, stored).unwrap();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    let sent = uploader.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].request_uuid.as_deref(), Some(stored));
+}
+
+#[test]
+fn a_submit_that_names_a_different_id_than_its_task_holds_is_refused_and_uploads_nothing() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    api.store
+        .ensure_cloud_request(&id, "0190f000-0000-7000-8000-00000000000a")
+        .unwrap();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let refused = submit_with(
+        &api,
+        json!({"task_id": id, "request_uuid": "0190f000-0000-7000-8000-00000000000b"}),
+        &uploader,
+    );
+    assert_eq!(
+        refused,
+        Err(RpcError::InvalidParamsDetail(
+            "the cloud protocol does not accept this request_uuid".to_owned()
+        ))
+    );
+    assert!(uploader.sent.borrow().is_empty());
+}
+
+#[test]
+fn a_task_whose_lost_answers_exhausted_its_attempts_submits_again_after_a_retry() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    assert_eq!(lost.sent.borrow().len(), 3);
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let answered = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let receipt = submit_with(&api, json!({"task_id": id}), &answered).unwrap();
+    assert_eq!(receipt["run_id"], json!(RUN_ID));
+    assert_eq!(answered.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_retry_after_an_unknown_upload_or_an_unstarted_run_resends_the_same_request_id() {
+    fn refused_then_retried(refusal: fn() -> Result<Value, CloudError>) {
+        let (_repository, _directory, api) = granted_repository();
+        api.submit_task(submit_params(Some("cloud"))).unwrap();
+        let id = api.store.list().unwrap()[0].contract.id.clone();
+        let refused = Recorder::answering(refusal);
+        assert_eq!(
+            submit_with(&api, json!({"task_id": id}), &refused),
+            Err(RpcError::InvalidParamsDetail(
+                orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+            ))
+        );
+        api.store.retry_cloud_task(&id, "guard").unwrap();
+        let retried = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+        submit_with(&api, json!({"task_id": id}), &retried).unwrap();
+        assert_eq!(refused.sent.borrow().len(), 1);
+        assert_eq!(
+            retried.sent.borrow()[0].request_uuid,
+            refused.sent.borrow()[0].request_uuid
+        );
+    }
+    refused_then_retried(|| Err(http("upload_unknown")));
+    refused_then_retried(|| Err(http("start_not_accepted")));
+}
+
+#[test]
+fn a_task_only_submit_replays_its_stored_receipt_after_the_origin_is_gone() {
+    let (repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let first = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    git(repository.path(), &["remote", "remove", "origin"]);
+    let replayed = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(replayed, first);
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+#[test]
+fn an_expired_id_after_an_unknown_outcome_waits_for_settlement_instead_of_rotating() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    let stored = api.store.cloud_request_uuid(&id).unwrap();
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let expired = Recorder::answering(|| Err(http("idempotency_expired")));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &expired),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert_eq!(expired.sent.borrow().len(), 1);
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), stored);
+}
+
+#[test]
+fn lost_answers_that_exhaust_the_attempts_wait_for_settlement() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &lost),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert_eq!(lost.sent.borrow().len(), 3);
+}
+
+#[test]
+fn a_lost_answer_followed_by_a_permanent_refusal_waits_for_settlement() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let refused = Recorder::answering(|| Err(http("invalid_request")));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &refused),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert_eq!(refused.sent.borrow().len(), 1);
+    let task = api.store.get(&id).unwrap();
+    assert_eq!(
+        task.attempts
+            .last()
+            .and_then(|attempt| attempt.failure_reason.as_deref()),
+        Some(orchestrator_core::execution_guard::AWAITING_SETTLEMENT)
+    );
 }

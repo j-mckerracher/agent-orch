@@ -12,7 +12,7 @@ import type { SessionClaim, SessionSteer } from "./api";
 import { DaemonError, asDaemonError, isMissingFeature } from "./errors";
 import { mapHold } from "../sources/surfaces/holds";
 import type { HoldItem } from "../sources/surfaces/types";
-import { IdempotencyTracker, uuidV7 } from "./idempotency";
+import { IdempotencyTracker } from "./idempotency";
 import { Store } from "./store";
 import type {
   ActionsPendingWire,
@@ -173,7 +173,6 @@ export class AppData extends Store<AppDataSnapshot> {
   private readonly outputLoads = new Map<string, number>();
   private proposalsLoads = 0;
   private holdsLoads = 0;
-  private readonly cloudSubmitKeys = new IdempotencyTracker(() => uuidV7());
 
   constructor(
     private readonly connection: ConnectionManager,
@@ -540,30 +539,11 @@ export class AppData extends Store<AppDataSnapshot> {
   }
 
   /**
-   * Submits a cloud run on a connection of its own, since the daemon answers only after the upload. The request id
-   * is kept per params after any failure, even across other submissions, so a retry with the same params resumes a run
-   * the daemon may already have created. A success, or a refusal the daemon flags with `newRequestId` (one the same
-   * id can never get past), clears it, so the next submit mints a new id.
+   * Submits a cloud run on a connection of its own, since the daemon answers only after the upload. The daemon owns the
+   * request id (DPES-882): a retry names the same task, and the daemon replays the run it made or resumes its id.
    */
-  async submitCloudRun(
-    params: Omit<CloudSubmitParams, "request_uuid">,
-  ): Promise<MutationResult<CloudSubmitReceiptWire>> {
-    const scope = this.cloudSubmitScope(params);
-    const requestUuid = this.cloudSubmitKeys.keyFor(scope, JSON.stringify(params));
-    const result = await this.runCloud(() =>
-      this.connection.onSeparateConnection((api) => api.cloudSubmit({ ...params, request_uuid: requestUuid })),
-    );
-    if (result.ok || result.error.newRequestId) this.cloudSubmitKeys.settleKey(scope, requestUuid);
-    return result;
-  }
-
-  /**
-   * Starts a new submission for these params: drops the request id stored for them, so the next submit mints one.
-   * Use it when the task file changed in place under the same params. The stored id is not reused, so a run the
-   * earlier id created is not resumed and a second run can result.
-   */
-  discardCloudSubmitKey(params: Omit<CloudSubmitParams, "request_uuid">): void {
-    this.cloudSubmitKeys.settle(this.cloudSubmitScope(params), null);
+  submitCloudRun(params: CloudSubmitParams): Promise<MutationResult<CloudSubmitReceiptWire>> {
+    return this.runCloud(() => this.connection.onSeparateConnection((api) => api.cloudSubmit(params)));
   }
 
   /** One cloud run's status. */
@@ -587,11 +567,6 @@ export class AppData extends Store<AppDataSnapshot> {
     } catch (error) {
       return { ok: false, error: asDaemonError(error) };
     }
-  }
-
-  /** The scope that stores a cloud submit's request id: one per set of params. */
-  private cloudSubmitScope(params: Omit<CloudSubmitParams, "request_uuid">): string {
-    return `cloud.submit:${JSON.stringify(params)}`;
   }
 
   /** Records that a finished task's undelivered work is not wanted (DPES-1108), so archive can take it. User-only. */

@@ -25,6 +25,13 @@ describe("cloud runs list", () => {
       { runId: "run_a", state: "done" },
     ]);
   });
+
+  it("keeps a run's service state when a receipt records none", () => {
+    const store = new CloudRunsStore();
+    store.record("run_a", "failed");
+    store.record("run_a", null);
+    expect(store.getSnapshot().runs).toEqual([{ runId: "run_a", state: "failed" }]);
+  });
 });
 
 describe("cloud log window", () => {

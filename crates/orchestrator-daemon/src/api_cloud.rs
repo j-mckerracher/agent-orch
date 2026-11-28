@@ -25,8 +25,8 @@ use super::projects_defaults::envelope_for;
 use super::*;
 use crate::executor::{unix_now_ms, CloudConfig, CloudRunSettingsError, ExecutorConfig, Inner};
 use orchestrator_cloud::limits::{
-    CLOUD_DISPATCH_PAGE_SIZE, CLOUD_RUNTIME_SECONDS, CLOUD_SUBMIT_ATTEMPTS,
-    CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
+    CLOUD_DISPATCH_PAGE_SIZE, CLOUD_REQUEST_SWEEP_PAGE, CLOUD_RUNTIME_SECONDS,
+    CLOUD_SUBMIT_ATTEMPTS, CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
 };
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, StoreError, TaskRecord};
@@ -63,6 +63,25 @@ pub(super) struct SubmitParams {
     max_runtime_seconds: Option<u64>,
     workflow_correlation: Option<String>,
     origin_repository: Option<String>,
+}
+
+impl SubmitParams {
+    /// Whether the submit names no value but its task and, optionally, its request id: the daemon derives every other
+    /// value (DPES-882 decision 008).
+    fn names_only_the_task(&self) -> bool {
+        self.assignment_id.is_none()
+            && self.repo.is_none()
+            && self.commit.is_none()
+            && self.task_file.is_none()
+            && self.target.is_none()
+            && self.harness.is_none()
+            && self.model.is_none()
+            && self.thinking.is_none()
+            && self.toolchain_profile.is_none()
+            && self.max_runtime_seconds.is_none()
+            && self.workflow_correlation.is_none()
+            && self.origin_repository.is_none()
+    }
 }
 
 #[derive(Deserialize)]
@@ -120,8 +139,8 @@ impl DaemonApi {
     }
 
     /// Starts a cloud run for a queued cloud task (DPES-882 decision 008). The call names the task, and the daemon
-    /// derives every other submit value. Keep the `request_uuid` across retries: after a lost answer, the same id
-    /// replays the run it made.
+    /// derives every other submit value. The daemon owns the request id: a call that names none gets the id its
+    /// task holds, so a retry after a lost answer or a restart replays the run it made.
     pub(super) fn cloud_submit(&self, params: Value) -> Result<Value, RpcError> {
         let params: SubmitParams = parse_params(params)?;
         self.submit_cloud_run_for_task(&params)
@@ -439,6 +458,25 @@ const START_NOT_ACCEPTED: &str = "start_not_accepted";
 const NEW_REQUEST_ID_CODES: [&str; 3] =
     ["idempotency_expired", "upload_unknown", START_NOT_ACCEPTED];
 
+/// Whether a refused submit may have left a run under the stored request id, so only the cloud's settlement can say
+/// what happened: an upload that answered unknown, or a create that answered while its start did not (`cloud_error`
+/// maps the same two cases). Such a submit is not retried under a new id.
+fn awaits_settlement(error: &CloudError) -> bool {
+    match error {
+        CloudError::Http {
+            status: 200..=299,
+            retryable: false,
+            ..
+        } => true,
+        CloudError::Http {
+            code,
+            retryable: false,
+            ..
+        } => code == "upload_unknown" || code == START_NOT_ACCEPTED,
+        _ => false,
+    }
+}
+
 /// Maps a cloud failure to the IPC failure. A refusal and a service's typed code are safe to show,
 /// so they travel as the detail. Anything unexpected is `Internal`, and its cause goes to
 /// diagnostics. A submit whose answer was lost is `Internal` as well: retry it with the same
@@ -512,6 +550,9 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         ),
         CloudRefusal::SubmitRejected { .. } => {
             RpcError::InvalidParamsDetail("the cloud refused the submit".to_owned())
+        }
+        CloudRefusal::AwaitingSettlement => {
+            RpcError::InvalidParamsDetail(execution_guard::AWAITING_SETTLEMENT.to_owned())
         }
     }
 }
@@ -632,6 +673,9 @@ impl DaemonApi {
         request: &SubmitParams,
         connect: impl FnOnce() -> Result<U, RpcError>,
     ) -> Result<Value, RpcError> {
+        if let Some(receipt) = self.replayed_task_only_receipt(request)? {
+            return Ok(receipt);
+        }
         ensure_transfer_configured(&self.config.cloud)?;
         check_request_uuid(request.request_uuid.as_deref()).map_err(cloud_refusal)?;
         let task_id = request.task_id.as_str();
@@ -725,6 +769,28 @@ impl DaemonApi {
         }
     }
 
+    /// A task-only submit whose task already holds a run answers with that run's receipt (DPES-881). It needs no
+    /// transfer setting and reads no repository, so it is answered before those checks. The task's target and the
+    /// grant still apply, and so does the caller's `request_uuid`. `None` sends the submit on to the full checks.
+    fn replayed_task_only_receipt(
+        &self,
+        request: &SubmitParams,
+    ) -> Result<Option<Value>, RpcError> {
+        if !request.names_only_the_task() {
+            return Ok(None);
+        }
+        let task_id = request.task_id.as_str();
+        let Ok(task) = self.store.get(task_id) else {
+            return Ok(None);
+        };
+        let has_run = matches!(self.store.cloud_run_id(task_id), Ok(Some(_)));
+        if task.contract.execution_target != Some(ExecutionTarget::Cloud) || !has_run {
+            return Ok(None);
+        }
+        self.cloud_grant(&task.contract.project_id, task.contract.kind)?;
+        self.replay_or_refuse(&task, request.request_uuid.as_deref())
+    }
+
     /// The checks a submit makes before any upload (DPES-882 decision 008). A task whose run exists answers with that
     /// run's receipt when the caller's `request_uuid` is the id the run was made under; any other id, or none, is
     /// refused, since it would not replay. A task with no run must be queued to take one, and a caller's id that
@@ -736,20 +802,25 @@ impl DaemonApi {
     ) -> Result<Option<Value>, RpcError> {
         let task_id = task.contract.id.as_str();
         let refused = |field: &'static str| cloud_refusal(CloudRefusal::InvalidRequest { field });
-        let stored = self
+        // One read of the task's state and its request row, so the status, the uuid and the run agree (DPES-881).
+        let (state, stored, run_id) = self
             .store
-            .cloud_request_uuid(task_id)
-            .map_err(map_store_error)?;
-        let run_id = self.store.cloud_run_id(task_id).map_err(map_store_error)?;
+            .cloud_submit_snapshot(task_id)
+            .map_err(map_store_error)?
+            .ok_or_else(|| refused("task_id"))?;
         match (run_id, stored, supplied) {
-            (Some(run_id), Some(stored), Some(sent)) if sent == stored.as_str() => Ok(Some(
-                run_receipt(&run_id, &stored, &receipt_status(task.state)),
-            )),
+            // The daemon owns the id (DPES-882 decision 008): a caller that names none gets the id its task holds.
+            (Some(run_id), Some(stored), sent)
+                if sent.is_none_or(|sent| sent == stored.as_str()) =>
+            {
+                Ok(Some(run_receipt(&run_id, &stored, &receipt_status(state))))
+            }
             (Some(_), _, _) => Err(refused("request_uuid")),
-            (None, _, _) if task.state != TaskState::Queued => Err(refused("task_id")),
+            (None, _, _) if state != TaskState::Queued => Err(refused("task_id")),
             (None, Some(stored), Some(sent)) if sent != stored.as_str() => {
                 Err(refused("request_uuid"))
             }
+            // No run yet: a caller that names no id resumes under the stored one, which `ensure_cloud_request` keeps.
             (None, _, _) => Ok(None),
         }
     }
@@ -781,6 +852,14 @@ pub(super) fn dispatch_cloud_queue(
 ) {
     let caps = config.cloud_caps;
     let diag = &config.diagnostics;
+    // A finished task is never queued again, so its request row is released: one bounded page per tick (DPES-881).
+    if let Err(error) = store.release_finished_cloud_requests(CLOUD_REQUEST_SWEEP_PAGE) {
+        diag.error(
+            "cloud",
+            "cloud_request_release_failed",
+            &[("error", &error.to_string())],
+        );
+    }
     let running = match store.count_cloud_tasks(TaskState::Running, caps.max_concurrent) {
         Ok(running) => running,
         Err(error) => {
@@ -1033,6 +1112,9 @@ impl LaunchFailure {
     /// The reason the task's failure event journals.
     fn reason(&self) -> String {
         match self {
+            Self::Refused(CloudRefusal::AwaitingSettlement) => {
+                execution_guard::AWAITING_SETTLEMENT.to_owned()
+            }
             Self::Refused(refusal) => format!("{refusal:?}"),
             Self::Fault(error) => format!("{error:?}"),
         }
@@ -1320,19 +1402,84 @@ fn run_request(
 }
 
 /// Submits `request` under the retry rules, counting each attempt durably on `task_id` (DPES-882 decision 002-3).
+/// Before each send the task's record marks its outcome unknown, and a definitive refusal puts back the value it
+/// replaced (DPES-881), so an expired id is rotated only when no earlier send can have started a run.
 fn submit_with_retries<U: Uploader>(
     store: &SqliteStore,
     task_id: &str,
     request: &mut submit::SubmitRequest,
     uploader: &U,
 ) -> Result<Value, LaunchFailure> {
-    submit_attempts(
+    let unknown_before = std::cell::Cell::new(false);
+    let answer = submit_attempts(
         request,
         || store.begin_cloud_attempt(task_id).map_err(map_store_error),
+        || mark_outcome_unknown(store, task_id, &unknown_before),
         |sent| uploader.upload(sent),
+        |outcome| settle_outcome(store, task_id, unknown_before.get(), outcome),
         |expired, fresh| rotate_request_uuid(store, task_id, expired, fresh),
         |pause| uploader.pause(pause),
-    )
+    );
+    // A stored unknown outcome means an earlier send may have started a run, so neither exhausted attempts nor a
+    // later permanent refusal proves no run exists: report awaiting settlement so the UI and CLI warn the user.
+    if matches!(
+        &answer,
+        Err(LaunchFailure::Refused(
+            CloudRefusal::SubmitAttemptsExhausted { .. } | CloudRefusal::SubmitRejected { .. }
+        ))
+    ) && store.cloud_outcome_unknown(task_id).map_err(map_store_error)?
+    {
+        return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
+    }
+    answer
+}
+
+/// Marks the record before a send, so its outcome counts as unknown until it settles. The write must succeed,
+/// or the send does not go out. The value it replaces is kept in `unknown_before` for `settle_outcome`.
+fn mark_outcome_unknown(
+    store: &SqliteStore,
+    task_id: &str,
+    unknown_before: &std::cell::Cell<bool>,
+) -> Result<(), LaunchFailure> {
+    let before = store
+        .cloud_outcome_unknown(task_id)
+        .map_err(map_store_error)?;
+    unknown_before.set(before);
+    store
+        .set_cloud_outcome_unknown(task_id, true)
+        .map_err(map_store_error)?;
+    Ok(())
+}
+
+/// Settles the record after a send. A definitive refusal started no run, so the record returns to its prior value.
+/// Any other outcome leaves it set, since a run may exist under the id until one is recorded.
+fn settle_outcome(
+    store: &SqliteStore,
+    task_id: &str,
+    unknown_before: bool,
+    outcome: &Result<Value, CloudError>,
+) -> Result<(), LaunchFailure> {
+    match outcome {
+        Err(error) if refusal_starts_no_run(error) => {
+            store
+                .set_cloud_outcome_unknown(task_id, unknown_before)
+                .map_err(map_store_error)?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether a refusal proves that its send started no run. Only the service's typed refusals do; an answer that
+/// never came, a retryable refusal, and a refusal that awaits settlement all leave the outcome unknown.
+fn refusal_starts_no_run(error: &CloudError) -> bool {
+    matches!(
+        error,
+        CloudError::Http {
+            retryable: false,
+            ..
+        }
+    ) && !awaits_settlement(error)
 }
 
 /// The run id a submit's receipt names.
@@ -1399,14 +1546,19 @@ fn is_request_uuid(text: &str) -> bool {
 
 /// Submits `request` under the retry rules of DPES-882 decision 002-3. `begin` records each attempt in the
 /// store and returns the count so far, so the bound holds across a restart: past `CLOUD_SUBMIT_ATTEMPTS`
-/// the launch is refused without sending. A lost answer, or a refusal the service marks retryable, is
-/// retried with the same request id and source, after a backoff that doubles from `CLOUD_SUBMIT_BACKOFF_SECS`.
-/// An expired id is replaced by what `rotate` returns. Any other refusal is permanent.
+/// the launch is refused without sending. `mark` runs before each send and must succeed, or nothing is sent,
+/// and `settle` runs after it and may refuse the launch (DPES-881). A lost answer, or a refusal the service
+/// marks retryable, is retried with the same request id and source, after a backoff that doubles from
+/// `CLOUD_SUBMIT_BACKOFF_SECS`. An expired id is replaced by what `rotate` returns, unless `rotate` refuses it:
+/// while an earlier send's outcome is unknown, the launch ends as `AwaitingSettlement`. A refusal whose outcome
+/// awaits settlement ends the launch the same way; any other refusal is permanent.
 pub(super) fn submit_attempts(
     request: &mut submit::SubmitRequest,
     mut begin: impl FnMut() -> Result<u32, RpcError>,
+    mut mark: impl FnMut() -> Result<(), LaunchFailure>,
     mut send: impl FnMut(&submit::SubmitRequest) -> Result<Value, CloudError>,
-    mut rotate: impl FnMut(&str, &str) -> Result<String, RpcError>,
+    mut settle: impl FnMut(&Result<Value, CloudError>) -> Result<(), LaunchFailure>,
+    mut rotate: impl FnMut(&str, &str) -> Result<String, LaunchFailure>,
     mut pause: impl FnMut(Duration),
 ) -> Result<Value, LaunchFailure> {
     let mut backoff = Duration::from_secs(CLOUD_SUBMIT_BACKOFF_SECS);
@@ -1419,7 +1571,10 @@ pub(super) fn submit_attempts(
                 },
             ));
         }
-        match send(request) {
+        mark()?;
+        let outcome = send(request);
+        settle(&outcome)?;
+        match outcome {
             Ok(receipt) => return Ok(receipt),
             Err(CloudError::Http { code, .. }) if code == submit::IDEMPOTENCY_EXPIRED => {
                 let expired = request.request_uuid.clone().unwrap_or_default();
@@ -1438,6 +1593,9 @@ pub(super) fn submit_attempts(
                     backoff *= 2;
                 }
             }
+            Err(error) if awaits_settlement(&error) => {
+                return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement))
+            }
             Err(error) => {
                 return Err(LaunchFailure::Refused(CloudRefusal::SubmitRejected {
                     detail: error.to_string(),
@@ -1447,14 +1605,21 @@ pub(super) fn submit_attempts(
     }
 }
 
-/// Swaps an expired request id for `fresh` while the stored id is still `expired`. Otherwise another
-/// attempt already rotated it, so the stored id is the one to replay (DPES-882 decision 002-3).
+/// Swaps an expired request id for `fresh` while the stored id is still `expired`. Otherwise another attempt already
+/// rotated it, so the stored id is the one to replay (DPES-882 decision 002-3). An earlier send whose outcome is unknown
+/// keeps the id: a fresh one could start a second run, so the launch waits for settlement (DPES-881).
 fn rotate_request_uuid(
     store: &SqliteStore,
     task_id: &str,
     expired: &str,
     fresh: &str,
-) -> Result<String, RpcError> {
+) -> Result<String, LaunchFailure> {
+    if store
+        .cloud_outcome_unknown(task_id)
+        .map_err(map_store_error)?
+    {
+        return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
+    }
     if store
         .rotate_cloud_request_uuid(task_id, expired, fresh)
         .map_err(map_store_error)?
@@ -1464,7 +1629,7 @@ fn rotate_request_uuid(
     store
         .cloud_request_uuid(task_id)
         .map_err(map_store_error)?
-        .ok_or(RpcError::Internal)
+        .ok_or(LaunchFailure::Fault(RpcError::Internal))
 }
 
 /// The `owner/name` of the project repository's `origin` remote (DPES-882 decision 002-1). A repository

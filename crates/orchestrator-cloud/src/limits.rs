@@ -12,6 +12,9 @@ pub const CLOUD_MAX_QUEUED_TASKS: usize = 100_000;
 pub const CLOUD_SUBMIT_CONCURRENCY: usize = 2;
 /// Queued cloud tasks the dispatcher reads per keyset page.
 pub const CLOUD_DISPATCH_PAGE_SIZE: usize = 256;
+/// Request rows the dispatcher reads per tick while it releases the rows of finished cloud tasks. Each tick reads one
+/// page, so the work per tick is fixed however many cloud tasks the store holds.
+pub const CLOUD_REQUEST_SWEEP_PAGE: usize = 1024;
 /// The budget of every cloud run, in seconds. The protocol accepts 60 to 7200.
 pub const CLOUD_RUNTIME_SECONDS: u64 = 7200;
 /// The largest source archive a cloud run may upload.
