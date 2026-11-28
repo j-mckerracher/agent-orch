@@ -133,6 +133,12 @@ impl Client {
     pub fn cloud_result_import(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
+    pub fn cloud_review_checkout(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_review_release(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
     pub fn sessions_list(&mut self, _: Option<&str>) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }

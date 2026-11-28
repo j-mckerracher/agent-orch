@@ -286,6 +286,26 @@ impl Client {
         )
     }
 
+    /// `cloud.review_checkout`: imports a finished run's result as its review branch in `repo` and
+    /// checks the branch out in a pool slot. A repeat call returns the same slot.
+    pub fn cloud_review_checkout(&mut self, run_id: &str, repo: &str) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Cloud,
+            "cloud.review_checkout",
+            json!({"run_id": run_id, "repo": repo}),
+        )
+    }
+
+    /// `cloud.review_release`: returns the pool slot that holds review `branch` in `repo`. A dirty
+    /// slot stays leased, and the answer says so.
+    pub fn cloud_review_release(&mut self, repo: &str, branch: &str) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Cloud,
+            "cloud.review_release",
+            json!({"repo": repo, "branch": branch}),
+        )
+    }
+
     pub fn sessions_list(&mut self, task_id: Option<&str>) -> Result<Value, IpcError> {
         self.call_feature(
             Capability::Sessions,

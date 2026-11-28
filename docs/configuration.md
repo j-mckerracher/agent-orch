@@ -89,7 +89,7 @@ The `cloud.*` daemon methods talk to one motif-mcao-cloud service. They are user
 | --- | --- |
 | `AGENT_ORCH_CLOUD_ORIGIN` | The control API origin: `https://` and a host, with no path. Unset refuses every `cloud.*` call. |
 | `AGENT_ORCH_CLOUD_INVOKER` | The invoker service account that the daemon mints an ID token for. The token's audience is the origin. Unset refuses every `cloud.*` call. |
-| `AGENT_ORCH_CLOUD_BUCKET` | The only storage bucket the daemon accepts in a signed upload or download URL. Unset refuses `cloud.submit`, `cloud.fetch` and `cloud.result_import` before anything is sent, so no run is created. |
+| `AGENT_ORCH_CLOUD_BUCKET` | The only storage bucket the daemon accepts in a signed upload or download URL. Unset refuses `cloud.submit`, `cloud.fetch`, `cloud.result_import` and `cloud.review_checkout` before anything is sent, so no run is created. |
 | `AGENT_ORCH_CLOUD_TARGET` | The target every cloud run names. Unset or invalid refuses every cloud launch before anything is uploaded. |
 | `AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE` | The toolchain profile every cloud run names. Unset or invalid refuses every cloud launch before anything is uploaded. |
 | `AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS` | Cloud runs in flight at once. Default 1000. Accepts 1 to 10000; any other value stops the daemon from starting. |
