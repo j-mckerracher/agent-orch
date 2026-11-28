@@ -304,13 +304,13 @@ fn cloud_count_overrides_are_accepted_only_from_one_to_their_ceiling() {
     let defaults = CloudCaps::default();
     assert_eq!(CloudCaps::from_vars(environment(&[])), Ok(defaults));
     let raised = CloudCaps::from_vars(environment(&[
-        ("AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS", "10000"),
-        ("AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS", "1000000"),
+        ("AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS", "2560"),
+        ("AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS", "100000"),
     ]))
     .unwrap();
-    assert_eq!(raised.max_concurrent, 10_000);
-    assert_eq!(raised.max_queued, 1_000_000);
-    for refused in ["0", "10001", "many", "-1"] {
+    assert_eq!(raised.max_concurrent, 2_560);
+    assert_eq!(raised.max_queued, 100_000);
+    for refused in ["0", "2561", "many", "-1"] {
         assert!(
             CloudCaps::from_vars(environment(&[(
                 "AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS",
@@ -322,7 +322,7 @@ fn cloud_count_overrides_are_accepted_only_from_one_to_their_ceiling() {
     }
     assert!(CloudCaps::from_vars(environment(&[(
         "AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS",
-        "1000001"
+        "100001"
     )]))
     .is_err());
 }

@@ -3,10 +3,10 @@
 
 /// Cloud runs in flight at once. The daemon may override it from `AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS`,
 /// up to `CLOUD_OVERRIDE_CEILING_FACTOR` times this value.
-pub const CLOUD_MAX_CONCURRENT_RUNS: usize = 1000;
+pub const CLOUD_MAX_CONCURRENT_RUNS: usize = 256;
 /// Cloud tasks waiting to dispatch at once. The daemon may override it from
 /// `AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS`, up to `CLOUD_OVERRIDE_CEILING_FACTOR` times this value.
-pub const CLOUD_MAX_QUEUED_TASKS: usize = 100_000;
+pub const CLOUD_MAX_QUEUED_TASKS: usize = 10_000;
 /// Uploads in flight at once, with no daemon override. `submit` reads the whole archive into memory,
 /// so each in-flight upload may hold up to `CLOUD_SOURCE_MAX_BYTES`. Two bounds the peak to twice that.
 pub const CLOUD_SUBMIT_CONCURRENCY: usize = 2;
