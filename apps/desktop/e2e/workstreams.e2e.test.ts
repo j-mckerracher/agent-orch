@@ -18,6 +18,7 @@ const taskIds: string[] = [];
 
 const submission = (projectId: string, objective: string, dependencies: string[] = []): TaskSubmission => ({
   project_id: projectId,
+  execution_target: "local",
   parent_id: null,
   objective,
   kind: "Implement",

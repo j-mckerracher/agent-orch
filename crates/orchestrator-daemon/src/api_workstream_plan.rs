@@ -268,7 +268,9 @@ impl DaemonApi {
                 let sources = self.replaceable(&request.workstream_id, &ids)?;
                 let first = &sources[0].0.contract;
                 let compatible = sources.iter().all(|(task, _)| {
-                    task.contract.project_id == first.project_id && task.contract.kind == first.kind
+                    task.contract.project_id == first.project_id
+                        && task.contract.kind == first.kind
+                        && task.contract.execution_target == first.execution_target
                 });
                 if !compatible {
                     return Err(RpcError::InvalidParams);
