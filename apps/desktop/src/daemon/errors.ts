@@ -140,9 +140,9 @@ export const APPROVER_REQUIRED_NOTICE =
 
 /** The typed code a cloud submit answers with when its outcome awaits the cloud's settlement (DPES-881). */
 export const AWAITING_SETTLEMENT_CODE = "awaiting_settlement";
-/** What the screens say instead of that code: the upload outcome is unknown, and a retry cannot start a second run. */
+/** What the screens say instead of that code: a run may already exist, so wait for settlement rather than start over. */
 export const AWAITING_SETTLEMENT_NOTICE =
-  "the upload outcome is unknown and the run is awaiting settlement; a retry resends the same request id, so it cannot start a second run.";
+  "the upload outcome is unknown and the run is awaiting settlement, so a run may already exist. A new task would start a separate run. Wait for settlement instead.";
 
 /** The reason an attempt failed, as the screens show it: the awaiting-settlement code becomes its notice. */
 export function attemptFailureText(reason: string | undefined): string {
