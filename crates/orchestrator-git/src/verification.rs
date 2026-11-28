@@ -182,6 +182,9 @@ pub struct VerificationRequest<'a> {
     /// Set by the caller to cancel the run. A running command is killed and
     /// the remaining commands are skipped.
     pub cancel: Option<&'a AtomicBool>,
+    /// Set for a cloud candidate only: its Git reads run under the review guard, and a repository
+    /// whose shared `info/attributes` holds a rule is refused. Local tasks keep their own config.
+    pub guarded: bool,
 }
 
 /// Overall outcome of one independent verification run.
@@ -311,16 +314,17 @@ pub struct VerificationResult {
 pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> VerificationResult {
     let started_at_ms = unix_millis();
     let (worktree, guard) = match check_worktree(repository, &request) {
-        Ok(guard) => (CheckOutcome::Passed, Some(guard)),
+        Ok(guard) => (CheckOutcome::Passed, guard),
         Err(detail) => (CheckOutcome::Rejected(detail), None),
     };
-    let owned = guard.is_some();
-    let (candidate_commit, candidate) = match &guard {
-        Some(guard) => check_candidate(repository, guard, &request),
-        None => (
+    let owned = matches!(worktree, CheckOutcome::Passed);
+    let (candidate_commit, candidate) = if owned {
+        check_candidate(repository, guard.as_ref(), &request)
+    } else {
+        (
             None,
             CheckOutcome::Skipped("worktree ownership was rejected".into()),
-        ),
+        )
     };
     let candidate_matches = matches!(candidate, CheckOutcome::Passed);
     let protected_paths = if candidate_matches {
@@ -377,15 +381,16 @@ pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> Veri
     } else {
         CheckOutcome::Failed("one or more validation commands failed or were not trusted".into())
     };
-    let worktree_unchanged = match &guard {
-        Some(guard) if candidate_matches => check_candidate_unchanged(
+    let worktree_unchanged = if owned && candidate_matches {
+        check_candidate_unchanged(
             repository,
-            guard,
+            guard.as_ref(),
             request.worktree_path,
             &request.workspace.branch,
             candidate_commit.as_deref().unwrap(),
-        ),
-        _ => CheckOutcome::Skipped("no accepted candidate was available".into()),
+        )
+    } else {
+        CheckOutcome::Skipped("no accepted candidate was available".into())
     };
     let status = overall_status(
         &worktree,
@@ -414,7 +419,7 @@ pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> Veri
 fn check_worktree(
     repository: &Repository,
     request: &VerificationRequest<'_>,
-) -> Result<ReviewGuard, String> {
+) -> Result<Option<ReviewGuard>, String> {
     let workspace = request.workspace;
     if workspace.task_id != request.task_id {
         return Err(format!(
@@ -448,11 +453,16 @@ fn check_worktree(
     {
         return Err("path and branch are not registered as this repository's worktree".into());
     }
-    // Built from the slot once ownership holds: building it runs Git there.
-    let slot_repository = Repository::new(&recorded_path).map_err(|error| error.to_string())?;
-    let guard = ReviewGuard::for_repository(&slot_repository).map_err(|error| error.to_string())?;
-    let current_branch = guarded_slot_git(
-        &guard,
+    // Built from the slot once ownership holds, since building it runs Git there. Only a cloud
+    // candidate builds it; a local task keeps the repository's own configuration.
+    let guard = if request.guarded {
+        let slot_repository = Repository::new(&recorded_path).map_err(|error| error.to_string())?;
+        Some(ReviewGuard::for_repository(&slot_repository).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let current_branch = slot_read(
+        guard.as_ref(),
         &recorded_path,
         "read verification branch",
         &["branch", "--show-current"],
@@ -464,8 +474,8 @@ fn check_worktree(
             workspace.branch
         ));
     }
-    let worktree_common_dir = guarded_slot_git(
-        &guard,
+    let worktree_common_dir = slot_read(
+        guard.as_ref(),
         &recorded_path,
         "read worktree common directory",
         &["rev-parse", "--git-common-dir"],
@@ -549,10 +559,10 @@ fn registered_worktree(
 
 fn check_candidate(
     repository: &Repository,
-    guard: &ReviewGuard,
+    guard: Option<&ReviewGuard>,
     request: &VerificationRequest<'_>,
 ) -> (Option<String>, CheckOutcome) {
-    let candidate = match guarded_slot_git(
+    let candidate = match slot_read(
         guard,
         request.worktree_path,
         "resolve verification candidate",
@@ -579,7 +589,7 @@ fn check_candidate(
             )),
         );
     }
-    match guarded_slot_git(
+    match slot_read(
         guard,
         request.worktree_path,
         "check verification worktree cleanliness",
@@ -906,12 +916,12 @@ fn kill_process(child: &mut Child) {
 
 fn check_candidate_unchanged(
     repository: &Repository,
-    guard: &ReviewGuard,
+    guard: Option<&ReviewGuard>,
     worktree_path: &Path,
     expected_branch: &str,
     expected_commit: &str,
 ) -> CheckOutcome {
-    let branch = match guarded_slot_git(
+    let branch = match slot_read(
         guard,
         worktree_path,
         "recheck verification branch",
@@ -925,7 +935,7 @@ fn check_candidate_unchanged(
             "branch moved from {expected_branch:?} to {branch:?} during verification"
         ));
     }
-    let commit = match guarded_slot_git(
+    let commit = match slot_read(
         guard,
         worktree_path,
         "recheck verification candidate",
@@ -939,7 +949,7 @@ fn check_candidate_unchanged(
             "branch moved from candidate {expected_commit} to {commit} during verification"
         ));
     }
-    let status = match guarded_slot_git(
+    let status = match slot_read(
         guard,
         worktree_path,
         "recheck verification worktree cleanliness",
@@ -954,7 +964,7 @@ fn check_candidate_unchanged(
             status.replace('\n', "; ")
         ));
     }
-    let common_dir = match guarded_slot_git(
+    let common_dir = match slot_read(
         guard,
         worktree_path,
         "recheck worktree common directory",
@@ -982,13 +992,17 @@ fn check_candidate_unchanged(
     CheckOutcome::Passed
 }
 
-/// [`crate::git::slot_git`] under `guard`, for a read of the candidate worktree.
-fn guarded_slot_git(
-    guard: &ReviewGuard,
+/// [`crate::git::slot_git`] for a read of the candidate worktree. A cloud candidate reads under
+/// `guard`; a local task reads plainly, so the repository's own configuration applies to it.
+fn slot_read(
+    guard: Option<&ReviewGuard>,
     slot: &Path,
     step: &'static str,
     args: &[&str],
 ) -> Result<String, Error> {
+    let Some(guard) = guard else {
+        return crate::git::slot_git(step, slot, args);
+    };
     let stdout = guarded_slot_git_bytes(guard, slot, step, args)?;
     Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
 }
@@ -1147,6 +1161,7 @@ mod tests {
                 recorded_commit,
                 policy,
                 cancel: None,
+                guarded: true,
             },
         )
     }
@@ -1174,6 +1189,7 @@ mod tests {
                 recorded_commit: &recorded_commit,
                 policy: &policy,
                 cancel: None,
+                guarded: true,
             },
         );
 
@@ -1205,6 +1221,7 @@ mod tests {
                 recorded_commit: &recorded_commit,
                 policy: &policy,
                 cancel: None,
+                guarded: true,
             },
         );
 
@@ -1527,6 +1544,7 @@ mod tests {
                     recorded_commit: &candidate,
                     policy: &policy,
                     cancel: Some(&cancel),
+                    guarded: true,
                 },
             )
         });

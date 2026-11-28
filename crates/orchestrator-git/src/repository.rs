@@ -34,6 +34,15 @@ pub(crate) fn guarded_slot_git_bytes(
     Ok(output.stdout)
 }
 
+/// The `git status` arguments both uncommitted-path reads run with.
+const STATUS_ARGS: [&str; 5] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+];
+
 /// A validated Git repository. Operations never change the primary checkout:
 /// no branch switches, resets, or deletions of uncommitted work.
 pub struct Repository {
@@ -247,20 +256,16 @@ impl Repository {
     /// Lists the paths a work tree changes beyond its commits: edited, staged and deleted files,
     /// and untracked files. A rename lists both of its names. Ignored files are not changes.
     pub fn uncommitted_paths(&self, slot: &Path) -> Result<Vec<String>, Error> {
+        let output = crate::git::slot_git_bytes("list uncommitted files", slot, STATUS_ARGS)?;
+        Self::parse_porcelain_z(&output)
+    }
+
+    /// [`Self::uncommitted_paths`] under the review guard, for a cloud candidate: its slot may hold
+    /// code a remote worker returned, so no laptop filter or driver runs and shared rules refuse it.
+    pub fn guarded_uncommitted_paths(&self, slot: &Path) -> Result<Vec<String>, Error> {
         // From the slot, not `self`: the agent can write configuration there.
         let guard = ReviewGuard::for_repository(&Repository::new(slot)?)?;
-        let output = guarded_slot_git_bytes(
-            &guard,
-            slot,
-            "list uncommitted files",
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-            ],
-        )?;
+        let output = guarded_slot_git_bytes(&guard, slot, "list uncommitted files", &STATUS_ARGS)?;
         Self::parse_porcelain_z(&output)
     }
 
@@ -485,7 +490,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn uncommitted_paths_runs_no_configured_clean_filter() {
+    fn guarded_uncommitted_paths_runs_no_configured_clean_filter() {
         let temp = TempDir::new().unwrap();
         let root = temp.path();
         run_git(root, &["init", "-q"]);
@@ -503,6 +508,6 @@ mod tests {
         // Same bytes, new mtime: git re-hashes a.txt, and the required filter fails when it runs.
         fs::write(root.join("a.txt"), "base\n").unwrap();
         let repository = Repository::new(root).unwrap();
-        assert!(repository.uncommitted_paths(root).unwrap().is_empty());
+        assert!(repository.guarded_uncommitted_paths(root).unwrap().is_empty());
     }
 }

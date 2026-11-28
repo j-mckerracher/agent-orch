@@ -323,6 +323,7 @@ fn verify_candidate(
             recorded_commit: &candidate.sha,
             policy,
             cancel: None,
+            guarded: false,
         },
     )
 }

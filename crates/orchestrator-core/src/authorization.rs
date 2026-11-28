@@ -62,7 +62,8 @@ pub enum ActionKind {
     /// Publish a report artifact (report-only delivery).
     ReportPublish,
     /// Reset a candidate workspace to a commit a cloud run returned, and run the contract checks on
-    /// it. Nothing is delivered by it: the checks are its only effect.
+    /// it. Nothing is delivered by it: the checks are its only effect. It is not a delivery,
+    /// so its approval is `ApprovalActionKind::CandidateCheck`.
     CandidateCheck,
 }
 

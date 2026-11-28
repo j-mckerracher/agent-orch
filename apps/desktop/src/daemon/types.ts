@@ -370,7 +370,8 @@ export type ApprovalState =
 /** `ApprovalActionKind`; the delivery kind is the Rust `ActionKind` variant name. */
 export type ApprovalActionKind =
   | { type: "delivery"; kind: "LocalReviewMerge" | "PullRequestCreate" | "ReportPublish" }
-  | { type: "policy_change" };
+  | { type: "policy_change" }
+  | { type: "candidate_check" };
 
 export interface ApprovalAction {
   kind: ApprovalActionKind;

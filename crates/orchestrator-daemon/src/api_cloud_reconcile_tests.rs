@@ -14,7 +14,7 @@ use orchestrator_cloud::limits::CLOUD_RECONCILE_POLLS_PER_TICK;
 use orchestrator_cloud::Error as CloudError;
 use orchestrator_core::approval::{Approval, ApprovalState};
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
-use orchestrator_core::authorization::{self, ActionKind};
+use orchestrator_core::authorization;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -353,7 +353,7 @@ fn candidate_approvals(store: &SqliteStore, id: &str) -> Vec<Approval> {
         .unwrap()
         .into_iter()
         .filter(|approval| {
-            approval.action.kind() == ApprovalActionKind::Delivery(ActionKind::CandidateCheck)
+            approval.action.kind() == ApprovalActionKind::CandidateCheck
         })
         .collect()
 }
