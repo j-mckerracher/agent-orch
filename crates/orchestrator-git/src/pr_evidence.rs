@@ -23,7 +23,7 @@ mod template;
 
 use std::num::NonZeroU32;
 
-use crate::verification::CommandStatus;
+use crate::verification::{CommandStatus, VerificationStatus};
 use orchestrator_core::memory::starts_with_token_prefix;
 use orchestrator_core::work_item::{is_jira_key, is_owner, is_repo};
 use thiserror::Error;
@@ -168,6 +168,16 @@ pub struct VerificationOutcome {
     pub duration_ms: u64,
 }
 
+/// What the verification store recorded for one candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationRecord {
+    /// The verifier's overall result. It can be `Failed` or `Rejected` even when every
+    /// command passed, because it also covers the worktree, the candidate and the protected paths.
+    pub overall: VerificationStatus,
+    /// The commands the verifier ran, in the order it ran them.
+    pub outcomes: Vec<VerificationOutcome>,
+}
+
 /// Structured facts about one cloud-imported candidate. The body is built from these alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evidence {
@@ -180,7 +190,8 @@ pub struct Evidence {
     pub change_type: ChangeType,
     pub import_status: ImportStatus,
     pub tests: TestProvenance,
-    pub outcomes: Vec<VerificationOutcome>,
+    /// What the verification store recorded. `None` when the store has no record for the candidate.
+    pub verification: Option<VerificationRecord>,
     /// GitHub Actions run ids for the pull request's CI runs, in the order the forge lists them.
     pub ci_run_ids: Vec<u64>,
 }
@@ -202,14 +213,14 @@ pub enum EvidenceError {
 ///
 /// Pure and deterministic: identical input gives identical bytes.
 pub fn build_evidence_body(evidence: &Evidence) -> Result<String, EvidenceError> {
-    let outcomes = screen_outcomes(&evidence.outcomes)?;
+    let record = screen_record(evidence.verification.as_ref())?;
     let sections = [
         summary(evidence),
         ticket(evidence),
         plan_and_rationale(),
         type_of_change(evidence.change_type),
         changes(evidence),
-        testing(evidence.tests, &outcomes),
+        testing(evidence.tests, record.as_ref()),
         workflow_runs(evidence),
         key_decisions(evidence),
         breaking_changes(),
@@ -267,13 +278,21 @@ fn changes(evidence: &Evidence) -> String {
     )
 }
 
-fn testing(tests: TestProvenance, outcomes: &[ScreenedOutcome<'_>]) -> String {
+fn testing(tests: TestProvenance, record: Option<&ScreenedRecord<'_>>) -> String {
     let TestProvenance::SelfReportedByCloudRun = tests;
     let mut section = format!("## Testing\n\n{SELF_REPORTED_LINE}");
-    if outcomes.is_empty() {
+    let Some(record) = record else {
+        section.push_str("\n\nNo verification record was supplied for this candidate, so this body claims no check passed and no overall result.");
+        return section;
+    };
+    section.push_str(&format!(
+        "\n\nOverall verification result: {}.",
+        record.overall.as_str()
+    ));
+    if record.outcomes.is_empty() {
         section.push_str("\n\nVerification commands recorded: 0. No check outcome was supplied, so this body claims no check passed.");
     } else {
-        let lines: Vec<String> = outcomes.iter().map(outcome_line).collect();
+        let lines: Vec<String> = record.outcomes.iter().map(outcome_line).collect();
         section.push_str("\n\n");
         section.push_str(&list_block(
             "Verification commands recorded",
@@ -368,6 +387,25 @@ fn screen_outcomes(
             })
         })
         .collect()
+}
+
+/// A verification record whose command words have passed screening.
+struct ScreenedRecord<'a> {
+    overall: VerificationStatus,
+    outcomes: Vec<ScreenedOutcome<'a>>,
+}
+
+fn screen_record(
+    record: Option<&VerificationRecord>,
+) -> Result<Option<ScreenedRecord<'_>>, EvidenceError> {
+    record
+        .map(|record| {
+            Ok(ScreenedRecord {
+                overall: record.overall,
+                outcomes: screen_outcomes(&record.outcomes)?,
+            })
+        })
+        .transpose()
 }
 
 /// Returns `word` when it is a bare command word with no credential shape. The field name

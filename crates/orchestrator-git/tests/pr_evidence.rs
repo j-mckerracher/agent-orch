@@ -5,10 +5,10 @@ use std::num::NonZeroU32;
 
 use orchestrator_git::pr_evidence::{
     build_evidence_body, ChangeType, CommitSha, Evidence, EvidenceError, ImportStatus, JiraKey,
-    RepoSlug, RunId, TestProvenance, VerificationOutcome, MAX_COMMAND_WORD_BYTES,
-    MAX_PR_BODY_BYTES,
+    RepoSlug, RunId, TestProvenance, VerificationOutcome, VerificationRecord,
+    MAX_COMMAND_WORD_BYTES, MAX_PR_BODY_BYTES,
 };
-use orchestrator_git::verification::CommandStatus;
+use orchestrator_git::verification::{CommandStatus, VerificationStatus};
 
 /// Snapshot of `mc-innersource/.github` `PULL_REQUEST_TEMPLATE.md`, fetched 2026-11-28.
 const TEMPLATE: &str = include_str!("fixtures/org_pr_template.md");
@@ -27,7 +27,10 @@ fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
         change_type: ChangeType::Feat,
         import_status: ImportStatus::Verified,
         tests: TestProvenance::SelfReportedByCloudRun,
-        outcomes,
+        verification: Some(VerificationRecord {
+            overall: VerificationStatus::Passed,
+            outcomes,
+        }),
         ci_run_ids: Vec::new(),
     }
 }
@@ -442,7 +445,7 @@ fn a_credential_shaped_identifier_is_refused() {
 }
 
 #[test]
-fn a_failed_status_with_exit_zero_is_not_shown_as_passed() {
+fn failed_results_are_not_shown_as_passed() {
     let failed = VerificationOutcome {
         program: "cargo".to_owned(),
         status: CommandStatus::Failed,
@@ -453,4 +456,17 @@ fn a_failed_status_with_exit_zero_is_not_shown_as_passed() {
     let body = build(evidence(vec![failed])).unwrap();
 
     assert!(body.contains("- cargo - failed, exit 0, 7 ms"));
+
+    // The verifier can reject the worktree even when every command passed.
+    let rejected = Evidence {
+        verification: Some(VerificationRecord {
+            overall: VerificationStatus::Rejected,
+            outcomes: vec![outcome("cargo", Some(0), 7)],
+        }),
+        ..evidence(Vec::new())
+    };
+
+    let body = build(rejected).unwrap();
+
+    assert!(body.contains("Overall verification result: rejected."));
 }
