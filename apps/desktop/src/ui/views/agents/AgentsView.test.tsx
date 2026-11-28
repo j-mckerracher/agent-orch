@@ -780,14 +780,20 @@ describe("Agents, cloud workers", () => {
     expect(section.getByText("No cloud workers match the filter.")).toBeInTheDocument();
   });
 
-  it("lists cloud workers while there are no local tasks", async () => {
+  it("lists and filters cloud workers while there are no local tasks", async () => {
     const fake = new FakeDaemon();
     fake.projects = [{ id: REPO }];
     fake.tasks = [];
-    const { services } = await mountAgents(fake, { live: true });
-    act(() => services.cloudRuns.record(runId(1), "running"));
+    const { services, user } = await mountAgents(fake, { live: true });
+    act(() => {
+      services.cloudRuns.record(runId(1), "running");
+      services.cloudRuns.record(runId(2), "succeeded");
+    });
     const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
-    expect(section.getByText(runId(1))).toBeInTheDocument();
     expect(screen.getByText("No tasks")).toBeInTheDocument();
+    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(2);
+    await user.type(screen.getByRole("searchbox", { name: "Filter tasks or agents" }), "succeeded");
+    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(1);
+    expect(section.getByText(runId(2))).toBeInTheDocument();
   });
 });
