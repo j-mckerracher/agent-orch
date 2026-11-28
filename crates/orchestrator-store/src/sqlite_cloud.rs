@@ -4,6 +4,8 @@
 //! query (`tasks_by_execution_target_state`) that stops at its limit, so its work does not grow with
 //! the number of tasks.
 
+use std::sync::atomic::Ordering;
+
 use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 
 use crate::sqlite_events::append_durable_event;
@@ -20,12 +22,15 @@ const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
 const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
      WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? AND rowid > ? \
      ORDER BY rowid LIMIT ?";
-/// The request rows of finished tasks, at most the bound given last. Finished means `Succeeded` or `Cancelled`, the
-/// states `TaskState::is_terminal` names. The join reads each row's task through its primary key.
-const PURGE_FINISHED_CLOUD_REQUESTS_SQL: &str = "DELETE FROM cloud_requests WHERE rowid IN (\
-     SELECT cloud_requests.rowid FROM cloud_requests \
-     JOIN tasks ON tasks.id = cloud_requests.task_id \
-     WHERE tasks.state IN (?, ?) LIMIT ?)";
+/// The last rowid of one sweep page: the page is the first `?` request rows after rowid `?`, in rowid order. Null when
+/// no row lies after it, which ends the sweep.
+const CLOUD_REQUEST_PAGE_END_SQL: &str = "SELECT MAX(rowid) FROM \
+     (SELECT rowid FROM cloud_requests WHERE rowid > ? ORDER BY rowid LIMIT ?)";
+/// Deletes the request rows of one page whose task is finished. The rowid range keeps the scan to the page, and the
+/// `EXISTS` probes each row's task by its primary key.
+const RELEASE_FINISHED_CLOUD_REQUESTS_SQL: &str = "DELETE FROM cloud_requests \
+     WHERE rowid > ? AND rowid <= ? \
+     AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = cloud_requests.task_id AND tasks.state IN (?, ?))";
 
 impl SqliteStore {
     /// How many tasks in `state` target the cloud, stopped at `cap + 1`. The count is exact up to
@@ -159,22 +164,38 @@ impl SqliteStore {
         })
     }
 
-    /// Deletes up to `limit` request rows whose task is finished. Such a task is never queued again, so its id is
-    /// never replayed; a row of an unfinished task stays, so a restarted daemon still resumes it. The caller pages by
-    /// calling again while the count reaches `limit`.
-    pub fn purge_finished_cloud_requests(&self, limit: usize) -> Result<usize, StoreError> {
+    /// Releases the request rows of finished tasks (`Succeeded` or `Cancelled`, the states `TaskState::is_terminal`
+    /// names) in one page of a sweep over the table, and returns how many it deleted. A call reads at most `limit`
+    /// rows, from where the last call stopped; past the last row the sweep starts again from the first. A finished
+    /// task is never queued again, so its id is never replayed; a row of an unfinished task stays, so a restarted
+    /// daemon still resumes it.
+    pub fn release_finished_cloud_requests(&self, limit: usize) -> Result<usize, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let after = self.cloud_sweep_cursor.load(Ordering::Relaxed);
         let succeeded = encode(&TaskState::Succeeded)?;
         let cancelled = encode(&TaskState::Cancelled)?;
-        self.call(move |pool| async move {
-            let deleted = sqlx::query(PURGE_FINISHED_CLOUD_REQUESTS_SQL)
-                .bind(succeeded)
-                .bind(cancelled)
+        let (end, deleted) = self.call(move |pool| async move {
+            let end: Option<i64> = sqlx::query_scalar(CLOUD_REQUEST_PAGE_END_SQL)
+                .bind(after)
                 .bind(limit)
-                .execute(&pool)
+                .fetch_one(&pool)
                 .await?;
-            Ok(usize::try_from(deleted.rows_affected()).unwrap_or(usize::MAX))
-        })
+            let deleted = match end {
+                Some(end) => sqlx::query(RELEASE_FINISHED_CLOUD_REQUESTS_SQL)
+                    .bind(after)
+                    .bind(end)
+                    .bind(succeeded)
+                    .bind(cancelled)
+                    .execute(&pool)
+                    .await?
+                    .rows_affected(),
+                None => 0,
+            };
+            Ok((end, deleted))
+        })?;
+        self.cloud_sweep_cursor
+            .store(end.unwrap_or(0), Ordering::Relaxed);
+        Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
     }
 
     /// Starts a cloud task as `run_id`: `Queued -> Running`, journaled as `ExecutionStarted` with the

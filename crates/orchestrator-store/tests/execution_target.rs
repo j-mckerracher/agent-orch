@@ -392,9 +392,11 @@ fn a_finished_tasks_request_row_is_released_a_page_at_a_time_and_an_unfinished_o
         store.cancel_cloud_task(id, "test").unwrap();
     }
 
-    assert_eq!(store.purge_finished_cloud_requests(2).unwrap(), 2);
-    assert_eq!(store.purge_finished_cloud_requests(2).unwrap(), 1);
-    assert_eq!(store.purge_finished_cloud_requests(2).unwrap(), 0);
+    // Rows sweep in rowid order, two per call: the first page holds done-1 and done-2, the second holds done-3 and
+    // queued-1, and the third finds no row after queued-1, so it deletes nothing and the sweep starts over.
+    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 2);
+    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 1);
+    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 0);
     assert_eq!(store.cloud_request_uuid("done-1").unwrap(), None);
     assert_eq!(
         store.cloud_request_uuid("queued-1").unwrap().as_deref(),

@@ -21,7 +21,7 @@ use super::projects_defaults::envelope_for;
 use super::*;
 use crate::executor::{CloudConfig, CloudRunSettingsError, ExecutorConfig, Inner};
 use orchestrator_cloud::limits::{
-    CLOUD_DISPATCH_PAGE_SIZE, CLOUD_REQUEST_PURGE_PAGE, CLOUD_RUNTIME_SECONDS,
+    CLOUD_DISPATCH_PAGE_SIZE, CLOUD_REQUEST_SWEEP_PAGE, CLOUD_RUNTIME_SECONDS,
     CLOUD_SUBMIT_ATTEMPTS, CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
 };
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
@@ -570,10 +570,10 @@ pub(super) fn dispatch_cloud_queue(
     let caps = config.cloud_caps;
     let diag = &config.diagnostics;
     // A finished task is never queued again, so its request row is released: one bounded page per tick (DPES-881).
-    if let Err(error) = store.purge_finished_cloud_requests(CLOUD_REQUEST_PURGE_PAGE) {
+    if let Err(error) = store.release_finished_cloud_requests(CLOUD_REQUEST_SWEEP_PAGE) {
         diag.error(
             "cloud",
-            "cloud_request_purge_failed",
+            "cloud_request_release_failed",
             &[("error", &error.to_string())],
         );
     }
