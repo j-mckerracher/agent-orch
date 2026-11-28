@@ -2197,3 +2197,20 @@ fn a_submit_that_names_a_different_id_than_its_task_holds_is_refused_and_uploads
     );
     assert!(uploader.sent.borrow().is_empty());
 }
+
+#[test]
+fn a_retried_task_whose_run_had_started_gets_a_fresh_run_when_it_is_submitted_again() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let first = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    let failed_uuid = first["request_uuid"].as_str().unwrap().to_owned();
+    api.store
+        .fail_cloud_task(&id, "test", Some(failed_uuid.as_str()))
+        .unwrap();
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let second = submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
+    assert_ne!(second["request_uuid"], first["request_uuid"]);
+    assert_eq!(uploader.sent.borrow().len(), 2);
+}

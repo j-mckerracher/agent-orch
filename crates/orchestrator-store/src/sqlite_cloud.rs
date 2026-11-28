@@ -314,17 +314,24 @@ impl SqliteStore {
             task_id,
             TaskEvent::CancelRequested,
             vec![("reason", reason.to_owned())],
+            false,
         )
     }
 
     /// Admits a cloud task, journaling the guard verdict beside the admit (DPES-882). The verdict is
     /// the caller's: the daemon passes it only after its pre-submission guard has passed.
     pub fn admit_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
-        self.transition_cloud(task_id, TaskEvent::Admit, vec![("guard", guard.to_owned())])
+        self.transition_cloud(
+            task_id,
+            TaskEvent::Admit,
+            vec![("guard", guard.to_owned())],
+            false,
+        )
     }
 
     /// Queues a cloud task again, `Failed | VerificationFailed -> Queued`, journaling the guard verdict
     /// and the target beside the retry (DPES-882). The verdict is the caller's, as for `admit_cloud_task`.
+    /// A run that had started drops its request row, so the next submit makes a fresh run (DPES-881).
     pub fn retry_cloud_task(&self, task_id: &str, guard: &str) -> Result<AuditEvent, StoreError> {
         self.transition_cloud(
             task_id,
@@ -333,15 +340,18 @@ impl SqliteStore {
                 ("guard", guard.to_owned()),
                 ("execution_target", "cloud".to_owned()),
             ],
+            true,
         )
     }
 
-    /// One transition with its journal fields, in one transaction with the state change.
+    /// One transition with its journal fields, in one transaction with the state change. `new_attempt` also drops the
+    /// request row of a run that had started, so the next submit makes a fresh run (DPES-881).
     fn transition_cloud(
         &self,
         task_id: &str,
         event: TaskEvent,
         fields: Vec<(&'static str, String)>,
+        new_attempt: bool,
     ) -> Result<AuditEvent, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
@@ -353,6 +363,12 @@ impl SqliteStore {
             let audit =
                 apply_task_event_with_fields_in(&mut transaction, &task_id, event, &borrowed)
                     .await?;
+            if new_attempt {
+                sqlx::query("DELETE FROM cloud_requests WHERE task_id = ? AND run_id IS NOT NULL")
+                    .bind(&task_id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
             transaction.commit().await?;
             Ok(audit)
         })
