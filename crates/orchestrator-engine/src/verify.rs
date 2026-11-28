@@ -111,7 +111,7 @@ pub fn verify_attempt_bound(
         Some(index) => Some(workspaces.swap_remove(index)),
         None => workspaces.pop(),
     };
-    let judgment = judge_candidate(&task, &project, workspace.as_ref());
+    let judgment = judge_candidate(&task, &project, workspace.as_ref(), approved.is_some());
     let selected = select_checks(&task, &focused, &judgment);
     let started_at_ms = unix_millis();
     let run_id = format!("{attempt_id}-verification-{started_at_ms}");
@@ -232,6 +232,7 @@ fn verify_candidate(
                     recorded_commit: &setup.recorded_commit,
                     policy: &setup.policy,
                     cancel: Some(run.cancel),
+                    guarded: run.approved.is_some(),
                 },
             );
             Evidence::from_result(&result, gate_name(&selected.verification), &selected.record)
@@ -282,10 +283,12 @@ impl Judgment {
 
 /// Judges the candidate's full change set against the stored profile. A change set the verifier
 /// cannot read is judged as empty, which the classifier reports as unresolved, so every check runs.
+/// A cloud candidate's uncommitted files are read under the review guard; a local task's are read plainly.
 fn judge_candidate(
     task: &TaskRecord,
     project: &Project,
     workspace: Option<&Workspace>,
+    guarded: bool,
 ) -> Judgment {
     let approved = task.assignment.as_ref().map(TaskAssignment::profile);
     // An in-place task has no candidate commit to diff, and its gates are rejected in place, so the
@@ -300,7 +303,7 @@ fn judge_candidate(
             unreadable: None,
         };
     }
-    let (reassessment, unreadable) = match candidate_change_set(project, workspace) {
+    let (reassessment, unreadable) = match candidate_change_set(project, workspace, guarded) {
         Ok(paths) => (reassess(approved, &paths), None),
         Err(error) => (reassess(approved, &[]), Some(error)),
     };
@@ -316,6 +319,7 @@ fn judge_candidate(
 fn candidate_change_set(
     project: &Project,
     workspace: Option<&Workspace>,
+    guarded: bool,
 ) -> Result<Vec<String>, String> {
     let workspace = workspace.ok_or("task has no recorded workspace")?;
     let repository = Repository::new(Path::new(&project.root_path))
@@ -331,11 +335,12 @@ fn candidate_change_set(
     let mut paths = repository
         .changed_files_between(&workspace.base_commit, &candidate)
         .map_err(|error| format!("cannot list candidate commits: {error}"))?;
-    paths.extend(
-        repository
-            .uncommitted_paths(Path::new(&workspace.path))
-            .map_err(|error| format!("cannot list uncommitted files: {error}"))?,
-    );
+    let uncommitted = if guarded {
+        repository.guarded_uncommitted_paths(Path::new(&workspace.path))
+    } else {
+        repository.uncommitted_paths(Path::new(&workspace.path))
+    };
+    paths.extend(uncommitted.map_err(|error| format!("cannot list uncommitted files: {error}"))?);
     Ok(paths)
 }
 

@@ -1339,6 +1339,67 @@ mod tests {
         assert!(!marker.exists(), "the agent's pre-commit hook ran");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn reset_slot_to_runs_no_configured_required_filter() {
+        let (tmp, wts, repo, treehouse) = fixture();
+        std::fs::write(repo.path().join(".gitattributes"), "*.txt filter=broken\n").unwrap();
+        std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+        git(repo.path(), &["add", ".gitattributes", "a.txt"]);
+        git(repo.path(), &["commit", "-m", "one"]);
+        let wt = create_task_worktree(
+            &repo,
+            "filtered",
+            "HEAD",
+            &wts,
+            &BranchPrefix::default(),
+            &treehouse,
+            "filtered-workspace-1",
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("a.txt"), "two\n").unwrap();
+        git(repo.path(), &["commit", "-am", "two"]);
+        let target = git(repo.path(), &["rev-parse", "HEAD"]);
+        // Configured after the setup commits, so only the reset can reach it.
+        let marker = tmp.path().join("filter-ran");
+        let smudge = format!("touch '{}'; exit 1", marker.display());
+        git(repo.path(), &["config", "filter.broken.smudge", smudge.as_str()]);
+        git(repo.path(), &["config", "filter.broken.required", "true"]);
+
+        reset_slot_to(wt.path(), wt.branch(), &target).unwrap();
+
+        assert!(!marker.exists(), "the configured filter ran");
+        assert_eq!(std::fs::read_to_string(wt.path().join("a.txt")).unwrap(), "two\n");
+    }
+
+    #[test]
+    fn reset_slot_to_refuses_shared_attributes_before_writing() {
+        let (_tmp, wts, repo, treehouse) = fixture();
+        let wt = create_task_worktree(
+            &repo,
+            "attributed",
+            "HEAD",
+            &wts,
+            &BranchPrefix::default(),
+            &treehouse,
+            "attributed-workspace-1",
+        )
+        .unwrap();
+        let start = git(wt.path(), &["rev-parse", "HEAD"]);
+        std::fs::write(repo.path().join("base.txt"), "next\n").unwrap();
+        git(repo.path(), &["commit", "-am", "next"]);
+        let target = git(repo.path(), &["rev-parse", "HEAD"]);
+        let shared = repo.git_common_dir().join("info").join("attributes");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, "*.txt text\n").unwrap();
+
+        let error = reset_slot_to(wt.path(), wt.branch(), &target).unwrap_err();
+
+        assert!(matches!(error, Error::AttributesNotNeutralised { .. }), "{error:?}");
+        assert_eq!(git(wt.path(), &["rev-parse", "HEAD"]), start);
+        assert_eq!(std::fs::read_to_string(wt.path().join("base.txt")).unwrap(), "base\n");
+    }
+
     #[test]
     fn a_slot_whose_commondir_points_at_another_repository_is_not_attached() {
         let (tmp, wts, repo, treehouse) = fixture();
