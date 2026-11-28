@@ -472,7 +472,7 @@ export class AppData extends Store<AppDataSnapshot> {
     const scope = `submit:${submission.project_id}`;
     const key = this.tracker.keyFor(scope, JSON.stringify(submission));
     try {
-      const value = await this.connection.api().tasksSubmit(key, submission);
+      const value = await this.connection.api().tasksSubmit(key, { execution_target: "local", ...submission });
       this.tracker.settle(scope, null);
       void this.refreshAll();
       return { ok: true, value };
