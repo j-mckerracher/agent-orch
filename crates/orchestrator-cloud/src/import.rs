@@ -40,7 +40,8 @@ const MAX_TREE_ENTRIES: usize = 50_000;
 const MAX_TREE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_PATH_BYTES: usize = 1024;
 /// A `.gitattributes` token that names a driver: `filter`, `diff` or `merge`, bare or with a value.
-const DRIVER_ATTRIBUTE: &str = r"(^|[[:space:]])(filter|diff|merge)([[:space:]=]|$)";
+/// Git reads an attribute after whitespace, or directly after the closing quote of a quoted pattern.
+const DRIVER_ATTRIBUTE: &str = r#"(^|[[:space:]"])(filter|diff|merge)([[:space:]=]|$)"#;
 /// Every attributes file at any depth. Git reads each one in a checkout, not only the root's.
 const ATTRIBUTES_FILES: &str = ":(glob)**/.gitattributes";
 
@@ -958,6 +959,7 @@ mod tests {
     fn a_returned_driver_in_any_attributes_file_is_refused_and_no_ref_is_written() {
         for (path, content) in [
             (".gitattributes", "*.bin filter=lfs\n"),
+            (".gitattributes", "\"a b\"filter=custom\n"),
             ("nested/.gitattributes", "*.txt diff=custom\n"),
             ("nested/.gitattributes", "*.txt merge=custom\n"),
         ] {
