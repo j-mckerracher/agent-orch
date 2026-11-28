@@ -89,7 +89,7 @@ The `cloud.*` daemon methods talk to one motif-mcao-cloud service. They are user
 | --- | --- |
 | `AGENT_ORCH_CLOUD_ORIGIN` | The control API origin: `https://` and a host, with no path. Unset refuses every `cloud.*` call. |
 | `AGENT_ORCH_CLOUD_INVOKER` | The invoker service account that the daemon mints an ID token for. The token's audience is the origin. Unset refuses every `cloud.*` call. |
-| `AGENT_ORCH_CLOUD_BUCKET` | The only storage bucket the daemon accepts in a signed upload or download URL. Unset refuses `cloud.submit`, `cloud.fetch` and `cloud.result_import` before anything is sent, so no run is created. |
+| `AGENT_ORCH_CLOUD_BUCKET` | The only storage bucket the daemon accepts in a signed upload or download URL. Unset refuses `cloud.submit`, `cloud.fetch`, `cloud.result_import` and `cloud.review_checkout` before anything is sent, so no run is created. |
 
 The daemon signs in with Application Default Credentials and needs no `gcloud` binary. It reads the file named by `GOOGLE_APPLICATION_CREDENTIALS`, else the file that `gcloud auth application-default login` wrote. Only `authorized_user` credentials work; a `service_account` key file is refused.
 
