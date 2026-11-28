@@ -859,20 +859,7 @@ describe("AppData output tail", () => {
 describe("AppData cloud run actions (DPES-881)", () => {
   const RUN = "run_0123456789abcdef0123456789abcdef";
   const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  const cloudSubmission = {
-    repo: "/repo",
-    commit: "0".repeat(40),
-    task_file: "task.md",
-    target: "target",
-    harness: "codex",
-    model: "model",
-    thinking: "high",
-    toolchain_profile: "standard",
-    max_runtime_seconds: 600,
-    task_id: "task-1",
-    workflow_correlation: "corr",
-    origin_repository: "origin",
-  };
+  const cloudSubmission = { task_id: "task-1" };
   /** The request ids the fake received for `cloud.submit`, in call order. */
   const requestIds = (fake: FakeDaemon): unknown[] =>
     fake.callsTo("cloud.submit").map(({ params }) =>
@@ -965,7 +952,7 @@ describe("AppData cloud run actions (DPES-881)", () => {
 
     fake.failNext("cloud.submit", { code: -32602, message: "invalid params" });
     await data.submitCloudRun(cloudSubmission);
-    await data.submitCloudRun({ ...cloudSubmission, commit: "1".repeat(40) });
+    await data.submitCloudRun({ ...cloudSubmission, assignment_id: "assignment-2" });
 
     expect(requestIds(fake)[1]).not.toBe(requestIds(fake)[0]);
   });

@@ -5,22 +5,10 @@ import { FakeDaemon } from "../../../test/fakeDaemon";
 import { mountAgents } from "../agents/harness";
 
 const RUN = `run_${"0123456789abcdef".repeat(2)}`;
-const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const NOT_CONFIGURED = /no cloud configuration/;
 
 const FORM: Array<[label: string, value: string]> = [
-  ["Repository path", "/work/repo"],
-  ["Commit", COMMIT],
-  ["Task file", "/work/repo/tasks/task.md"],
-  ["GitHub repository", "mc-innersource/motif-mcao"],
   ["Task id", "DPES-881"],
-  ["Workflow correlation", "wf-1"],
-  ["Target", "cloud"],
-  ["Harness", "pi"],
-  ["Model", "model-1"],
-  ["Thinking", "low"],
-  ["Toolchain profile", "profile-1"],
-  ["Max runtime (seconds)", "600"],
 ];
 
 function page(lines: string[], next: string | null) {
@@ -63,23 +51,18 @@ describe("cloud runs panel", () => {
     expect(fake.callsTo("cloud.submit")).toEqual([
       {
         method: "cloud.submit",
-        params: expect.objectContaining({
-          repo: "/work/repo",
-          commit: COMMIT,
-          origin_repository: "mc-innersource/motif-mcao",
-          max_runtime_seconds: 600,
-          request_uuid: expect.any(String),
-        }),
+        params: { task_id: "DPES-881", request_uuid: expect.any(String) },
       },
     ]);
   });
 
-  // The daemon opens task_file as a filesystem path, not a path inside the repository.
-  it("asks for the task file as an absolute path", async () => {
+  it("asks only for the task id and the optional assignment id", async () => {
     const user = await openAgents(new FakeDaemon());
     await user.click(screen.getByText("Submit a cloud run"));
 
-    expect(screen.getByLabelText("Task file")).toHaveAttribute("placeholder", "Absolute path to the task file");
+    expect(screen.getByLabelText("Task id")).toBeInTheDocument();
+    expect(screen.getByLabelText("Assignment id (optional)")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Task file")).toBeNull();
   });
 
   it("shows the typed reason when the daemon has no cloud configuration, and lists no run", async () => {
@@ -163,9 +146,9 @@ describe("cloud runs panel", () => {
     await fillSubmitForm(user);
     await user.click(screen.getByRole("button", { name: "Submit run" }));
 
-    await waitFor(() => expect(screen.getByLabelText("Repository path")).toBeDisabled());
+    await waitFor(() => expect(screen.getByLabelText("Task id")).toBeDisabled());
     expect(screen.getByRole("button", { name: "Start new submission" })).toBeDisabled();
     expect(await screen.findByText(`Submitted ${RUN}.`)).toBeInTheDocument();
-    expect(screen.getByLabelText("Repository path")).toBeEnabled();
+    expect(screen.getByLabelText("Task id")).toBeEnabled();
   });
 });

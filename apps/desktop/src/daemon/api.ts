@@ -1062,7 +1062,7 @@ export class DaemonApi {
   }
 
   /**
-   * Exports the commit and creates a cloud run. User-only; needs `cloud`. Keep `request_uuid` across retries.
+   * Creates a cloud run for a task; the daemon derives every other submit value. User-only; needs `cloud`. Keep `request_uuid` across retries.
    * Send it on a connection of its own (`ConnectionManager.onSeparateConnection`): the daemon answers only after the upload.
    */
   async cloudSubmit(params: CloudSubmitParams): Promise<CloudSubmitReceiptWire> {

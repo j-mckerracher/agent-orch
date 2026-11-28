@@ -36,20 +36,7 @@ const submission = (project: string, parent: string | null, deps: string[]) => (
   max_repairs: 1,
 });
 
-const cloudSubmission = (taskId: string) => ({
-  repo: "/repo",
-  commit: "0".repeat(40),
-  task_file: "task.md",
-  target: "target",
-  harness: "codex",
-  model: "model",
-  thinking: "high",
-  toolchain_profile: "standard",
-  max_runtime_seconds: 600,
-  task_id: taskId,
-  workflow_correlation: "corr",
-  origin_repository: "origin",
-});
+const cloudSubmission = (taskId: string) => ({ task_id: taskId });
 
 const ROWS: Row[] = [
   row("tasksGet", "tasks.get", (a) => a.tasksGet(FX), (a) => a.tasksGet(REAL)),
