@@ -226,6 +226,7 @@ pub(super) fn store_pull_request(api: &DaemonApi, task: &str, project: &str, num
 pub(super) fn view(number: u64, branch: &str) -> PullRequestView {
     PullRequestView {
         number,
+        url: format!("https://github.com/acme/widgets/pull/{number}"),
         state: orchestrator_core::landing::PrState::Open,
         head_branch: branch.to_owned(),
         base_branch: "main".to_owned(),

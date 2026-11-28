@@ -15,8 +15,8 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::Project;
 use orchestrator_core::task::TaskEvent;
 use orchestrator_store::{
-    HANDOFF_PAGE_SIZE, HandoffBinding, HandoffClaim, HandoffError, HandoffReceipt, HandoffState,
-    SqliteStore, Store, StoreError,
+    HANDOFF_PAGE_SIZE, HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest,
+    HandoffReceipt, HandoffState, SqliteStore, Store, StoreError,
 };
 use serde_json::json;
 use sqlx::Connection;
@@ -660,4 +660,112 @@ fn a_page_of_receipts_is_bounded_and_reads_in_rowid_order() {
             .unwrap()
             .is_empty()
     );
+}
+
+fn pull_request(number: u32) -> HandoffPullRequest {
+    HandoffPullRequest {
+        number,
+        url: format!("https://github.com/acme/widgets/pull/{number}"),
+        repository: "acme/widgets".to_owned(),
+        base_branch: "main".to_owned(),
+        pushed_sha: CANDIDATE.to_owned(),
+    }
+}
+
+/// A cloud receipt in `pr_pending`, the one state that may open a pull request.
+fn pr_pending_receipt(store: &SqliteStore, task: &str) {
+    start_cloud_task(store, task, RUN);
+    claimed(store.claim_handoff_receipt(&binding(task, RUN, 1)).unwrap());
+    store
+        .advance_handoff_receipt(task, RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    assert!(store.issue_handoff_pr(task, RUN, 1).unwrap());
+}
+
+#[test]
+fn settling_a_pr_pending_receipt_records_the_pull_request_and_then_stays_settled() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    pr_pending_receipt(&store, "cloud-1");
+    let opened = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
+        .unwrap();
+    assert_eq!(opened.state, HandoffState::PrOpened);
+    assert_eq!(opened.version, 4);
+    assert_eq!(opened.pull_request, Some(pull_request(7)));
+    assert_eq!(
+        store
+            .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
+            .unwrap(),
+        opened
+    );
+    let other = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(8))
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&other),
+        Some(HandoffError::IllegalTransition)
+    );
+    let failed = store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Failed, Some("late"))
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&failed),
+        Some(HandoffError::IllegalTransition)
+    );
+}
+
+#[test]
+fn settling_refuses_another_commit_a_forged_url_and_a_receipt_before_pr_pending() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    claimed(store.claim_handoff_receipt(&binding("cloud-1", RUN, 1)).unwrap());
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    let early = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
+        .unwrap_err();
+    assert_eq!(HandoffError::of(&early), Some(HandoffError::IllegalTransition));
+    assert!(store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
+    let other_commit = HandoffPullRequest {
+        pushed_sha: OTHER_CANDIDATE.to_owned(),
+        ..pull_request(7)
+    };
+    let unrelated = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &other_commit)
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&unrelated),
+        Some(HandoffError::BadPullRequest)
+    );
+    let forged = HandoffPullRequest {
+        url: "https://github.com/acme/widgets/pull/8".to_owned(),
+        ..pull_request(7)
+    };
+    let refused = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &forged)
+        .unwrap_err();
+    assert_eq!(HandoffError::of(&refused), Some(HandoffError::BadPullRequest));
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrPending);
+    assert_eq!(receipt.pull_request, None);
+}
+
+#[test]
+fn the_table_refuses_a_pr_opened_row_without_its_pull_request_facts() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    pr_pending_receipt(&store, "cloud-1");
+    let bare = raw_exec(
+        &path,
+        "UPDATE handoff_receipts SET state = 'pr_opened', version = version + 1 \
+         WHERE task_id = 'cloud-1'",
+    )
+    .unwrap_err();
+    assert!(bare.contains("CHECK constraint failed"), "{bare}");
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrPending);
 }

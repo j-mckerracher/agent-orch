@@ -16,7 +16,7 @@ use orchestrator_core::pr_feedback::{Feedback, FeedbackFault};
 use crate::github::{CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
 use crate::Repository;
 
-/// The four methods that fail with a `GitHubError`, for scripting a failure. A feedback read
+/// The five methods that fail with a `GitHubError`, for scripting a failure. A feedback read
 /// answers through [`FakeGitHub::set_feedback`] instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -24,6 +24,7 @@ pub enum Method {
     FindByBranch,
     View,
     Merge,
+    CreatePullRequest,
 }
 
 /// One recorded call.
@@ -44,6 +45,11 @@ pub enum Call {
         head_sha: String,
         method: MergeMethod,
     },
+    CreatePullRequest {
+        repo: RepoRef,
+        head: String,
+        base: String,
+    },
 }
 
 impl Call {
@@ -53,8 +59,20 @@ impl Call {
             Self::FindByBranch { .. } => Method::FindByBranch,
             Self::View { .. } => Method::View,
             Self::Merge { .. } => Method::Merge,
+            Self::CreatePullRequest { .. } => Method::CreatePullRequest,
         }
     }
+}
+
+/// One pull request that `create_pull_request` opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedPullRequest {
+    pub repo: RepoRef,
+    pub number: u64,
+    pub base: String,
+    pub head: String,
+    pub title: String,
+    pub body: String,
 }
 
 /// Something that happens right after the next `view` returns.
@@ -84,6 +102,9 @@ struct FakeState {
     /// host answers for a pull request it does not show.
     feedback: BTreeMap<(RepoRef, u64), Result<Feedback, FeedbackFault>>,
     feedback_calls: Vec<(RepoRef, u64)>,
+    /// The commit each remote branch points at, read by `create_pull_request`.
+    branch_heads: BTreeMap<(RepoRef, String), String>,
+    created: Vec<CreatedPullRequest>,
 }
 
 impl FakeState {
@@ -216,6 +237,18 @@ impl FakeGitHub {
     pub fn pull_request(&self, repo: &RepoRef, number: u64) -> Option<PullRequestView> {
         self.lock().pulls.get(&(repo.clone(), number)).cloned()
     }
+
+    /// Records that `branch` exists on the remote at `head_sha`. `create_pull_request` needs it.
+    pub fn set_branch_head(&self, repo: &RepoRef, branch: &str, head_sha: &str) {
+        self.lock()
+            .branch_heads
+            .insert((repo.clone(), branch.to_owned()), head_sha.to_owned());
+    }
+
+    /// The pull requests `create_pull_request` opened, in order.
+    pub fn created_pull_requests(&self) -> Vec<CreatedPullRequest> {
+        self.lock().created.clone()
+    }
 }
 
 impl GitHub for FakeGitHub {
@@ -343,6 +376,68 @@ impl GitHub for FakeGitHub {
         }
         Ok(())
     }
+
+    fn create_pull_request(
+        &self,
+        repo: &RepoRef,
+        request: &crate::github::NewPullRequest<'_>,
+    ) -> Result<(), GitHubError> {
+        let mut state = self.lock();
+        state.calls.push(Call::CreatePullRequest {
+            repo: repo.clone(),
+            head: request.head.to_owned(),
+            base: request.base.to_owned(),
+        });
+        if let Some(error) = state.take_failure(Method::CreatePullRequest) {
+            return Err(error);
+        }
+        // `gh pr create` needs the head branch on the remote and no pull request on it yet.
+        let head_sha = state
+            .branch_heads
+            .get(&(repo.clone(), request.head.to_owned()))
+            .cloned()
+            .ok_or(GitHubError::Failed("gh_failed"))?;
+        if state
+            .pulls
+            .values()
+            .any(|view| view.head_branch == request.head)
+        {
+            return Err(GitHubError::Failed("gh_failed"));
+        }
+        let number = state
+            .pulls
+            .keys()
+            .filter(|(stored, _)| stored == repo)
+            .map(|(_, highest)| *highest)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        state.pulls.insert(
+            (repo.clone(), number),
+            PullRequestView {
+                number,
+                url: format!("https://github.com/{repo}/pull/{number}"),
+                state: PrState::Open,
+                head_branch: request.head.to_owned(),
+                base_branch: request.base.to_owned(),
+                head_sha,
+                mergeable: Some(true),
+                title: request.title.to_owned(),
+                checks: Vec::new(),
+                merge_sha: None,
+                same_repository: true,
+            },
+        );
+        state.created.push(CreatedPullRequest {
+            repo: repo.clone(),
+            number,
+            base: request.base.to_owned(),
+            head: request.head.to_owned(),
+            title: request.title.to_owned(),
+            body: request.body.to_owned(),
+        });
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -359,6 +454,7 @@ mod tests {
     fn view(number: u64) -> PullRequestView {
         PullRequestView {
             number,
+            url: format!("https://github.com/octo/demo/pull/{number}"),
             state: PrState::Open,
             head_branch: "moa/fix".to_owned(),
             base_branch: "main".to_owned(),

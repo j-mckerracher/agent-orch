@@ -38,9 +38,13 @@ const MAX_ATTEMPT: u32 = 999_999;
 const MAX_RUN_ID_CHARS: usize = 128;
 const MAX_BRANCH_CHARS: usize = 255;
 const MAX_REASON_CHARS: usize = 64;
+const MAX_PR_NUMBER: u32 = 999_999;
+const MAX_PR_URL_CHARS: usize = 512;
+const MAX_REPOSITORY_CHARS: usize = 201;
 
 const HANDOFF_COLUMNS: &str = "task_id, run_id, attempt, base_sha, candidate_sha, branch, state, \
-     reason, version, created_at, updated_at";
+     reason, pr_number, pr_url, repository, base_branch, pushed_sha, version, created_at, \
+     updated_at";
 
 /// State of one handoff receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +110,22 @@ pub struct HandoffBinding {
     pub branch: String,
 }
 
+/// The pull request a receipt opened: the number, URL and repository the host reported, the base
+/// it merges into, and the commit that was pushed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffPullRequest {
+    /// 1 to 999999.
+    pub number: u32,
+    /// The pull request's page: `https://github.com/{repository}/pull/{number}`.
+    pub url: String,
+    /// `owner/name`, without host or path.
+    pub repository: String,
+    /// The branch the pull request merges into.
+    pub base_branch: String,
+    /// The commit pushed to the pull request's branch: the receipt's candidate.
+    pub pushed_sha: String,
+}
+
 /// One stored handoff receipt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffReceipt {
@@ -113,6 +133,8 @@ pub struct HandoffReceipt {
     pub state: HandoffState,
     /// Set when failed.
     pub reason: Option<String>,
+    /// Set when `pr_opened`: the pull request the receipt opened.
+    pub pull_request: Option<HandoffPullRequest>,
     /// 1 when written, plus one on every state change.
     pub version: u32,
     pub created_at: String,
@@ -149,6 +171,8 @@ pub enum HandoffError {
     BindingChanged,
     /// The state change is not an edge of the handoff state machine.
     IllegalTransition,
+    /// The pull request facts are malformed, or the pushed commit is not the receipt's candidate.
+    BadPullRequest,
 }
 
 impl fmt::Display for HandoffError {
@@ -162,6 +186,7 @@ impl fmt::Display for HandoffError {
             Self::TaskBusy => "the task already has an open handoff receipt or a pull request",
             Self::BindingChanged => "the stored handoff receipt has another binding",
             Self::IllegalTransition => "illegal handoff receipt transition",
+            Self::BadPullRequest => "the pull request facts do not match the handoff receipt",
         })
     }
 }
@@ -224,8 +249,9 @@ impl SqliteStore {
 
     /// Moves a receipt to `to` and returns it. `Failed` takes a reason code, 1 to 64 characters of
     /// `a-z`, `0-9` and `_`; no other state takes one. `PrPending` is reserved for
-    /// [`Self::issue_handoff_pr`] so only the one caller that wins that compare-and-set may push
-    /// and create the pull request. A move to the state the receipt already has returns it
+    /// [`Self::issue_handoff_pr`] and `PrOpened` for [`Self::settle_handoff_pr_opened`], so only
+    /// the one caller that wins that compare-and-set may push and create the pull request. A move
+    /// to the state the receipt already has returns it
     /// unchanged. An edge the state machine does not have is refused with `IllegalTransition`, and
     /// an unknown receipt fails with `RecordNotFound`.
     pub fn advance_handoff_receipt(
@@ -236,7 +262,7 @@ impl SqliteStore {
         to: HandoffState,
         reason: Option<&str>,
     ) -> Result<HandoffReceipt, StoreError> {
-        if to == HandoffState::PrPending {
+        if matches!(to, HandoffState::PrPending | HandoffState::PrOpened) {
             return Err(HandoffError::IllegalTransition.into());
         }
         if (to == HandoffState::Failed) != reason.is_some()
@@ -315,6 +341,65 @@ impl SqliteStore {
         })
     }
 
+    /// Moves a receipt from `pr_pending` to `pr_opened` and records the pull request in the same
+    /// update. The pushed commit must be the receipt's candidate. Repeating the same facts on a
+    /// settled receipt returns it unchanged; other facts are refused with `IllegalTransition`.
+    pub fn settle_handoff_pr_opened(
+        &self,
+        task_id: &str,
+        run_id: &str,
+        attempt: u32,
+        pull_request: &HandoffPullRequest,
+    ) -> Result<HandoffReceipt, StoreError> {
+        check_pull_request(pull_request)?;
+        let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
+        let facts = pull_request.clone();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let current = read_receipt(&mut transaction, &task_id, &run_id, attempt)
+                .await?
+                .ok_or_else(|| missing(&task_id, &run_id, attempt))?;
+            if current.state == HandoffState::PrOpened {
+                if current.pull_request.as_ref() != Some(&facts) {
+                    return Err(StoreError::from(HandoffError::IllegalTransition));
+                }
+                transaction.commit().await?;
+                return Ok(current);
+            }
+            if current.state != HandoffState::PrPending {
+                return Err(StoreError::from(HandoffError::IllegalTransition));
+            }
+            if facts.pushed_sha != current.binding.candidate_sha {
+                return Err(StoreError::from(HandoffError::BadPullRequest));
+            }
+            let moved = sqlx::query(
+                "UPDATE handoff_receipts SET state = 'pr_opened', version = version + 1, \
+                 pr_number = ?, pr_url = ?, repository = ?, base_branch = ?, pushed_sha = ?, \
+                 updated_at = CURRENT_TIMESTAMP \
+                 WHERE task_id = ? AND run_id = ? AND attempt = ? AND state = 'pr_pending'",
+            )
+            .bind(i64::from(facts.number))
+            .bind(&facts.url)
+            .bind(&facts.repository)
+            .bind(&facts.base_branch)
+            .bind(&facts.pushed_sha)
+            .bind(&task_id)
+            .bind(&run_id)
+            .bind(i64::from(attempt))
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+            if moved != 1 {
+                return Err(StoreError::from(HandoffError::IllegalTransition));
+            }
+            let saved = read_receipt(&mut transaction, &task_id, &run_id, attempt)
+                .await?
+                .ok_or_else(|| missing(&task_id, &run_id, attempt))?;
+            transaction.commit().await?;
+            Ok(saved)
+        })
+    }
+
     /// The receipt for `(task_id, run_id, attempt)`, or `None`. Writes nothing.
     pub fn handoff_receipt(
         &self,
@@ -385,6 +470,35 @@ fn valid_branch(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_BRANCH_CHARS
         && !value.chars().any(char::is_control)
+}
+
+/// Refuses a pull request whose URL is not its own page on github.com, whose repository or base
+/// is malformed, or whose pushed commit is not a full commit id.
+fn check_pull_request(pull_request: &HandoffPullRequest) -> Result<(), HandoffError> {
+    let page = format!(
+        "https://github.com/{}/pull/{}",
+        pull_request.repository, pull_request.number
+    );
+    if !(1..=MAX_PR_NUMBER).contains(&pull_request.number)
+        || pull_request.url.len() > MAX_PR_URL_CHARS
+        || !pull_request.url.eq_ignore_ascii_case(&page)
+        || !valid_repository(&pull_request.repository)
+        || !valid_branch(&pull_request.base_branch)
+        || !valid_sha(&pull_request.pushed_sha)
+    {
+        return Err(HandoffError::BadPullRequest);
+    }
+    Ok(())
+}
+
+fn valid_repository(value: &str) -> bool {
+    value.len() <= MAX_REPOSITORY_CHARS
+        && value.matches('/').count() == 1
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
 }
 
 fn valid_reason(value: &str) -> bool {
@@ -511,6 +625,17 @@ async fn read_receipt(
 
 fn handoff_from_row(row: &SqliteRow) -> Result<HandoffReceipt, StoreError> {
     let state: String = row.try_get("state")?;
+    let pr_number: Option<i64> = row.try_get("pr_number")?;
+    let pull_request = match pr_number {
+        None => None,
+        Some(_) => Some(HandoffPullRequest {
+            number: small(row, "pr_number")?,
+            url: row.try_get("pr_url")?,
+            repository: row.try_get("repository")?,
+            base_branch: row.try_get("base_branch")?,
+            pushed_sha: row.try_get("pushed_sha")?,
+        }),
+    };
     Ok(HandoffReceipt {
         binding: HandoffBinding {
             task_id: row.try_get("task_id")?,
@@ -523,6 +648,7 @@ fn handoff_from_row(row: &SqliteRow) -> Result<HandoffReceipt, StoreError> {
         state: HandoffState::parse(&state)
             .ok_or_else(|| corrupt("a stored handoff receipt state is unknown".to_owned()))?,
         reason: row.try_get("reason")?,
+        pull_request,
         version: small(row, "version")?,
         created_at: crate::instant::instant(row, "created_at")?,
         updated_at: crate::instant::instant(row, "updated_at")?,
