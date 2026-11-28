@@ -14,7 +14,8 @@ const MISSING_CONFIG =
 /**
  * The reason a cloud action failed, after its name. The UI keys on the daemon's typed code, never on its text:
  * a missing configuration gets a sentence that says what to set; a capacity refusal gets the presenter's reason and
- * next step; an upload awaiting settlement gets its notice; any other refusal shows the daemon's own words.
+ * next step (with upload-specific guidance when submitting a cloud run); an upload awaiting settlement gets its
+ * notice; any other refusal shows the daemon's own words.
  */
 export function cloudFailureText(action: string, error: DaemonError): string {
   if (error.kind === "invalid-params" && error.message === NOT_CONFIGURED) {
@@ -24,6 +25,12 @@ export function cloudFailureText(action: string, error: DaemonError): string {
     return `${action} failed: ${AWAITING_SETTLEMENT_NOTICE}`;
   }
   if (error.kind === "capacity-exhausted") {
+    if (action === "Submit cloud run") {
+      return (
+        `${action} failed: The cloud has no free slot, or an upload for this task is already running. ` +
+        "This request created nothing. Refresh the task before you retry, since a running upload may still create its run."
+      );
+    }
     const { reason, nextStep } = presentError(error);
     return `${action} failed: ${reason} ${nextStep}`;
   }

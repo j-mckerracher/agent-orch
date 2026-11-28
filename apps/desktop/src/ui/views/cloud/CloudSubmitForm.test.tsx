@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createServices } from "../../createServices";
 import { ServicesProvider } from "../../services";
 import { CloudSubmitForm } from "./CloudSubmitForm";
-import { DaemonError } from "../../../daemon/errors";
+import { DaemonError, presentError } from "../../../daemon/errors";
 
 describe("CloudSubmitForm", () => {
   it("submits the task id alone and offers no assignment id field", async () => {
@@ -50,6 +50,13 @@ describe("CloudSubmitForm", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The cloud has no free slot, or an upload for this task is already running.",
     );
+  });
+
+  it("keeps the generic capacity message for non-submit actions", () => {
+    const error = DaemonError.fromRpc(-32029, "cloud capacity is exhausted; retry later");
+    const generic = presentError(error);
+    expect(generic.reason).toBe("Cloud capacity is full right now.");
+    expect(generic.nextStep).not.toMatch(/refresh the task|running upload/i);
   });
 
   it("says the upload outcome is unknown, never the typed code", async () => {
