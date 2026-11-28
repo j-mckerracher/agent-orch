@@ -427,8 +427,8 @@ pub fn create_args(
     let title_ok = !request.title.is_empty()
         && request.title.chars().count() <= MAX_TITLE_CHARS
         && !request.title.chars().any(char::is_control);
-    let body_ok = request.body.len() <= crate::pr_evidence::MAX_PR_BODY_BYTES
-        && !request.body.contains('\0');
+    let body_ok =
+        request.body.len() <= crate::pr_evidence::MAX_PR_BODY_BYTES && !request.body.contains('\0');
     if !is_safe_branch_name(request.base)
         || !is_safe_branch_name(request.head)
         || !title_ok
@@ -1034,13 +1034,43 @@ mod tests {
         };
         let refused = |request: NewPullRequest<'_>| create_args(&repo(), &request);
         let bad = || Err::<Vec<String>, _>(GitHubError::Failed("bad_argument"));
-        assert_eq!(refused(NewPullRequest { base: "-rf", ..good }), bad());
-        assert_eq!(refused(NewPullRequest { head: "--admin", ..good }), bad());
+        assert_eq!(
+            refused(NewPullRequest {
+                base: "-rf",
+                ..good
+            }),
+            bad()
+        );
+        assert_eq!(
+            refused(NewPullRequest {
+                head: "--admin",
+                ..good
+            }),
+            bad()
+        );
         assert_eq!(refused(NewPullRequest { title: "", ..good }), bad());
-        assert_eq!(refused(NewPullRequest { title: "a\nb", ..good }), bad());
-        assert_eq!(refused(NewPullRequest { body: "a\0b", ..good }), bad());
+        assert_eq!(
+            refused(NewPullRequest {
+                title: "a\nb",
+                ..good
+            }),
+            bad()
+        );
+        assert_eq!(
+            refused(NewPullRequest {
+                body: "a\0b",
+                ..good
+            }),
+            bad()
+        );
         let too_long = "x".repeat(crate::pr_evidence::MAX_PR_BODY_BYTES + 1);
-        assert_eq!(refused(NewPullRequest { body: &too_long, ..good }), bad());
+        assert_eq!(
+            refused(NewPullRequest {
+                body: &too_long,
+                ..good
+            }),
+            bad()
+        );
     }
 
     #[test]

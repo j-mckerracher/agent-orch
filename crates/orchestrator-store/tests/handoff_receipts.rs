@@ -15,12 +15,12 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::Project;
 use orchestrator_core::task::TaskEvent;
 use orchestrator_store::{
-    HANDOFF_PAGE_SIZE, HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest,
-    HandoffReceipt, HandoffState, SqliteStore, Store, StoreError,
+    HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState,
+    SqliteStore, Store, StoreError, HANDOFF_PAGE_SIZE,
 };
 use serde_json::json;
-use sqlx::Connection;
 use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::Connection;
 
 const PROJECT: &str = "project-cloud";
 const RUN: &str = "run_0123456789abcdef0123456789abcdef";
@@ -648,18 +648,14 @@ fn a_page_of_receipts_is_bounded_and_reads_in_rowid_order() {
         .unwrap();
     assert_eq!(second.len(), 1);
     assert!(second[0].0 > cursor);
-    assert!(
-        store
-            .handoff_receipt_page(HandoffState::Pending, second[0].0)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        store
-            .handoff_receipt_page(HandoffState::Failed, 0)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store
+        .handoff_receipt_page(HandoffState::Pending, second[0].0)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .handoff_receipt_page(HandoffState::Failed, 0)
+        .unwrap()
+        .is_empty());
 }
 
 fn pull_request(number: u32) -> HandoffPullRequest {
@@ -720,14 +716,21 @@ fn settling_refuses_another_commit_a_forged_url_and_a_receipt_before_pr_pending(
     let directory = tempfile::tempdir().unwrap();
     let store = store_with_project(&directory.path().join("store.sqlite"));
     start_cloud_task(&store, "cloud-1", RUN);
-    claimed(store.claim_handoff_receipt(&binding("cloud-1", RUN, 1)).unwrap());
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
     store
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
         .unwrap();
     let early = store
         .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
         .unwrap_err();
-    assert_eq!(HandoffError::of(&early), Some(HandoffError::IllegalTransition));
+    assert_eq!(
+        HandoffError::of(&early),
+        Some(HandoffError::IllegalTransition)
+    );
     assert!(store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
     let other_commit = HandoffPullRequest {
         pushed_sha: OTHER_CANDIDATE.to_owned(),
@@ -747,7 +750,10 @@ fn settling_refuses_another_commit_a_forged_url_and_a_receipt_before_pr_pending(
     let refused = store
         .settle_handoff_pr_opened("cloud-1", RUN, 1, &forged)
         .unwrap_err();
-    assert_eq!(HandoffError::of(&refused), Some(HandoffError::BadPullRequest));
+    assert_eq!(
+        HandoffError::of(&refused),
+        Some(HandoffError::BadPullRequest)
+    );
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!(receipt.state, HandoffState::PrPending);
     assert_eq!(receipt.pull_request, None);
