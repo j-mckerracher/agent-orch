@@ -57,7 +57,8 @@ pub(crate) fn run<P: Serialize>(
 
 /// `run`, with `guard` checked under the gate before the key is claimed. A refusal from `guard` stores
 /// no reply, so the same key may be sent again once the refusal no longer holds (DPES-882). A completed
-/// reply for the same key and request is returned without running `guard` (DPES-882).
+/// reply for the same key and request is returned. A conflicting key or an in-progress claim is
+/// refused, both without running `guard` (DPES-882).
 pub(crate) fn run_guarded<P: Serialize>(
     store: &SqliteStore,
     gate: &Mutex<()>,
@@ -72,11 +73,9 @@ pub(crate) fn run_guarded<P: Serialize>(
     }
     let held = gate.lock().unwrap_or_else(|error| error.into_inner());
     // The reply a completed request already got stands, even if the capacity it was given under is gone.
-    // A different request or a claim still in progress is decided below, in the usual order.
-    match replay(store, method, key, params) {
-        Ok(Some(reply)) => return Ok(reply),
-        Ok(None) | Err(RpcError::IdempotencyConflict | RpcError::IdempotencyInProgress) => {}
-        Err(error) => return Err(error),
+    // A different request or a claim still in progress is refused here, before the guard runs.
+    if let Some(reply) = replay(store, method, key, params)? {
+        return Ok(reply);
     }
     guard()?;
     run_locked(&held, store, method, key, params, operation)
@@ -278,5 +277,45 @@ mod tests {
             || panic!("the operation must not run"),
         );
         assert_eq!(conflict, Err(RpcError::IdempotencyConflict));
+    }
+
+    #[test]
+    fn a_conflicting_or_in_progress_key_is_refused_before_the_guard_runs() {
+        let (_dir, store) = store();
+        let gate = Mutex::new(());
+        let params = json!({"task": "t1"});
+        run_guarded(
+            &store,
+            &gate,
+            "tasks.submit",
+            "key-1",
+            &params,
+            || Ok(()),
+            || Ok(json!({"id": "t1"})),
+        )
+        .unwrap();
+        let conflict = run_guarded(
+            &store,
+            &gate,
+            "tasks.submit",
+            "key-1",
+            &json!({"task": "t2"}),
+            || Err(RpcError::CapacityExhausted),
+            || panic!("the operation must not run"),
+        );
+        assert_eq!(conflict, Err(RpcError::IdempotencyConflict));
+
+        let claim = fingerprint("tasks.submit", &params).unwrap();
+        store.begin_idempotency("key-2", "tasks.submit", &claim).unwrap();
+        let in_progress = run_guarded(
+            &store,
+            &gate,
+            "tasks.submit",
+            "key-2",
+            &params,
+            || Err(RpcError::Forbidden),
+            || panic!("the operation must not run"),
+        );
+        assert_eq!(in_progress, Err(RpcError::IdempotencyInProgress));
     }
 }

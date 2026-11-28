@@ -112,6 +112,17 @@ impl From<StoreError> for ActionError {
     }
 }
 
+/// What one execution stores under its key. A capacity refusal wrote nothing, so it is
+/// returned as the typed refusal: the key is released and the proposal stays approved.
+/// Any other failure is a terminal code.
+fn settle(result: Result<String, ActionError>) -> Result<Value, RpcError> {
+    match result {
+        Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
+        Err(ActionError::Rpc(RpcError::CapacityExhausted)) => Err(RpcError::CapacityExhausted),
+        Err(error) => Ok(json!({"error_code": error.code()})),
+    }
+}
+
 /// The change an approved proposal stands for. Each variant holds the request the
 /// matching public handler would take, keyed by the action.
 enum Execution {
@@ -1692,12 +1703,8 @@ impl DaemonApi {
             // record, which would keep a retryable failure for good. The proposal outcome
             // is the record: only an approved proposal runs.
             return match exec.run(self) {
-                Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
                 Err(ActionError::Retry) => Err(RpcError::Internal),
-                Err(ActionError::Rpc(RpcError::CapacityExhausted)) => {
-                    Err(RpcError::CapacityExhausted)
-                }
-                Err(error) => Ok(json!({"error_code": error.code()})),
+                result => settle(result),
             };
         }
         let method = execution.method();
@@ -1710,7 +1717,12 @@ impl DaemonApi {
                 // have committed, so the claim stays open and the next start retries.
                 let found = execution
                     .effect_exists(self, actor)
-                    .map_err(|error| internal("actions", &format!("{error:?}")))?;
+                    .map_err(|error| match error {
+                        ActionError::Rpc(RpcError::CapacityExhausted) => {
+                            RpcError::CapacityExhausted
+                        }
+                        error => internal("actions", &format!("{error:?}")),
+                    })?;
                 let reply = match found {
                     Some(result_ref) => json!({"result_ref": result_ref}),
                     None => self.outcome(execution, actor)?,
@@ -1731,11 +1743,7 @@ impl DaemonApi {
     /// What one run stores under its key: the record it made, or the code it failed with. A capacity
     /// refusal is returned instead: it wrote nothing, so the key is released and the proposal stays approved.
     fn outcome(&self, execution: &Execution, actor: &str) -> Result<Value, RpcError> {
-        match execution.run(self, actor) {
-            Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
-            Err(ActionError::Rpc(RpcError::CapacityExhausted)) => Err(RpcError::CapacityExhausted),
-            Err(error) => Ok(json!({"error_code": error.code()})),
-        }
+        settle(execution.run(self, actor))
     }
 
     /// Turns one proposal into the change it names. `parent` is the proposal an

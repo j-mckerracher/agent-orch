@@ -881,14 +881,14 @@ impl Executor {
     }
 }
 
-/// Ids of tasks recorded as Running, or `None` after logging why the store
+/// Ids of local tasks recorded as Running, or `None` after logging why the store
 /// could not be listed. Callers must not treat `None` as "nothing running".
 fn running_task_ids(
     store: &SqliteStore,
     diagnostics: &Diagnostics,
     context: &str,
 ) -> Option<Vec<String>> {
-    running_ids_from(store.list(), diagnostics, context)
+    running_ids_from(store.list_local_tasks(), diagnostics, context)
 }
 
 fn running_ids_from(
@@ -3829,7 +3829,10 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
     use orchestrator_runtime::reconcile::{observe_owner_process, observe_process};
     use orchestrator_runtime::supervisor::process_group_alive;
 
-    let (Ok(tasks), Ok(owners)) = (store.list(), store.open_cancellation_owners()) else {
+    let (Ok(tasks), Ok(owners)) = (
+        store.list_local_tasks(),
+        store.open_cancellation_owners(),
+    ) else {
         return;
     };
     let owned: BTreeSet<String> = owners
@@ -3841,10 +3844,7 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
         .map(|owner| owner.task_id)
         .collect();
     for task in tasks.iter().filter(|task| {
-        // A cloud run has no local agent, so a cloud task never owns a process here.
-        task.state == TaskState::Running
-            && !owned.contains(&task.contract.id)
-            && task.contract.execution_target != Some(ExecutionTarget::Cloud)
+        task.state == TaskState::Running && !owned.contains(&task.contract.id)
     }) {
         for session in task
             .sessions
@@ -3936,6 +3936,78 @@ mod running_listing_tests {
         assert_eq!(join_or_unknown(None), "unknown");
         assert_eq!(join_or_unknown(Some(&one)), "a,b");
         assert_eq!(join_or_unknown(Some(&[])), "");
+    }
+
+    /// The pre-gate passes list local records only: a cloud record they cannot decode neither
+    /// blocks the gate nor fails the running listing (DPES-882).
+    #[test]
+    fn pre_gate_reads_skip_a_cloud_record_they_cannot_decode() {
+        use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+        use orchestrator_core::contract::{
+            AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind,
+            VerificationPolicy,
+        };
+        use orchestrator_core::records::Project;
+        use sqlx::Connection;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("store.sqlite");
+        let store = SqliteStore::new(&path).unwrap();
+        store
+            .register_project(&Project {
+                id: "project-1".into(),
+                root_path: "/repo".into(),
+                settings: serde_json::json!({}),
+            })
+            .unwrap();
+        let contract = TaskContract {
+            id: "task-cloud".into(),
+            project_id: "project-1".into(),
+            parent_id: None,
+            objective: "verify candidate".into(),
+            kind: TaskKind::Implement,
+            agent: "pi".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::ReportOnly,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            execution_target: Some(ExecutionTarget::Cloud),
+            title: None,
+        };
+        let assignment = TaskAssignment::provisional(
+            AssignmentProfile::Standard,
+            &contract,
+            "1111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        store.create(&contract, &assignment).unwrap();
+        // Corrupt the cloud record: the full listing now fails on it.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let url = format!("sqlite://{}", path.display());
+                let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+                sqlx::query("UPDATE tasks SET state = '\"NotAState\"' WHERE id = 'task-cloud'")
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+            });
+        assert!(store.list().is_err());
+
+        let diagnostics = Diagnostics::memory();
+        assert_eq!(
+            running_task_ids(&store, &diagnostics, "before_recovery_gate"),
+            Some(Vec::new())
+        );
+        assert_eq!(reconcile_before_scheduling_with(&store, &diagnostics), Ok(()));
+        assert!(diagnostics.lines().is_empty());
     }
 }
 

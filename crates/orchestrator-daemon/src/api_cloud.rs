@@ -800,6 +800,18 @@ pub(super) fn dispatch_cloud_queue(
     if budget == 0 {
         return;
     }
+    // Read once per pass, as the scheduler reads it: the store has no per-task question read to use per candidate.
+    let open_questions = match store.tasks_with_open_questions() {
+        Ok(open) => open,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_dispatch_unreadable",
+                &[("error", &error.to_string())],
+            );
+            return;
+        }
+    };
     let mut started = 0;
     let mut after = 0;
     loop {
@@ -821,7 +833,14 @@ pub(super) fn dispatch_cloud_queue(
             if started == budget {
                 return;
             }
-            match start_cloud_upload(store, config, &task_id, spawn) {
+            // A task the scheduler holds back (a dependency not succeeded, or an open question) stays queued,
+            // and the pass goes on past it.
+            let outcome = match held_back(store, &task_id, &open_questions) {
+                Ok(true) => continue,
+                Ok(false) => start_cloud_upload(store, config, &task_id, spawn),
+                Err(error) => Err(LaunchFailure::from(error)),
+            };
+            match outcome {
                 // The worker is detached: the claim it holds, not its handle, is what the next tick reads.
                 Ok(Some(_worker)) => started += 1,
                 // A worker that did not start means the spawn is failing: the tick stops here, so it cannot
@@ -829,9 +848,9 @@ pub(super) fn dispatch_cloud_queue(
                 Ok(None) => return,
                 // A claim already holds this task, so its outcome is for a later tick to read.
                 Err(LaunchFailure::Refused(CloudRefusal::UploadInFlight)) => {}
-                // A capacity refusal, the run room or the upload bound, waits for a later pass. Any other refusal is
-                // one this task cannot outlive: it fails, journaled with its reason. The pass ends either way, so a
-                // long queue costs one refusal per pass, never a walk of every task.
+                // A retryable refusal, the run room or the upload bound, waits for a later pass. Any other
+                // refusal is one this task cannot outlive: it fails, journaled with its reason. The pass ends
+                // either way, so a long queue costs one refusal per pass, never a walk of every task.
                 Err(failure @ LaunchFailure::Refused(_)) => {
                     if !matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
                         record_run_failure(store, diag, &task_id, &failure);
@@ -850,6 +869,23 @@ pub(super) fn dispatch_cloud_queue(
         }
         after = last;
     }
+}
+
+/// Whether the scheduler would hold the queued cloud task `task_id` back (DPES-882): a dependency has not succeeded,
+/// or the task has an open question. A dependency the store does not hold counts as not succeeded.
+fn held_back(store: &SqliteStore, task_id: &str, open_questions: &BTreeSet<String>) -> Result<bool, RpcError> {
+    let task = store.get(task_id).map_err(map_store_error)?;
+    if open_questions.contains(task_id) {
+        return Ok(true);
+    }
+    for dependency in &task.contract.dependencies {
+        match store.get(dependency) {
+            Ok(record) if record.state == TaskState::Succeeded => {}
+            Ok(_) | Err(StoreError::NotFound(_)) | Err(StoreError::InvalidTaskId(_)) => return Ok(true),
+            Err(error) => return Err(map_store_error(error)),
+        }
+    }
+    Ok(false)
 }
 
 /// Starts the worker that submits `task_id`, unless the run room or a claim refuses it (DPES-882). The worker's

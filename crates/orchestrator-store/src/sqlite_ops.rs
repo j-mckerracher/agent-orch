@@ -2305,6 +2305,28 @@ impl SqliteStore {
         )
     }
 
+    /// How many tasks are in one of `states`, counted by one SQL `COUNT`: no task record is loaded.
+    /// An empty `states` counts none.
+    pub fn count_tasks_in_states(&self, states: &[TaskState]) -> Result<usize, StoreError> {
+        if states.is_empty() {
+            return Ok(0);
+        }
+        let states = states.iter().map(encode).collect::<Result<Vec<String>, StoreError>>()?;
+        let placeholders = vec!["?"; states.len()].join(", ");
+        // Safe to assert: `placeholders` holds only `?` marks, and every state is bound.
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM tasks WHERE state IN ({placeholders})"
+        ));
+        self.call(move |pool| async move {
+            let mut query = sqlx::query_scalar(sql);
+            for state in states {
+                query = query.bind(state);
+            }
+            let count: i64 = query.fetch_one(&pool).await?;
+            Ok(usize::try_from(count).unwrap_or(0))
+        })
+    }
+
     /// The records of the task ids `sql` selects, loaded in one transaction.
     fn list_records(&self, sql: &'static str) -> Result<Vec<TaskRecord>, StoreError> {
         self.call(move |pool| async move {
@@ -2825,5 +2847,45 @@ mod tests {
                 ],
             }
         );
+    }
+
+    #[test]
+    fn count_tasks_in_states_counts_only_the_given_states() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        store
+            .call(|pool| async move {
+                sqlx::query(
+                    "INSERT INTO projects (id, root_path, settings) \
+                     VALUES ('p1', '/work/p1', '{}')",
+                )
+                .execute(&pool)
+                .await?;
+                for (id, state) in [
+                    ("a", TaskState::Queued),
+                    ("b", TaskState::Queued),
+                    ("c", TaskState::Running),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO tasks (id, project_id, state, contract_json, version) \
+                         VALUES (?, 'p1', ?, '{}', 1)",
+                    )
+                    .bind(id)
+                    .bind(encode(&state)?)
+                    .execute(&pool)
+                    .await?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.count_tasks_in_states(&[TaskState::Queued]).unwrap(), 2);
+        assert_eq!(
+            store
+                .count_tasks_in_states(&[TaskState::Queued, TaskState::Running])
+                .unwrap(),
+            3
+        );
+        assert_eq!(store.count_tasks_in_states(&[TaskState::Succeeded]).unwrap(), 0);
+        assert_eq!(store.count_tasks_in_states(&[]).unwrap(), 0);
     }
 }
