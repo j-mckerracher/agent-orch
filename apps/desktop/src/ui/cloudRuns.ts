@@ -22,12 +22,10 @@ export interface CloudRunEntry {
 /** The submit form's text, one string per field. The daemon derives every other submit value. */
 export interface CloudSubmitDraft {
   task_id: string;
-  assignment_id: string;
 }
 
 export const emptyCloudDraft = (): CloudSubmitDraft => ({
   task_id: "",
-  assignment_id: "",
 });
 
 export interface CloudRunsSnapshot {

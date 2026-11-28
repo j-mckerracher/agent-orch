@@ -1,7 +1,7 @@
 /**
- * DPES-881: the submit form for one cloud run. It asks only for the task id and an optional assignment id: the daemon
- * derives every other submit value from the task and its configuration. It checks nothing either: the daemon refuses
- * an invalid value, and that refusal is what the form shows.
+ * DPES-881: the submit form for one cloud run. It asks only for the task id. The daemon derives every other submit
+ * value from the task and its configuration, and refuses a caller assignment id. It checks nothing either: the daemon
+ * refuses an invalid value, and that refusal is what the form shows.
  */
 import type { FormEvent } from "react";
 import type { CloudSubmitDraft } from "../../cloudRuns";
@@ -13,12 +13,10 @@ import { cloudFailureText } from "./cloudFailure";
 interface Field {
   key: keyof CloudSubmitDraft;
   label: string;
-  optional?: boolean;
 }
 
 const FIELDS: readonly Field[] = [
   { key: "task_id", label: "Task id" },
-  { key: "assignment_id", label: "Assignment id", optional: true },
 ];
 
 export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) => void }) {
@@ -27,11 +25,7 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
   const submit = useAction();
 
   const send = (fresh: boolean) => {
-    const assignmentId = draft.assignment_id.trim();
-    const request = {
-      task_id: draft.task_id.trim(),
-      ...(assignmentId ? { assignment_id: assignmentId } : {}),
-    };
+    const request = { task_id: draft.task_id.trim() };
     if (fresh) data.discardCloudSubmitKey(request);
     void submit.run("Submitting…", async (): Promise<Outcome> => {
       const result = await data.submitCloudRun(request);
@@ -51,7 +45,7 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
     <form className="cloud-form" aria-label="Submit a cloud run" onSubmit={submitRun}>
       {FIELDS.map((field) => (
         <label key={field.key} className="cloud-field">
-          <span>{field.optional ? `${field.label} (optional)` : field.label}</span>
+          <span>{field.label}</span>
           <input
             value={draft[field.key]}
             disabled={submit.pending}

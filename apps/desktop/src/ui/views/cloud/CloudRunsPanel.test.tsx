@@ -56,12 +56,12 @@ describe("cloud runs panel", () => {
     ]);
   });
 
-  it("asks only for the task id and the optional assignment id", async () => {
+  it("asks only for the task id", async () => {
     const user = await openAgents(new FakeDaemon());
     await user.click(screen.getByText("Submit a cloud run"));
 
     expect(screen.getByLabelText("Task id")).toBeInTheDocument();
-    expect(screen.getByLabelText("Assignment id (optional)")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Assignment id (optional)")).toBeNull();
     expect(screen.queryByLabelText("Task file")).toBeNull();
   });
 
