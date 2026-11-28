@@ -229,6 +229,20 @@ fn cloud_task(api: &DaemonApi, project: &str, base: &str, candidate: &str, works
             base_commit: base.to_owned(),
         })
         .unwrap();
+    api.store
+        .record_verification_result(
+            &orchestrator_core::records::VerificationRun {
+                id: format!("{TASK}-verification-1"),
+                task_id: TASK.to_owned(),
+                commit: candidate.to_owned(),
+                status: "passed".to_owned(),
+                log_path: None,
+            },
+            1,
+            2,
+            &json!({"commands": [{"program": "cargo", "status": "Passed", "exit_code": 0, "duration_ms": 5}]}),
+        )
+        .unwrap();
 }
 
 /// The user's grant of the candidate check, as `approvals.resolve` records it.

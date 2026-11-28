@@ -5,19 +5,23 @@
 //! it through the user-only `approvals.resolve`; no other route approves it. The landing thread then
 //! creates the pull request:
 //!
-//! 1. The grant is checked against the candidate, task, run, attempt, base and branch as they are now.
-//!    A moved commit or any other drift refuses it. The task must be a succeeded cloud task whose
-//!    envelope grants the pull request delivery, and the project must be in a pull request mode.
-//! 2. The handoff receipt is claimed for that binding. A receipt already `pr_opened` is a no-op, and a
-//!    `pr_pending` one belongs to an earlier attempt, which reconciliation settles.
-//! 3. The candidate worktree must be clean and at the approved commit, and the remote base branch must
-//!    still be the pinned base. A moved base is refused, not rebased.
-//! 4. The branch is pushed create-only, the pull request is opened under the user's `gh` login, and the
-//!    pull request is read back. Its facts go onto the receipt in one update.
+//! 1. The grant is checked against the candidate, task, run, attempt, base, branch and repository as
+//!    they are now. A moved commit or any other drift refuses it. The task must be a succeeded cloud
+//!    task that was not discarded, whose envelope grants the pull request delivery, in a pull request
+//!    mode, with a passing verifier record for the candidate commit.
+//! 2. The handoff receipt is claimed for that binding. A receipt already `pr_opened` or `failed` is a
+//!    no-op, and a `pr_pending` one belongs to an earlier attempt, which reconciliation settles.
+//! 3. The candidate worktree must be clean and at the approved commit, the remote must push to the
+//!    fetch URL, and the remote base branch must still be the base the candidate was checked against.
+//!    A moved base is refused, not rebased.
+//! 4. The approval and the authority are checked again, and an existing pull request on the branch is
+//!    refused, before the commit point. The receipt then moves to `pr_pending`, and the branch is
+//!    pushed create-only, the pull request is opened under the user's `gh` login, and the pull request
+//!    is read back. Its facts go onto the receipt in one update.
 //!
-//! A refusal after the claim ends the receipt `failed` with a reason code. An outcome the daemon cannot
-//! establish, such as a create that may have reached the host, leaves the receipt `pr_pending`.
-//! Nothing here merges, deploys or approves.
+//! A refusal before the commit point ends the receipt `failed` with a reason code. An outcome the
+//! daemon cannot establish, such as a push or create that may have reached the host, leaves the receipt
+//! `pr_pending` for reconciliation. Nothing here merges, deploys or approves.
 
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -30,10 +34,10 @@ use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget};
 use orchestrator_core::landing::PrState;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::records::Workspace;
-use orchestrator_core::task::TaskState;
+use orchestrator_core::task::{Attempt, TaskState};
 use orchestrator_core::work_item::SourceKind;
 use orchestrator_git::branch_push::{self, PushError};
-use orchestrator_git::github::{GitHubError, NewPullRequest, RepoRef, MAX_TITLE_CHARS};
+use orchestrator_git::github::{NewPullRequest, RepoRef, MAX_TITLE_CHARS};
 use orchestrator_git::pr_evidence::{
     build_evidence_body, ChangeType, CommitSha, Evidence, ImportStatus, JiraKey, NoChecksReason,
     RepoSlug, RunId, TestProvenance, VerificationOutcome, VerificationRecord,
@@ -59,7 +63,16 @@ const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
 /// names a condition the daemon retries.
 type Refusal = &'static str;
 
-/// The candidate a grant is for, as the stored state says it is now.
+/// The candidate check an approval was requested for: the commit it names, the base it was checked
+/// against, and the run and attempt.
+struct CandidateCheck {
+    commit: String,
+    base: String,
+    run_id: String,
+    attempt_id: String,
+}
+
+/// The candidate a grant is for, as the stored state says it is now, and the grant that names it.
 struct Candidate {
     run_id: String,
     attempt_number: u32,
@@ -68,6 +81,8 @@ struct Candidate {
     branch: String,
     commit: String,
     path: String,
+    approval_id: String,
+    expected: Action,
 }
 
 impl DaemonApi {
@@ -119,8 +134,8 @@ impl DaemonApi {
         }
     }
 
-    /// Requests the pull request approval of the task's granted candidate, unless one for that
-    /// candidate exists already.
+    /// Requests the pull request approval of the task's latest candidate, unless the exact action is
+    /// already recorded or the candidate's handoff has settled or is in flight.
     fn request_pull_request_approval(
         &self,
         task_id: &str,
@@ -131,43 +146,47 @@ impl DaemonApi {
         if !self.may_open_pull_request(&task)? {
             return Ok(());
         }
-        let Some(candidate) = granted_candidate(&self.store, task_id)? else {
+        let Some(check) = candidate_check(&self.store, task_id)? else {
             return Ok(());
         };
+        let attempt = newest_attempt(&task).ok_or("no_attempt")?;
+        if attempt.id != check.attempt_id {
+            return Ok(());
+        }
+        let settled = self
+            .store
+            .handoff_receipt(task_id, &check.run_id, attempt.attempt_number)
+            .map_err(|_| "internal")?;
+        if settled.is_some() {
+            return Ok(());
+        }
+        let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
+        let target = self.base_branch(&task.contract.project_id)?;
+        let remote = self
+            .repo_for_project(&task.contract.project_id)
+            .map_err(|_| "no_remote")?;
+        let action = bind_repository(
+            authorization::pull_request_create(
+                task_id,
+                &check.run_id,
+                &attempt.id,
+                &check.base,
+                &target,
+                &workspace.branch,
+                &check.commit,
+            ),
+            &remote.to_string(),
+        );
+        let approval = pull_request_approval(&action)?;
         let records = self
             .store
             .approval_records_for_task(task_id)
             .map_err(|_| "internal")?;
-        let requested = records.iter().any(|record| {
-            record.action.kind() == pull_request_kind()
-                && record.action.candidate_commit().as_str() == candidate
-        });
-        if requested {
+        if records.iter().any(|record| record.action == approval) {
             return Ok(());
         }
-        let run_id = self
-            .store
-            .cloud_run_id(task_id)
-            .map_err(|_| "internal")?
-            .ok_or("no_run")?;
-        let attempt = newest_attempt(&task).ok_or("no_attempt")?;
-        let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
-        let base = pinned_base(&task)?;
-        let target = self.base_branch(&task.contract.project_id)?;
-        let action = authorization::pull_request_create(
-            task_id,
-            &run_id,
-            &attempt.id,
-            &base,
-            &target,
-            &workspace.branch,
-            &candidate,
-        );
-        let approval = pull_request_approval(&action)?;
-        let id = crate::idempotency::stable_id(
-            "pr-approval",
-            &format!("{task_id}/{}/{candidate}", attempt.id),
-        );
+        let encoded = serde_json::to_string(&action).map_err(|_| "internal")?;
+        let id = crate::idempotency::stable_id("pr-approval", &encoded);
         let parameters = serde_json::to_value(&action).map_err(|_| "internal")?;
         self.store
             .request_approval_with_parameters(&id, &approval, actor, allowlist, &parameters)
@@ -197,13 +216,20 @@ impl DaemonApi {
         }
     }
 
-    /// Whether a pull request may be opened for `task`: a succeeded cloud task in a pull request mode,
-    /// whose envelope grants both the pull request delivery and the cloud execution.
+    /// Whether a pull request may be opened for `task`: a succeeded, undiscarded cloud task in a pull
+    /// request mode, whose envelope grants both the pull request delivery and the cloud execution.
     fn may_open_pull_request(&self, task: &TaskRecord) -> Result<bool, Refusal> {
         let contract = &task.contract;
         if task.state != TaskState::Succeeded
             || contract.execution_target != Some(ExecutionTarget::Cloud)
             || contract.delivery != DeliveryPolicy::PullRequest
+        {
+            return Ok(false);
+        }
+        if self
+            .store
+            .task_discarded(&contract.id)
+            .map_err(|_| "internal")?
         {
             return Ok(false);
         }
@@ -253,54 +279,52 @@ impl DaemonApi {
         if !self.may_open_pull_request(&task)? {
             return Err("not_eligible");
         }
-        let run_id = self
-            .store
-            .cloud_run_id(task_id)
-            .map_err(|_| "internal")?
-            .ok_or("no_run")?;
+        let check = candidate_check(&self.store, task_id)?.ok_or("no_candidate")?;
         let attempt = newest_attempt(&task).ok_or("no_attempt")?;
+        if attempt.id != check.attempt_id {
+            return Err("approval_moved");
+        }
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
-        let base = pinned_base(&task)?;
         let target = self.base_branch(&task.contract.project_id)?;
-        let recorded: Action = self
-            .store
-            .approval_parameters(approval_id)
-            .map_err(|_| "internal")?
-            .and_then(|value| serde_json::from_value(value).ok())
-            .ok_or("bad_approval")?;
-        let commit = recorded.candidate_commit;
-        let expected = authorization::pull_request_create(
-            task_id,
-            &run_id,
-            &attempt.id,
-            &base,
-            &target,
-            &workspace.branch,
-            &commit,
+        let remote = self
+            .repo_for_project(&task.contract.project_id)
+            .map_err(|_| "no_remote")?;
+        let expected = bind_repository(
+            authorization::pull_request_create(
+                task_id,
+                &check.run_id,
+                &attempt.id,
+                &check.base,
+                &target,
+                &workspace.branch,
+                &check.commit,
+            ),
+            &remote.to_string(),
         );
         self.store
             .check_approval(approval_id, &pull_request_approval(&expected)?)
             .map_err(|_| "approval_moved")?;
 
-        let project = task.contract.project_id.clone();
-        let remote = self.repo_for_project(&project).map_err(|_| "no_remote")?;
-        let repository = Repository::new(Path::new(&project)).map_err(|_| "no_repository")?;
-        let candidate = Candidate {
-            run_id,
-            attempt_number: attempt.attempt_number,
-            base,
-            target,
-            branch: workspace.branch,
-            commit,
-            path: workspace.path,
-        };
+        if let Some(stored) = self
+            .store
+            .handoff_receipt(task_id, &check.run_id, attempt.attempt_number)
+            .map_err(|_| "internal")?
+        {
+            match stored.state {
+                HandoffState::PrOpened | HandoffState::Failed => return Ok(()),
+                HandoffState::PrPending => return Err("in_flight"),
+                HandoffState::Pending | HandoffState::Adopted => {}
+            }
+        }
+        let repository =
+            Repository::new(Path::new(&task.contract.project_id)).map_err(|_| "no_repository")?;
         let binding = HandoffBinding {
             task_id: task_id.to_owned(),
-            run_id: candidate.run_id.clone(),
-            attempt: candidate.attempt_number,
-            base_sha: candidate.base.clone(),
-            candidate_sha: candidate.commit.clone(),
-            branch: candidate.branch.clone(),
+            run_id: check.run_id.clone(),
+            attempt: attempt.attempt_number,
+            base_sha: check.base.clone(),
+            candidate_sha: check.commit.clone(),
+            branch: workspace.branch.clone(),
         };
         let receipt = match self
             .store
@@ -313,13 +337,24 @@ impl DaemonApi {
             HandoffState::PrOpened | HandoffState::Failed => Ok(()),
             HandoffState::PrPending => Err("in_flight"),
             HandoffState::Pending | HandoffState::Adopted => {
+                let candidate = Candidate {
+                    run_id: check.run_id,
+                    attempt_number: attempt.attempt_number,
+                    base: check.base,
+                    target,
+                    branch: workspace.branch,
+                    commit: check.commit,
+                    path: workspace.path,
+                    approval_id: approval_id.to_owned(),
+                    expected,
+                };
                 self.open_claimed(&task, &receipt, &candidate, &remote, &repository)
             }
         }
     }
 
-    /// The steps after the claim. Every refusal here ends the receipt `failed`, except an outcome the
-    /// daemon cannot establish, which leaves it `pr_pending` for reconciliation.
+    /// The steps after the claim. A refusal before the commit point ends the receipt `failed`; after it
+    /// an outcome the daemon cannot establish leaves the receipt `pr_pending` for reconciliation.
     fn open_claimed(
         &self,
         task: &TaskRecord,
@@ -343,8 +378,7 @@ impl DaemonApi {
         };
 
         let slot = Path::new(&candidate.path);
-        let dirty = Repository::new(slot).and_then(|tree| tree.uncommitted_paths(slot));
-        match dirty {
+        match Repository::new(slot).and_then(|tree| tree.guarded_uncommitted_paths(slot)) {
             Ok(paths) if paths.is_empty() => {}
             Ok(_) => return Err(fail("dirty_worktree")),
             Err(_) => return Err(fail("worktree_unreadable")),
@@ -352,6 +386,11 @@ impl DaemonApi {
         let head = branch_push::head_commit(slot).map_err(|_| fail("worktree_unreadable"))?;
         if head != candidate.commit {
             return Err(fail("sha_mismatch"));
+        }
+        match branch_push::push_url_is_fetch_url(repository, "origin") {
+            Ok(true) => {}
+            Ok(false) => return Err(fail("remote_push_url")),
+            Err(_) => return Err("remote_unreachable"),
         }
         match branch_push::remote_head(repository, "origin", &candidate.target) {
             Ok(Some(head)) if head == candidate.base => {}
@@ -364,9 +403,25 @@ impl DaemonApi {
                 .map_err(|_| "internal")?;
         }
 
-        let evidence = evidence(&self.store, task, candidate, remote).map_err(fail)?;
+        let evidence = evidence(&self.store, task, candidate, remote).map_err(&fail)?;
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task);
+
+        let current = self.store.get(task_id).map_err(|_| "internal")?;
+        if !self.may_open_pull_request(&current)? {
+            return Err("not_eligible");
+        }
+        self.store
+            .check_approval(
+                &candidate.approval_id,
+                &pull_request_approval(&candidate.expected)?,
+            )
+            .map_err(|_| "approval_moved")?;
+        match self.github.find_by_branch(remote, &candidate.branch) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(fail("pr_exists")),
+            Err(_) => return Err("lookup_failed"),
+        }
 
         if !self
             .store
@@ -384,13 +439,10 @@ impl DaemonApi {
             Ok(()) => {}
             Err(PushError::BranchExists) => return Err(fail("branch_exists")),
             Err(PushError::ReadBackMismatch) => return Err(fail("push_unverified")),
+            Err(PushError::Unknown) => return Err("unknown"),
             Err(PushError::Git(_)) => return Err(fail("push_failed")),
         }
-        match self.github.find_by_branch(remote, &candidate.branch) {
-            Ok(None) => {}
-            Ok(Some(_)) => return Err(fail("pr_exists")),
-            Err(_) => return Err("unknown"),
-        }
+
         let request = NewPullRequest {
             base: &candidate.target,
             head: &candidate.branch,
@@ -400,7 +452,7 @@ impl DaemonApi {
         match self.github.create_pull_request(remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),
-            Err(GitHubError::Failed(_)) | Err(_) => return Err(fail("create_failed")),
+            Err(_) => return Err(fail("create_failed")),
         }
 
         let number = match self.github.find_by_branch(remote, &candidate.branch) {
@@ -412,12 +464,11 @@ impl DaemonApi {
             || view.head_branch != candidate.branch
             || view.base_branch != candidate.target
             || view.head_sha != candidate.commit
-            || !view.same_repository
         {
-            return Err(fail("readback_mismatch"));
+            return Err("readback_mismatch");
         }
         let facts = HandoffPullRequest {
-            number: u32::try_from(view.number).map_err(|_| fail("readback_mismatch"))?,
+            number: u32::try_from(view.number).map_err(|_| "readback_mismatch")?,
             url: view.url,
             repository: remote.to_string(),
             base_branch: candidate.target.clone(),
@@ -448,21 +499,55 @@ fn pull_request_approval(action: &Action) -> Result<ApprovalAction, Refusal> {
     .map_err(|_| "internal")
 }
 
-/// The commit the granted candidate check names, if the candidate has been granted.
-fn granted_candidate(store: &SqliteStore, task_id: &str) -> Result<Option<String>, Refusal> {
+/// Binds the repository identity the pull request is for into the approved action.
+fn bind_repository(mut action: Action, repository: &str) -> Action {
+    action
+        .parameters
+        .insert("repository".to_owned(), repository.to_owned());
+    action
+}
+
+/// The latest candidate check of the task that is still usable: approved, or superseded by a later
+/// request, so a fresh pull request approval can still be requested for it.
+fn candidate_check(store: &SqliteStore, task_id: &str) -> Result<Option<CandidateCheck>, Refusal> {
     let records = store
         .approval_records_for_task(task_id)
         .map_err(|_| "internal")?;
-    Ok(records
-        .iter()
-        .find(|record| {
-            record.action.kind() == ApprovalActionKind::CandidateCheck
-                && matches!(record.state, ApprovalState::Approved { .. })
-        })
-        .map(|record| record.action.candidate_commit().as_str().to_owned()))
+    let mut latest = None;
+    for record in records {
+        if record.action.kind() != ApprovalActionKind::CandidateCheck
+            || !matches!(
+                record.state,
+                ApprovalState::Approved { .. } | ApprovalState::Superseded { .. }
+            )
+        {
+            continue;
+        }
+        let Some(action) = store
+            .approval_parameters(&record.id)
+            .map_err(|_| "internal")?
+            .and_then(|value| serde_json::from_value::<Action>(value).ok())
+        else {
+            continue;
+        };
+        let (Some(run_id), Some(attempt_id), Some(base)) = (
+            action.parameters.get("run_id"),
+            action.parameters.get("attempt_id"),
+            action.parameters.get("base_sha"),
+        ) else {
+            continue;
+        };
+        latest = Some(CandidateCheck {
+            commit: action.candidate_commit.clone(),
+            base: base.clone(),
+            run_id: run_id.clone(),
+            attempt_id: attempt_id.clone(),
+        });
+    }
+    Ok(latest)
 }
 
-fn newest_attempt(task: &TaskRecord) -> Option<&orchestrator_core::task::Attempt> {
+fn newest_attempt(task: &TaskRecord) -> Option<&Attempt> {
     task.attempts
         .iter()
         .max_by_key(|attempt| attempt.attempt_number)
@@ -471,7 +556,7 @@ fn newest_attempt(task: &TaskRecord) -> Option<&orchestrator_core::task::Attempt
 fn workspace_of(
     store: &SqliteStore,
     task: &TaskRecord,
-    attempt: &orchestrator_core::task::Attempt,
+    attempt: &Attempt,
 ) -> Result<Option<Workspace>, Refusal> {
     let id = format!(
         "{}-cloud-workspace-{}",
@@ -482,14 +567,6 @@ fn workspace_of(
         .map_err(|_| "internal")?
         .into_iter()
         .find(|workspace| workspace.id == id))
-}
-
-/// The base commit the task is pinned to, which its candidate is imported on.
-fn pinned_base(task: &TaskRecord) -> Result<String, Refusal> {
-    task.assignment
-        .as_ref()
-        .and_then(|assignment| assignment.base_commit.clone())
-        .ok_or("no_base")
 }
 
 fn pull_request_title(task: &TaskRecord) -> String {
@@ -532,31 +609,37 @@ fn evidence(
         change_type: ChangeType::Feat,
         import_status: ImportStatus::Verified,
         tests: TestProvenance::SelfReportedByCloudRun,
-        verification: verification_record(store, &task.contract.id, &candidate.commit)?,
+        verification: Some(verification_record(
+            store,
+            &task.contract.id,
+            &candidate.commit,
+        )?),
         ci_run_ids: Vec::new(),
     })
 }
 
-/// The verifier's record of the candidate commit, from the newest run that checked it.
+/// The verifier's record of the candidate commit, from the newest run that checked it. The run must
+/// have passed; its command outcomes sit under the envelope's `details`. A passing run that ran no
+/// commands says so as `TestsNotRequired`, the verifier's own reading for a change needing no checks.
 fn verification_record(
     store: &SqliteStore,
     task_id: &str,
     commit: &str,
-) -> Result<Option<VerificationRecord>, Refusal> {
+) -> Result<VerificationRecord, Refusal> {
     let runs = store
         .verification_results_for_task(task_id)
         .map_err(|_| "internal")?;
-    let Some((run, details)) = runs.into_iter().rev().find(|(run, _)| run.commit == commit) else {
-        return Ok(None);
-    };
-    let overall = match run.status.as_str() {
-        "passed" => VerificationStatus::Passed,
-        "failed" => VerificationStatus::Failed,
-        "rejected" => VerificationStatus::Rejected,
-        _ => return Err("bad_verification"),
-    };
-    let commands = details
-        .get("commands")
+    let (run, envelope) = runs
+        .into_iter()
+        .rev()
+        .find(|(run, _)| run.commit == commit)
+        .ok_or("no_verification")?;
+    if run.status != "passed" {
+        return Err("verification_failed");
+    }
+    let commands = envelope
+        .get("details")
+        .and_then(|details| details.get("commands"))
         .and_then(Value::as_array)
         .ok_or("bad_verification")?;
     let outcomes = commands
@@ -565,13 +648,13 @@ fn verification_record(
         .collect::<Result<Vec<_>, _>>()?;
     let no_checks_reason = outcomes
         .is_empty()
-        .then_some(NoChecksReason::NoVerificationGateConfigured);
-    Ok(Some(VerificationRecord {
+        .then_some(NoChecksReason::TestsNotRequired);
+    Ok(VerificationRecord {
         commit: CommitSha::parse(commit).map_err(|_| "bad_candidate")?,
-        overall,
+        overall: VerificationStatus::Passed,
         outcomes,
         no_checks_reason,
-    }))
+    })
 }
 
 fn verification_outcome(command: &Value) -> Result<VerificationOutcome, Refusal> {
