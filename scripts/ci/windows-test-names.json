@@ -1260,7 +1260,7 @@
    "api::cloud_execution_tests::a_transient_refusal_reaches_the_caller_as_capacity_exhausted_and_a_permanent_one_as_invalid_params",
    "api::cloud_execution_tests::an_expired_request_id_is_rotated_and_the_rotated_id_is_submitted_again",
    "api::cloud_execution_tests::an_approved_cloud_proposal_outside_the_protocol_writes_no_task_and_fails",
-   "api::cloud_execution_tests::an_orchestrator_launch_of_a_queued_cloud_task_fails_with_the_reconciler_refusal",
+   "api::cloud_execution_tests::an_orchestrator_launch_of_a_queued_cloud_task_starts_a_worker",
    "api::cloud_execution_tests::an_origin_with_credentials_is_refused_and_never_stripped",
    "api::cloud_execution_tests::an_omitted_field_takes_the_derived_value_and_a_matching_one_is_accepted",
    "api::cloud_execution_tests::an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given",

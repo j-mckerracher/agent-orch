@@ -1453,7 +1453,7 @@
    "api::cloud_execution_tests::add_task_with_no_target_is_refused_before_any_task_is_written",
    "api::cloud_execution_tests::an_approved_cloud_proposal_outside_the_protocol_writes_no_task_and_fails",
    "api::cloud_execution_tests::an_omitted_field_takes_the_derived_value_and_a_matching_one_is_accepted",
-   "api::cloud_execution_tests::an_orchestrator_launch_of_a_queued_cloud_task_fails_with_the_reconciler_refusal",
+   "api::cloud_execution_tests::an_orchestrator_launch_of_a_queued_cloud_task_starts_a_worker",
    "api::cloud_execution_tests::an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given",
    "api::cloud_execution_tests::an_oversized_source_fails_the_task_before_any_upload",
    "api::cloud_execution_tests::any_other_refusal_is_permanent_with_no_retry_and_no_new_uuid",
