@@ -611,6 +611,8 @@ pub(crate) struct CloudReconcile {
     pub(crate) import_queue: Mutex<VecDeque<(String, String)>>,
     /// Granted candidates whose checks have not started, in the order they were granted (DPES-882).
     pub(crate) check_queue: Mutex<VecDeque<(String, String)>>,
+    /// Import retries in a row per run, by task id. A run that keeps failing to import fails after a bound (DPES-882).
+    pub(crate) import_retries: Mutex<BTreeMap<String, u32>>,
 }
 
 pub(crate) struct Inner {

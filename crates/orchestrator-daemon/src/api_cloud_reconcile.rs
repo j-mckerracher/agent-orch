@@ -67,9 +67,12 @@ pub(super) enum ImportError {
 impl From<CloudError> for ImportError {
     fn from(error: CloudError) -> Self {
         if transient(&error) {
-            Self::Retry
-        } else {
-            Self::Fail(format!("{:?}", cloud_error(error)))
+            return Self::Retry;
+        }
+        match error {
+            // A local failure already names its cause, so that message is the failure reason.
+            CloudError::Local(message) => Self::Fail(message),
+            other => Self::Fail(format!("{:?}", cloud_error(other))),
         }
     }
 }
@@ -79,6 +82,10 @@ impl From<RpcError> for ImportError {
         Self::Fail(format!("{error:?}"))
     }
 }
+
+/// Import retries a run may take before its task fails. At the pass interval this is about an hour of a persistent
+/// interruption, so a short outage never fails a succeeded run (DPES-882).
+const CLOUD_IMPORT_RETRY_LIMIT: u32 = 240;
 
 /// A local step's failure, as the reason its task fails with.
 fn fail(error: impl std::fmt::Display) -> ImportError {
@@ -633,10 +640,27 @@ impl Inner {
         }
     }
 
-    /// One pass, on the pass thread: polls the running cloud tasks and starts an import for each
-    /// succeeded run a free import slot allows. Then it starts the checks of each granted candidate a
-    /// free check slot allows (DPES-882).
+    /// One pass, on the pass thread: starts the checks of each granted candidate a free check slot allows, then
+    /// polls the running cloud tasks and starts an import for each succeeded run a free import slot allows. Local
+    /// decisions go first, so a slow poll cannot delay them (DPES-882).
     fn run_cloud_pass(self: &Arc<Self>) {
+        let mut verifying = self
+            .cloud_reconcile
+            .verifying
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let granted = decide_candidates(&self.store, &self.config.diagnostics, &mut verifying);
+        drop(verifying);
+        let mut checks = self
+            .cloud_reconcile
+            .check_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        enqueue(&mut checks, granted);
+        start_in_order(&mut checks, |(task_id, approval_id)| {
+            self.start_candidate_check(task_id.clone(), approval_id.clone())
+        });
+        drop(checks);
         let mut cursor = self
             .cloud_reconcile
             .cursor
@@ -659,23 +683,6 @@ impl Inner {
             self.start_cloud_import(task_id.clone(), run_id.clone())
         });
         drop(imports);
-        let mut verifying = self
-            .cloud_reconcile
-            .verifying
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let granted = decide_candidates(&self.store, &self.config.diagnostics, &mut verifying);
-        drop(verifying);
-        let mut checks = self
-            .cloud_reconcile
-            .check_queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        enqueue(&mut checks, granted);
-        start_in_order(&mut checks, |(task_id, approval_id)| {
-            self.start_candidate_check(task_id.clone(), approval_id.clone())
-        });
-        drop(checks);
     }
 
     /// Starts the worker that imports `run_id` into `task_id`, if an import slot is free and no worker holds
@@ -697,6 +704,7 @@ impl Inner {
                 let outcome = inner.run_cloud_import(&task_id, &run_id);
                 // The import slot is free before the outcome is settled, so settling never holds it.
                 drop(claim);
+                let outcome = inner.bounded_import(&task_id, outcome);
                 settle_import(&inner.store, &inner.config.diagnostics, &task_id, outcome);
             });
         match spawned {
@@ -725,6 +733,37 @@ impl Inner {
         })?;
         let approvals = CandidateApprovals::local().map_err(fail)?;
         import_candidate(&self.store, &port, &approvals, task_id, run_id)
+    }
+
+    /// Counts the consecutive import retries of `task_id`, and fails the import once it has retried
+    /// `CLOUD_IMPORT_RETRY_LIMIT` times in a row. A success clears the count (DPES-882).
+    fn bounded_import(
+        &self,
+        task_id: &str,
+        outcome: Result<(), ImportError>,
+    ) -> Result<(), ImportError> {
+        let mut retries = self
+            .cloud_reconcile
+            .import_retries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match outcome {
+            Err(ImportError::Retry) => {
+                let count = retries.entry(task_id.to_owned()).or_insert(0);
+                *count += 1;
+                if *count >= CLOUD_IMPORT_RETRY_LIMIT {
+                    retries.remove(task_id);
+                    return Err(ImportError::Fail(format!(
+                        "the import kept failing after {CLOUD_IMPORT_RETRY_LIMIT} retries"
+                    )));
+                }
+                Err(ImportError::Retry)
+            }
+            other => {
+                retries.remove(task_id);
+                other
+            }
+        }
     }
 
     /// Starts the checks of the granted candidate `task_id`, if a check slot is free (DPES-882). The worker
