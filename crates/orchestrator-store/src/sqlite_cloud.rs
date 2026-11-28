@@ -720,4 +720,70 @@ mod tests {
             .unwrap();
         assert_eq!((state, attempts), (encode(&TaskState::Queued).unwrap(), 0));
     }
+
+    #[test]
+    fn an_upgraded_request_with_no_run_starts_unknown_and_a_new_row_does_not() {
+        use sqlx::migrate::Migrator;
+        use std::borrow::Cow;
+
+        static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            // The schema as migration 0096 leaves it: one request whose answer was lost, and one that ran.
+            let before_0097 = Migrator {
+                migrations: Cow::Owned(
+                    MIGRATIONS
+                        .iter()
+                        .filter(|m| m.version < 97)
+                        .cloned()
+                        .collect(),
+                ),
+                ..Migrator::DEFAULT
+            };
+            before_0097.run(&pool).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO projects (id, root_path, settings) VALUES ('p', '/repo', '{}');
+                 INSERT INTO tasks (id, project_id, state, contract_json, version) VALUES
+                    ('lost', 'p', '\"Queued\"', '{}', 1),
+                    ('ran', 'p', '\"Running\"', '{}', 1);
+                 INSERT INTO cloud_requests (task_id, request_uuid, attempts, run_id) VALUES
+                    ('lost', 'uuid-lost', 1, NULL),
+                    ('ran', 'uuid-ran', 1, 'run-1');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            MIGRATIONS.run(&pool).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO tasks (id, project_id, state, contract_json, version)
+                    VALUES ('new', 'p', '\"Queued\"', '{}', 1);
+                 INSERT INTO cloud_requests (task_id, request_uuid) VALUES ('new', 'uuid-new');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let flags: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT task_id, outcome_unknown FROM cloud_requests ORDER BY task_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                flags,
+                vec![
+                    ("lost".to_owned(), 1),
+                    ("new".to_owned(), 0),
+                    ("ran".to_owned(), 0),
+                ]
+            );
+        });
+    }
 }
