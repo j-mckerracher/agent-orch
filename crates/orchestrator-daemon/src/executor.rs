@@ -163,6 +163,9 @@ pub(crate) struct ExecutorConfig {
     pub(crate) cloud_run: Result<CloudRunSettings, CloudRunSettingsError>,
     /// The cloud caps in effect (DPES-882).
     pub(crate) cloud_caps: CloudCaps,
+    /// Cloud tasks an upload holds (DPES-882), from a dispatch worker or a manual submit. Every clone of
+    /// this config shares the set, so both paths count the same uploads against the bound.
+    pub(crate) cloud_uploads: Arc<Mutex<BTreeSet<String>>>,
 }
 
 /// The cloud control origin, the invoker service account, and the storage bucket, each read once
@@ -488,6 +491,7 @@ impl ExecutorConfig {
             steer: Arc::default(),
             cloud: CloudConfig::from_env(),
             cloud_caps: CloudCaps::default(),
+            cloud_uploads: Arc::default(),
             cloud_run: CloudRunSettings::from_env(),
         }
     }
@@ -578,8 +582,6 @@ pub(crate) struct CloudReconcile {
 pub(crate) struct Inner {
     pub(crate) store: Arc<SqliteStore>,
     pub(crate) config: ExecutorConfig,
-    /// Cloud tasks an upload worker holds (DPES-882). A claim is released when its worker returns.
-    pub(crate) cloud_uploads: Arc<Mutex<BTreeSet<String>>>,
     /// Cloud reconciler state (DPES-882 D3).
     pub(crate) cloud_reconcile: CloudReconcile,
     /// Leases every task worktree from the bundled pool.
@@ -666,7 +668,6 @@ impl Executor {
             stop: AtomicBool::new(false),
             blocked: Mutex::new(None),
             cursor: Mutex::new(None),
-            cloud_uploads: Arc::default(),
             cloud_reconcile: CloudReconcile::default(),
             forced: Mutex::default(),
             board,

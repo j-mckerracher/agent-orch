@@ -109,6 +109,7 @@ impl Fixture {
         ExecutorConfig {
             worktrees_root: data.join("worktrees"),
             cloud_caps: CloudCaps::default(),
+            cloud_uploads: Arc::default(),
             cloud_run: Err(crate::executor::CloudRunSettingsError::Missing(
                 "AGENT_ORCH_CLOUD_TARGET",
             )),

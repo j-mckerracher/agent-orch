@@ -14,7 +14,7 @@ pub struct CloudProtocol<'a> {
 /// The guard verdict an admitted cloud task journals: authority and capacity both passed (DPES-882).
 pub const GUARD_ADMITTED: &str = "admitted";
 
-/// Why the cloud path refused a task, held it, or failed it. Only the two capacity refusals are
+/// Why the cloud path refused a task, held it, or failed it. Only the capacity refusals are
 /// retryable: the same task may be submitted or dispatched again later without change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudRefusal {
@@ -25,11 +25,13 @@ pub enum CloudRefusal {
     /// The batch adds more cloud tasks than the queue can hold at all (`limit`), so no drain
     /// makes room. Permanent: the request must add fewer.
     BatchTooLarge { limit: usize },
-    /// `limit` cloud runs are already in flight.
+    /// `limit` cloud runs, or uploads, are already in flight.
     ConcurrencyFull { limit: usize },
+    /// This task's upload is already in flight: a dispatch worker or another submit holds its claim.
+    UploadInFlight,
     /// The exported source is `bytes`, over the `limit` the cloud accepts.
     SourceTooLarge { bytes: u64, limit: u64 },
-    /// The contract names a value the cloud protocol does not accept.
+    /// The request names a value the cloud protocol does not accept, or a task that cannot take a run now.
     InvalidRequest { field: &'static str },
     /// A cloud run setting the daemon's environment does not supply; `setting` names it. Permanent:
     /// the daemon must be restarted with the variable set.
@@ -49,7 +51,10 @@ pub enum CloudRefusal {
 impl CloudRefusal {
     /// Whether the same request may succeed later without any change to the task.
     pub const fn retryable(&self) -> bool {
-        matches!(self, Self::QueueFull { .. } | Self::ConcurrencyFull { .. })
+        matches!(
+            self,
+            Self::QueueFull { .. } | Self::ConcurrencyFull { .. } | Self::UploadInFlight
+        )
     }
 }
 
@@ -115,10 +120,36 @@ pub enum DispatchGate {
 pub fn dispatch_gate(granted: bool, running: usize, limit: usize) -> DispatchGate {
     if !granted {
         DispatchGate::Revoked
-    } else if running < limit {
-        DispatchGate::Proceed
     } else {
-        DispatchGate::Wait(CloudRefusal::ConcurrencyFull { limit })
+        match run_slot(running, limit) {
+            Ok(()) => DispatchGate::Proceed,
+            Err(refusal) => DispatchGate::Wait(refusal),
+        }
+    }
+}
+
+/// The run slot: one more cloud run starts only while fewer than `limit` are in flight. Transient.
+pub fn run_slot(running: usize, limit: usize) -> Result<(), CloudRefusal> {
+    if running < limit {
+        Ok(())
+    } else {
+        Err(CloudRefusal::ConcurrencyFull { limit })
+    }
+}
+
+/// The upload gate: a task uploads one at a time, and at most `limit` uploads are in flight. Both
+/// refusals are transient.
+pub fn upload_slot(
+    task_in_flight: bool,
+    in_flight: usize,
+    limit: usize,
+) -> Result<(), CloudRefusal> {
+    if task_in_flight {
+        Err(CloudRefusal::UploadInFlight)
+    } else if in_flight < limit {
+        Ok(())
+    } else {
+        Err(CloudRefusal::ConcurrencyFull { limit })
     }
 }
 
@@ -188,6 +219,7 @@ mod tests {
     fn only_the_capacity_refusals_are_retryable() {
         assert!(CloudRefusal::QueueFull { limit: 1 }.retryable());
         assert!(CloudRefusal::ConcurrencyFull { limit: 1 }.retryable());
+        assert!(CloudRefusal::UploadInFlight.retryable());
         assert!(!CloudRefusal::BatchTooLarge { limit: 1 }.retryable());
         assert!(!CloudRefusal::Unauthorized.retryable());
         assert!(!CloudRefusal::SourceTooLarge { bytes: 2, limit: 1 }.retryable());
@@ -236,5 +268,30 @@ mod tests {
                 limit: 512
             })
         );
+    }
+
+    #[test]
+    fn a_run_slot_is_free_only_below_the_limit() {
+        assert_eq!(run_slot(0, 1), Ok(()));
+        assert_eq!(
+            run_slot(1, 1),
+            Err(CloudRefusal::ConcurrencyFull { limit: 1 })
+        );
+        assert_eq!(
+            run_slot(0, 0),
+            Err(CloudRefusal::ConcurrencyFull { limit: 0 })
+        );
+    }
+
+    #[test]
+    fn an_upload_is_refused_while_its_task_holds_a_claim_or_the_bound_is_full() {
+        assert_eq!(upload_slot(false, 1, 2), Ok(()));
+        assert_eq!(upload_slot(true, 1, 2), Err(CloudRefusal::UploadInFlight));
+        assert_eq!(
+            upload_slot(false, 2, 2),
+            Err(CloudRefusal::ConcurrencyFull { limit: 2 })
+        );
+        // A task's own claim is refused before the bound is counted.
+        assert_eq!(upload_slot(true, 2, 2), Err(CloudRefusal::UploadInFlight));
     }
 }
