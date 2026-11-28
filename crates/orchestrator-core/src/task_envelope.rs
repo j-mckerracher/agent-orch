@@ -127,8 +127,10 @@ pub enum Denial {
     Autonomy,
     Verification,
     Delivery,
-    /// The envelope does not grant the task's execution target, or the proposal names none.
+    /// The envelope does not grant the task's execution target.
     Execution,
+    /// The proposal names no execution target, so it is not read as an ungranted target.
+    ExecutionTargetMissing,
     Contract,
     /// A `delivery.merge` that would be refused now. The key is the refusal's code, such as
     /// `checks_red`.
@@ -146,6 +148,7 @@ impl Denial {
             Self::Verification => "verification_not_authorized",
             Self::Delivery => "delivery_not_authorized",
             Self::Execution => "execution_not_authorized",
+            Self::ExecutionTargetMissing => "execution_target_missing",
             Self::Contract => "contract_invalid",
             Self::Merge(refusal) => refusal.code(),
             Self::Memory(denial) => denial.as_str(),
@@ -172,6 +175,8 @@ fn refuse(proposal: &TaskProposal, envelope: &Authorization) -> Result<(), Denia
             Denial::Verification
         } else if !envelope.delivery_grants(proposal.delivery) {
             Denial::Delivery
+        } else if proposal.execution_target.is_none() {
+            Denial::ExecutionTargetMissing
         } else {
             Denial::Execution
         }),
@@ -262,12 +267,16 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_that_names_no_target_is_refused_under_the_execution_key() {
+    fn a_proposal_that_names_no_target_is_refused_under_its_own_key() {
         let mut action = propose(DeliveryPolicy::LocalReview);
         action.execution_target = None;
         assert_eq!(
             check_task(&action, &chat_task_envelope()),
-            Err(Denial::Execution)
+            Err(Denial::ExecutionTargetMissing)
+        );
+        assert_eq!(
+            Denial::ExecutionTargetMissing.as_str(),
+            "execution_target_missing"
         );
     }
 

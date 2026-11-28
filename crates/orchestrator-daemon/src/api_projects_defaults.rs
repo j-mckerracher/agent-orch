@@ -196,6 +196,8 @@ pub(super) fn revise_denial(
 fn revise_grant_denial(envelope: &Authorization, old: &TaskContract) -> Option<Denial> {
     if !envelope.delivery_grants(old.delivery) {
         Some(Denial::Delivery)
+    } else if old.execution_target.is_none() {
+        Some(Denial::ExecutionTargetMissing)
     } else if !old
         .execution_target
         .is_some_and(|target| envelope.execution_grants(target))
