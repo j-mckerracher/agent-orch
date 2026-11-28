@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createServices } from "../../createServices";
 import { ServicesProvider } from "../../services";
 import { CloudSubmitForm } from "./CloudSubmitForm";
+import { DaemonError } from "../../../daemon/errors";
 
 describe("CloudSubmitForm", () => {
   it("submits the task id alone and offers no assignment id field", async () => {
@@ -29,5 +30,25 @@ describe("CloudSubmitForm", () => {
 
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect(submit.mock.calls[0][0]).toEqual({ task_id: "task-1" });
+  });
+
+  it("shows a capacity refusal with its reason and next step", async () => {
+    const services = createServices({});
+    vi.spyOn(services.data, "submitCloudRun").mockResolvedValue({
+      ok: false,
+      error: DaemonError.fromRpc(-32029, "cloud capacity is exhausted; retry later"),
+    });
+    render(
+      <ServicesProvider services={services}>
+        <CloudSubmitForm onSubmitted={vi.fn()} />
+      </ServicesProvider>,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Task id"), "task-1");
+    await user.click(screen.getByRole("button", { name: "Submit run" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The cloud has no free slot, or an upload for this task is already running.",
+    );
   });
 });

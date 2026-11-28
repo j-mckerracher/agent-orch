@@ -1,4 +1,4 @@
-import type { DaemonError } from "../../../daemon/errors";
+import { presentError, type DaemonError } from "../../../daemon/errors";
 
 /** The typed code the daemon sends when it has no cloud origin, invoker or bucket configured. */
 const NOT_CONFIGURED = "cloud_not_configured";
@@ -8,11 +8,16 @@ const MISSING_CONFIG =
 
 /**
  * The reason a cloud action failed, after its name. The UI keys on the daemon's typed code, never on its text:
- * a missing configuration gets a sentence that says what to set; any other refusal shows the daemon's own words.
+ * a missing configuration gets a sentence that says what to set; a capacity refusal gets the presenter's reason and
+ * next step; any other refusal shows the daemon's own words.
  */
 export function cloudFailureText(action: string, error: DaemonError): string {
   if (error.kind === "invalid-params" && error.message === NOT_CONFIGURED) {
     return `${action} failed: ${MISSING_CONFIG}`;
+  }
+  if (error.kind === "capacity-exhausted") {
+    const { reason, nextStep } = presentError(error);
+    return `${action} failed: ${reason} ${nextStep}`;
   }
   return `${action} failed: ${error.message}`;
 }
