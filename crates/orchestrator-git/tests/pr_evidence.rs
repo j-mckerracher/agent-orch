@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use orchestrator_git::pr_evidence::{
     build_evidence_body, ChangeType, CommitSha, Evidence, EvidenceError, ImportStatus, JiraKey,
-    RepoSlug, RunId, TestProvenance, VerificationOutcome, VerificationRecord,
+    NoChecksReason, RepoSlug, RunId, TestProvenance, VerificationOutcome, VerificationRecord,
     MAX_COMMAND_WORD_BYTES, MAX_PR_BODY_BYTES,
 };
 use orchestrator_git::verification::{CommandStatus, VerificationStatus};
@@ -30,6 +30,7 @@ fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
         verification: Some(VerificationRecord {
             overall: VerificationStatus::Passed,
             outcomes,
+            no_checks_reason: None,
         }),
         ci_run_ids: Vec::new(),
     }
@@ -356,10 +357,33 @@ fn a_large_outcome_list_is_counted_and_stays_under_the_body_limit() {
 }
 
 #[test]
-fn zero_recorded_outcomes_are_stated_as_zero() {
-    let body = build(evidence(Vec::new())).unwrap();
+fn missing_and_zero_check_evidence_are_stated_apart() {
+    // No record at all: the body claims neither a check nor an overall result.
+    let missing = Evidence {
+        verification: None,
+        ..evidence(Vec::new())
+    };
+    let body = build(missing).unwrap();
+    assert!(body.contains("No verification record was supplied"));
+    assert!(!body.contains("Overall verification result"));
 
-    assert!(body.contains("Verification commands recorded: 0."));
+    // A recorded run that ran no commands on purpose, with its reason.
+    let docs_only = Evidence {
+        verification: Some(VerificationRecord {
+            overall: VerificationStatus::Passed,
+            outcomes: Vec::new(),
+            no_checks_reason: Some(NoChecksReason::TestsNotRequired),
+        }),
+        ..evidence(Vec::new())
+    };
+    let body = build(docs_only).unwrap();
+    assert!(body.contains("Verification commands recorded: 0. Reason: tests not required."));
+    assert!(!body.contains("No verification record was supplied"));
+
+    // A recorded run with no commands and no reason is still a record, not a missing one.
+    let body = build(evidence(Vec::new())).unwrap();
+    assert!(body.contains("Verification commands recorded: 0. No reason was recorded."));
+    assert!(body.contains("Overall verification result: passed."));
     assert!(body.contains("self-reported by the cloud run"));
 }
 
@@ -462,6 +486,7 @@ fn failed_results_are_not_shown_as_passed() {
         verification: Some(VerificationRecord {
             overall: VerificationStatus::Rejected,
             outcomes: vec![outcome("cargo", Some(0), 7)],
+            no_checks_reason: None,
         }),
         ..evidence(Vec::new())
     };

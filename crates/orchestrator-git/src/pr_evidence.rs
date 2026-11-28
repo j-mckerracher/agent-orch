@@ -176,6 +176,24 @@ pub struct VerificationRecord {
     pub overall: VerificationStatus,
     /// The commands the verifier ran, in the order it ran them.
     pub outcomes: Vec<VerificationOutcome>,
+    /// Why the selection ran no commands on purpose. `None` when commands ran, or when no reason was recorded.
+    pub no_checks_reason: Option<NoChecksReason>,
+}
+
+/// Why a verification run recorded no commands on purpose. The label mirrors the reason the
+/// verification selection records, so a reviewer can tell an intended zero from missing data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoChecksReason {
+    /// The change needs no tests, such as a documentation-only change.
+    TestsNotRequired,
+}
+
+impl NoChecksReason {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::TestsNotRequired => "tests not required",
+        }
+    }
 }
 
 /// Structured facts about one cloud-imported candidate. The body is built from these alone.
@@ -290,7 +308,11 @@ fn testing(tests: TestProvenance, record: Option<&ScreenedRecord<'_>>) -> String
         record.overall.as_str()
     ));
     if record.outcomes.is_empty() {
-        section.push_str("\n\nVerification commands recorded: 0. No check outcome was supplied, so this body claims no check passed.");
+        let reason = match record.no_checks_reason {
+            Some(reason) => format!("Reason: {}.", reason.label()),
+            None => "No reason was recorded.".to_owned(),
+        };
+        section.push_str(&format!("\n\nVerification commands recorded: 0. {reason}"));
     } else {
         let lines: Vec<String> = record.outcomes.iter().map(outcome_line).collect();
         section.push_str("\n\n");
@@ -393,6 +415,7 @@ fn screen_outcomes(
 struct ScreenedRecord<'a> {
     overall: VerificationStatus,
     outcomes: Vec<ScreenedOutcome<'a>>,
+    no_checks_reason: Option<NoChecksReason>,
 }
 
 fn screen_record(
@@ -403,6 +426,7 @@ fn screen_record(
             Ok(ScreenedRecord {
                 overall: record.overall,
                 outcomes: screen_outcomes(&record.outcomes)?,
+                no_checks_reason: record.no_checks_reason,
             })
         })
         .transpose()
