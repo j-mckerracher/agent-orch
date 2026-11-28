@@ -525,8 +525,12 @@ pub(super) fn prepare_candidate(
     if cancel.load(Ordering::Acquire) {
         return Ok(None);
     }
-    orchestrator_git::reset_slot_to(Path::new(&workspace.path), &expected.candidate_commit)
-        .map_err(|error| error.to_string())?;
+    orchestrator_git::reset_slot_to(
+        Path::new(&workspace.path),
+        &workspace.branch,
+        &expected.candidate_commit,
+    )
+    .map_err(|error| error.to_string())?;
     Ok(Some(attempt.id.clone()))
 }
 

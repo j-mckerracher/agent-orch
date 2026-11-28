@@ -393,10 +393,17 @@ fn switch_to_new_branch(path: &Path, branch: &str, sha: &str) -> Result<(), Erro
     Ok(())
 }
 
-/// Points the branch checked out in the slot at `path` at `sha`, files included. For a slot the
-/// daemon provisioned for one attempt that holds no work of its own: the reset discards whatever
-/// the slot holds.
-pub fn reset_slot_to(path: &Path, sha: &str) -> Result<(), Error> {
+/// Points the branch checked out in the slot at `path` at `sha`, files included. For a slot the daemon
+/// provisioned for one attempt that holds no work of its own: the reset discards whatever the slot holds.
+/// A slot that no longer has `branch` checked out belongs to another lease, so nothing is written to it.
+pub fn reset_slot_to(path: &Path, branch: &str, sha: &str) -> Result<(), Error> {
+    let head = slot_git("read slot branch", path, ["symbolic-ref", "--quiet", "HEAD"]).ok();
+    if head.as_deref() != Some(format!("refs/heads/{branch}").as_str()) {
+        return Err(Error::SlotDisplaced {
+            path: path.to_path_buf(),
+            branch: branch.to_owned(),
+        });
+    }
     slot_git(
         "reset slot to commit",
         path,

@@ -77,6 +77,9 @@ pub enum Error {
     #[error("the shared attributes file {path} holds rules, which a review checkout cannot switch off; remove them, or review a repository without them")]
     AttributesNotNeutralised { path: PathBuf },
 
+    #[error("the slot at {path} no longer has {branch} checked out, so it belongs to another lease; nothing was written")]
+    SlotDisplaced { path: PathBuf, branch: String },
+
     #[error("worktree HEAD mismatch at {path}: expected {expected}, found {found}")]
     HeadMismatch {
         path: PathBuf,

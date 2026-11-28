@@ -567,6 +567,37 @@ fn a_granted_candidate_is_reset_to_its_commit_and_only_then_checked() {
 }
 
 #[test]
+fn a_candidate_slot_switched_to_another_branch_is_refused_before_any_write() {
+    let c = candidate();
+    c.fake.import_answers([Imported::Review(c.review_ref())]);
+    c.import();
+    let approval_id = c.grant();
+    prepare_candidate(
+        &c.store,
+        "task-1",
+        &approval_id,
+        &AtomicBool::new(false),
+        |_, id, _| provision_at_base(&c.repo, &c.base, &c.root, id),
+    )
+    .unwrap();
+    let workspace = c.store.workspaces_for_task("task-1").unwrap().remove(0);
+    // Another lease takes the slot: it now has a different branch checked out.
+    let slot = Path::new(&workspace.path);
+    git(slot, &["switch", "-c", "other-lease", &c.base]);
+    let other_head = git(slot, &["rev-parse", "HEAD"]);
+
+    let refused = prepare_candidate(
+        &c.store,
+        "task-1",
+        &approval_id,
+        &AtomicBool::new(false),
+        |_, _, _| panic!("an existing workspace is reused, not provisioned"),
+    );
+    assert!(refused.unwrap_err().contains("no longer has"));
+    assert_eq!(git(slot, &["rev-parse", "HEAD"]), other_head);
+}
+
+#[test]
 fn an_ungranted_candidate_is_neither_provisioned_nor_reset() {
     let c = candidate();
     c.fake.import_answers([Imported::Review(c.review_ref())]);
