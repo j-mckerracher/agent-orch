@@ -402,7 +402,10 @@ fn a_cloud_submit_whose_origin_carries_credentials_is_refused_before_any_upload(
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
     let refused = submit_with(&api, json!({"task_id": id}), &uploader);
-    assert!(matches!(&refused, Err(RpcError::InvalidParamsDetail(_))), "{refused:?}");
+    assert!(
+        matches!(&refused, Err(RpcError::InvalidParamsDetail(_))),
+        "{refused:?}"
+    );
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(uploader.sent.borrow().is_empty());
 }
@@ -504,6 +507,24 @@ fn an_oversized_source_fails_the_task_before_any_upload() {
     assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(uploader.sent.borrow().is_empty());
+}
+
+/// The race the dispatcher's grant read cannot close alone: the grant is absent when the dispatcher reads it and back
+/// when the worker does. The reconciler settles the run this launch starts, so the worker launches it (DPES-882 Part B).
+#[test]
+fn a_worker_that_finds_the_grant_back_launches_the_run_once() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    let task = api.store.get(&id).unwrap();
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(
+        api.store.cloud_run_id(&id).unwrap().as_deref(),
+        Some(RUN_ID)
+    );
+    assert_eq!(uploader.sent.borrow().len(), 1);
 }
 
 /// A queued cloud task whose dependency has not succeeded waits: the dispatcher neither spawns a worker for it nor
@@ -1234,6 +1255,9 @@ fn at_dispatch_a_stored_cloud_flag_on_a_local_only_project_is_never_honored() {
             updated_at: String::new(),
             cloud_execution: true,
         })
+        .expect_err("a cloud flag on a local-only project is refused");
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow::local(PROJECT))
         .unwrap();
     let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
     submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));

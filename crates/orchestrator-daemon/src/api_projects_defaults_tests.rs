@@ -937,7 +937,7 @@ fn a_cloud_flag_stored_on_a_local_only_project_grants_no_cloud_execution() {
             updated_at: String::new(),
             cloud_execution: true,
         })
-        .unwrap();
+        .expect_err("a cloud flag on a local-only project is refused");
     let envelope = envelope_for(&api.store, Some(ALPHA), TaskKind::Implement).unwrap();
     assert!(!envelope.execution_grants(ExecutionTarget::Cloud));
 }

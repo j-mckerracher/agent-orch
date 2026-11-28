@@ -848,9 +848,10 @@ pub(super) fn dispatch_cloud_queue(
                 Ok(None) => return,
                 // A claim already holds this task, so its outcome is for a later tick to read.
                 Err(LaunchFailure::Refused(CloudRefusal::UploadInFlight)) => {}
-                // A retryable refusal, the run room or the upload bound, waits for a later pass. Any other
-                // refusal is one this task cannot outlive: it fails, journaled with its reason. The pass ends
-                // either way, so a long queue costs one refusal per pass, never a walk of every task.
+                // A retryable refusal waits for a later pass: the run room, the upload bound, or the launch the
+                // reconciler lifts (DPES-882 Part B). Any other refusal is one this task cannot outlive: it fails,
+                // journaled with its reason. The pass ends either way, so a long queue costs one refusal per pass,
+                // never a walk of every task.
                 Err(failure @ LaunchFailure::Refused(_)) => {
                     if !matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
                         record_run_failure(store, diag, &task_id, &failure);
@@ -873,7 +874,11 @@ pub(super) fn dispatch_cloud_queue(
 
 /// Whether the scheduler would hold the queued cloud task `task_id` back (DPES-882): a dependency has not succeeded,
 /// or the task has an open question. A dependency the store does not hold counts as not succeeded.
-fn held_back(store: &SqliteStore, task_id: &str, open_questions: &BTreeSet<String>) -> Result<bool, RpcError> {
+fn held_back(
+    store: &SqliteStore,
+    task_id: &str,
+    open_questions: &BTreeSet<String>,
+) -> Result<bool, RpcError> {
     let task = store.get(task_id).map_err(map_store_error)?;
     if open_questions.contains(task_id) {
         return Ok(true);
@@ -881,7 +886,9 @@ fn held_back(store: &SqliteStore, task_id: &str, open_questions: &BTreeSet<Strin
     for dependency in &task.contract.dependencies {
         match store.get(dependency) {
             Ok(record) if record.state == TaskState::Succeeded => {}
-            Ok(_) | Err(StoreError::NotFound(_)) | Err(StoreError::InvalidTaskId(_)) => return Ok(true),
+            Ok(_) | Err(StoreError::NotFound(_)) | Err(StoreError::InvalidTaskId(_)) => {
+                return Ok(true)
+            }
             Err(error) => return Err(map_store_error(error)),
         }
     }
