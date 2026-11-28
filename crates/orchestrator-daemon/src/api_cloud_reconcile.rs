@@ -23,7 +23,7 @@ use orchestrator_core::approval::{
     Actor, ApprovalAction, ApprovalActionKind, ApprovalError, ApprovalState, ApprovalStateKind,
     ApproverAllowlist, ParameterDigest,
 };
-use orchestrator_core::authorization::{self, ActionKind, Destination};
+use orchestrator_core::authorization::{self, Destination};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
@@ -331,7 +331,7 @@ fn approval_action(action: &authorization::Action) -> Result<ApprovalAction, Str
     let encoded = serde_json::to_vec(action).map_err(|error| error.to_string())?;
     let digest: [u8; 32] = Sha256::digest(&encoded).into();
     ApprovalAction::new(
-        ApprovalActionKind::Delivery(ActionKind::CandidateCheck),
+        ApprovalActionKind::CandidateCheck,
         ParameterDigest::from_sha256(digest),
         &action.candidate_commit,
         &action.task_id,
@@ -399,7 +399,7 @@ fn decide(store: &SqliteStore, task_id: &str) -> Result<Decision, String> {
         .map_err(|error| error.to_string())?
         .into_iter()
         .filter(|record| {
-            record.action.kind() == ApprovalActionKind::Delivery(ActionKind::CandidateCheck)
+            record.action.kind() == ApprovalActionKind::CandidateCheck
                 && record.state.kind() != ApprovalStateKind::Superseded
         })
         .collect();

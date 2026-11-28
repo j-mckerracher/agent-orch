@@ -179,6 +179,7 @@ export const KIND_LABEL: Record<string, string> = {
   PullRequestCreate: "Pull request creation",
   ReportPublish: "Report publication",
   policy_change: "Policy change",
+  candidate_check: "Candidate check",
 };
 
 export const STATE_LABEL: Record<Approval["state"]["state"], string> = {
