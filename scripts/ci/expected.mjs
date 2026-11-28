@@ -209,7 +209,8 @@ export const MACOS = {
   // Agent locate fallback folders (DPES-1106) add 2 portable tests in orchestrator-agents (locate::tests): 1212 becomes 1214.
   // The daemon PATH install folders (DPES-1126) add 1 portable test in orchestrator-agents (locate::tests): 1329 becomes 1330.
   // DPES-881 adds 1 portable orchestrator-cloud submit replay test: 1472 becomes 1473.
-  workspace: { passed: 1473, ignored: 2 },
+  // DPES-880 adds 20 orchestrator-git integration tests (tests/pr_evidence.rs): 1473 becomes 1493 (CI run 46131758015).
+  workspace: { passed: 1493, ignored: 2 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
   // DPES-1106 macOS read-only parent Contents swap adds 2 macOS-only updater tests: 71 becomes 73.
   tauri: { passed: 83, sequence: [83, 0, 0] },
