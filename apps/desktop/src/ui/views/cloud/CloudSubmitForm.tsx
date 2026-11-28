@@ -19,6 +19,11 @@ const FIELDS: readonly Field[] = [
   { key: "task_id", label: "Task id" },
 ];
 
+/** A new submit reports its task as running, so any other status means the run existed before this submit. */
+function submittedText(runId: string, status: string): string {
+  return status === "running" ? `Submitted ${runId}.` : `Run ${runId} already existed; its task is ${status}.`;
+}
+
 export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) => void }) {
   const { data, cloudRuns } = useServices();
   const { draft } = useStore(cloudRuns);
@@ -32,7 +37,7 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
       // The receipt reports the task's status, not the service's, so a new run has no state until its status is read.
       cloudRuns.record(result.value.run_id, null);
       onSubmitted(result.value.run_id);
-      return { kind: "saved", text: `Submitted ${result.value.run_id}.` };
+      return { kind: "saved", text: submittedText(result.value.run_id, result.value.status) };
     });
   };
 

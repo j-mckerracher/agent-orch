@@ -71,4 +71,22 @@ describe("CloudSubmitForm", () => {
     expect(alert).toHaveTextContent("the upload outcome is unknown and the run is awaiting settlement");
     expect(alert).not.toHaveTextContent("awaiting_settlement");
   });
+
+  it("says a finished run already existed, with its task state", async () => {
+    const services = createServices({});
+    vi.spyOn(services.data, "submitCloudRun").mockResolvedValue({
+      ok: true,
+      value: { run_id: "run-1", request_uuid: "req-1", status: "failed" },
+    });
+    render(
+      <ServicesProvider services={services}>
+        <CloudSubmitForm onSubmitted={vi.fn()} />
+      </ServicesProvider>,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Task id"), "task-1");
+    await user.click(screen.getByRole("button", { name: "Submit run" }));
+
+    expect(await screen.findByText("Run run-1 already existed; its task is failed.")).toBeInTheDocument();
+  });
 });

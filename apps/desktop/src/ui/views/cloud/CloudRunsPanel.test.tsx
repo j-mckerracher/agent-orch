@@ -40,7 +40,7 @@ async function fillSubmitForm(user: UserEvent): Promise<void> {
 describe("cloud runs panel", () => {
   it("submits through cloud.submit, lists the run, and reads its status", async () => {
     const fake = statusFake();
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "created" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "running" });
     const user = await openAgents(fake);
     await fillSubmitForm(user);
     await user.click(screen.getByRole("button", { name: "Submit run" }));
@@ -126,7 +126,7 @@ describe("cloud runs panel", () => {
   it("retries the same task after an indeterminate failure, and the daemon replays the run it made", async () => {
     const fake = statusFake();
     fake.failNext("cloud.submit", { code: -32603, message: "internal" });
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000001", status: "created" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000001", status: "running" });
     const user = await openAgents(fake);
     await fillSubmitForm(user);
     await user.click(screen.getByRole("button", { name: "Submit run" }));
@@ -143,7 +143,7 @@ describe("cloud runs panel", () => {
   it("disables the form's fields while a submit is pending", async () => {
     const fake = statusFake();
     fake.delayNext("cloud.submit", 200);
-    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "created" });
+    fake.stub("cloud.submit", { run_id: RUN, request_uuid: "0190f000-0000-7000-8000-000000000000", status: "running" });
     const user = await openAgents(fake);
     await fillSubmitForm(user);
     await user.click(screen.getByRole("button", { name: "Submit run" }));
