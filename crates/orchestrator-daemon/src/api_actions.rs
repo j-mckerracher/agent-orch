@@ -8,6 +8,7 @@
 
 use std::sync::MutexGuard;
 
+use orchestrator_cloud::submit;
 use orchestrator_core::charter::ReportVerb;
 use orchestrator_core::memory::{self, MemoryKind, MemoryScope};
 use orchestrator_core::orchestrator_action::{Action, AutonomyRefusal, ProposeTask, ReviseTask};
@@ -913,9 +914,14 @@ pub(super) fn task_denial(
     if dependency_missing(store, &propose.dependencies) {
         return Some(orchestrator_core::task_envelope::Denial::Contract);
     }
+    // A cloud run is judged by the cloud protocol, not by the local task mappings (DPES-882).
+    let cloud = propose.execution_target == Some(ExecutionTarget::Cloud);
+    if cloud && cloud_harness_refused(propose) {
+        return Some(orchestrator_core::task_envelope::Denial::Contract);
+    }
     // A level the agent has no task mapping for is refused now, so the orchestrator hears of it in
     // its next snapshot rather than when the user approves a card that cannot run.
-    if let Some(level) = propose.permission {
+    if let Some(level) = propose.permission.filter(|_| !cloud) {
         if orchestrator_agents::permission::task_profile(&propose.agent, level).is_none() {
             return Some(orchestrator_core::task_envelope::Denial::Contract);
         }
@@ -930,6 +936,12 @@ pub(super) fn task_denial(
         .is_some_and(|(scout, own)| scout == own);
     (!same_project || propose.task_kind != TaskKind::Implement)
         .then_some(orchestrator_core::task_envelope::Denial::Contract)
+}
+
+/// Whether the cloud protocol refuses a cloud proposal's harness, the list cloud admission checks at
+/// execution. The model and effort are not judged here: a dispatch default may still fill them (DPES-882).
+fn cloud_harness_refused(propose: &ProposeTask) -> bool {
+    propose.agent != "default" && !submit::HARNESSES.contains(&propose.agent.as_str())
 }
 
 /// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task
@@ -1682,13 +1694,16 @@ impl DaemonApi {
             return match exec.run(self) {
                 Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
                 Err(ActionError::Retry) => Err(RpcError::Internal),
+                Err(ActionError::Rpc(RpcError::CapacityExhausted)) => {
+                    Err(RpcError::CapacityExhausted)
+                }
                 Err(error) => Ok(json!({"error_code": error.code()})),
             };
         }
         let method = execution.method();
         let params = execution.params()?;
         match idempotency::run_locked(held, &self.store, method, key, &params, || {
-            Ok(self.outcome(execution, actor))
+            self.outcome(execution, actor)
         }) {
             Err(RpcError::IdempotencyInProgress) => {
                 // A failed read proves nothing either way, and the write may already
@@ -1698,7 +1713,7 @@ impl DaemonApi {
                     .map_err(|error| internal("actions", &format!("{error:?}")))?;
                 let reply = match found {
                     Some(result_ref) => json!({"result_ref": result_ref}),
-                    None => self.outcome(execution, actor),
+                    None => self.outcome(execution, actor)?,
                 };
                 idempotency::complete_interrupted_locked(
                     held,
@@ -1713,11 +1728,13 @@ impl DaemonApi {
         }
     }
 
-    /// What one run stores under its key: the record it made, or the code it failed with.
-    fn outcome(&self, execution: &Execution, actor: &str) -> Value {
+    /// What one run stores under its key: the record it made, or the code it failed with. A capacity
+    /// refusal is returned instead: it wrote nothing, so the key is released and the proposal stays approved.
+    fn outcome(&self, execution: &Execution, actor: &str) -> Result<Value, RpcError> {
         match execution.run(self, actor) {
-            Ok(result_ref) => json!({"result_ref": result_ref}),
-            Err(error) => json!({"error_code": error.code()}),
+            Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
+            Err(ActionError::Rpc(RpcError::CapacityExhausted)) => Err(RpcError::CapacityExhausted),
+            Err(error) => Ok(json!({"error_code": error.code()})),
         }
     }
 

@@ -1712,3 +1712,109 @@ fn a_proposed_task_title_is_persisted_and_used_in_proposal_target() {
         Some("Create Phase 3 board.json")
     );
 }
+
+/// Grants the test project cloud execution, or withholds it.
+fn set_cloud_grant(api: &DaemonApi, granted: bool) {
+    api.store
+        .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+            project_id: ALPHA.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: granted,
+        })
+        .unwrap();
+}
+
+/// A `task.propose` for a cloud run of `pi` on the protocol's model and effort.
+fn cloud_block(agent: &str) -> String {
+    format!(
+        r#"{{"kind": "task.propose", "execution_target": "cloud", "project": "{}", "objective": "{OBJECTIVE}", "agent": "{agent}", "model": "gemini-3.8-flash", "effort": "low"}}"#,
+        project_code(ALPHA)
+    )
+}
+
+/// A cloud capacity refusal leaves the proposal approved, and the same key runs it once a slot is free.
+#[test]
+fn a_cloud_proposal_refused_for_capacity_stays_approved_and_runs_once_capacity_frees() {
+    let (_directory, mut api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, true);
+    let limit = api.config.cloud_caps.max_queued;
+    api.config.cloud_caps.max_queued = 1;
+    let first = propose(&api, "t1", &cloud_block("pi"));
+    let second = propose(
+        &api,
+        "t2",
+        &cloud_block("pi").replace(OBJECTIVE, "Add a second test."),
+    );
+    assert_executed(
+        &resolve(&api, &first[0], "approve", "k-1").unwrap(),
+        &proposed_task_id(&first[0]),
+    );
+
+    assert_eq!(
+        resolve(&api, &second[0], "approve", "k-2"),
+        Err(RpcError::CapacityExhausted)
+    );
+    assert_eq!(proposal(&api, &second[0]).state, ProposalState::Approved);
+    assert_eq!(task_count(&api), 1);
+
+    api.config.cloud_caps.max_queued = limit;
+    let task_id = proposed_task_id(&second[0]);
+    assert_executed(
+        &resolve(&api, &second[0], "approve", "k-2").unwrap(),
+        &task_id,
+    );
+    assert_eq!(
+        api.store.get(&task_id).unwrap().contract.execution_target,
+        Some(ExecutionTarget::Cloud)
+    );
+}
+
+/// A refusal no capacity cures, a batch the queue can never hold, fails the proposal as before.
+#[test]
+fn a_cloud_proposal_no_queue_can_hold_fails_and_stays_failed() {
+    let (_directory, mut api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, true);
+    api.config.cloud_caps.max_queued = 0;
+    let ids = propose(&api, "t1", &cloud_block("pi"));
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "invalid");
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Failed);
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn a_cloud_proposal_without_a_grant_is_denied_and_writes_no_task() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, false);
+    let ids = propose(&api, "t1", &cloud_block("pi"));
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "action_denied");
+    assert_eq!(result["proposal"]["denial"], "execution_not_authorized");
+    assert_eq!(task_count(&api), 0);
+}
+
+#[test]
+fn a_cloud_proposal_naming_a_harness_the_protocol_refuses_is_denied_at_approval() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_cloud_grant(&api, true);
+    let ids = propose(&api, "t1", &cloud_block("codex"));
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "action_denied");
+    assert_eq!(result["proposal"]["denial"], "contract_invalid");
+    assert_eq!(task_count(&api), 0);
+}
