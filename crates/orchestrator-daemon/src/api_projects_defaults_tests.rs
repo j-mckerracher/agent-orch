@@ -923,21 +923,23 @@ fn set_defaults_refuses_cloud_execution_on_a_local_only_project_and_stores_nothi
 fn a_cloud_flag_stored_on_a_local_only_project_grants_no_cloud_execution() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
-    api.store
-        .set_project_defaults(&ProjectDefaultsRow {
-            project_id: ALPHA.to_owned(),
-            mode: "local-only".to_owned(),
-            base_branch: None,
-            branch_prefix: None,
-            checks: Vec::new(),
-            focused_checks: Vec::new(),
-            merge_method: "squash".to_owned(),
-            agent: None,
-            rules: None,
-            updated_at: String::new(),
-            cloud_execution: true,
-        })
-        .expect_err("a cloud flag on a local-only project is refused");
+    // The store refuses the pair at write time, so nothing is stored and no cloud execution is granted.
+    let refused = api.store.set_project_defaults(&ProjectDefaultsRow {
+        project_id: ALPHA.to_owned(),
+        mode: "local-only".to_owned(),
+        base_branch: None,
+        branch_prefix: None,
+        checks: Vec::new(),
+        focused_checks: Vec::new(),
+        merge_method: "squash".to_owned(),
+        agent: None,
+        rules: None,
+        updated_at: String::new(),
+        cloud_execution: true,
+    });
+    assert!(refused.is_err());
+    let stored = api.store.project_defaults(ALPHA).unwrap();
+    assert!(!stored.is_some_and(|row| row.cloud_execution));
     let envelope = envelope_for(&api.store, Some(ALPHA), TaskKind::Implement).unwrap();
     assert!(!envelope.execution_grants(ExecutionTarget::Cloud));
 }

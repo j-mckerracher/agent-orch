@@ -6,7 +6,7 @@
 //! is granted: only a granted candidate is reset into its workspace and checked. The cloud service is
 //! reached only through `RunPort`, so tests run on a fake.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -747,23 +747,7 @@ impl Inner {
             .import_retries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match outcome {
-            Err(ImportError::Retry) => {
-                let count = retries.entry(task_id.to_owned()).or_insert(0);
-                *count += 1;
-                if *count >= CLOUD_IMPORT_RETRY_LIMIT {
-                    retries.remove(task_id);
-                    return Err(ImportError::Fail(format!(
-                        "the import kept failing after {CLOUD_IMPORT_RETRY_LIMIT} retries"
-                    )));
-                }
-                Err(ImportError::Retry)
-            }
-            other => {
-                retries.remove(task_id);
-                other
-            }
-        }
+        bound_import_retry(&mut retries, task_id, outcome)
     }
 
     /// Starts the checks of the granted candidate `task_id`, if a check slot is free (DPES-882). The worker
@@ -845,6 +829,31 @@ fn start_in_order(
     for entry in waiting {
         if !start(&entry) {
             queue.push_back(entry);
+        }
+    }
+}
+
+/// Applies the consecutive-retry budget to one import `outcome` for `task_id` (DPES-882).
+fn bound_import_retry(
+    retries: &mut BTreeMap<String, u32>,
+    task_id: &str,
+    outcome: Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    match outcome {
+        Err(ImportError::Retry) => {
+            let count = retries.entry(task_id.to_owned()).or_insert(0);
+            *count += 1;
+            if *count >= CLOUD_IMPORT_RETRY_LIMIT {
+                retries.remove(task_id);
+                return Err(ImportError::Fail(format!(
+                    "the import kept failing after {CLOUD_IMPORT_RETRY_LIMIT} retries"
+                )));
+            }
+            Err(ImportError::Retry)
+        }
+        other => {
+            retries.remove(task_id);
+            other
         }
     }
 }
