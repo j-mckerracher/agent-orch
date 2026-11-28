@@ -1955,18 +1955,7 @@ impl Store for SqliteStore {
     }
 
     fn list(&self) -> Result<Vec<TaskRecord>, StoreError> {
-        self.call(|pool| async move {
-            let mut transaction = pool.begin().await?;
-            let task_ids = sqlx::query_scalar::<_, String>("SELECT id FROM tasks ORDER BY id")
-                .fetch_all(&mut *transaction)
-                .await?;
-            let mut records = Vec::with_capacity(task_ids.len());
-            for task_id in task_ids {
-                records.push(load_record(&mut transaction, &task_id).await?);
-            }
-            transaction.commit().await?;
-            Ok(records)
-        })
+        self.list_records("SELECT id FROM tasks ORDER BY id")
     }
 
     fn transition(&self, task_id: &str, event: TaskEvent) -> Result<AuditEvent, StoreError> {
@@ -2302,6 +2291,33 @@ impl Store for SqliteStore {
             .await?;
             transaction.commit().await?;
             Ok(())
+        })
+    }
+}
+
+impl SqliteStore {
+    /// Every task whose contract names the local target, in task-id order. The local scheduler reads
+    /// these and no other cloud-target record (DPES-882).
+    pub fn list_local_tasks(&self) -> Result<Vec<TaskRecord>, StoreError> {
+        self.list_records(
+            "SELECT id FROM tasks WHERE json_extract(contract_json, '$.execution_target') = 'local' \
+             ORDER BY id",
+        )
+    }
+
+    /// The records of the task ids `sql` selects, loaded in one transaction.
+    fn list_records(&self, sql: &'static str) -> Result<Vec<TaskRecord>, StoreError> {
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            let task_ids = sqlx::query_scalar::<_, String>(sql)
+                .fetch_all(&mut *transaction)
+                .await?;
+            let mut records = Vec::with_capacity(task_ids.len());
+            for task_id in task_ids {
+                records.push(load_record(&mut transaction, &task_id).await?);
+            }
+            transaction.commit().await?;
+            Ok(records)
         })
     }
 }

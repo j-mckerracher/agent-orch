@@ -22,8 +22,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::cloud::{
-    dispatch_cloud_queue, origin_repository_from_url, spawn_cloud_worker, start_cloud_upload,
-    submit_attempts, submit_cloud_run_with, LaunchFailure, SubmitParams, UploadClaim, Uploader,
+    dispatch_cloud_queue, origin_repository_from_url, submit_attempts, submit_cloud_run_with,
+    LaunchFailure, SubmitParams, UploadClaim, Uploader,
 };
 use orchestrator_cloud::limits::{
     CLOUD_DISPATCH_PAGE_SIZE, CLOUD_RUNTIME_SECONDS, CLOUD_SUBMIT_ATTEMPTS,
@@ -961,6 +961,89 @@ fn a_granted_cloud_retry_is_queued_again_with_its_guard_journaled() {
         orchestrator_core::execution_guard::GUARD_ADMITTED
     );
     assert_eq!(retried.payload["execution_target"], "cloud");
+}
+
+/// The id of the one cloud-target task in the store.
+fn cloud_task_id(api: &DaemonApi) -> String {
+    api.store
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|task| {
+            task.contract.execution_target
+                == Some(orchestrator_core::contract::ExecutionTarget::Cloud)
+        })
+        .expect("a cloud task was submitted")
+        .contract
+        .id
+}
+
+#[test]
+fn a_failed_cloud_submit_retries_with_a_fresh_attempt_budget_and_the_next_submit_sends() {
+    let (_repository, _directory, api) = granted_repository();
+    let mut body = submit_params(Some("cloud"));
+    body["contract"]["max_retries"] = json!(1);
+    api.submit_task(body).unwrap();
+    let id = cloud_task_id(&api);
+    // Lost answers use up the launch's attempts and fail the task, leaving the durable count past its cap.
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(matches!(
+        submit_with(&api, json!({"task_id": id}), &lost),
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
+    assert_eq!(lost.sent.borrow().len(), CLOUD_SUBMIT_ATTEMPTS as usize);
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
+    api.retry_task_inner(&id).unwrap();
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    // The next submit gets its full attempt budget again, so it reaches the service.
+    let answered = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let receipt = submit_with(&api, json!({"task_id": id}), &answered).unwrap();
+    assert_eq!(receipt["run_id"], RUN_ID);
+    assert_eq!(answered.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_retry_of_a_cloud_task_with_a_recorded_run_is_refused_and_changes_nothing() {
+    let (_repository, _directory, api) = granted_repository();
+    let mut body = submit_params(Some("cloud"));
+    body["contract"]["max_retries"] = json!(1);
+    api.submit_task(body).unwrap();
+    let id = cloud_task_id(&api);
+    let started = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&api, json!({"task_id": id}), &started).unwrap();
+    api.store.fail_cloud_task(&id, "run lost", None).unwrap();
+    let before = api.store.get(&id).unwrap();
+    let refused = api.retry_task_inner(&id);
+    assert!(
+        matches!(&refused, Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("reconcile")),
+        "{refused:?}"
+    );
+    let after = api.store.get(&id).unwrap();
+    assert_eq!(after.state, TaskState::Failed);
+    assert_eq!(after.attempts.len(), before.attempts.len());
+    assert_eq!(
+        api.store.cloud_run_id(&id).unwrap().as_deref(),
+        Some(RUN_ID)
+    );
+    assert_eq!(started.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_pre_start_cloud_failure_records_one_failed_attempt_that_the_retry_bound_counts() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.config.cloud_caps.source_max_bytes = 0;
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    assert!(submit_with(&api, json!({"task_id": id}), &uploader).is_err());
+    let task = api.store.get(&id).unwrap();
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(task.attempts.len(), 1);
+    assert_eq!(task.attempts[0].state, AttemptState::Failed);
+    assert!(task.attempts[0].failure_reason.is_some());
+    assert!(uploader.sent.borrow().is_empty());
+    // With no retries allowed, the one failed attempt already exhausts the bound.
+    assert_eq!(api.retry_task_inner(&id), Err(RpcError::Conflict));
 }
 
 /// The parser stores only `codex`, `claude-code` and `github-copilot` proposals, so a `codex` cloud proposal is
@@ -1993,40 +2076,26 @@ fn an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given() {
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 
+/// The orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B). A queued cloud task the
+/// dispatcher reaches fails with that typed refusal, journaled with its reason, before anything is claimed, uploaded
+/// or started.
 #[test]
-fn a_dispatch_worker_that_fails_releases_its_claim_when_it_returns() {
-    let (_repository, _directory, mut api) = granted_repository();
-    api.submit_task(submit_params(Some("cloud"))).unwrap();
-    let id = api.store.list().unwrap()[0].contract.id.clone();
-    // Unconfigured, so the worker's connect refuses before any credential is read or any byte is sent.
-    api.config.cloud = CloudConfig::default();
-    let worker = start_cloud_upload(&api.store, &api.config, id.clone(), &spawn_cloud_worker)
-        .unwrap()
-        .expect("the worker thread starts");
-    worker.join().expect("the worker returns");
-    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
-    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
-}
-
-/// A spawn that fails starts no worker: the tick stops at the first task it could not start, so it neither pages
-/// through the queue nor leaves a claim held.
-#[test]
-fn a_failed_worker_start_stops_the_dispatch_tick_and_claims_nothing() {
+fn an_orchestrator_launch_of_a_queued_cloud_task_fails_with_the_reconciler_refusal() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
-    let mut second = submit_params(Some("cloud"));
-    second["idempotency_key"] = json!("cloud-2");
-    api.submit_task(second).unwrap();
-    let starts = std::cell::Cell::new(0);
+    let id = cloud_task_id(&api);
+    let spawns = std::cell::Cell::new(0);
     dispatch_cloud_queue(&api.store, &api.config, &|_work| {
-        starts.set(starts.get() + 1);
-        Err(std::io::Error::other("no thread"))
+        spawns.set(spawns.get() + 1);
+        Err(std::io::Error::other("no worker may start"))
     });
-    assert_eq!(starts.get(), 1);
+    assert_eq!(spawns.get(), 0);
+    let task = api.store.get(&id).unwrap();
+    assert_eq!(task.state, TaskState::Failed);
+    let reason = task.attempts[0].failure_reason.clone().unwrap_or_default();
+    assert!(reason.contains("LaunchNeedsReconciler"), "{reason}");
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
-    for task in api.store.list().unwrap() {
-        assert_eq!(task.state, TaskState::Queued);
-    }
 }
 
 #[test]

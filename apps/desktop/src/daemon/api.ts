@@ -263,7 +263,6 @@ export class DaemonApi {
       idempotency_key: idempotencyKey,
       contract: {
         ...contract,
-        execution_target: "local",
         project_id: realId(contract.project_id),
         parent_id: contract.parent_id ? realId(contract.parent_id) : null,
         dependencies: contract.dependencies.map(realId),

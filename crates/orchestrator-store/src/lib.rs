@@ -287,6 +287,10 @@ pub enum StoreError {
     /// The session has no record.
     #[error("session {session_id} not found for task {task_id}")]
     NoSession { session_id: String, task_id: String },
+    /// A cloud task with a recorded run cannot be requeued: the run belongs to the service, so a
+    /// requeue would start a second one (DPES-882).
+    #[error("cloud task {task_id} has a recorded run and cannot be retried")]
+    CloudRunRecorded { task_id: String },
     /// A terminal attempt cannot be updated; the history is preserved.
     #[error("attempt {attempt_id} is terminal ({state:?}) and immutable")]
     TerminalAttempt {

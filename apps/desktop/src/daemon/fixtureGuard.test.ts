@@ -348,6 +348,16 @@ describe("A1b shared mutation boundaries", () => {
     expect(fake.callsTo("coordinator.propose")[0]?.params).toEqual({ project_id: "/p", proposal, idempotency_key: "proposal-key" });
   });
 
+  it("forwards the caller's execution target and sends none when the caller gives none", async () => {
+    const fake = new FakeDaemon();
+    const target = await api(fake);
+    await target.tasksSubmit("k-cloud", { ...contractWithIds(), execution_target: "cloud" });
+    await target.tasksSubmit("k-none", contractWithIds());
+    const [cloud, none] = fake.callsTo("tasks.submit");
+    expect(cloud?.params).toMatchObject({ contract: { execution_target: "cloud" } });
+    expect(none?.params).not.toHaveProperty("contract.execution_target");
+  });
+
   it("forwards real candidates and approval IDs for both decisions", async () => {
     const fake = new FakeDaemon();
     fake.stub("review.request_changes", {});

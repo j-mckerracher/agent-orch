@@ -418,6 +418,16 @@ describe("AppData", () => {
     expect(keys()[1]).not.toBe(keys()[0]);
   });
 
+  it("sends the local execution target on every submit from the app", async () => {
+    const fake = new FakeDaemon();
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+
+    expect((await data.submitTask(submission)).ok).toBe(true);
+    expect(fake.callsTo("tasks.submit")[0]?.params).toMatchObject({ contract: { execution_target: "local" } });
+  });
+
   it("reports a failed mutation while disconnected without throwing", async () => {
     const { data } = setup(new FakeDaemon());
     const result = await data.submitTask(submission);

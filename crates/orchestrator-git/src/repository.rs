@@ -412,6 +412,18 @@ impl Repository {
         }
         Ok(())
     }
+
+    /// Whether any work tree of this repository, the primary checkout included, has `branch`
+    /// checked out. Git refuses a second checkout of one branch, so a caller asks first.
+    pub fn branch_checked_out(&self, branch: &str) -> Result<bool, Error> {
+        let wanted = format!("branch refs/heads/{branch}");
+        let listing = git(
+            "list worktrees",
+            &self.path,
+            ["worktree", "list", "--porcelain"],
+        )?;
+        Ok(listing.lines().any(|line| line == wanted))
+    }
 }
 fn is_full_object_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
