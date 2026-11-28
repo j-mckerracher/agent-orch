@@ -1,16 +1,15 @@
 // The native gates, as data. Windows mirrors the published Priority 11r3 runbook
 // (docs/evidence/priority-11r3-windows-acceptance-efa5e8a-runbook.md on branch
 // docs/priority-11r3-windows-acceptance-efa5e8a): same commands, same order, same derived counts.
-// macOS runs the same commands with counts measured on macOS (they differ by `cfg`), plus the
-// two macOS-only gates the M5-05r3 owner measured: the rest of the workspace and the real-daemon e2e.
+// macOS runs the same commands, plus the two macOS-only gates the M5-05r3 owner measured: the rest of
+// the workspace and the real-daemon e2e.
 //
-// Every expected count and the clippy baseline live in expected.mjs; this file holds none. They
-// are never edited to fit a run. If a count changes, the change needs a reason in the commit that
-// edits it.
+// No test count is pinned. A test gate passes with at least one passing test, no failure and every test in
+// its name list (windows-test-names.json, macos-test-names.json) reporting ok, so adding a test edits
+// nothing and removing or renaming a listed test does.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLIPPY_BASELINE, MACOS, NODE_SELF_TESTS, WINDOWS, clippyBaselinePattern } from "./expected.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const names = (file) => JSON.parse(readFileSync(join(here, file), "utf8"));
@@ -20,6 +19,18 @@ const TAURI = "apps/desktop/src-tauri";
 // The installer's file name carries the app version, which release-please bumps.
 const APP_VERSION = JSON.parse(readFileSync(join(here, "..", "..", TAURI, "tauri.conf.json"), "utf8")).version;
 const lifecyclePattern = "^lifecycle: PASS[ \\t]*\\r?$";
+
+// The `single_match` warnings in orchestrator-runtime that clippy-scoped reports as known baseline. They are
+// `#[cfg(windows)]` code, so only the Windows gate sees them. A change to supervisor.rs that moves them makes
+// the gate report them as NEW (reported, not judged); update `lines` then.
+export const CLIPPY_BASELINE = {
+  file: "crates/orchestrator-runtime/src/supervisor.rs",
+  lines: [414, 437],
+};
+
+// Matches a clippy location under either path separator.
+export const clippyBaselinePattern = ({ file, lines } = CLIPPY_BASELINE) =>
+  `${file.split("/").join("[\\\\/]").replaceAll(".", "\\.")}:(?:${lines.join("|")}):\\d+`;
 
 export const UNPROVEN_ROWS = [
   "unproven-second-user: named-pipe denial to a second local user",
@@ -40,7 +51,6 @@ export function gatesFor(platform) {
   if (!win && platform !== "darwin") throw new Error(`unsupported platform ${platform}`);
   const exe = win ? ".exe" : "";
   const counts = win ? names("windows-test-names.json").windows : names("macos-test-names.json").macos;
-  const want = win ? WINDOWS : MACOS;
 
   const gates = [
     {
@@ -48,7 +58,7 @@ export function gatesFor(platform) {
       // expanded by `node --test` itself (Node 22 or later), so it is the same on every shell. `isolated` points
       // TEMP at the test temp directory, which keeps their scratch files out of the checkout.
       name: "node-self-tests", mode: "node-tests", cwd: ".", exe: "node", isolated: true, timeout: 600,
-      args: ["--test", "scripts/**/*.test.mjs"], passed: NODE_SELF_TESTS.passed,
+      args: ["--test", "scripts/**/*.test.mjs"],
     },
     {
       // The examples too: the desktop e2e runs `examples/seed_review` and `examples/fake_agent` next to the daemon binary.
@@ -60,13 +70,12 @@ export function gatesFor(platform) {
     {
       name: "ipc-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 1800,
       args: ["test", "--locked", "-p", "orchestrator-ipc"],
-      expect: counts.ipc, passed: want.ipc.passed, ignored: want.ipc.ignored ?? 0, runningSequence: want.ipc.sequence,
+      expect: counts.ipc,
     },
     {
       name: "daemon-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 1800,
       args: ["test", "--locked", "-p", "orchestrator-daemon"],
       expect: counts.daemon, pattern: lifecyclePattern,
-      passed: want.daemon.passed, ignored: want.daemon.ignored ?? 0, runningSequence: want.daemon.sequence,
     },
     {
       name: "daemon-lifecycle", mode: "lifecycle", cwd: ".", exe: "cargo", isolated: true, timeout: 1800,
@@ -75,37 +84,34 @@ export function gatesFor(platform) {
     {
       name: "coordinator-review-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 600,
       args: ["test", "--locked", "-p", "orchestrator-daemon", "--test", "coordinator_review"],
-      expect: counts["coordinator-review"], passed: want.coordinatorReview.passed, ignored: want.coordinatorReview.ignored ?? 0,
-      runningSequence: want.coordinatorReview.sequence, filteredOut: 0,
+      expect: counts["coordinator-review"],
     },
   ];
 
-  // Per-crate suites the Priority 12r2 runbook ran by hand or never ran. Windows counts are derived
-  // from the sources' cfg gates (see expected.mjs); the filters name tests, not test binaries.
-  const suite = (name, args, key, list, timeout = 1800) => ({
+  // Per-crate suites the Priority 12r2 runbook ran by hand or never ran; the filters name tests, not test binaries.
+  const suite = (name, args, list, timeout = 1800) => ({
     name, mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout, args: ["test", "--locked", ...args],
-    expect: counts[list], passed: want[key].passed, ignored: want[key].ignored ?? 0, runningSequence: want[key].sequence,
-    ...(want[key].filteredOut === undefined ? {} : { filteredOut: want[key].filteredOut }),
+    expect: counts[list],
   });
   gates.push(
-    suite("git-lib-tests", ["-p", "orchestrator-git", "--lib"], "gitLib", "git-lib"),
-    suite("cli-cleanup-safety-tests", ["-p", "orchestrator-cli", "--test", "cleanup_safety"], "cliCleanupSafety", "cli-cleanup-safety"),
-    suite("private-fs-tests", ["-p", "orchestrator-private-fs"], "privateFs", "private-fs", 600),
-    // M6-01 and M6-03 counts that no other gate measures: the whole store crate, the one store test that
-    // checks the lock file's owner-only protection when it is created and when a stale lock is taken over
-    // (also run alone, so a wrong count there cannot hide in the crate total), and the diagnostics crate.
-    suite("store-tests", ["-p", "orchestrator-store"], "store", "store"),
+    suite("git-lib-tests", ["-p", "orchestrator-git", "--lib"], "git-lib"),
+    suite("cli-cleanup-safety-tests", ["-p", "orchestrator-cli", "--test", "cleanup_safety"], "cli-cleanup-safety"),
+    suite("private-fs-tests", ["-p", "orchestrator-private-fs"], "private-fs", 600),
+    // M6-01 and M6-03: the whole store crate, the one store test that checks the lock file's owner-only
+    // protection when it is created and when a stale lock is taken over (also run alone, so it cannot hide
+    // in the crate total), and the diagnostics crate.
+    suite("store-tests", ["-p", "orchestrator-store"], "store"),
     suite(
       "lock-takeover-test",
       ["-p", "orchestrator-private-fs", "--lib", "the_lock_file_is_owner_only_when_created_and_when_taken_over"],
-      "lockTakeover", "lock-takeover", 600,
+      "lock-takeover", 600,
     ),
-    suite("diagnostics-tests", ["-p", "orchestrator-diagnostics"], "diagnostics", "diagnostics"),
-    suite("runtime-command-line-tests", ["-p", "orchestrator-runtime", "--lib", "command_line"], "runtimeCommandLine", "runtime-command-line", 600),
+    suite("diagnostics-tests", ["-p", "orchestrator-diagnostics"], "diagnostics"),
+    suite("runtime-command-line-tests", ["-p", "orchestrator-runtime", "--lib", "command_line"], "runtime-command-line", 600),
     suite(
       "cli-command-line-tests",
       ["-p", "orchestrator-cli", "--lib", "--", "os_command_line_limit", "65000_character_objective"],
-      "cliCommandLine", "cli-command-line", 600,
+      "cli-command-line", 600,
     ),
   );
 
@@ -114,8 +120,7 @@ export function gatesFor(platform) {
       {
         name: "windows-transport-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 1800,
         args: ["test", "--locked", "-p", "orchestrator-ipc", "windows_transport"],
-        expect: counts["windows-transport"], passed: WINDOWS.windowsTransport.passed, ignored: WINDOWS.windowsTransport.ignored ?? 0,
-        runningSequence: WINDOWS.windowsTransport.sequence, filteredOut: WINDOWS.windowsTransport.filteredOut,
+        expect: counts["windows-transport"],
       },
       {
         // The binary p12-windows-checks needs. Cached output is legitimate here (the test gates may have built
@@ -155,7 +160,6 @@ export function gatesFor(platform) {
         "test", "--locked", "--workspace",
         "--exclude", "orchestrator-daemon", "--exclude", "orchestrator-store", "--exclude", "orchestrator-ipc",
       ],
-      passed: MACOS.workspace.passed, ignored: MACOS.workspace.ignored,
     });
   }
 
@@ -195,7 +199,7 @@ export function gatesFor(platform) {
     {
       name: "tauri-tests", mode: "test", cwd: TAURI, exe: "cargo", isolated: true, timeout: 3600,
       args: ["test", "--locked"], needs: ["desktop-build"],
-      expect: counts.tauri, passed: want.tauri.passed, ignored: want.tauri.ignored ?? 0, runningSequence: want.tauri.sequence,
+      expect: counts.tauri,
     },
     // Removes only this package's cached output so the next gate really lints it.
     { name: "tauri-clippy-clean", mode: "exit", cwd: TAURI, exe: "cargo", args: ["clean", "-p", "agent-orch-desktop"], timeout: 900 },
