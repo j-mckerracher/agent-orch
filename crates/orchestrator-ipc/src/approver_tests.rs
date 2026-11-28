@@ -632,6 +632,8 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "cloud.fetch",
             "cloud.source_export",
             "cloud.result_import",
+            "cloud.review_checkout",
+            "cloud.review_release",
             "cli_permissions.grant",
             "cli_permissions.revoke",
             "storage.cleanup",
