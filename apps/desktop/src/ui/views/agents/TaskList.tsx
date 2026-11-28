@@ -167,6 +167,16 @@ export function TaskList({
           )
         }
       </LoadRegion>
+      {cloud.length > 0 && (work.status !== "ready" || work.data.length === 0) && (
+        <input
+          type="search"
+          className="ws-search"
+          aria-label="Filter tasks or agents"
+          placeholder="Filter tasks or agents"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      )}
       <CloudWorkers rows={cloud} query={query} />
     </>
   );
