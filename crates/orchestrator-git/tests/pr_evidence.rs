@@ -28,6 +28,7 @@ fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
         import_status: ImportStatus::Verified,
         tests: TestProvenance::SelfReportedByCloudRun,
         verification: Some(VerificationRecord {
+            commit: CommitSha::parse(CANDIDATE).unwrap(),
             overall: VerificationStatus::Passed,
             outcomes,
             no_checks_reason: None,
@@ -375,6 +376,7 @@ fn missing_and_zero_check_evidence_are_stated_apart() {
     // A recorded run that ran no commands on purpose, with its reason.
     let docs_only = Evidence {
         verification: Some(VerificationRecord {
+            commit: CommitSha::parse(CANDIDATE).unwrap(),
             overall: VerificationStatus::Passed,
             outcomes: Vec::new(),
             no_checks_reason: Some(NoChecksReason::TestsNotRequired),
@@ -474,7 +476,7 @@ fn a_credential_shaped_identifier_is_refused() {
 }
 
 #[test]
-fn failed_results_are_not_shown_as_passed() {
+fn verification_records_are_bound_and_shown_as_recorded() {
     let failed = VerificationOutcome {
         program: "cargo".to_owned(),
         status: CommandStatus::Failed,
@@ -489,6 +491,7 @@ fn failed_results_are_not_shown_as_passed() {
     // The verifier can reject the worktree even when every command passed.
     let rejected = Evidence {
         verification: Some(VerificationRecord {
+            commit: CommitSha::parse(CANDIDATE).unwrap(),
             overall: VerificationStatus::Rejected,
             outcomes: vec![outcome("cargo", Some(0), 7)],
             no_checks_reason: None,
@@ -499,4 +502,20 @@ fn failed_results_are_not_shown_as_passed() {
     let body = build(rejected).unwrap();
 
     assert!(body.contains("Overall verification result: rejected."));
+
+    // A record that names another commit is refused, never shown as this candidate's result.
+    let other_commit = Evidence {
+        verification: Some(VerificationRecord {
+            commit: CommitSha::parse(BASE).unwrap(),
+            overall: VerificationStatus::Passed,
+            outcomes: vec![outcome("cargo", Some(0), 7)],
+            no_checks_reason: None,
+        }),
+        ..evidence(Vec::new())
+    };
+
+    assert_eq!(
+        build(other_commit).unwrap_err(),
+        EvidenceError::RecordForOtherCommit
+    );
 }

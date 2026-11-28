@@ -171,6 +171,8 @@ pub struct VerificationOutcome {
 /// What the verification store recorded for one candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationRecord {
+    /// The commit the verifier checked. A record for another commit is refused, never shown as this candidate's result.
+    pub commit: CommitSha,
     /// The verifier's overall result. It can be `Failed` or `Rejected` even when every
     /// command passed, because it also covers the worktree, the candidate and the protected paths.
     pub overall: VerificationStatus,
@@ -225,13 +227,15 @@ pub enum EvidenceError {
     InvalidCommandWord { field: String },
     #[error("{field} looks like a credential, so the body is refused rather than redacted")]
     CredentialLike { field: String },
+    #[error("the verification record is for another commit than the candidate, so the body is refused rather than showing its result")]
+    RecordForOtherCommit,
 }
 
 /// Builds the pull request body for one cloud-imported candidate.
 ///
 /// Pure and deterministic: identical input gives identical bytes.
 pub fn build_evidence_body(evidence: &Evidence) -> Result<String, EvidenceError> {
-    let record = screen_record(evidence.verification.as_ref())?;
+    let record = screen_record(evidence.verification.as_ref(), &evidence.candidate)?;
     let sections = [
         summary(evidence),
         ticket(evidence),
@@ -455,11 +459,15 @@ struct ScreenedRecord<'a> {
     no_checks_reason: Option<NoChecksReason>,
 }
 
-fn screen_record(
-    record: Option<&VerificationRecord>,
-) -> Result<Option<ScreenedRecord<'_>>, EvidenceError> {
+fn screen_record<'a>(
+    record: Option<&'a VerificationRecord>,
+    candidate: &CommitSha,
+) -> Result<Option<ScreenedRecord<'a>>, EvidenceError> {
     record
         .map(|record| {
+            if record.commit != *candidate {
+                return Err(EvidenceError::RecordForOtherCommit);
+            }
             Ok(ScreenedRecord {
                 overall: record.overall,
                 outcomes: screen_outcomes(&record.outcomes)?,
