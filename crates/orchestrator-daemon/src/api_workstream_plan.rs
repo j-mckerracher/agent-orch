@@ -159,30 +159,34 @@ impl DaemonApi {
         }
         let (resolved, catalog) = self.resolve_submission(&submission)?;
         let key = request.idempotency_key.clone();
-        // A cloud task's guard runs under the gate before the key is claimed, so a refusal stores no reply
-        // and the same key may be sent again once the refusal no longer holds (DPES-882).
+        let submit = TaskSubmitParams {
+            idempotency_key: key.clone(),
+            contract: resolved,
+        };
+        let seed = task_seed("workstreams.add_task", &key, 0);
+        // A cloud task's guard runs under the gate before the key is claimed, so a refusal stores
+        // no reply and the same key may be sent again once the refusal no longer holds (DPES-882).
+        // The link and the contract are checked before it, as ProposeExec checks them.
         idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "workstreams.add_task",
             &key,
             &request,
-            || match target {
-                ExecutionTarget::Local => Ok(()),
-                ExecutionTarget::Cloud => self.cloud_admission(
-                    &resolved.project_id,
-                    resolved.kind,
-                    &resolved.agent,
-                    resolved.model_selection.as_ref(),
-                ),
-            },
             || {
                 self.check_link_target(&request.workstream_id, request.objective_id.as_deref())?;
-                let submit = TaskSubmitParams {
-                    idempotency_key: key.clone(),
-                    contract: resolved.clone(),
-                };
-                let seed = task_seed("workstreams.add_task", &key, 0);
+                let checked = self.checked_contract(&submit, &seed, catalog.as_ref())?;
+                match target {
+                    ExecutionTarget::Local => Ok(()),
+                    ExecutionTarget::Cloud => self.cloud_admission(
+                        &checked.contract.project_id,
+                        checked.contract.kind,
+                        &checked.contract.agent,
+                        checked.contract.model_selection.as_ref(),
+                    ),
+                }
+            },
+            || {
                 let checked = self.checked_contract(&submit, &seed, catalog.as_ref())?;
                 self.admit_contract(&checked)?;
                 self.link_task_inner(&LinkTaskParams {
@@ -206,12 +210,16 @@ impl DaemonApi {
         }
         let catalog = self.source_catalog(&request.task_id)?;
         let key = request.idempotency_key.clone();
-        idempotency::run(
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "workstreams.split_task",
             &key,
             &request,
+            || {
+                let source = self.store.get(&request.task_id).map_err(map_store_error)?;
+                self.replacement_permission(&resubmission(&source))
+            },
             || {
                 let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
                 let (old, link) = &sources[0];
@@ -257,12 +265,16 @@ impl DaemonApi {
         }
         let catalog = self.source_catalog(&request.task_ids[0])?;
         let key = request.idempotency_key.clone();
-        idempotency::run(
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "workstreams.combine_tasks",
             &key,
             &request,
+            || {
+                let first = self.store.get(&request.task_ids[0]).map_err(map_store_error)?;
+                self.replacement_permission(&resubmission(&first))
+            },
             || {
                 let ids: Vec<&str> = request.task_ids.iter().map(String::as_str).collect();
                 let sources = self.replaceable(&request.workstream_id, &ids)?;
@@ -364,13 +376,16 @@ impl DaemonApi {
         submission.agent = request.agent.clone();
         submission.model_selection = request.model_selection.clone();
         let (resolved, catalog) = self.resolve_submission(&submission)?;
+        // The replacement takes the resolved selection, so its cloud guard checks that one.
+        submission.model_selection = resolved.model_selection.clone();
         let key = request.idempotency_key.clone();
-        idempotency::run(
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "workstreams.reassign_task",
             &key,
             &request,
+            || self.replacement_permission(&submission),
             || {
                 let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
                 let (old, link) = &sources[0];
@@ -410,12 +425,16 @@ impl DaemonApi {
         }
         let catalog = self.source_catalog(&request.task_id)?;
         let key = request.idempotency_key.clone();
-        idempotency::run(
+        idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "workstreams.set_task_policy",
             &key,
             &request,
+            || {
+                let source = self.store.get(&request.task_id).map_err(map_store_error)?;
+                self.replacement_permission(&request.apply(&source))
+            },
             || {
                 let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
                 let (old, link) = &sources[0];
@@ -440,9 +459,24 @@ impl DaemonApi {
         )
     }
 
+    /// The cloud authority a replacement's new task needs (DPES-882). It runs under the gate before
+    /// anything is claimed, so a refusal stores no reply and the same key works after a grant.
+    fn replacement_permission(&self, submission: &TaskSubmission) -> Result<(), RpcError> {
+        if submission.execution_target != Some(ExecutionTarget::Cloud) {
+            return Ok(());
+        }
+        self.cloud_permission(
+            &submission.project_id,
+            submission.kind,
+            &submission.agent,
+            submission.model_selection.as_ref(),
+        )
+    }
+
     /// Checks every new contract, then replaces the sources that have not started and admits and
     /// links each new task in one store transaction, so a refused write leaves every source as it
-    /// was. The caller holds the gate and has checked the sources with [`Self::replaceable`].
+    /// was. The caller holds the gate, has checked the sources with [`Self::replaceable`], and has
+    /// checked each new task's cloud authority in its guard (see [`Self::replacement_permission`]).
     #[allow(clippy::too_many_arguments)]
     fn replace(
         &self,
@@ -457,16 +491,6 @@ impl DaemonApi {
         let workstream_id = sources[0].1.workstream_id.clone();
         let mut replacements = Vec::with_capacity(tasks.len());
         for (index, task) in tasks.into_iter().enumerate() {
-            // A cloud replacement's authority and protocol are checked before anything is written. Its room
-            // in the queue is checked by the store, after the sources it cancels have left (DPES-882).
-            if task.submission.execution_target == Some(ExecutionTarget::Cloud) {
-                self.cloud_permission(
-                    &task.submission.project_id,
-                    task.submission.kind,
-                    &task.submission.agent,
-                    task.submission.model_selection.as_ref(),
-                )?;
-            }
             let submit = TaskSubmitParams {
                 idempotency_key: key.to_owned(),
                 contract: task.submission,
@@ -487,6 +511,8 @@ impl DaemonApi {
             .collect();
         // The sources it cancels are held against their upload claims, as a cancel holds them (DPES-882).
         let _uploads = self.cloud_cancel_guard(sources.iter().map(|(task, _)| task))?;
+        // A cloud replacement's room in the queue is checked by the store, after the sources it
+        // cancels have left (DPES-882).
         let created = self
             .store
             .replace_tasks(TaskReplacement {
