@@ -2435,3 +2435,18 @@ fn an_expired_id_after_an_unknown_outcome_waits_for_settlement_instead_of_rotati
     assert_eq!(expired.sent.borrow().len(), 1);
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), stored);
 }
+
+#[test]
+fn lost_answers_that_exhaust_the_attempts_wait_for_settlement() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &lost),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert_eq!(lost.sent.borrow().len(), 3);
+}

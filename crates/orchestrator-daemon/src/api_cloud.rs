@@ -1417,7 +1417,7 @@ fn submit_with_retries<U: Uploader>(
     uploader: &U,
 ) -> Result<Value, LaunchFailure> {
     let unknown_before = std::cell::Cell::new(false);
-    submit_attempts(
+    let answer = submit_attempts(
         request,
         || store.begin_cloud_attempt(task_id).map_err(map_store_error),
         || mark_outcome_unknown(store, task_id, &unknown_before),
@@ -1425,7 +1425,14 @@ fn submit_with_retries<U: Uploader>(
         |outcome| settle_outcome(store, task_id, unknown_before.get(), outcome),
         |expired, fresh| rotate_request_uuid(store, task_id, expired, fresh),
         |pause| uploader.pause(pause),
-    )
+    );
+    // The attempts ran out. A stored unknown outcome means a run may exist, so the launch waits for settlement.
+    if let Err(LaunchFailure::Refused(CloudRefusal::SubmitAttemptsExhausted { .. })) = &answer {
+        if store.cloud_outcome_unknown(task_id).map_err(map_store_error)? {
+            return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
+        }
+    }
+    answer
 }
 
 /// Marks the record before a send, so its outcome counts as unknown until it settles. The write must succeed,
