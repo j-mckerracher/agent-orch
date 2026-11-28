@@ -6,8 +6,15 @@
 //! does not exist, so a branch that appears after the check is refused as well. Nothing overwrites
 //! a remote branch, and the remote head is read back after the push.
 
+use std::path::Path;
+
 use crate::git::git;
 use crate::{Error, Repository};
+
+/// The commit the work tree at `worktree` has checked out.
+pub fn head_commit(worktree: &Path) -> Result<String, Error> {
+    git("read_head", worktree, ["rev-parse", "--verify", "HEAD"])
+}
 
 /// Why a branch was not created on the remote. Fixed text only; git's own output stays out of it.
 #[derive(Debug, thiserror::Error)]

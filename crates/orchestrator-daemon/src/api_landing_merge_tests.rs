@@ -172,6 +172,14 @@ impl GitHub for QueueingHost {
         self.merges.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+
+    fn create_pull_request(
+        &self,
+        repo: &RepoRef,
+        request: &orchestrator_git::github::NewPullRequest<'_>,
+    ) -> Result<(), GitHubError> {
+        self.inner.create_pull_request(repo, request)
+    }
 }
 
 /// A host that runs `hook` once, right after the first pull request read: the moment between the
@@ -201,6 +209,14 @@ impl GitHub for RevokingHost {
 
     fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
         self.inner.feedback(repo, number)
+    }
+
+    fn create_pull_request(
+        &self,
+        repo: &RepoRef,
+        request: &orchestrator_git::github::NewPullRequest<'_>,
+    ) -> Result<(), GitHubError> {
+        self.inner.create_pull_request(repo, request)
     }
 
     fn merge(

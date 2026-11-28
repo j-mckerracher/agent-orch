@@ -208,7 +208,7 @@ fn every_legal_edge_moves_the_receipt_and_bumps_its_version() {
     let intent = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((intent.state, intent.version), (HandoffState::PrPending, 3));
     let opened = store
-        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::PrOpened, None)
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
         .unwrap();
     assert_eq!((opened.state, opened.version), (HandoffState::PrOpened, 4));
     assert_eq!(opened.binding, binding("cloud-1", RUN, 1));
@@ -543,7 +543,7 @@ fn a_task_with_an_open_receipt_takes_no_second_one_and_the_database_refuses_one_
         .unwrap();
     assert!(store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
     store
-        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::PrOpened, None)
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
         .unwrap();
     let after_open = raw_exec(
         &path,

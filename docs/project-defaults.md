@@ -7,7 +7,7 @@ Each project has defaults that apply to its tasks. Edit them on the project page
 | Mode | What happens to a finished task |
 | --- | --- |
 | Review only (`local-only`) | It waits for your review on this machine. Nothing leaves it. |
-| Pull request, run checks (`direct-pr`) | It is checked, then offered as a pull request you open yourself. |
+| Pull request, run checks (`direct-pr`) | It is checked, then offered as a pull request. You open it yourself, except a cloud run's result: you approve it, and the app opens the pull request. |
 | Pull request, full verification (`no-mistakes`) | Like `direct-pr`, but the project needs checks and every one must pass first. |
 
 ## Base branch
