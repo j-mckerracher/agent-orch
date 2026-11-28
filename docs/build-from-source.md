@@ -56,6 +56,27 @@ $env:AGENT_ORCH_DATA_DIR = "C:\path\to\agent-orch-dev"
 cargo run -p orchestrator-cli -- --data-dir "$HOME/agent-orch-dev" tasks
 ```
 
+## Smoke test a build
+
+On macOS, one command builds the app and opens it on a throwaway data directory, so a smoke test never touches your real data:
+
+```sh
+CARGO_TARGET_DIR="$HOME/cargo-target/motif-mcao" node scripts/smoke/local-instance.mjs
+```
+
+| Option | Effect |
+| --- | --- |
+| `--no-build` | Open the smoke build made last time. |
+| `--keep-data` | Reuse the data from the last run instead of starting empty. |
+| `--data-dir DIR` | Use `DIR` instead of `<tmp>/mcao-smoke-data`. |
+| `--dry-run` | Print the steps and run nothing. |
+
+The build carries its own application identifier, `com.agent-orch.desktop.smoke`. The app keeps its notification history and window state in a folder named after that identifier, outside the data directory, so a smoke build never reads or rewrites the installed app's. It also starts while the installed app is open. `--no-build` refuses an app that does not carry the smoke identifier. A smoke build replaces the app at `release/bundle/macos/MCAO.app` in the target directory, and the next `package:mac` build replaces it again.
+
+The script compares directories by what they are on disk, not by how they are spelled, so a symlink or a differently cased path does not get past it. It refuses to run on your real data directory (the default location, or `AGENT_ORCH_DATA_DIR`), on a directory that holds it, and on one inside it. It empties a directory only if that directory is missing, empty or was made by the script before, and it checks that again just before deleting, because a build can take minutes. It refuses to start a second instance on the same directory, and refuses a build when less than 30 GiB is free on the disk the build writes to. Quit the app from its own window when you are done. The instance's log is `daemon.log` in its data directory.
+
+The instance starts with an empty store. A copy of your real store is not offered on purpose: the app would start with your real settings (monitoring and autonomous actions on) and could act on the tasks in it.
+
 ## Package the installers
 
 ```sh
