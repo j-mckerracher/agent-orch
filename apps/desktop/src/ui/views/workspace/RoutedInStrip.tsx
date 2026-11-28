@@ -20,10 +20,11 @@ export function RoutedInStrip({ snapshot, workstream }: { snapshot: { routedIn?:
   const [said, setSaid] = useState("");
 
   // The live text is always mounted, so a row that arrives later is spoken.
+  // Track the full snapshot history so dismissing or finishing a row does not announce an older exposed row.
   useEffect(() => {
-    const next = rowsFrom(snapshot, dismissed);
-    const text = announcement(previous.current, next);
-    previous.current = next;
+    const visible = rowsFrom(snapshot, dismissed);
+    const text = announcement(previous.current, visible);
+    previous.current = snapshot?.routedIn ?? [];
     if (text) setSaid(text);
   }, [snapshot, dismissed]);
 

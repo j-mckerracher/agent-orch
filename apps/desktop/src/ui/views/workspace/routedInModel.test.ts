@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { RoutedIn } from "../../../sources/surfaces/types";
-import { ROUTED_IN_MAX_ROWS, announcement, labelFor, rowsFrom } from "./routedInModel";
+import {
+  ROUTED_IN_DISMISSED_KEY,
+  ROUTED_IN_MAX_ROWS,
+  announcement,
+  labelFor,
+  readDismissed,
+  rowsFrom,
+  saveDismissed,
+} from "./routedInModel";
 
 const row = (taskId: string, extra: Partial<RoutedIn> = {}): RoutedIn => ({
   taskId,
@@ -57,5 +65,32 @@ describe("routedInModel", () => {
     const rows = [row("t-1")];
     expect(announcement(rows, rows)).toBeNull();
     expect(announcement(rows, [])).toBeNull();
+  });
+
+  it("routed_in_dismissed_storage_caps_at_200_and_handles_bad_storage", () => {
+    const keys = new Set(Array.from({ length: 205 }, (_, i) => `t-${i}:2026-11-16T21:04:11Z`));
+    saveDismissed(keys);
+    const restored = readDismissed();
+    expect(restored.size).toBe(200);
+    expect(restored.has("t-0:2026-11-16T21:04:11Z")).toBe(false);
+    expect(restored.has("t-204:2026-11-16T21:04:11Z")).toBe(true);
+
+    window.localStorage.setItem(ROUTED_IN_DISMISSED_KEY, "{not-json");
+    expect(readDismissed()).toEqual(new Set());
+
+    window.localStorage.setItem(ROUTED_IN_DISMISSED_KEY, JSON.stringify({ bad: true }));
+    expect(readDismissed()).toEqual(new Set());
+
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+    };
+    expect(readDismissed(null)).toEqual(new Set());
+    expect(readDismissed(throwingStorage)).toEqual(new Set());
+    expect(() => saveDismissed(new Set(["t-1:at"]), throwingStorage)).not.toThrow();
   });
 });

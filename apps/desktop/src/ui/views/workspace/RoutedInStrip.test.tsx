@@ -70,4 +70,21 @@ describe("RoutedInStrip", () => {
     expect(region.textContent).toContain("t-new");
     expect(region.textContent).not.toContain("t-live");
   });
+
+  it("routed_in_strip_keeps_dismissal_across_remount_without_announcing_older_rows", () => {
+    const four = ["t-1", "t-2", "t-3", "t-4"].map((id) => row(id, { state: "running" }));
+    const { container, unmount } = render(<RoutedInStrip snapshot={{ routedIn: four }} workstream />);
+    const live = container.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: /dismiss/i }));
+    expect(live?.textContent).toBe("");
+    expect(screen.getByRole("region", { name: ROUTED_IN_HEADING }).textContent).toContain("t-4");
+
+    unmount();
+    render(<RoutedInStrip snapshot={{ routedIn: four }} workstream />);
+    const region = screen.getByRole("region", { name: ROUTED_IN_HEADING });
+    expect(region.textContent).toContain("t-4");
+    expect(region.textContent).not.toContain("t-1");
+  });
 });
