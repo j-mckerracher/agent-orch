@@ -352,9 +352,7 @@ fn candidate_approvals(store: &SqliteStore, id: &str) -> Vec<Approval> {
         .approval_records_for_task(id)
         .unwrap()
         .into_iter()
-        .filter(|approval| {
-            approval.action.kind() == ApprovalActionKind::CandidateCheck
-        })
+        .filter(|approval| approval.action.kind() == ApprovalActionKind::CandidateCheck)
         .collect()
 }
 

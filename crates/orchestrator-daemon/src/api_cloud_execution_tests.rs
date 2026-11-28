@@ -1255,6 +1255,9 @@ fn at_dispatch_a_stored_cloud_flag_on_a_local_only_project_is_never_honored() {
             updated_at: String::new(),
             cloud_execution: true,
         })
+        .expect_err("a cloud flag on a local-only project is refused");
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow::local(PROJECT))
         .unwrap();
     let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
     submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
