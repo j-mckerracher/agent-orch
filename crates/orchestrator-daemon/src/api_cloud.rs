@@ -27,6 +27,9 @@ use orchestrator_cloud::limits::{
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, StoreError, TaskRecord};
 
+#[path = "api_cloud_reconcile.rs"]
+mod reconcile;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportParams {
@@ -706,6 +709,19 @@ impl UploadClaim {
         held.insert(task_id.to_owned());
         Ok(Self {
             uploads: Arc::clone(uploads),
+            task_id: task_id.to_owned(),
+        })
+    }
+
+    /// Claims `task_id` in `claims` for a worker, or returns `None` when another worker holds it
+    /// (DPES-882). Dropping the claim releases it.
+    pub(super) fn take(claims: &Arc<Mutex<BTreeSet<String>>>, task_id: &str) -> Option<Self> {
+        let mut held = claims.lock().unwrap_or_else(PoisonError::into_inner);
+        if !held.insert(task_id.to_owned()) {
+            return None;
+        }
+        Some(Self {
+            uploads: Arc::clone(claims),
             task_id: task_id.to_owned(),
         })
     }
