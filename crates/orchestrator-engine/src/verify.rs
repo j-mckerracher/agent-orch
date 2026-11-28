@@ -81,12 +81,24 @@ pub fn verify_attempt(
         })?
         .map(|defaults| defaults.focused_checks)
         .unwrap_or_default();
-    // A retried task owns one workspace per attempt; the newest one is the candidate.
-    let workspace = store
+    // A retried task owns one workspace per attempt. Each workspace id ends with its attempt's number, and ids
+    // sort as text (attempt 10 sorts before attempt 9), so the candidate's workspace is found by that number.
+    let mut workspaces = store
         .workspaces_for_task(task_id)
-        .map_err(|error| format!("cannot list workspaces for task {task_id}: {error}"))?
-        .into_iter()
-        .last();
+        .map_err(|error| format!("cannot list workspaces for task {task_id}: {error}"))?;
+    let suffix = task
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id == attempt_id)
+        .map(|attempt| format!("-{}", attempt.attempt_number));
+    let workspace = match suffix.and_then(|suffix| {
+        workspaces
+            .iter()
+            .position(|workspace| workspace.id.ends_with(&suffix))
+    }) {
+        Some(index) => Some(workspaces.swap_remove(index)),
+        None => workspaces.pop(),
+    };
     let judgment = judge_candidate(&task, &project, workspace.as_ref());
     let selected = select_checks(&task, &focused, &judgment);
     let started_at_ms = unix_millis();
