@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::*;
-use crate::executor::CloudConfig;
+use crate::executor::{unix_now_ms, CloudConfig};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -223,7 +223,19 @@ impl DaemonApi {
         let status = match release_task_worktree(&treehouse, &root, &slot, &params.branch)
             .map_err(|error| internal("cloud", &error))?
         {
-            Released::Returned => "returned",
+            Released::Returned => {
+                // The return is the last use, so idle time counts from here rather than the lease.
+                let path = slot.display().to_string();
+                let project = repository.path().display().to_string();
+                let now = unix_now_ms();
+                self.store
+                    .record_worktree_use(&path, &project, now)
+                    .map_err(|error| internal("cloud", &error))?;
+                self.store
+                    .mark_worktree_released(&path, now)
+                    .map_err(|error| internal("cloud", &error))?;
+                "returned"
+            }
             Released::Dirty => "dirty",
         };
         Ok(json!({
@@ -265,30 +277,38 @@ impl DaemonApi {
         // Under the slot gate, as task leases are: retention checks and cleans idle slots under it.
         let _slot = crate::executor::lock(&self.slot_gate);
         let (root, treehouse) = self.review_pool()?;
-        if let Some(slot) = leased_review_slot(&treehouse, &root, repository, &review.branch)? {
-            if !slot_holds_review(&slot, review)? {
-                return Err(RpcError::InvalidParamsDetail(REVIEW_SLOT_MOVED.to_owned()));
+        let slot = match leased_review_slot(&treehouse, &root, repository, &review.branch)? {
+            Some(slot) => {
+                if !slot_holds_review(&slot, review)? {
+                    return Err(RpcError::InvalidParamsDetail(REVIEW_SLOT_MOVED.to_owned()));
+                }
+                slot
             }
-            return Ok(slot);
-        }
-        let in_use = repository
-            .branch_checked_out(&review.branch)
+            None => {
+                let in_use = repository
+                    .branch_checked_out(&review.branch)
+                    .map_err(|error| internal("cloud", &error))?;
+                if in_use {
+                    return Err(RpcError::InvalidParamsDetail(REVIEW_BRANCH_IN_USE.to_owned()));
+                }
+                let worktree = reopen_task_worktree(
+                    repository,
+                    &review.branch,
+                    &review.base_sha,
+                    &root,
+                    &treehouse,
+                    &review.branch,
+                )
+                .map_err(|error| internal("cloud", &error))?;
+                worktree.path().to_path_buf()
+            }
+        };
+        // Counted as a use, so retention sees the slot as busy and idles it from this lease.
+        let project = repository.path().display().to_string();
+        self.store
+            .record_worktree_use(&slot.display().to_string(), &project, unix_now_ms())
             .map_err(|error| internal("cloud", &error))?;
-        if in_use {
-            return Err(RpcError::InvalidParamsDetail(
-                REVIEW_BRANCH_IN_USE.to_owned(),
-            ));
-        }
-        let worktree = reopen_task_worktree(
-            repository,
-            &review.branch,
-            &review.base_sha,
-            &root,
-            &treehouse,
-            &review.branch,
-        )
-        .map_err(|error| internal("cloud", &error))?;
-        Ok(worktree.path().to_path_buf())
+        Ok(slot)
     }
 
     /// The canonical worktrees root and the treehouse that leases review slots under it.
