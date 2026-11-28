@@ -354,6 +354,11 @@ fn a_large_outcome_list_is_counted_and_stays_under_the_body_limit() {
     let outcomes = (0..total)
         .map(|index| outcome(&format!("tool{index:07}"), Some("run"), Some(0), 1))
         .collect();
+    let mut input = evidence(outcomes);
+    input.repo = RepoSlug::parse(&"a".repeat(39), &"b".repeat(100)).unwrap();
+    input.ci_run_ids = (0..total)
+        .map(|index| 1_000_000_000 + index as u64)
+        .collect();
 
     let body = build(input).unwrap();
 
