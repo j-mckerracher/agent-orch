@@ -331,6 +331,7 @@ fn cloud_count_overrides_are_accepted_only_from_one_to_their_ceiling() {
 fn a_missing_cloud_setting_fails_the_task_before_any_export_or_upload() {
     let (_directory, mut api) = daemon();
     project(&api, true);
+    api.config.cloud = configured_cloud();
     api.config.cloud_run = Err(crate::executor::CloudRunSettingsError::Missing(
         "AGENT_ORCH_CLOUD_TARGET",
     ));
@@ -1234,26 +1235,50 @@ fn at_dispatch_a_revoked_grant_wins_over_full_run_slots_and_nothing_uploads() {
     assert!(uploader.sent.borrow().is_empty());
 }
 
+/// A row written before the store refused a cloud flag on a local-only project. The fixture writes it
+/// straight to the database, because the store's write path never produces it.
+fn stored_local_only_with_cloud_flag(directory: &std::path::Path, project_id: &str) {
+    use sqlx::Connection;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        const SQL: &str = "UPDATE project_defaults SET mode = 'local-only' WHERE project_id = ?";
+        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        let rows = sqlx::query(SQL)
+            .bind(project_id)
+            .execute(&mut connection)
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(rows, 1, "the project's stored defaults row");
+    });
+}
+
 #[test]
 fn at_dispatch_a_stored_cloud_flag_on_a_local_only_project_is_never_honored() {
-    let (_repository, _directory, api) = granted_repository();
+    let (_repository, directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
-    api.store
-        .set_project_defaults(&ProjectDefaultsRow {
-            project_id: PROJECT.to_owned(),
-            mode: "local-only".to_owned(),
-            base_branch: None,
-            branch_prefix: None,
-            checks: Vec::new(),
-            focused_checks: Vec::new(),
-            merge_method: "squash".to_owned(),
-            agent: None,
-            rules: None,
-            updated_at: String::new(),
-            cloud_execution: true,
-        })
-        .unwrap();
+    let row = ProjectDefaultsRow {
+        project_id: PROJECT.to_owned(),
+        mode: "local-only".to_owned(),
+        base_branch: None,
+        branch_prefix: None,
+        checks: Vec::new(),
+        focused_checks: Vec::new(),
+        merge_method: "squash".to_owned(),
+        agent: None,
+        rules: None,
+        updated_at: String::new(),
+        cloud_execution: true,
+    };
+    // The store refuses the pair at write time, so the API cannot store the flag.
+    assert!(api.store.set_project_defaults(&row).is_err());
+    // A row written before that refusal holds the pair. Dispatch must not honour its flag.
+    stored_local_only_with_cloud_flag(directory.path(), PROJECT);
     let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
     submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
     assert_eq!(api.store.get(&id).unwrap().state, TaskState::Cancelled);
