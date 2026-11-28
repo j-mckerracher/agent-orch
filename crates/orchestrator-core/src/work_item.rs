@@ -270,7 +270,9 @@ fn detect_source(first_line: &str) -> WorkSource {
     }
 }
 
-fn is_jira_key(token: &str) -> bool {
+/// Whether `token` is a Jira key such as `DPES-880`: an uppercase project of two to ten
+/// characters, a dash, then one to nine digits.
+pub fn is_jira_key(token: &str) -> bool {
     let Some((project, number)) = token.split_once('-') else {
         return false;
     };
