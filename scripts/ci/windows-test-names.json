@@ -1249,7 +1249,7 @@
    "api::cloud_execution_tests::a_queue_longer_than_one_dispatch_page_refuses_exactly_at_its_bound",
    "api::cloud_execution_tests::a_revoked_grant_cancels_the_queued_task_and_uploads_nothing",
    "api::cloud_execution_tests::a_stopped_cloud_proposal_is_not_admitted_past_the_guard_on_its_rerun",
-   "api::cloud_execution_tests::a_worker_that_finds_the_grant_back_leaves_the_task_queued_and_uploads_nothing",
+   "api::cloud_execution_tests::a_worker_that_finds_the_grant_back_launches_the_run_once",
    "api::cloud_execution_tests::a_submission_that_names_no_target_is_refused_before_anything_is_written",
    "api::cloud_execution_tests::a_supplied_empty_string_is_refused_naming_its_field",
    "api::cloud_execution_tests::a_stored_request_id_is_kept_and_a_different_caller_id_is_refused_by_name",
