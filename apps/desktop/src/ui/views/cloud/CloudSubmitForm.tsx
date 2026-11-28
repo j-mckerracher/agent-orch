@@ -29,7 +29,8 @@ export function CloudSubmitForm({ onSubmitted }: { onSubmitted: (runId: string) 
     void submit.run("Submitting…", async (): Promise<Outcome> => {
       const result = await data.submitCloudRun({ task_id: draft.task_id.trim() });
       if (!result.ok) return { kind: "failed", text: cloudFailureText("Submit cloud run", result.error) };
-      cloudRuns.record(result.value.run_id, result.value.status);
+      // The receipt reports the task's status, not the service's, so a new run has no state until its status is read.
+      cloudRuns.record(result.value.run_id, null);
       onSubmitted(result.value.run_id);
       return { kind: "saved", text: `Submitted ${result.value.run_id}.` };
     });
