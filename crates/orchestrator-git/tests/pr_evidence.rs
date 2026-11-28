@@ -8,6 +8,7 @@ use orchestrator_git::pr_evidence::{
     RepoSlug, RunId, TestProvenance, VerificationOutcome, MAX_COMMAND_NAME_BYTES,
     MAX_PR_BODY_BYTES,
 };
+use orchestrator_git::verification::CommandStatus;
 
 /// Snapshot of `mc-innersource/.github` `PULL_REQUEST_TEMPLATE.md`, fetched 2026-11-28.
 const TEMPLATE: &str = include_str!("fixtures/org_pr_template.md");
@@ -34,6 +35,11 @@ fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
 fn outcome(name: &str, exit_status: Option<i32>, duration_ms: u64) -> VerificationOutcome {
     VerificationOutcome {
         name: name.to_owned(),
+        status: if exit_status == Some(0) {
+            CommandStatus::Passed
+        } else {
+            CommandStatus::Failed
+        },
         exit_status,
         duration_ms,
     }
@@ -313,4 +319,18 @@ fn identifiers_accept_only_their_grammar() {
     assert!(RepoSlug::parse(&"a".repeat(40), "motif-mcao").is_err());
     assert!(RepoSlug::parse("mc-innersource", &"a".repeat(101)).is_err());
     assert!(RepoSlug::parse("mc-innersource", "motif-mcao").is_ok());
+}
+
+#[test]
+fn a_failed_status_with_exit_zero_is_not_shown_as_passed() {
+    let failed = VerificationOutcome {
+        name: "cargo test -p orchestrator-git".to_owned(),
+        status: CommandStatus::Failed,
+        exit_status: Some(0),
+        duration_ms: 7,
+    };
+
+    let body = build(evidence(vec![failed])).unwrap();
+
+    assert!(body.contains("- cargo test \\-p orchestrator\\-git - failed, exit 0, 7 ms"));
 }

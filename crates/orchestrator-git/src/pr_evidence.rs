@@ -19,6 +19,7 @@ mod template;
 
 use std::num::NonZeroU32;
 
+use crate::verification::CommandStatus;
 use orchestrator_core::work_item::{is_jira_key, is_owner, is_repo};
 use thiserror::Error;
 
@@ -177,6 +178,8 @@ pub enum TestProvenance {
 pub struct VerificationOutcome {
     /// Program and arguments as the verifier recorded them. Screened before use.
     pub name: String,
+    /// Process outcome, recorded beside the exit code: output-capture failure is `Failed` with exit 0.
+    pub status: CommandStatus,
     /// Exit code, or `None` when the process was killed or never started.
     pub exit_status: Option<i32>,
     /// Wall time in milliseconds.
@@ -358,6 +361,7 @@ fn checklist() -> String {
 /// A verification outcome whose name has passed screening. It borrows the input.
 struct ScreenedOutcome<'a> {
     name: &'a str,
+    status: CommandStatus,
     exit_status: Option<i32>,
     duration_ms: u64,
 }
@@ -373,6 +377,7 @@ fn screen_outcomes(
                 .map_err(|fault| text_error(fault, format!("verification[{index}].name")))?;
             Ok(ScreenedOutcome {
                 name,
+                status: outcome.status,
                 exit_status: outcome.exit_status,
                 duration_ms: outcome.duration_ms,
             })
@@ -493,15 +498,29 @@ fn escape_markdown(text: &str) -> String {
 }
 
 fn outcome_line(outcome: &ScreenedOutcome<'_>) -> String {
-    let status = match outcome.exit_status {
+    let exit = match outcome.exit_status {
         Some(code) => format!("exit {code}"),
         None => "no exit status".to_owned(),
     };
     format!(
-        "- {} - {status}, {} ms",
+        "- {} - {}, {exit}, {} ms",
         escape_markdown(outcome.name),
+        status_label(outcome.status),
         outcome.duration_ms
     )
+}
+
+/// The reader's word for each verifier status. The match is exhaustive, so a new status cannot go unnamed.
+const fn status_label(status: CommandStatus) -> &'static str {
+    match status {
+        CommandStatus::Passed => "passed",
+        CommandStatus::Failed => "failed",
+        CommandStatus::TimedOut => "timed out",
+        CommandStatus::Untrusted => "not authorized",
+        CommandStatus::InvalidTimeout => "invalid timeout",
+        CommandStatus::Skipped => "skipped",
+        CommandStatus::SpawnFailed => "could not start",
+    }
 }
 
 /// A count line, then as many `lines` as fit in `budget` bytes. When the list is
