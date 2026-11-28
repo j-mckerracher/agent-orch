@@ -172,8 +172,7 @@ async fn cancel_not_started(
         .iter()
         .filter(|attempt| !attempt.state.is_terminal())
     {
-        update_attempt_state_in(transaction, task_id, &attempt.id, AttemptState::Cancelled)
-            .await?;
+        update_attempt_state_in(transaction, task_id, &attempt.id, AttemptState::Cancelled).await?;
     }
     apply_task_event_in(transaction, task_id, TaskEvent::CancelRequested).await?;
     Ok(())

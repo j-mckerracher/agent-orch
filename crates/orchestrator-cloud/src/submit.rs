@@ -1023,7 +1023,11 @@ mod tests {
         assert_eq!(receipt["run_id"], RUN_ID);
         assert_eq!(receipt["request_uuid"], REQUEST_ID);
         assert_eq!(receipt["status"], "failed");
-        assert_eq!(runs_created.load(Ordering::SeqCst), 1, "only the first create made a run");
+        assert_eq!(
+            runs_created.load(Ordering::SeqCst),
+            1,
+            "only the first create made a run"
+        );
         let seen = server.requests.lock().expect("recorded requests");
         let uploads = seen.iter().filter(|r| r.method == "PUT").count();
         let starts = seen.iter().filter(|r| r.target == start_target).count();
