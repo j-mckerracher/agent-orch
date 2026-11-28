@@ -743,7 +743,7 @@ impl Inner {
             .name("cloud-check".to_owned())
             .spawn(move || {
                 let claim = claim;
-                let Some(slot) = inner.claim_verification(&task_id) else {
+                let Some(slot) = inner.claim_candidate_verification(&task_id) else {
                     drop(claim);
                     return;
                 };

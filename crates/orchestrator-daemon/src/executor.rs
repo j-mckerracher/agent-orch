@@ -963,12 +963,29 @@ impl Inner {
         self.wake.notify_all();
     }
 
-    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight or the daemon
-    /// is stopping. The entry exists before the run reads any state.
+    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight. The entry
+    /// exists before the run reads any state.
     pub(crate) fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
+        self.register_verification(task_id, false)
+    }
+
+    /// [`Inner::claim_verification`] for a cloud candidate's checks, which never start once shutdown has begun.
+    /// Shutdown sets `stop` and then sweeps the map under the same lock, so a claim taken after the sweep is refused
+    /// (DPES-882). Local verification is not refused: a run that finishes during shutdown still settles.
+    pub(crate) fn claim_candidate_verification(
+        &self,
+        task_id: &str,
+    ) -> Option<VerificationSlot<'_>> {
+        self.register_verification(task_id, true)
+    }
+
+    fn register_verification(
+        &self,
+        task_id: &str,
+        refuse_when_stopping: bool,
+    ) -> Option<VerificationSlot<'_>> {
         let mut verifying = lock(&self.verifying);
-        // Shutdown sets `stop` and then sweeps this map under the same lock, so a claim taken after the sweep is refused.
-        if self.stop.load(Ordering::SeqCst) {
+        if refuse_when_stopping && self.stop.load(Ordering::SeqCst) {
             return None;
         }
         if verifying.contains_key(task_id) {
