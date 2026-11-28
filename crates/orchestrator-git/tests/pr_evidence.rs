@@ -373,19 +373,29 @@ fn missing_and_zero_check_evidence_are_stated_apart() {
     assert!(body.contains("No verification record was supplied"));
     assert!(!body.contains("Overall verification result"));
 
-    // A recorded run that ran no commands on purpose, with its reason.
-    let docs_only = Evidence {
-        verification: Some(VerificationRecord {
-            commit: CommitSha::parse(CANDIDATE).unwrap(),
-            overall: VerificationStatus::Passed,
-            outcomes: Vec::new(),
-            no_checks_reason: Some(NoChecksReason::TestsNotRequired),
-        }),
-        ..evidence(Vec::new())
-    };
-    let body = build(docs_only).unwrap();
-    assert!(body.contains("Verification commands recorded: 0. Reason: tests not required."));
-    assert!(!body.contains("No verification record was supplied"));
+    // A recorded run that ran no commands on purpose, with the reason it recorded.
+    for (reason, label) in [
+        (NoChecksReason::TestsNotRequired, "tests not required"),
+        (
+            NoChecksReason::NoVerificationGateConfigured,
+            "no verification gate configured",
+        ),
+    ] {
+        let zero = Evidence {
+            verification: Some(VerificationRecord {
+                commit: CommitSha::parse(CANDIDATE).unwrap(),
+                overall: VerificationStatus::Passed,
+                outcomes: Vec::new(),
+                no_checks_reason: Some(reason),
+            }),
+            ..evidence(Vec::new())
+        };
+        let body = build(zero).unwrap();
+        assert!(body.contains(&format!(
+            "Verification commands recorded: 0. Reason: {label}."
+        )));
+        assert!(!body.contains("No verification record was supplied"));
+    }
 
     // A recorded run with no commands and no reason is still a record, not a missing one.
     let body = build(evidence(Vec::new())).unwrap();

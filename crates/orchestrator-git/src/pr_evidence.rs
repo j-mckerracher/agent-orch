@@ -25,6 +25,7 @@ use std::num::NonZeroU32;
 
 use crate::verification::{CommandStatus, VerificationStatus};
 use orchestrator_core::memory::starts_with_token_prefix;
+use orchestrator_core::verification_selection::TESTS_NOT_REQUIRED;
 use orchestrator_core::work_item::{is_jira_key, is_owner, is_repo};
 use thiserror::Error;
 
@@ -182,18 +183,21 @@ pub struct VerificationRecord {
     pub no_checks_reason: Option<NoChecksReason>,
 }
 
-/// Why a verification run recorded no commands on purpose. The label mirrors the reason the
-/// verification selection records, so a reviewer can tell an intended zero from missing data.
+/// Why a verification run recorded no commands on purpose. The labels name the reason the
+/// verifier records, so a reviewer can tell an intended zero from missing data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoChecksReason {
     /// The change needs no tests, such as a documentation-only change.
     TestsNotRequired,
+    /// The project configures no verification gate, so nothing was selected to run.
+    NoVerificationGateConfigured,
 }
 
 impl NoChecksReason {
     const fn label(self) -> &'static str {
         match self {
-            Self::TestsNotRequired => "tests not required",
+            Self::TestsNotRequired => TESTS_NOT_REQUIRED,
+            Self::NoVerificationGateConfigured => "no verification gate configured",
         }
     }
 }
