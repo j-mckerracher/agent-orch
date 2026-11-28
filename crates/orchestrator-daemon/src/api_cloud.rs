@@ -212,7 +212,7 @@ impl DaemonApi {
         if !is_review_branch(&params.branch) {
             return Err(RpcError::InvalidParamsDetail(NOT_REVIEW_BRANCH.to_owned()));
         }
-        let repository = self.registered_repository(&params.repo)?;
+        let repository = self.project_repository(&params.repo)?;
         let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
         let (root, treehouse) = self.review_pool()?;
         let Some(slot) = leased_review_slot(&treehouse, &root, &repository, &params.branch)? else {
@@ -302,16 +302,23 @@ impl DaemonApi {
         Ok((root, treehouse))
     }
 
+    /// The repository at `path`, when it is a project the user registered. An archived project still
+    /// counts, so its review leases stay returnable.
+    fn project_repository(&self, path: &Path) -> Result<Repository, RpcError> {
+        let repository = Repository::new(path).map_err(|_| not_registered())?;
+        let root = repository.path().display().to_string();
+        if matches!(self.store.get_project(&root), Ok(project) if project.root_path == root) {
+            Ok(repository)
+        } else {
+            Err(not_registered())
+        }
+    }
+
     /// The repository at `path`, when it is a registered project that is not archived. This runs
     /// before anything is fetched or written, so a refusal leaves nothing behind.
     fn registered_repository(&self, path: &Path) -> Result<Repository, RpcError> {
-        let repository = Repository::new(path).map_err(|_| not_registered())?;
+        let repository = self.project_repository(path)?;
         let root = repository.path().display().to_string();
-        let registered =
-            matches!(self.store.get_project(&root), Ok(project) if project.root_path == root);
-        if !registered {
-            return Err(not_registered());
-        }
         // Checked only for a registered project: the store answers an unknown id with an error.
         let archived = self
             .store
