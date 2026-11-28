@@ -26,10 +26,11 @@ const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
 /// no row lies after it, which ends the sweep.
 const CLOUD_REQUEST_PAGE_END_SQL: &str = "SELECT MAX(rowid) FROM \
      (SELECT rowid FROM cloud_requests WHERE rowid > ? ORDER BY rowid LIMIT ?)";
-/// Deletes the request rows of one page whose task is finished. The rowid range keeps the scan to the page, and the
-/// `EXISTS` probes each row's task by its primary key.
+/// Deletes the request rows of one page whose task is finished and whose run is recorded. A row with no run is an
+/// unresolved submit: its uuid may be the only handle on a remote run, so it stays. The rowid range keeps the scan to
+/// the page, and the `EXISTS` probes each row's task by its primary key.
 const RELEASE_FINISHED_CLOUD_REQUESTS_SQL: &str = "DELETE FROM cloud_requests \
-     WHERE rowid > ? AND rowid <= ? \
+     WHERE rowid > ? AND rowid <= ? AND run_id IS NOT NULL \
      AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = cloud_requests.task_id AND tasks.state IN (?, ?))";
 
 impl SqliteStore {
@@ -165,10 +166,10 @@ impl SqliteStore {
     }
 
     /// Releases the request rows of finished tasks (`Succeeded` or `Cancelled`, the states `TaskState::is_terminal`
-    /// names) in one page of a sweep over the table, and returns how many it deleted. A call reads at most `limit`
-    /// rows, from where the last call stopped; past the last row the sweep starts again from the first. A finished
-    /// task is never queued again, so its id is never replayed; a row of an unfinished task stays, so a restarted
-    /// daemon still resumes it.
+    /// names) whose run is recorded, in one page of a sweep over the table, and returns how many it deleted. A call
+    /// reads at most `limit` rows, from where the last call stopped; past the last row the sweep starts again from the
+    /// first. A row with no run is an unresolved submit and stays, and so does a row of an unfinished task, so a
+    /// restarted daemon still resumes it.
     pub fn release_finished_cloud_requests(&self, limit: usize) -> Result<usize, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let after = self.cloud_sweep_cursor.load(Ordering::Relaxed);

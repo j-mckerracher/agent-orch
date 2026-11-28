@@ -383,21 +383,32 @@ fn an_expired_request_uuid_rotates_once_and_a_stale_rotation_is_refused() {
 #[test]
 fn a_finished_tasks_request_row_is_released_a_page_at_a_time_and_an_unfinished_one_is_kept() {
     let directory = tempfile::tempdir().unwrap();
-    let store = store_with_project(&directory.path().join("store.sqlite"));
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
     for id in ["done-1", "done-2", "done-3", "queued-1"] {
         admit(&store, &cloud_contract(id, Some(ExecutionTarget::Cloud)));
         store.ensure_cloud_request(id, "uuid-first").unwrap();
     }
+    // done-1 and done-3 record a run. done-2 is an unresolved submit, so its row stays when its task is cancelled.
+    try_sql(
+        &path,
+        "UPDATE cloud_requests SET run_id = 'run-1' WHERE task_id IN ('done-1', 'done-3')",
+    );
     for id in ["done-1", "done-2", "done-3"] {
         store.cancel_cloud_task(id, "test").unwrap();
     }
 
     // Rows sweep in rowid order, two per call: the first page holds done-1 and done-2, the second holds done-3 and
     // queued-1, and the third finds no row after queued-1, so it deletes nothing and the sweep starts over.
-    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 2);
+    assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 1);
     assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 1);
     assert_eq!(store.release_finished_cloud_requests(2).unwrap(), 0);
     assert_eq!(store.cloud_request_uuid("done-1").unwrap(), None);
+    assert_eq!(
+        store.cloud_request_uuid("done-2").unwrap().as_deref(),
+        Some("uuid-first")
+    );
+    assert_eq!(store.cloud_request_uuid("done-3").unwrap(), None);
     assert_eq!(
         store.cloud_request_uuid("queued-1").unwrap().as_deref(),
         Some("uuid-first")
