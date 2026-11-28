@@ -61,6 +61,17 @@ use orchestrator_diagnostics::Level;
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const EVENT_PAGE_SIZE: usize = 256;
 const LOCAL_USER: &str = "local-user";
+
+/// The local user's approval policy (DPES-882): the actor that requests and decides approvals, and the
+/// allowlist that admits it. No other identity may approve.
+pub(crate) fn local_approval_policy(
+) -> Result<(Actor, ApproverAllowlist), orchestrator_core::approval::ApprovalError> {
+    Ok((
+        Actor::User(LOCAL_USER.to_owned()),
+        ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())?,
+    ))
+}
+
 /// Bound for the explicit Copilot sign-in check, which is one real model call.
 const COPILOT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Refusal for a submission that names no verification profile; the caller chooses one.
@@ -365,10 +376,8 @@ impl DaemonApi {
             .orchestrator_settings()
             .map_err(|_| "cannot read orchestrator settings".to_owned())?;
         config.load.set_limits(settings.load);
-        let approval_actor = Actor::User(LOCAL_USER.to_owned());
-        let approval_allowlist =
-            ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())
-                .map_err(|_| "cannot initialize local approval policy".to_owned())?;
+        let (approval_actor, approval_allowlist) = local_approval_policy()
+            .map_err(|_| "cannot initialize local approval policy".to_owned())?;
         let catalog_cache = Arc::new(models::CatalogCache::for_data_dir(
             data_dir,
             config.catalog_ttl,

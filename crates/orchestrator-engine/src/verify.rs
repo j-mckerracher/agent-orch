@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::assignment_reassessment::{reassess, Reassessment};
-use orchestrator_core::contract::VerificationPolicy;
+use orchestrator_core::contract::{ExecutionTarget, VerificationPolicy};
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{AttemptState, TaskState};
 use orchestrator_core::verification_selection::{
@@ -62,6 +62,18 @@ pub fn verify_attempt(
     attempt_id: &str,
     cancel: &AtomicBool,
 ) -> Result<Verified, String> {
+    verify_attempt_bound(store, task_id, attempt_id, None, cancel)
+}
+
+/// [`verify_attempt`] with the checks bound to `approved`: a candidate branch that no longer points at that
+/// commit is recorded as a failed run before any contract command runs (DPES-882).
+pub fn verify_attempt_bound(
+    store: &SqliteStore,
+    task_id: &str,
+    attempt_id: &str,
+    approved: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Verified, String> {
     let task = store
         .get(task_id)
         .map_err(|error| format!("cannot load task {task_id}: {error}"))?;
@@ -81,13 +93,25 @@ pub fn verify_attempt(
         })?
         .map(|defaults| defaults.focused_checks)
         .unwrap_or_default();
-    // A retried task owns one workspace per attempt; the newest one is the candidate.
-    let workspace = store
+    // A retried task owns one workspace per attempt. Each workspace id ends with its attempt's number, and ids
+    // sort as text (attempt 10 sorts before attempt 9), so the candidate's workspace is found by that number.
+    let mut workspaces = store
         .workspaces_for_task(task_id)
-        .map_err(|error| format!("cannot list workspaces for task {task_id}: {error}"))?
-        .into_iter()
-        .last();
-    let judgment = judge_candidate(&task, &project, workspace.as_ref());
+        .map_err(|error| format!("cannot list workspaces for task {task_id}: {error}"))?;
+    let suffix = task
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id == attempt_id)
+        .map(|attempt| format!("-{}", attempt.attempt_number));
+    let workspace = match suffix.and_then(|suffix| {
+        workspaces
+            .iter()
+            .position(|workspace| workspace.id.ends_with(&suffix))
+    }) {
+        Some(index) => Some(workspaces.swap_remove(index)),
+        None => workspaces.pop(),
+    };
+    let judgment = judge_candidate(&task, &project, workspace.as_ref(), approved.is_some());
     let selected = select_checks(&task, &focused, &judgment);
     let started_at_ms = unix_millis();
     let run_id = format!("{attempt_id}-verification-{started_at_ms}");
@@ -98,10 +122,13 @@ pub fn verify_attempt(
             &task,
             &project,
             workspace,
-            &run_id,
-            started_at_ms,
             &selected,
-            cancel,
+            &CandidateRun {
+                id: &run_id,
+                started_at_ms,
+                approved,
+                cancel,
+            },
         ) {
             Some(evidence) => evidence,
             None => return Ok(Verified::Interrupted),
@@ -120,6 +147,8 @@ pub fn pending_verifications(store: &SqliteStore) -> Result<Vec<(String, String)
     Ok(tasks
         .into_iter()
         .filter(|task| task.state == TaskState::Verifying)
+        // A cloud candidate waits for its approval, so a restart never resumes it here (DPES-882).
+        .filter(|task| task.contract.execution_target != Some(ExecutionTarget::Cloud))
         .filter_map(|task| {
             let attempt_id = task
                 .attempts
@@ -188,30 +217,38 @@ fn verify_candidate(
     task: &TaskRecord,
     project: &Project,
     workspace: Option<Workspace>,
-    run_id: &str,
-    started_at_ms: i64,
     selected: &Selected,
-    cancel: &AtomicBool,
+    run: &CandidateRun<'_>,
 ) -> Option<Evidence> {
-    let evidence = match prepare(&selected.verification, project, workspace) {
+    let evidence = match prepare(&selected.verification, project, workspace, run.approved) {
         Ok(setup) => {
             let result = verification::verify(
                 &setup.repository,
                 VerificationRequest {
-                    run_id,
+                    run_id: run.id,
                     task_id: &task.contract.id,
                     worktree_path: Path::new(&setup.workspace.path),
                     workspace: &setup.workspace,
                     recorded_commit: &setup.recorded_commit,
                     policy: &setup.policy,
-                    cancel: Some(cancel),
+                    cancel: Some(run.cancel),
+                    guarded: run.approved.is_some(),
                 },
             );
             Evidence::from_result(&result, gate_name(&selected.verification), &selected.record)
         }
-        Err(reason) => rejected_evidence(selected, started_at_ms, reason),
+        Err(reason) => rejected_evidence(selected, run.started_at_ms, reason),
     };
-    (!cancel.load(Ordering::Acquire)).then_some(evidence)
+    (!run.cancel.load(Ordering::Acquire)).then_some(evidence)
+}
+
+/// The inputs one verification run shares with its checks: its id and start time, the commit its grant bound
+/// (when it has one), and the flag that stops it (DPES-882).
+struct CandidateRun<'a> {
+    id: &'a str,
+    started_at_ms: i64,
+    approved: Option<&'a str>,
+    cancel: &'a AtomicBool,
 }
 
 /// The checks one run executes, with the record of why the profile requires exactly those.
@@ -246,10 +283,12 @@ impl Judgment {
 
 /// Judges the candidate's full change set against the stored profile. A change set the verifier
 /// cannot read is judged as empty, which the classifier reports as unresolved, so every check runs.
+/// A cloud candidate's uncommitted files are read under the review guard; a local task's are read plainly.
 fn judge_candidate(
     task: &TaskRecord,
     project: &Project,
     workspace: Option<&Workspace>,
+    guarded: bool,
 ) -> Judgment {
     let approved = task.assignment.as_ref().map(TaskAssignment::profile);
     // An in-place task has no candidate commit to diff, and its gates are rejected in place, so the
@@ -264,7 +303,7 @@ fn judge_candidate(
             unreadable: None,
         };
     }
-    let (reassessment, unreadable) = match candidate_change_set(project, workspace) {
+    let (reassessment, unreadable) = match candidate_change_set(project, workspace, guarded) {
         Ok(paths) => (reassess(approved, &paths), None),
         Err(error) => (reassess(approved, &[]), Some(error)),
     };
@@ -280,6 +319,7 @@ fn judge_candidate(
 fn candidate_change_set(
     project: &Project,
     workspace: Option<&Workspace>,
+    guarded: bool,
 ) -> Result<Vec<String>, String> {
     let workspace = workspace.ok_or("task has no recorded workspace")?;
     let repository = Repository::new(Path::new(&project.root_path))
@@ -295,11 +335,12 @@ fn candidate_change_set(
     let mut paths = repository
         .changed_files_between(&workspace.base_commit, &candidate)
         .map_err(|error| format!("cannot list candidate commits: {error}"))?;
-    paths.extend(
-        repository
-            .uncommitted_paths(Path::new(&workspace.path))
-            .map_err(|error| format!("cannot list uncommitted files: {error}"))?,
-    );
+    let uncommitted = if guarded {
+        repository.guarded_uncommitted_paths(Path::new(&workspace.path))
+    } else {
+        repository.uncommitted_paths(Path::new(&workspace.path))
+    };
+    paths.extend(uncommitted.map_err(|error| format!("cannot list uncommitted files: {error}"))?);
     Ok(paths)
 }
 
@@ -364,6 +405,7 @@ fn prepare(
     verification: &VerificationPolicy,
     project: &Project,
     workspace: Option<Workspace>,
+    approved: Option<&str>,
 ) -> Result<Setup, String> {
     let workspace = workspace.ok_or("task has no recorded workspace")?;
     let repository = Repository::new(Path::new(&project.root_path))
@@ -376,6 +418,14 @@ fn prepare(
                 workspace.branch
             )
         })?;
+    if let Some(approved) = approved {
+        if recorded_commit != approved {
+            return Err(format!(
+                "candidate branch {} is at {recorded_commit}, not the approved commit {approved}",
+                workspace.branch
+            ));
+        }
+    }
     let policy = validation_policy(verification, &repository)?;
     Ok(Setup {
         repository,

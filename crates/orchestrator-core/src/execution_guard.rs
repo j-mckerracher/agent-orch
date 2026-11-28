@@ -46,9 +46,6 @@ pub enum CloudRefusal {
     SubmitAttemptsExhausted { attempts: u32 },
     /// The service refused the submit with a code the protocol does not retry. Permanent.
     SubmitRejected { detail: String },
-    /// The orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B): a run it started would
-    /// have no one to settle it. Retryable until then: the task waits queued. A user's `cloud.submit` is not refused by it.
-    LaunchNeedsReconciler,
 }
 
 impl CloudRefusal {
@@ -56,10 +53,7 @@ impl CloudRefusal {
     pub const fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::QueueFull { .. }
-                | Self::ConcurrencyFull { .. }
-                | Self::UploadInFlight
-                | Self::LaunchNeedsReconciler
+            Self::QueueFull { .. } | Self::ConcurrencyFull { .. } | Self::UploadInFlight
         )
     }
 }
@@ -222,11 +216,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_transient_refusals_are_retryable() {
+    fn only_the_capacity_refusals_are_retryable() {
         assert!(CloudRefusal::QueueFull { limit: 1 }.retryable());
         assert!(CloudRefusal::ConcurrencyFull { limit: 1 }.retryable());
         assert!(CloudRefusal::UploadInFlight.retryable());
-        assert!(CloudRefusal::LaunchNeedsReconciler.retryable());
         assert!(!CloudRefusal::BatchTooLarge { limit: 1 }.retryable());
         assert!(!CloudRefusal::Unauthorized.retryable());
         assert!(!CloudRefusal::SourceTooLarge { bytes: 2, limit: 1 }.retryable());

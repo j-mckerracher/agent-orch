@@ -25,7 +25,7 @@
 //! its task `Running` until the next daemon start reconciles it, and agent
 //! output is consumed but not persisted beyond the lifecycle events.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -66,7 +66,7 @@ use orchestrator_core::worker_status::{
 };
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
-use orchestrator_engine::verify::{pending_verifications, verify_attempt, Verified};
+use orchestrator_engine::verify::{pending_verifications, verify_attempt_bound, Verified};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
@@ -595,9 +595,31 @@ pub(crate) struct Executor {
     scheduler: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// The cloud reconciler's pass state (DPES-882 D3): one pass at a time, spaced by its interval,
+/// the rowid the next pass starts after, and the import claims its workers hold.
+#[derive(Default)]
+pub(crate) struct CloudReconcile {
+    pub(crate) polling: AtomicBool,
+    pub(crate) last_started: Mutex<Option<Instant>>,
+    pub(crate) cursor: Mutex<i64>,
+    /// The `Verifying` cloud candidate the next pass reads after (DPES-882 approval gate).
+    pub(crate) verifying: Mutex<i64>,
+    pub(crate) imports: Arc<Mutex<BTreeSet<String>>>,
+    /// Approved candidates whose checks run now, by task id (DPES-882 approval gate).
+    pub(crate) checks: Arc<Mutex<BTreeSet<String>>>,
+    /// Succeeded runs whose import has not started, in the order they were found (DPES-882).
+    pub(crate) import_queue: Mutex<VecDeque<(String, String)>>,
+    /// Granted candidates whose checks have not started, in the order they were granted (DPES-882).
+    pub(crate) check_queue: Mutex<VecDeque<(String, String)>>,
+    /// Import retries in a row per run, by task id. A run that keeps failing to import fails after a bound (DPES-882).
+    pub(crate) import_retries: Mutex<BTreeMap<String, u32>>,
+}
+
 pub(crate) struct Inner {
     pub(crate) store: Arc<SqliteStore>,
     pub(crate) config: ExecutorConfig,
+    /// Cloud reconciler state (DPES-882 D3).
+    pub(crate) cloud_reconcile: CloudReconcile,
     /// Leases every task worktree from the bundled pool.
     treehouse: Treehouse,
     /// True from a wake request until the next scheduling pass begins.
@@ -682,6 +704,7 @@ impl Executor {
             stop: AtomicBool::new(false),
             blocked: Mutex::new(None),
             cursor: Mutex::new(None),
+            cloud_reconcile: CloudReconcile::default(),
             forced: Mutex::default(),
             board,
             output: Arc::default(),
@@ -924,10 +947,10 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// A verification run registered in `Inner::verifying`. Dropping it removes the
 /// entry, so a run that panics cannot leave one behind.
-struct VerificationSlot<'a> {
+pub(crate) struct VerificationSlot<'a> {
     inner: &'a Inner,
     task_id: String,
-    cancel: Arc<AtomicBool>,
+    pub(crate) cancel: Arc<AtomicBool>,
 }
 
 impl Drop for VerificationSlot<'_> {
@@ -937,15 +960,36 @@ impl Drop for VerificationSlot<'_> {
 }
 
 impl Inner {
-    fn request_pass(&self) {
+    pub(crate) fn request_pass(&self) {
         *lock(&self.dirty) = true;
         self.wake.notify_all();
     }
 
-    /// Registers a verification run for `task_id`, or returns `None` when one is
-    /// already in flight. The entry exists before the run reads any state.
-    fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
+    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight. The entry
+    /// exists before the run reads any state.
+    pub(crate) fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
+        self.register_verification(task_id, false)
+    }
+
+    /// [`Inner::claim_verification`] for a cloud candidate's checks, which never start once shutdown has begun.
+    /// Shutdown sets `stop` and then sweeps the map under the same lock, so a claim taken after the sweep is refused
+    /// (DPES-882). Local verification is not refused: a run that finishes during shutdown still settles.
+    pub(crate) fn claim_candidate_verification(
+        &self,
+        task_id: &str,
+    ) -> Option<VerificationSlot<'_>> {
+        self.register_verification(task_id, true)
+    }
+
+    fn register_verification(
+        &self,
+        task_id: &str,
+        refuse_when_stopping: bool,
+    ) -> Option<VerificationSlot<'_>> {
         let mut verifying = lock(&self.verifying);
+        if refuse_when_stopping && self.stop.load(Ordering::SeqCst) {
+            return None;
+        }
         if verifying.contains_key(task_id) {
             return None;
         }
@@ -998,13 +1042,25 @@ impl Inner {
 
     /// Runs and settles the verification of one candidate attempt. Blocks for
     /// as long as the checks run, so it is never called on the async runtime.
-    fn verify_candidate(&self, task_id: &str, attempt_id: &str) {
-        let outcome = {
-            let Some(slot) = self.claim_verification(task_id) else {
-                return;
-            };
-            verify_attempt(&self.store, task_id, attempt_id, &slot.cancel)
+    pub(crate) fn verify_candidate(&self, task_id: &str, attempt_id: &str) {
+        let Some(slot) = self.claim_verification(task_id) else {
+            return;
         };
+        self.verify_claimed(slot, task_id, attempt_id, None);
+    }
+
+    /// [`Inner::verify_candidate`] under the `slot` the caller already holds, so the cancellation flag the caller
+    /// registered is the one the checks observe (DPES-882). The checks run only on `approved`, the commit a grant bound.
+    pub(crate) fn verify_claimed(
+        &self,
+        slot: VerificationSlot<'_>,
+        task_id: &str,
+        attempt_id: &str,
+        approved: Option<&str>,
+    ) {
+        let outcome =
+            verify_attempt_bound(&self.store, task_id, attempt_id, approved, &slot.cancel);
+        drop(slot);
         let diag = &self.config.diagnostics;
         match outcome {
             Ok(Verified::Passed { run_id }) => diag.info(
@@ -1270,6 +1326,7 @@ impl Inner {
             }
         }
         self.dispatch_cloud_tasks();
+        self.reconcile_cloud_tasks();
         if deferred.is_empty() {
             *last_started_project = plan.last_started_project;
         } else if launched_project.is_some() {
@@ -1327,8 +1384,9 @@ impl Inner {
     }
 
     /// Provisions the worktree of `workspace_id` for `task`, branched from its pinned base, or from
-    /// its project's base branch when unpinned (DPES-763).
-    fn provision_checkout(
+    /// its project's base branch when unpinned (DPES-763). A local launch and a cloud candidate
+    /// import share it.
+    pub(crate) fn provision_checkout(
         &self,
         task: &orchestrator_store::TaskRecord,
         workspace_id: &str,
@@ -1801,10 +1859,10 @@ fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_co
 }
 
 /// Where a task runs: a fresh worktree, or (in place) the project directory itself.
-struct Checkout {
-    path: PathBuf,
-    branch: String,
-    base_commit: String,
+pub(crate) struct Checkout {
+    pub(crate) path: PathBuf,
+    pub(crate) branch: String,
+    pub(crate) base_commit: String,
 }
 
 /// The directory of an in-place project. No branch, no base commit, nothing created.
