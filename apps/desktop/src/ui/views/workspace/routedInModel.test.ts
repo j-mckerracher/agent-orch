@@ -25,6 +25,19 @@ describe("routedInModel", () => {
     expect(shown).toHaveLength(ROUTED_IN_MAX_ROWS);
   });
 
+  it("routed_in_rows_drop_terminal_tasks_and_dismissed_keys", () => {
+    const rows = [
+      row("t-cancelled", { state: "cancelled" }),
+      row("t-done", { state: "succeeded" }),
+      row("t-active", { state: "running" }),
+      row("t-queued", { state: "queued" }),
+    ];
+    expect(rowsFrom({ routedIn: rows }).map((item) => item.taskId)).toEqual(["t-active", "t-queued"]);
+    expect(
+      rowsFrom({ routedIn: rows }, new Set(["t-active:2026-11-16T21:04:11Z"])).map((item) => item.taskId),
+    ).toEqual(["t-queued"]);
+  });
+
   it("routed_in_label_names_the_task_and_its_state_in_text", () => {
     const label = labelFor(row("t-12ab"));
     expect(label).toContain("t-12ab (Fix the login bug), queued, ");

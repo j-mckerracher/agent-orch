@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RoutedIn } from "../../../sources/surfaces/types";
 import { RoutedInStrip } from "./RoutedInStrip";
@@ -44,5 +44,30 @@ describe("RoutedInStrip", () => {
 
     rerender(<RoutedInStrip snapshot={{ routedIn: [row("t-2"), row("t-1")] }} workstream />);
     expect(live?.textContent).toBe(`Routed here: ${labelFor(row("t-2"))}`);
+  });
+
+  it("routed_in_strip_hides_terminal_tasks_and_lets_the_user_dismiss_active_rows", () => {
+    const { container, rerender } = render(
+      <RoutedInStrip snapshot={{ routedIn: [row("t-done", { state: "cancelled" })] }} workstream />,
+    );
+    expect(screen.queryByRole("region", { name: ROUTED_IN_HEADING })).toBeNull();
+    const live = container.querySelector('[aria-live="polite"]');
+    expect(live?.className).toContain("ws-visually-hidden");
+
+    rerender(<RoutedInStrip snapshot={{ routedIn: [row("t-live", { state: "running" })] }} workstream />);
+    expect(screen.getByRole("region", { name: ROUTED_IN_HEADING })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /dismiss/i }));
+    expect(screen.queryByRole("region", { name: ROUTED_IN_HEADING })).toBeNull();
+
+    rerender(
+      <RoutedInStrip
+        snapshot={{ routedIn: [row("t-new", { state: "queued" }), row("t-live", { state: "running" })] }}
+        workstream
+      />,
+    );
+    const region = screen.getByRole("region", { name: ROUTED_IN_HEADING });
+    expect(region.textContent).toContain("t-new");
+    expect(region.textContent).not.toContain("t-live");
   });
 });
