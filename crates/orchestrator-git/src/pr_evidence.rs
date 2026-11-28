@@ -402,11 +402,15 @@ fn text_error(fault: TextFault, field: String) -> EvidenceError {
 }
 
 /// Refuses a free-text value that is empty, too long, not printable ASCII, or that
-/// has a URL or a credential shape. Returns the trimmed value. Nothing is redacted.
+/// has a URL or a credential shape. Control characters are refused, not trimmed, so a
+/// trailing newline cannot vanish. Only spaces at the ends are trimmed. Nothing is redacted.
 fn screen_text(value: &str, max_bytes: usize) -> Result<&str, TextFault> {
-    let text = value.trim();
-    let printable = text.bytes().all(|byte| (0x20..=0x7E).contains(&byte));
-    if text.is_empty() || text.len() > max_bytes || !printable {
+    let printable = value.bytes().all(|byte| (0x20..=0x7E).contains(&byte));
+    if !printable || value.len() > max_bytes {
+        return Err(TextFault::Invalid);
+    }
+    let text = value.trim_matches(' ');
+    if text.is_empty() {
         return Err(TextFault::Invalid);
     }
     if has_url_shape(text) {
