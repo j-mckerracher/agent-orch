@@ -378,8 +378,10 @@ fn git(directory: &std::path::Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
+/// An origin that carries credentials is refused on `cloud.submit` before any request id or upload (DPES-882): the
+/// derivation refuses it before the request id is minted.
 #[test]
-fn a_task_whose_origin_carries_credentials_fails_before_any_upload() {
+fn a_cloud_submit_whose_origin_carries_credentials_is_refused_before_any_upload() {
     let (repository, _directory, api) = granted_repository();
     git(
         repository.path(),
@@ -399,18 +401,13 @@ fn a_task_whose_origin_carries_credentials_fails_before_any_upload() {
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
-    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
-    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
+    let refused = submit_with(&api, json!({"task_id": id}), &uploader);
+    assert!(
+        matches!(&refused, Err(RpcError::InvalidParamsDetail(_))),
+        "{refused:?}"
+    );
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(uploader.sent.borrow().is_empty());
-    // The refusal is the origin's, not a missing setting or base commit: the journal names it.
-    let events = api.store.task_events_after(&id, 0, 100).unwrap();
-    let failed = events
-        .iter()
-        .find(|event| event.payload.get("reason").is_some())
-        .expect("the failure journals its reason");
-    let reason = failed.payload["reason"].as_str().unwrap();
-    assert!(reason.starts_with("OriginRepository"), "{reason}");
 }
 
 /// Stands in for the base resolver with a commit the test repository has. Admission pins it, and
@@ -512,15 +509,69 @@ fn an_oversized_source_fails_the_task_before_any_upload() {
     assert!(uploader.sent.borrow().is_empty());
 }
 
+/// The race the dispatcher's grant read cannot close alone: the grant is absent when the dispatcher reads it and back
+/// when the worker does. The reconciler settles the run this launch starts, so the worker launches it (DPES-882 Part B).
 #[test]
-fn a_source_within_the_limit_is_uploaded_once_and_starts_the_run() {
+fn a_worker_that_finds_the_grant_back_launches_the_run_once() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
     submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
-    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Running);
+    let task = api.store.get(&id).unwrap();
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(
+        api.store.cloud_run_id(&id).unwrap().as_deref(),
+        Some(RUN_ID)
+    );
     assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+/// A queued cloud task whose dependency has not succeeded waits: the dispatcher neither spawns a worker for it nor
+/// uploads (DPES-882), as the scheduler holds a local task back.
+#[test]
+fn a_queued_cloud_task_waits_while_a_dependency_has_not_succeeded() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(local_params()).unwrap();
+    let dependency = api.store.list().unwrap()[0].contract.id.clone();
+    let mut params = submit_params(Some("cloud"));
+    params["contract"]["dependencies"] = json!([dependency]);
+    api.submit_task(params).unwrap();
+    let id = cloud_task_id(&api);
+    let spawns = std::cell::Cell::new(0);
+    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+        spawns.set(spawns.get() + 1);
+        Err(std::io::Error::other("no worker may start"))
+    });
+    assert_eq!(spawns.get(), 0);
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
+}
+
+/// A queued cloud task with an open question waits: the dispatcher neither spawns a worker for it nor uploads.
+#[test]
+fn a_queued_cloud_task_with_an_open_question_waits() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    api.store
+        .raise_question(
+            "question-open",
+            &id,
+            "Which path?",
+            &[],
+            None,
+            orchestrator_store::QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    let spawns = std::cell::Cell::new(0);
+    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+        spawns.set(spawns.get() + 1);
+        Err(std::io::Error::other("no worker may start"))
+    });
+    assert_eq!(spawns.get(), 0);
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 
 /// The upload requests a test upload has received, in call order.
@@ -1250,17 +1301,18 @@ fn a_stopped_cloud_proposal_is_not_admitted_past_the_guard_on_its_rerun() {
     assert_eq!(api.store.get(&task_id).unwrap().state, TaskState::Created);
 }
 
-/// A missing or invalid run setting fails the task permanently, and the journaled reason names the setting.
+/// A missing or invalid run setting is refused to the user by name, before any request id or upload (DPES-882). The
+/// refusal is the caller's to retry, so the task stays queued.
 #[test]
-fn a_missing_or_invalid_setting_fails_the_task_with_the_setting_named() {
-    for (refusal, setting) in [
+fn a_missing_or_invalid_setting_is_refused_to_the_user_naming_the_setting() {
+    for (refusal, detail) in [
         (
             crate::executor::CloudRunSettingsError::Missing("AGENT_ORCH_CLOUD_TARGET"),
-            "AGENT_ORCH_CLOUD_TARGET",
+            "the daemon does not configure AGENT_ORCH_CLOUD_TARGET",
         ),
         (
             crate::executor::CloudRunSettingsError::Invalid("AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE"),
-            "AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE",
+            "the daemon's AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE is invalid",
         ),
     ] {
         let (_directory, mut api) = daemon();
@@ -1270,15 +1322,12 @@ fn a_missing_or_invalid_setting_fails_the_task_with_the_setting_named() {
         api.submit_task(submit_params(Some("cloud"))).unwrap();
         let id = api.store.list().unwrap()[0].contract.id.clone();
         let uploader = Recorder::answering(|| Err(CloudError::NoAnswer));
-        submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
-        assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
-        let events = api.store.task_events_after(&id, 0, 100).unwrap();
-        let failed = events
-            .iter()
-            .find(|event| event.payload.get("reason").is_some())
-            .expect("the failure journals its reason");
-        let reason = failed.payload["reason"].as_str().unwrap();
-        assert!(reason.contains(setting), "{reason}");
+        assert_eq!(
+            submit_with(&api, json!({"task_id": id}), &uploader),
+            Err(RpcError::InvalidParamsDetail(detail.to_owned()))
+        );
+        assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+        assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
         assert!(uploader.sent.borrow().is_empty());
     }
 }

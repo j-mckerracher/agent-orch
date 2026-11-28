@@ -114,6 +114,7 @@ pub enum ProjectDefaultsError {
     Checks,
     FocusedChecks,
     Rules,
+    CloudNeedsPullRequestMode,
 }
 
 impl fmt::Display for ProjectDefaultsError {
@@ -134,6 +135,9 @@ impl fmt::Display for ProjectDefaultsError {
             Self::FocusedChecks => "a focused check must be one of the checks",
             Self::Rules => {
                 "project rules must be 1 to 4096 bytes with no control characters other than newline, carriage return, or tab"
+            }
+            Self::CloudNeedsPullRequestMode => {
+                "cloud execution needs a direct-pr or no-mistakes project, not local-only"
             }
         })
     }
@@ -198,6 +202,9 @@ fn checks_json(checks: &[Vec<String>], focused: &[Vec<String>]) -> Option<String
 fn validate(row: &ProjectDefaultsRow) -> Result<(), ProjectDefaultsError> {
     if !MODES.contains(&row.mode.as_str()) {
         return Err(ProjectDefaultsError::UnknownMode);
+    }
+    if row.cloud_execution && ProjectMode::parse(&row.mode) == Some(ProjectMode::LocalOnly) {
+        return Err(ProjectDefaultsError::CloudNeedsPullRequestMode);
     }
     if !MERGE_METHODS.contains(&row.merge_method.as_str()) {
         return Err(ProjectDefaultsError::UnknownMergeMethod);
@@ -516,5 +523,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cleared.rules, None);
+    }
+
+    #[test]
+    fn cloud_execution_needs_a_pull_request_mode() {
+        let mut row = ProjectDefaultsRow::local("p1");
+        row.cloud_execution = true;
+        assert_eq!(validate(&row), Err(ProjectDefaultsError::CloudNeedsPullRequestMode));
+        row.mode = "direct-pr".to_owned();
+        assert_eq!(validate(&row), Ok(()));
     }
 }
