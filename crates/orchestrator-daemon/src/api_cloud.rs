@@ -848,9 +848,10 @@ pub(super) fn dispatch_cloud_queue(
                 Ok(None) => return,
                 // A claim already holds this task, so its outcome is for a later tick to read.
                 Err(LaunchFailure::Refused(CloudRefusal::UploadInFlight)) => {}
-                // A capacity refusal, the run room or the upload bound, waits for a later pass. Any other refusal is
-                // one this task cannot outlive: it fails, journaled with its reason. The pass ends either way, so a
-                // long queue costs one refusal per pass, never a walk of every task.
+                // A retryable refusal waits for a later pass: the run room, the upload bound, or the launch the
+                // reconciler lifts (DPES-882 Part B). Any other refusal is one this task cannot outlive: it fails,
+                // journaled with its reason. The pass ends either way, so a long queue costs one refusal per pass,
+                // never a walk of every task.
                 Err(failure @ LaunchFailure::Refused(_)) => {
                     if !matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
                         record_run_failure(store, diag, &task_id, &failure);
@@ -1125,10 +1126,9 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         DispatchGate::Proceed => {}
     }
     // The launch is off until the run reconciler ships (DPES-882 Part B): a run started here would have no one to
-    // settle it, even when the grant is back after the dispatcher read it absent.
+    // settle it, even when the grant is back after the dispatcher read it absent. The refusal is retryable: the
+    // worker's claim drops when it ends, so the task stays queued for a later pass.
     if !ORCHESTRATOR_LAUNCH_ENABLED {
-        let failure = LaunchFailure::Refused(CloudRefusal::LaunchNeedsReconciler);
-        record_run_failure(store, diag, task_id, &failure);
         return;
     }
     let failure = match launch(store, config, task_id, &task, connect) {

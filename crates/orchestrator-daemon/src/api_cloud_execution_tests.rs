@@ -507,18 +507,20 @@ fn an_oversized_source_fails_the_task_before_any_upload() {
 }
 
 /// The race the dispatcher's grant read cannot close alone: the grant is absent when the dispatcher reads it and back
-/// when the worker does. The launch is off (DPES-882 Part B), so the worker fails the task and uploads nothing.
+/// when the worker does. The launch is off (DPES-882 Part B), so the worker leaves the task queued and uploads nothing.
 #[test]
-fn a_worker_that_finds_the_grant_back_fails_with_the_reconciler_refusal_and_uploads_nothing() {
+fn a_worker_that_finds_the_grant_back_leaves_the_task_queued_and_uploads_nothing() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
     submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
     let task = api.store.get(&id).unwrap();
-    assert_eq!(task.state, TaskState::Failed);
-    let reason = task.attempts[0].failure_reason.clone().unwrap_or_default();
-    assert!(reason.contains("LaunchNeedsReconciler"), "{reason}");
+    assert_eq!(task.state, TaskState::Queued);
+    assert!(task
+        .attempts
+        .iter()
+        .all(|attempt| attempt.failure_reason.is_none()));
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(uploader.sent.borrow().is_empty());
 }
@@ -2122,10 +2124,9 @@ fn an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given() {
 }
 
 /// The orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B). A queued cloud task the
-/// dispatcher reaches fails with that typed refusal, journaled with its reason, before anything is claimed, uploaded
-/// or started.
+/// dispatcher reaches waits queued: the refusal is retryable, so nothing is claimed, uploaded or started.
 #[test]
-fn an_orchestrator_launch_of_a_queued_cloud_task_fails_with_the_reconciler_refusal() {
+fn an_orchestrator_launch_of_a_queued_cloud_task_waits_for_the_reconciler() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = cloud_task_id(&api);
@@ -2136,9 +2137,11 @@ fn an_orchestrator_launch_of_a_queued_cloud_task_fails_with_the_reconciler_refus
     });
     assert_eq!(spawns.get(), 0);
     let task = api.store.get(&id).unwrap();
-    assert_eq!(task.state, TaskState::Failed);
-    let reason = task.attempts[0].failure_reason.clone().unwrap_or_default();
-    assert!(reason.contains("LaunchNeedsReconciler"), "{reason}");
+    assert_eq!(task.state, TaskState::Queued);
+    assert!(task
+        .attempts
+        .iter()
+        .all(|attempt| attempt.failure_reason.is_none()));
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
