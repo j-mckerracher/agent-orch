@@ -71,7 +71,7 @@ export const WINDOWS = {
   // DPES-1106 adds one portable daemon test (tasks.message, api_authority_tests): 738 becomes 739, unit binary 633 becomes 634.
   // The wake brief keeps a worker's note (line cap 512) and adds one portable daemon test: 739 becomes 740, unit binary 634 becomes 635.
   // DPES-881 adds 4 portable api::cloud tests (refusal codes, start_not_accepted cause, bucket pre-check).
-  daemon: { passed: 1046, ignored: 1, sequence: [931, 98, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
+  daemon: { passed: 1153, ignored: 1, sequence: [1038, 98, 2, 5, 0, 1, 3, 2, 0, 0, 4, 1, 0] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The ipc lib is 59 on Windows (58 plus the selection capability test), so 59 - 14 = 45 are filtered out (CI run 43734333632).
   // PR #113, CI run 43981399384: the Windows ipc lib has 62 tests, so 48 are filtered out.
@@ -189,7 +189,7 @@ export const MACOS = {
   // The wake brief adds one portable daemon test: 884 becomes 885, unit binary 752 becomes 753.
   // Background catalog warming, stale-while-revalidate, and disk persistence add 3 Unix-only model_selection tests: 963 becomes 966, unit binary 824 becomes 827.
   // DPES-881 adds 4 portable api::cloud tests (refusal codes, start_not_accepted cause, bucket pre-check).
-  daemon: { passed: 1259, ignored: 1, sequence: [1110, 104, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
+  daemon: { passed: 1370, ignored: 1, sequence: [1221, 104, 2, 5, 13, 1, 3, 2, 4, 5, 4, 1, 6] },
   coordinatorReview: { passed: 5, sequence: [5] },
   // The workspace gate excludes orchestrator-daemon, orchestrator-store and orchestrator-ipc: daemon-tests, store-tests and
   // ipc-tests already run those whole crates, and running them twice made the macOS job take over 30 minutes. Main measured
@@ -209,7 +209,7 @@ export const MACOS = {
   // Agent locate fallback folders (DPES-1106) add 2 portable tests in orchestrator-agents (locate::tests): 1212 becomes 1214.
   // The daemon PATH install folders (DPES-1126) add 1 portable test in orchestrator-agents (locate::tests): 1329 becomes 1330.
   // DPES-881 adds 1 portable orchestrator-cloud submit replay test: 1472 becomes 1473.
-  workspace: { passed: 1480, ignored: 2 },
+  workspace: { passed: 1503, ignored: 2 },
   // DPES-1105 approver credential (CI run 44023050296, measured on macOS): 20 passed.
   // DPES-1106 macOS read-only parent Contents swap adds 2 macOS-only updater tests: 71 becomes 73.
   tauri: { passed: 83, sequence: [83, 0, 0] },
