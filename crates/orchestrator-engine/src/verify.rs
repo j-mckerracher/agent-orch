@@ -62,6 +62,18 @@ pub fn verify_attempt(
     attempt_id: &str,
     cancel: &AtomicBool,
 ) -> Result<Verified, String> {
+    verify_attempt_bound(store, task_id, attempt_id, None, cancel)
+}
+
+/// [`verify_attempt`] with the checks bound to `approved`: a candidate branch that no longer points at that
+/// commit is recorded as a failed run before any contract command runs (DPES-882).
+pub fn verify_attempt_bound(
+    store: &SqliteStore,
+    task_id: &str,
+    attempt_id: &str,
+    approved: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Verified, String> {
     let task = store
         .get(task_id)
         .map_err(|error| format!("cannot load task {task_id}: {error}"))?;
@@ -110,10 +122,13 @@ pub fn verify_attempt(
             &task,
             &project,
             workspace,
-            &run_id,
-            started_at_ms,
             &selected,
-            cancel,
+            &CandidateRun {
+                id: &run_id,
+                started_at_ms,
+                approved,
+                cancel,
+            },
         ) {
             Some(evidence) => evidence,
             None => return Ok(Verified::Interrupted),
@@ -202,30 +217,37 @@ fn verify_candidate(
     task: &TaskRecord,
     project: &Project,
     workspace: Option<Workspace>,
-    run_id: &str,
-    started_at_ms: i64,
     selected: &Selected,
-    cancel: &AtomicBool,
+    run: &CandidateRun<'_>,
 ) -> Option<Evidence> {
-    let evidence = match prepare(&selected.verification, project, workspace) {
+    let evidence = match prepare(&selected.verification, project, workspace, run.approved) {
         Ok(setup) => {
             let result = verification::verify(
                 &setup.repository,
                 VerificationRequest {
-                    run_id,
+                    run_id: run.id,
                     task_id: &task.contract.id,
                     worktree_path: Path::new(&setup.workspace.path),
                     workspace: &setup.workspace,
                     recorded_commit: &setup.recorded_commit,
                     policy: &setup.policy,
-                    cancel: Some(cancel),
+                    cancel: Some(run.cancel),
                 },
             );
             Evidence::from_result(&result, gate_name(&selected.verification), &selected.record)
         }
-        Err(reason) => rejected_evidence(selected, started_at_ms, reason),
+        Err(reason) => rejected_evidence(selected, run.started_at_ms, reason),
     };
-    (!cancel.load(Ordering::Acquire)).then_some(evidence)
+    (!run.cancel.load(Ordering::Acquire)).then_some(evidence)
+}
+
+/// The inputs one verification run shares with its checks: its id and start time, the commit its grant bound
+/// (when it has one), and the flag that stops it (DPES-882).
+struct CandidateRun<'a> {
+    id: &'a str,
+    started_at_ms: i64,
+    approved: Option<&'a str>,
+    cancel: &'a AtomicBool,
 }
 
 /// The checks one run executes, with the record of why the profile requires exactly those.
@@ -378,6 +400,7 @@ fn prepare(
     verification: &VerificationPolicy,
     project: &Project,
     workspace: Option<Workspace>,
+    approved: Option<&str>,
 ) -> Result<Setup, String> {
     let workspace = workspace.ok_or("task has no recorded workspace")?;
     let repository = Repository::new(Path::new(&project.root_path))
@@ -390,6 +413,14 @@ fn prepare(
                 workspace.branch
             )
         })?;
+    if let Some(approved) = approved {
+        if recorded_commit != approved {
+            return Err(format!(
+                "candidate branch {} is at {recorded_commit}, not the approved commit {approved}",
+                workspace.branch
+            ));
+        }
+    }
     let policy = validation_policy(verification, &repository)?;
     Ok(Setup {
         repository,

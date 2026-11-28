@@ -473,15 +473,15 @@ pub(super) fn decide_candidates(
 /// Prepares the granted candidate `task_id` for its checks (DPES-882 approval gate). The approval must
 /// still match the task's current run, its candidate attempt, its pinned base and the commit it was
 /// granted for. A changed binding runs nothing. Then the candidate's workspace is provisioned if it does
-/// not exist, and reset to the granted commit. Returns the candidate attempt's id, or `None` when the
-/// task is no longer a candidate awaiting its checks.
+/// not exist, and reset to the granted commit. Returns the candidate attempt's id with that commit, or `None`
+/// when the task is no longer a candidate awaiting its checks.
 pub(super) fn prepare_candidate(
     store: &SqliteStore,
     task_id: &str,
     approval_id: &str,
     cancel: &AtomicBool,
     provision: impl FnOnce(&TaskRecord, &str, &Option<Option<String>>) -> Result<Checkout, GitError>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, String)>, String> {
     let task = store.get(task_id).map_err(|error| error.to_string())?;
     if task.state != TaskState::Verifying {
         return Ok(None);
@@ -531,7 +531,10 @@ pub(super) fn prepare_candidate(
         &expected.candidate_commit,
     )
     .map_err(|error| error.to_string())?;
-    Ok(Some(attempt.id.clone()))
+    Ok(Some((
+        attempt.id.clone(),
+        expected.candidate_commit.clone(),
+    )))
 }
 
 /// The workspace of the candidate attempt: the one an earlier check of the attempt provisioned, or a new
@@ -638,13 +641,15 @@ impl Inner {
             .cursor
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let ready = reconcile_cloud_runs(
+        let mut ready = reconcile_cloud_runs(
             &self.store,
             &self.config.diagnostics,
             || connect(&self.config.cloud),
             &mut cursor,
         );
         drop(cursor);
+        let turn = self.cloud_reconcile.turns.fetch_add(1, Ordering::Relaxed);
+        rotate_turn(&mut ready, turn);
         for (task_id, run_id) in ready {
             self.start_cloud_import(task_id, run_id);
         }
@@ -653,8 +658,9 @@ impl Inner {
             .verifying
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let granted = decide_candidates(&self.store, &self.config.diagnostics, &mut verifying);
+        let mut granted = decide_candidates(&self.store, &self.config.diagnostics, &mut verifying);
         drop(verifying);
+        rotate_turn(&mut granted, turn);
         for (task_id, approval_id) in granted {
             self.start_candidate_check(task_id, approval_id);
         }
@@ -734,16 +740,20 @@ impl Inner {
                         inner.provision_checkout(task, workspace_id, pinned_base)
                     },
                 );
-                // The claim ends before the checks run, which take their own claim.
-                drop(slot);
+                // The checks run under this same claim, so the cancellation it registered is the one they observe.
                 match prepared {
-                    Ok(Some(attempt_id)) => inner.verify_candidate(&task_id, &attempt_id),
-                    Ok(None) => {}
-                    Err(reason) => inner.config.diagnostics.error(
-                        "cloud",
-                        "cloud_candidate_unprepared",
-                        &[("task_id", &task_id), ("error", &reason)],
-                    ),
+                    Ok(Some((attempt_id, commit))) => {
+                        inner.verify_claimed(slot, &task_id, &attempt_id, Some(commit.as_str()));
+                    }
+                    Ok(None) => drop(slot),
+                    Err(reason) => {
+                        drop(slot);
+                        inner.config.diagnostics.error(
+                            "cloud",
+                            "cloud_candidate_unprepared",
+                            &[("task_id", &task_id), ("error", &reason)],
+                        );
+                    }
                 }
                 drop(claim);
             });
@@ -754,6 +764,14 @@ impl Inner {
                 &[("error", &error.to_string())],
             );
         }
+    }
+}
+
+/// Starts a pass's dispatch from the entry `turn` selects, so an entry that keeps failing to start cannot hold
+/// the free slots against the entries behind it (DPES-882).
+fn rotate_turn<T>(entries: &mut [T], turn: usize) {
+    if !entries.is_empty() {
+        entries.rotate_left(turn % entries.len());
     }
 }
 

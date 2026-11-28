@@ -66,7 +66,7 @@ use orchestrator_core::worker_status::{
 };
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
-use orchestrator_engine::verify::{pending_verifications, verify_attempt, Verified};
+use orchestrator_engine::verify::{pending_verifications, verify_attempt_bound, Verified};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
@@ -607,6 +607,8 @@ pub(crate) struct CloudReconcile {
     pub(crate) imports: Arc<Mutex<BTreeSet<String>>>,
     /// Approved candidates whose checks run now, by task id (DPES-882 approval gate).
     pub(crate) checks: Arc<Mutex<BTreeSet<String>>>,
+    /// Dispatch passes started so far. Each pass starts its imports and checks from the entry this selects.
+    pub(crate) turns: AtomicUsize,
 }
 
 pub(crate) struct Inner {
@@ -1016,12 +1018,24 @@ impl Inner {
     /// Runs and settles the verification of one candidate attempt. Blocks for
     /// as long as the checks run, so it is never called on the async runtime.
     pub(crate) fn verify_candidate(&self, task_id: &str, attempt_id: &str) {
-        let outcome = {
-            let Some(slot) = self.claim_verification(task_id) else {
-                return;
-            };
-            verify_attempt(&self.store, task_id, attempt_id, &slot.cancel)
+        let Some(slot) = self.claim_verification(task_id) else {
+            return;
         };
+        self.verify_claimed(slot, task_id, attempt_id, None);
+    }
+
+    /// [`Inner::verify_candidate`] under the `slot` the caller already holds, so the cancellation flag the caller
+    /// registered is the one the checks observe (DPES-882). The checks run only on `approved`, the commit a grant bound.
+    pub(crate) fn verify_claimed(
+        &self,
+        slot: VerificationSlot<'_>,
+        task_id: &str,
+        attempt_id: &str,
+        approved: Option<&str>,
+    ) {
+        let outcome =
+            verify_attempt_bound(&self.store, task_id, attempt_id, approved, &slot.cancel);
+        drop(slot);
         let diag = &self.config.diagnostics;
         match outcome {
             Ok(Verified::Passed { run_id }) => diag.info(

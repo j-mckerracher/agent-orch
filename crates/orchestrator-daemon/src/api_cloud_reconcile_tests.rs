@@ -21,7 +21,9 @@ use orchestrator_core::contract::{
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
 use orchestrator_diagnostics::Diagnostics;
-use orchestrator_engine::verify::{pending_verifications, verify_attempt, Verified};
+use orchestrator_engine::verify::{
+    pending_verifications, verify_attempt, verify_attempt_bound, Verified,
+};
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{SqliteStore, Store};
@@ -542,7 +544,10 @@ fn a_granted_candidate_is_reset_to_its_commit_and_only_then_checked() {
         &AtomicBool::new(false),
         |_, id, _| provision_at_base(&c.repo, &c.base, &c.root, id),
     );
-    assert_eq!(attempt.unwrap().as_deref(), Some("task-1-cloud-a1"));
+    assert_eq!(
+        attempt.unwrap().map(|(id, _)| id).as_deref(),
+        Some("task-1-cloud-a1")
+    );
     let workspaces = c.store.workspaces_for_task("task-1").unwrap();
     assert_eq!(workspaces.len(), 1);
     assert_eq!(
@@ -633,6 +638,44 @@ fn a_reset_candidate_slot_holds_no_stale_untracked_or_ignored_files() {
     .unwrap();
     assert!(!slot.join("stale.txt").exists());
     assert!(!slot.join("ignored.log").exists());
+}
+
+#[test]
+fn a_candidate_branch_moved_off_its_approved_commit_fails_before_any_check() {
+    let c = candidate();
+    c.fake.import_answers([Imported::Review(c.review_ref())]);
+    c.import();
+    let approval_id = c.grant();
+    prepare_candidate(
+        &c.store,
+        "task-1",
+        &approval_id,
+        &AtomicBool::new(false),
+        |_, id, _| provision_at_base(&c.repo, &c.base, &c.root, id),
+    )
+    .unwrap();
+    let workspace = c.store.workspaces_for_task("task-1").unwrap().remove(0);
+    // The branch moves after the reset, to a commit nobody approved.
+    git(
+        &c.repo,
+        &[
+            "update-ref",
+            &format!("refs/heads/{}", workspace.branch),
+            &c.base,
+        ],
+    );
+
+    let verified = verify_attempt_bound(
+        &c.store,
+        "task-1",
+        "task-1-cloud-a1",
+        Some(c.review.as_str()),
+        &AtomicBool::new(false),
+    );
+    assert!(
+        matches!(&verified, Ok(Verified::Failed { reason, .. }) if reason.contains("approved commit")),
+        "{verified:?}"
+    );
 }
 
 #[test]
