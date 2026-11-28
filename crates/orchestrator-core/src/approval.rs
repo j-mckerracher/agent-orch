@@ -30,6 +30,7 @@ impl ApprovalActionKind {
             Self::Delivery(ActionKind::LocalReviewMerge) => "delivery.local_review_merge",
             Self::Delivery(ActionKind::PullRequestCreate) => "delivery.pull_request_create",
             Self::Delivery(ActionKind::ReportPublish) => "delivery.report_publish",
+            Self::Delivery(ActionKind::CandidateCheck) => "delivery.candidate_check",
             Self::PolicyChange => "policy_change",
         }
     }
