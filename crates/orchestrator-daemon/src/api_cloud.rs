@@ -293,6 +293,9 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::SubmitRejected { .. } => {
             RpcError::InvalidParamsDetail("the cloud refused the submit".to_owned())
         }
+        CloudRefusal::LaunchNeedsReconciler => RpcError::InvalidParamsDetail(
+            "the orchestrator launches no cloud run until the run reconciler ships (DPES-882 Part B)".to_owned(),
+        ),
     }
 }
 
@@ -601,7 +604,7 @@ pub(super) fn dispatch_cloud_queue(
             if started == budget {
                 return;
             }
-            match start_cloud_upload(store, config, task_id, spawn) {
+            match start_cloud_upload(store, config, &task_id, spawn) {
                 // The worker is detached: the claim it holds, not its handle, is what the next tick reads.
                 Ok(Some(_worker)) => started += 1,
                 // A worker that did not start means the spawn is failing: the tick stops here, so it cannot
@@ -609,8 +612,15 @@ pub(super) fn dispatch_cloud_queue(
                 Ok(None) => return,
                 // A claim already holds this task, so its outcome is for a later tick to read.
                 Err(LaunchFailure::Refused(CloudRefusal::UploadInFlight)) => {}
-                // The run room or the upload bound is full: the rest of the queue waits for a later tick.
-                Err(LaunchFailure::Refused(_)) => return,
+                // A capacity refusal, the run room or the upload bound, waits for a later pass. Any other refusal is
+                // one this task cannot outlive: it fails, journaled with its reason. The pass ends either way, so a
+                // long queue costs one refusal per pass, never a walk of every task.
+                Err(failure @ LaunchFailure::Refused(_)) => {
+                    if !matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
+                        record_run_failure(store, diag, &task_id, &failure);
+                    }
+                    return;
+                }
                 Err(LaunchFailure::Fault(error)) => {
                     diag.error(
                         "cloud",
@@ -625,20 +635,40 @@ pub(super) fn dispatch_cloud_queue(
     }
 }
 
-/// Starts the worker that submits `task_id`, unless the run room or a claim refuses it (DPES-882). The worker's handle
-/// is returned so a caller can wait for it; the dispatcher drops it, which detaches the worker. A worker that cannot
-/// start drops its claim with the closure, so nothing stays held.
+/// Lifted when Part B ships the run reconciler (DPES-882). Until then the orchestrator launches no cloud run: a run it
+/// started would have no one to settle it. A user's `cloud.submit` does not come through here.
+const ORCHESTRATOR_LAUNCH_ENABLED: bool = false;
+
+/// Whether the task's project and kind still grant cloud execution, read for this one task (DPES-882).
+fn task_grant_holds(store: &SqliteStore, task_id: &str) -> Result<bool, RpcError> {
+    let task = store.get(task_id).map_err(map_store_error)?;
+    let envelope = envelope_for(
+        store,
+        Some(task.contract.project_id.as_str()),
+        task.contract.kind,
+    )
+    .map_err(map_store_error)?;
+    Ok(envelope.execution_grants(ExecutionTarget::Cloud))
+}
+
+/// Starts the worker that submits `task_id`, unless the launch is not enabled, or the run room or a claim refuses it
+/// (DPES-882). The worker's handle is returned so a caller can wait for it; the dispatcher drops it, which detaches
+/// the worker. A worker that cannot start drops its claim with the closure, so nothing stays held.
 pub(super) fn start_cloud_upload(
     store: &Arc<SqliteStore>,
     config: &ExecutorConfig,
-    task_id: String,
+    task_id: &str,
     spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
 ) -> Result<Option<JoinHandle<()>>, LaunchFailure> {
+    // Authority first: a task whose grant is gone is not a launch, so its worker cancels it and uploads nothing.
+    if !ORCHESTRATOR_LAUNCH_ENABLED && task_grant_holds(store, task_id)? {
+        return Err(LaunchFailure::Refused(CloudRefusal::LaunchNeedsReconciler));
+    }
     let claim = UploadClaim::take_upload(
         &config.cloud_uploads,
         store,
         config.cloud_caps.max_concurrent,
-        &task_id,
+        task_id,
     )?;
     let worker_store = Arc::clone(store);
     let worker_config = config.clone();
