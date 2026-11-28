@@ -1314,6 +1314,10 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
     if propose.agent != "default" && !cloud && !TASK_AGENTS.contains(&propose.agent.as_str()) {
         return Err(BlockError::InvalidField("agent"));
     }
+    // The Settings default agent is no cloud harness, so a cloud task must name its agent.
+    if cloud && propose.agent == "default" {
+        return Err(BlockError::InvalidField("agent"));
+    }
     if let Some(selection) = propose.selection() {
         // The Settings default agent is not named in the proposal, so the model would land on
         // whichever agent the user later chose. Only an explicit agent can carry one.

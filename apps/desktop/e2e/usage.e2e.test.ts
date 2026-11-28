@@ -28,6 +28,7 @@ function script(dir: string, name: string, body: string): string {
 
 const submission = (projectId: string, agent: string): TaskSubmission => ({
   project_id: projectId,
+  execution_target: "local",
   parent_id: null,
   objective: `usage e2e ${agent}`,
   kind: "Implement",
