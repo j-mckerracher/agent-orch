@@ -137,23 +137,23 @@ pub fn delivery_sink_ready(store: &SqliteStore, data_dir: &Path) -> Result<(), S
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(SinkUnavailable::ConfigUnknown),
     };
-    let Ok(serde_json::Value::Object(members)) = serde_json::from_str::<serde_json::Value>(&text)
+    let Ok(serde_json::Value::Object(_)) = serde_json::from_str::<serde_json::Value>(&text)
     else {
         return Err(SinkUnavailable::ConfigUnknown);
     };
-    let enabled = match members.get("enabled") {
-        None => false,
-        Some(serde_json::Value::Bool(enabled)) => *enabled,
-        Some(_) => return Err(SinkUnavailable::ConfigUnknown),
-    };
-    let required = match members.get("required") {
-        None => false,
-        Some(serde_json::Value::Bool(required)) => *required,
-        // An invalid `required` matters only while export is on: a disabled file starts and holds nothing.
-        Some(_) if enabled => return Err(SinkUnavailable::ConfigUnknown),
-        Some(_) => false,
-    };
-    if !(enabled && required) {
+    let switch: EnabledSwitch =
+        serde_json::from_str(&text).map_err(|_| SinkUnavailable::ConfigUnknown)?;
+    if !switch.enabled {
+        return Ok(());
+    }
+    #[derive(Deserialize)]
+    struct RequiredSwitch {
+        #[serde(default)]
+        required: bool,
+    }
+    let requirement: RequiredSwitch =
+        serde_json::from_str(&text).map_err(|_| SinkUnavailable::ConfigUnknown)?;
+    if !requirement.required {
         return Ok(());
     }
     match store.siem_spool_probe() {
