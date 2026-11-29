@@ -2,9 +2,9 @@
 //!
 //! Auditors reconstruct one task's execution step by step without re-running anything and
 //! without exporting prompts, command text, or tool output. Only allowlisted metadata keys
-//! appear in [`TimelineEntry::detail`], and only as scalar values. `reason` is kept only when it
-//! is a closed code, because free text such as a cloud failure message can carry tool output.
-//! Unknown event kinds are preserved with an empty `detail` map rather than refused.
+//! appear in [`TimelineEntry::detail`], and only as scalar values. `reason` is the one text key
+//! that survives, and only on `approval.refused` with a closed refusal code. Unknown event kinds
+//! are preserved with an empty `detail` map rather than refused.
 
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -17,7 +17,7 @@ const MAX_PAGE_SIZE: usize = 1024;
 
 /// Allowlisted metadata keys copied from `durable_events.payload` for known event kinds.
 /// Every key here is also in `audit_sanitize::KEPT_KEYS`. `command_summary` is intentionally
-/// excluded because it carries command text.
+/// excluded because it carries command text. `reason` is filtered by [`keeps_value`].
 const DETAIL_PAYLOAD_KEYS: &[&str] = &[
     "state",
     "approval_id",
@@ -28,6 +28,14 @@ const DETAIL_PAYLOAD_KEYS: &[&str] = &[
     "tool_name",
     "success",
     "duration_ms",
+];
+
+/// Closed refusal codes that DPES-742 writes on `approval.refused`. Keep in sync with that writer.
+const REFUSAL_CODES: &[&str] = &[
+    "unauthorized_actor",
+    "unauthorized_policy_change",
+    "agent_cannot_decide",
+    "illegal_transition",
 ];
 
 /// Reads one page of a task's journal rows, each joined to the delivery step it names through
@@ -121,6 +129,8 @@ fn is_known_kind(kind: &str) -> bool {
             | "approval.approved"
             | "approval.rejected"
             | "approval.superseded"
+            // Written by DPES-742. No row has this kind until that change lands.
+            | "approval.refused"
             | "delivery.reported"
             | "delivery.review_ref_created"
             | "delivery.review_ref_already_matches"
@@ -137,8 +147,10 @@ fn project_row(row: &SqliteRow) -> Result<TimelineEntry, StoreError> {
     if is_known_kind(&kind) {
         if let Value::Object(fields) = &payload {
             for &key in DETAIL_PAYLOAD_KEYS {
-                if let Some(value) = fields.get(key).filter(|value| keeps_value(key, value)) {
-                    detail.insert(key.to_owned(), value.clone());
+                if let Some(value) = fields.get(key) {
+                    if keeps_value(&kind, key, value) {
+                        detail.insert(key.to_owned(), value.clone());
+                    }
                 }
             }
         }
@@ -153,22 +165,18 @@ fn project_row(row: &SqliteRow) -> Result<TimelineEntry, StoreError> {
     })
 }
 
-/// `reason` is a closed code such as `unauthorized_actor`. Free text, such as an operator note or
-/// a cloud failure message, is dropped. Every other key keeps scalar values only, so a nested
-/// object cannot carry an excluded key such as `command_summary` into the detail.
-fn keeps_value(key: &str, value: &Value) -> bool {
-    match key {
-        "reason" => value.as_str().is_some_and(is_closed_code),
-        _ => matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_)),
+/// Keeps a payload value in the detail. Scalars only, so a nested object or array cannot carry an
+/// excluded key into the detail. `reason` is the one text key that can pass. It passes only on
+/// `approval.refused`, and only as a closed refusal code. Every other reason is free text, such as
+/// an operator note or a cloud failure message.
+fn keeps_value(kind: &str, key: &str, value: &Value) -> bool {
+    if key == "reason" {
+        return kind == "approval.refused"
+            && value
+                .as_str()
+                .is_some_and(|code| REFUSAL_CODES.contains(&code));
     }
-}
-
-fn is_closed_code(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= 64
-        && text.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-')
-        })
+    matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
 }
 
 /// Adds the approval and candidate of the delivery step that a row names, when it names one.
