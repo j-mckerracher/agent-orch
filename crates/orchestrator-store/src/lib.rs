@@ -166,6 +166,8 @@ pub mod siem_export;
 mod siem_spool;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
+mod task_timeline;
+pub use task_timeline::{task_timeline, task_timeline_with_page_size, TimelineEntry};
 mod sqlite_reconcile;
 mod sqlite_record;
 mod sqlite_retention;
