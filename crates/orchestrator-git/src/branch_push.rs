@@ -102,7 +102,8 @@ pub fn default_branch(repository: &Repository, remote: &str) -> Result<Option<St
 /// The one URL `remote` fetches from and pushes to, when there is exactly one of each and they are
 /// the same. Git pushes to every push URL, so any other shape is refused (`None`). The URL is then
 /// pinned for the run: the reads and the push use it, not the remote's name, whose configuration may
-/// change while the run waits on the host.
+/// change while the run waits on the host. A rewrite rule that matches the URL is refused too: git
+/// would apply it again to the URL the push names, and send the write elsewhere.
 pub fn single_endpoint(repository: &Repository, remote: &str) -> Result<Option<String>, Error> {
     let fetch = git_bounded(
         "remote_fetch_url",
@@ -116,7 +117,32 @@ pub fn single_endpoint(repository: &Repository, remote: &str) -> Result<Option<S
         &["remote", "get-url", "--push", "--all", remote],
         READ_TIMEOUT,
     )?;
-    Ok((fetch.lines().count() == 1 && push == fetch).then_some(fetch))
+    let rules = rewrite_rules(repository)?;
+    let pinned = fetch.lines().count() == 1 && push == fetch && !rewritten(&fetch, &rules);
+    Ok(pinned.then_some(fetch))
+}
+
+/// The `insteadOf` and `pushInsteadOf` rules in the repository's configuration, one `key prefix` line each.
+fn rewrite_rules(repository: &Repository) -> Result<String, Error> {
+    match git_bounded(
+        "remote_rewrites",
+        repository.path(),
+        &["config", "--get-regexp", r"^url\..*\.(push)?insteadof$"],
+        READ_TIMEOUT,
+    ) {
+        Ok(rules) => Ok(rules),
+        // `git config` exits 1 when no key matches, which means there are no rules.
+        Err(Error::Git { status, .. }) if status.code() == Some(1) => Ok(String::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a rule rewrites `url`: its prefix is a prefix of the URL.
+fn rewritten(url: &str, rules: &str) -> bool {
+    rules.lines().any(|line| {
+        line.split_once(' ')
+            .is_some_and(|(_, prefix)| !prefix.is_empty() && url.starts_with(prefix))
+    })
 }
 
 /// The commit the work tree at `worktree` has checked out.
@@ -139,7 +165,10 @@ pub fn push_new_branch(
     match (pushed, read) {
         (_, Err(_)) => Err(PushError::Unknown),
         (_, Ok(Some(head))) if head == sha => Ok(()),
-        (_, Ok(Some(_))) => Err(PushError::BranchExists),
+        (Err(error), Ok(Some(_))) if known_not_landed(&error, branch) => {
+            Err(PushError::BranchExists)
+        }
+        (_, Ok(Some(_))) => Err(PushError::Unknown),
         (Ok(()), Ok(None)) => Err(PushError::Unknown),
         (Err(error), Ok(None)) => {
             if known_not_landed(&error, branch) {
@@ -313,6 +342,28 @@ mod tests {
             remote_head(&repo, "origin", "moa/x").unwrap(),
             Some(existing)
         );
+    }
+
+    #[test]
+    fn an_endpoint_a_rewrite_rule_applies_to_is_not_pinned() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
+        let set = |key: &str, value: &str| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(["config", key, value])
+                .status()
+                .unwrap()
+                .success());
+        };
+        // The remote names an alias. `insteadOf` rewrites it to the approved URL, for fetch and push alike,
+        // and a `pushInsteadOf` rule for that URL would rewrite the push a second time, to another place.
+        set("remote.origin.url", "alias:origin");
+        set(&format!("url.{origin}.insteadOf"), "alias:");
+        set("url.file:///elsewhere/.pushInsteadOf", &origin);
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
     }
 
     #[test]
