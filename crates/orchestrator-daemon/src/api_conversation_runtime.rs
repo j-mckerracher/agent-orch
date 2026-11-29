@@ -557,55 +557,74 @@ pub(crate) fn full_turn_working_dir(
     candidate.filter(|path| path.is_dir())
 }
 
-/// Resolves and renders user-defined rules (global + optional project) for one turn.
+/// Resolves and renders user-defined rules (global + relevant project rules + user-written
+/// standing directives) for one turn (firstmate cutover step 4).
 pub(crate) fn turn_rules(store: &SqliteStore, target: &ConversationTarget) -> Option<String> {
     let global = store
         .orchestrator_settings()
         .ok()
         .and_then(|settings| settings.orchestrator_rules);
-    let project = match target {
+    let projects: Vec<(String, String)> = match target {
         ConversationTarget::Project(project_id) => store
             .project_defaults(project_id)
             .ok()
             .flatten()
             .and_then(|defaults| defaults.rules)
             .map(|rules| {
-                (
+                vec![(
                     super::conversation_snapshot::project_label(project_id),
                     rules,
-                )
-            }),
-        ConversationTarget::Workstream(workstream_id) => {
-            let tasks = store.list_workstream_tasks(workstream_id).ok();
-            let single_project = tasks.and_then(|tasks| {
-                let projects: BTreeSet<&str> =
-                    tasks.iter().map(|t| t.project_id.as_str()).collect();
-                (projects.len() == 1)
-                    .then(|| projects.into_iter().next().map(str::to_owned))
-                    .flatten()
-            });
-            single_project.and_then(|project_id| {
-                store
-                    .project_defaults(&project_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|defaults| defaults.rules)
-                    .map(|rules| {
-                        (
-                            super::conversation_snapshot::project_label(&project_id),
-                            rules,
-                        )
-                    })
+                )]
             })
+            .unwrap_or_default(),
+        ConversationTarget::Workstream(workstream_id) => {
+            let tasks = store
+                .list_workstream_tasks(workstream_id)
+                .unwrap_or_default();
+            let project_ids: BTreeSet<&str> = tasks.iter().map(|t| t.project_id.as_str()).collect();
+            project_ids
+                .into_iter()
+                .filter_map(|project_id| {
+                    store
+                        .project_defaults(project_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|defaults| defaults.rules)
+                        .map(|rules| {
+                            (
+                                super::conversation_snapshot::project_label(project_id),
+                                rules,
+                            )
+                        })
+                })
+                .collect()
         }
-        ConversationTarget::Global => None,
+        ConversationTarget::Global => Vec::new(),
     };
-    orchestrator_core::rules::render(
-        global.as_deref(),
-        project
-            .as_ref()
-            .map(|(label, rules)| (label.as_str(), rules.as_str())),
-    )
+    // Include user-written standing preferences (shared + local scope) so explicit user
+    // directives are always enforced outside APP STATE on every relevant turn, while
+    // orchestrator-written preferences remain data in APP STATE.
+    let directives: Vec<(String, String)> = store
+        .conversation_memory(target)
+        .ok()
+        .map(|mem| {
+            mem.shared
+                .into_iter()
+                .chain(mem.local)
+                .filter(|entry| entry.written_by == orchestrator_store::MemoryWriter::User)
+                .map(|entry| (entry.key, entry.text))
+                .collect()
+        })
+        .unwrap_or_default();
+    let project_refs: Vec<(&str, &str)> = projects
+        .iter()
+        .map(|(label, rules)| (label.as_str(), rules.as_str()))
+        .collect();
+    let directive_refs: Vec<(&str, &str)> = directives
+        .iter()
+        .map(|(key, text)| (key.as_str(), text.as_str()))
+        .collect();
+    orchestrator_core::rules::render_all(global.as_deref(), &project_refs, &directive_refs)
 }
 
 /// The reply channel for one turn. Cloneable and safe to use from any thread.
@@ -882,7 +901,20 @@ impl ReplySink {
                 .flatten()
                 .is_some_and(|link| link.workstream_id == workstream_id)
         });
-        objective_in_scope && task_in_scope
+        let request_open = action.routed_request().is_none_or(|request_id| {
+            store
+                .routed_request(request_id)
+                .ok()
+                .flatten()
+                .is_some_and(|request| {
+                    request.target
+                        == orchestrator_store::CoordinatorTarget::Workstream(
+                            workstream_id.to_owned(),
+                        )
+                        && !request.answered
+                })
+        });
+        objective_in_scope && task_in_scope && request_open
     }
 
     fn in_project(&self, action: &Action, project_id: &str) -> bool {
@@ -891,13 +923,18 @@ impl ReplySink {
             store
                 .get(task_id)
                 .is_ok_and(|task| task.contract.project_id == project_id)
+                && store.workstream_task_link(task_id).ok().flatten().is_none()
         });
         let request_open = action.routed_request().is_none_or(|request_id| {
             store
                 .routed_request(request_id)
                 .ok()
                 .flatten()
-                .is_some_and(|request| request.project_id == project_id && !request.answered)
+                .is_some_and(|request| {
+                    request.target
+                        == orchestrator_store::CoordinatorTarget::Project(project_id.to_owned())
+                        && !request.answered
+                })
         });
         task_in_project && request_open
     }
@@ -924,6 +961,28 @@ fn coordinator_charter(store: &SqliteStore, project_id: &str) -> String {
     )
 }
 
+/// The charter of a workstream coordinator, substituting scope and permitted projects.
+fn workstream_charter(store: &SqliteStore, workstream_id: &str) -> String {
+    let (label, scope) = match store.get_workstream(workstream_id) {
+        Ok(ws) => {
+            let scope = (!ws.summary.trim().is_empty()).then_some(ws.summary);
+            (format!("{} ({})", ws.title, ws.id), scope)
+        }
+        Err(_) => (workstream_id.to_owned(), None),
+    };
+    let projects: Vec<String> = store
+        .list_projects()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|project| super::conversation_snapshot::project_label(&project.id))
+        .collect();
+    orchestrator_core::charter::render_workstream(&label, scope.as_deref(), &projects)
+}
+
+#[cfg(test)]
+pub(crate) fn workstream_charter_for_test(store: &SqliteStore, workstream_id: &str) -> String {
+    workstream_charter(store, workstream_id)
+}
 fn truncate_to(text: &str, max: usize) -> String {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
@@ -1499,7 +1558,10 @@ impl ConversationService {
                 ConversationTarget::Project(id) => {
                     Some(coordinator_charter(&self.shared.store, id))
                 }
-                _ => None,
+                ConversationTarget::Workstream(id) => {
+                    Some(workstream_charter(&self.shared.store, id))
+                }
+                ConversationTarget::Global => None,
             },
             rules: turn_rules(&self.shared.store, target),
             working_dir: (tier == PermissionLevel::Full)

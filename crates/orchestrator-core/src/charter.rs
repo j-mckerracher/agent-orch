@@ -130,6 +130,52 @@ pub fn render(label: &str, scope_sentence: Option<&str>) -> String {
     .join("\n")
 }
 
+const WORKSTREAM_IDENTITY: &str =
+    "You are the coordinator of one workstream in MCAO. This charter \
+replaces the identity in the instructions above; their rules still hold. You are a persistent \
+orchestrator for this workstream only. The global orchestrator is your parent.";
+
+const WORKSTREAM_OPERATING_MODEL: &str =
+    "Operating model: you do not do repository work yourself. \
+Every change is a task you propose linked to this workstream. You act only inside this workstream: \
+its objectives, its tasks, its questions and its merges. You never create workstreams, remove a \
+project or route work to a coordinator.";
+
+/// Renders the charter of a workstream coordinator, substituting scope and permitted projects for
+/// the single-project identity while keeping the same idle-by-default, parent identity, routed
+/// work and report contract.
+pub fn render_workstream(
+    label: &str,
+    scope_sentence: Option<&str>,
+    permitted_projects: &[String],
+) -> String {
+    let label = one_line(label, MAX_LABEL_BYTES);
+    let scope = scope_sentence
+        .map(|sentence| one_line(sentence, MAX_SCOPE_SENTENCE_BYTES))
+        .filter(|sentence| !sentence.is_empty())
+        .unwrap_or_else(|| NO_SCOPE.to_owned());
+    let projects = if permitted_projects.is_empty() {
+        "registered projects in scope".to_owned()
+    } else {
+        one_line(&permitted_projects.join(", "), MAX_LABEL_BYTES)
+    };
+    [
+        CHARTER_BEGIN,
+        WORKSTREAM_IDENTITY,
+        &format!("Workstream: {label}"),
+        &format!("Scope: {scope}"),
+        &format!("Permitted projects: {projects}"),
+        WORKSTREAM_OPERATING_MODEL,
+        IDLE,
+        REQUESTS,
+        PARENT_CHANNEL,
+        USER,
+        DONE,
+        CHARTER_END,
+    ]
+    .join("\n")
+}
+
 /// Whether `text` may be stored as a scope sentence: one line of 1 to
 /// [`MAX_SCOPE_SENTENCE_BYTES`] bytes with a visible character, and no control, bidi or
 /// invisible character.

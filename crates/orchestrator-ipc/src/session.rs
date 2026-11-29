@@ -504,7 +504,7 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // DPES-673: draft normalization shares the capability of the submit it feeds.
         "tasks.submit" | "tasks.list" | "tasks.get" | "tasks.cancel" | "tasks.retry"
         | "tasks.archive" | "tasks.discard" | "tasks.message" | "tasks.interrupt"
-        | "tasks.steer" | "tasks.force_start" | "intake.normalize" => {
+        | "tasks.steer" | "tasks.recover" | "tasks.force_start" | "intake.normalize" => {
             Some(Capability::Tasks)
         }
         "agents.capabilities"
@@ -608,7 +608,13 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // DPES-1105 phase 4a: reading scout reports, and asking the orchestrator to relay one.
         // They share the coordinator capability. None is user-only: the desktop reads data it
         // already holds redacted, and a relay only starts a Restricted chat turn.
-        "reports.list" | "reports.get" | "reports.relay" => Some(Capability::Coordinator),
+        "reports.list" | "reports.get" | "reports.inventory" | "reports.relay" => {
+            Some(Capability::Coordinator)
+        }
+        // Firstmate cutover step 10: user-only remote crew-host management.
+        "crew_hosts.list" | "crew_hosts.register" | "crew_hosts.bind" | "crew_hosts.revoke" => {
+            Some(Capability::Settings)
+        }
         // DPES-1105: clearing history and removing or restoring coordinators. An older
         // daemon does not know this capability, so the desktop disables these actions.
         "conversations.clear"

@@ -185,3 +185,122 @@ fn cli_permissions_writes_are_in_user_only_methods() {
     assert!(USER_ONLY_METHODS.contains(&"cli_permissions.revoke"));
     assert!(!USER_ONLY_METHODS.contains(&"cli_permissions.list"));
 }
+
+#[test]
+fn cutover_07_make_cli_access_explicit_for_each_role() {
+    use orchestrator_core::cli_permission::{CliGuardPolicy, CliRole};
+
+    let (_dir, api) = new_api();
+    register_project(&api, ALPHA);
+    let alpha_code = project_code(ALPHA);
+    let policy = CliGuardPolicy::default();
+    let now = crate::executor::unix_now_ms();
+
+    // 1. Default with no grants: every role is explicitly denied all guarded CLIs.
+    for role in [
+        CliRole::Global,
+        CliRole::WorkstreamCoordinator,
+        CliRole::ProjectCoordinator,
+        CliRole::Worker,
+        CliRole::Reviewer,
+    ] {
+        let proj = policy.project_for_role(role, &[], Some(&alpha_code), now);
+        assert!(
+            proj.allowed_clis.is_empty(),
+            "role {role:?} should have no allowed CLIs"
+        );
+        assert_eq!(proj.denied_clis.len(), GUARDED_CLIS.len());
+    }
+
+    // 2. Grant `gh` to project ALPHA only, and `gcloud` to the whole machine.
+    call(
+        &api,
+        "cli_permissions.grant",
+        json!({
+            "cli": "gh",
+            "scope": { "kind": "project", "id": alpha_code },
+            "duration": "1d",
+            "idempotency_key": "cut07-gh-proj",
+        }),
+    )
+    .unwrap();
+    let gcloud_res = call(
+        &api,
+        "cli_permissions.grant",
+        json!({
+            "cli": "gcloud",
+            "scope": { "kind": "machine" },
+            "duration": "1h",
+            "idempotency_key": "cut07-gcloud-mach",
+        }),
+    )
+    .unwrap();
+    let gcloud_grant_id = gcloud_res["grant"]["id"].as_str().unwrap().to_owned();
+
+    let grants = api.store.list_cli_grants(false, now, 50).unwrap();
+
+    // ProjectCoordinator & Worker in ALPHA get both `gh` (project) and `gcloud` (machine).
+    for role in [CliRole::ProjectCoordinator, CliRole::Worker] {
+        let proj = policy.project_for_role(role, &grants, Some(&alpha_code), now);
+        assert!(proj.allowed_clis.contains(&"gh".to_owned()), "{proj:?}");
+        assert!(proj.allowed_clis.contains(&"gcloud".to_owned()), "{proj:?}");
+        assert!(!proj.denied_clis.contains(&"gh".to_owned()));
+        assert!(proj.denied_clis.contains(&"aws".to_owned()));
+    }
+
+    // Global and WorkstreamCoordinator get machine-scoped `gcloud`, NOT project-only `gh`.
+    for role in [CliRole::Global, CliRole::WorkstreamCoordinator] {
+        let proj = policy.project_for_role(role, &grants, Some(&alpha_code), now);
+        assert!(proj.allowed_clis.contains(&"gcloud".to_owned()), "{proj:?}");
+        assert!(!proj.allowed_clis.contains(&"gh".to_owned()), "{proj:?}");
+        assert!(proj.denied_clis.contains(&"gh".to_owned()));
+    }
+
+    // Reviewer is always denied all guarded CLIs even when machine/project grants exist.
+    let reviewer = policy.project_for_role(CliRole::Reviewer, &grants, Some(&alpha_code), now);
+    assert!(reviewer.allowed_clis.is_empty(), "{reviewer:?}");
+    assert_eq!(reviewer.denied_clis.len(), GUARDED_CLIS.len());
+
+    // 3. Revoking `gcloud` immediately removes it from Global and Worker projections.
+    call(
+        &api,
+        "cli_permissions.revoke",
+        json!({ "grant_id": gcloud_grant_id, "idempotency_key": "cut07-revoke" }),
+    )
+    .unwrap();
+    let after = api.store.list_cli_grants(false, now + 1, 50).unwrap();
+    let global_after = policy.project_for_role(CliRole::Global, &after, Some(&alpha_code), now + 1);
+    assert!(global_after.allowed_clis.is_empty(), "{global_after:?}");
+
+    // Verify the live launch projection helper (`executor::cli_guard_for_launch`) enforces
+    // per-role boundaries: Reviewer is always denied guarded CLIs while Worker receives its
+    // project-scoped `gh` grant and Global does not inherit project-scoped grants.
+    let launch_worker = crate::executor::cli_guard_for_launch(
+        &api.store,
+        CliRole::Worker,
+        orchestrator_core::permission::PermissionLevel::Auto,
+        Some(&alpha_code),
+    );
+    assert!(
+        launch_worker.allowed_clis.contains(&"gh".to_owned()),
+        "{launch_worker:?}"
+    );
+    let launch_reviewer = crate::executor::cli_guard_for_launch(
+        &api.store,
+        CliRole::Reviewer,
+        orchestrator_core::permission::PermissionLevel::Full,
+        Some(&alpha_code),
+    );
+    assert!(
+        launch_reviewer.allowed_clis.is_empty(),
+        "{launch_reviewer:?}"
+    );
+    assert_eq!(launch_reviewer.denied_clis.len(), GUARDED_CLIS.len());
+    let launch_global = crate::executor::cli_guard_for_launch(
+        &api.store,
+        CliRole::Global,
+        orchestrator_core::permission::PermissionLevel::Auto,
+        Some(&alpha_code),
+    );
+    assert!(launch_global.allowed_clis.is_empty(), "{launch_global:?}");
+}

@@ -1060,8 +1060,8 @@ impl DaemonApi {
     /// id derives from the merge attempt, so a second read of the merged pull request writes
     /// nothing. The merge is already recorded, so a failed write is logged, never returned.
     fn record_merge_fact(&self, attempt: &MergeAttempt) {
-        let owner = match self.store.task_coordinator(&attempt.task_id) {
-            Ok(Some((project_id, _))) => project_id,
+        let owner = match self.store.task_supervisor(&attempt.task_id) {
+            Ok(Some((target, _))) => target,
             Ok(None) => return,
             Err(error) => {
                 internal("landing", &error);
@@ -1076,7 +1076,7 @@ impl DaemonApi {
                         "fact",
                         &format!("{}:{}", attempt.proposal_id, fact.as_str()),
                     ),
-                    project_id: owner,
+                    target: owner,
                     fact,
                     task_id: attempt.task_id.clone(),
                     key: None,

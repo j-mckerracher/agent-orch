@@ -464,11 +464,14 @@ impl DaemonApi {
                 "retention_days": notice.retention_days,
             });
         }
-        if let (true, ConversationTarget::Workstream(workstream_id)) = (actions, &target) {
-            let routed = self.routed_in_wire(workstream_id)?;
-            if !routed.is_empty() {
-                result["routed_in"] = Value::Array(routed);
+        if let ConversationTarget::Workstream(workstream_id) = &target {
+            if actions {
+                let routed = self.routed_in_wire(workstream_id)?;
+                if !routed.is_empty() {
+                    result["routed_in"] = Value::Array(routed);
+                }
             }
+            result["coordinator"] = self.workstream_coordinator_wire(workstream_id)?;
         }
         // A coordinator's view shows its scope, its open work and its parent channel
         // (DPES-1108 phase 7).

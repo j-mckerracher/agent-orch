@@ -269,6 +269,15 @@ impl SqliteStore {
                 });
             }
             let next = current.apply_update(title.as_deref(), summary.as_deref(), state)?;
+            if next.state == WorkstreamState::Archived
+                && current.state != WorkstreamState::Archived
+                && crate::sqlite_coordinators::workstream_has_open_work(&mut transaction, &id)
+                    .await?
+            {
+                return Err(WorkstreamStoreError::Store(
+                    crate::CoordinatorError::OpenWork.into(),
+                ));
+            }
             sqlx::query(
                 "UPDATE workstreams SET title = ?, summary = ?, state = ?, revision = ?, \
                  updated_at = CURRENT_TIMESTAMP WHERE id = ? AND revision = ?",

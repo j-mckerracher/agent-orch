@@ -3719,3 +3719,54 @@ fn a_workstream_stall_journals_from_its_own_record_and_not_from_the_global_copy(
         ]
     );
 }
+
+#[test]
+fn cutover_05_detect_drift_and_recover_live_worker_without_discarding_changes() {
+    let f = fixture();
+    let worktree = git_worktree(f._directory.path());
+    let dirty_file = worktree.join("wip.rs");
+    std::fs::write(&dirty_file, "// in-progress worker edits\n").unwrap();
+    run_task(&f, "t-drift", "Fix auth flow");
+    add_worktree(&f, "t-drift", &worktree);
+
+    // Advance past quiet stall window twice with unchanged worktree -> stall/drift detected.
+    let started = f.api.store.running_attempts().unwrap()[0].started_ms;
+    advance(&f, started.saturating_sub(f.clock.now_ms()));
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    advance(&f, 10 * MINUTE + SLACK);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::TaskStalled).len(), 1);
+    assert!(f.api.stalls.get("t-drift").is_some());
+
+    // Recover the stalled live worker via tasks.recover without discarding its worktree or edits.
+    let recovered = f
+        .api
+        .dispatch(
+            "tasks.recover",
+            json!({
+                "task_id": "t-drift",
+                "text": "Resume from your current uncommitted changes and finish the tests.",
+                "idempotency_key": "rec-05-1"
+            }),
+        )
+        .unwrap();
+    assert_eq!(recovered["recovered"], true);
+    assert_eq!(recovered["parked_from_running"], true);
+    assert_eq!(recovered["preserved_workspaces"], 1);
+
+    // Task is now Waiting, ready to resume with the recovery message, and dirty file is untouched.
+    let task = f.api.store.get("t-drift").unwrap();
+    assert_eq!(task.state, orchestrator_core::task::TaskState::Waiting);
+    assert!(f
+        .api
+        .store
+        .tasks_ready_to_resume()
+        .unwrap()
+        .contains("t-drift"));
+    assert_eq!(
+        std::fs::read_to_string(&dirty_file).unwrap(),
+        "// in-progress worker edits\n"
+    );
+}

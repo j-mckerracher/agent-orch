@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orchestrator_agents::permission::TASK_AGENTS;
 use orchestrator_agents::AgentExit;
-use orchestrator_core::cli_permission::CliGuardProjection;
+use orchestrator_core::cli_permission::{CliGuardProjection, CliRole};
 use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
 use orchestrator_git::SlotDirs;
 use orchestrator_ipc::RpcError;
@@ -326,7 +326,8 @@ impl DaemonApi {
     /// Starts the check for one harness, or returns the run already in flight.
     pub(crate) fn harness_check(&self, params: Value) -> Result<Value, RpcError> {
         let agent = task_agent(params)?;
-        let cli_guard = cli_guard_for_launch(&self.store, TASK_DEFAULT_PERMISSION, None);
+        let cli_guard =
+            cli_guard_for_launch(&self.store, CliRole::Worker, TASK_DEFAULT_PERMISSION, None);
         let record = self.harness_checks.start(
             agent,
             self.config.clone(),

@@ -628,6 +628,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "memory.remove",
             "memory.restore",
             "reports.get",
+            "reports.inventory",
             "reports.relay",
             "decisions.list",
             "decisions.answer",
@@ -635,6 +636,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "decisions.reconcile",
             "tasks.discard",
             "tasks.message",
+            "tasks.recover",
             "tasks.force_start",
             "coordinator.set_scope",
             "sessions.attach",
@@ -651,11 +653,16 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "cloud.review_release",
             "cli_permissions.grant",
             "cli_permissions.revoke",
+            "crew_hosts.list",
+            "crew_hosts.register",
+            "crew_hosts.bind",
+            "crew_hosts.revoke",
             "storage.cleanup",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
     assert_eq!(method_capability("tasks.message"), Some(Capability::Tasks));
+    assert_eq!(method_capability("tasks.recover"), Some(Capability::Tasks));
     assert_eq!(
         method_capability("tasks.force_start"),
         Some(Capability::Tasks)

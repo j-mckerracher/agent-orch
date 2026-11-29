@@ -616,6 +616,7 @@ impl RpcHandler for DaemonApi {
             "tasks.message" => self.message_task(params),
             "tasks.interrupt" => self.interrupt_task(params),
             "tasks.steer" => self.steer_task(params),
+            "tasks.recover" => self.recover_task(params),
             "tasks.retry" => self.retry_task(params),
             "tasks.force_start" => self.force_start_task(params),
             "agents.capabilities" => self.agent_capabilities(params),
@@ -716,9 +717,14 @@ impl RpcHandler for DaemonApi {
             "memory.restore" => self.memory_restore(params),
             "reports.list" => self.reports_list(params),
             "reports.get" => self.reports_get(params),
+            "reports.inventory" => self.reports_inventory(params),
             "reports.relay" => {
                 self.reports_relay(params, context.negotiated(Capability::OrchestratorActions))
             }
+            "crew_hosts.list" => self.crew_hosts_list(params),
+            "crew_hosts.register" => self.crew_hosts_register(params),
+            "crew_hosts.bind" => self.crew_hosts_bind(params),
+            "crew_hosts.revoke" => self.crew_hosts_revoke(params),
             "pulls.list" => self.pulls_list(params),
             "pulls.refresh" => self.pulls_refresh(params),
             "pulls.feedback" => self.pulls_feedback(params),
@@ -2017,12 +2023,87 @@ impl DaemonApi {
         Ok(json!({"task_id": task.contract.id, "steered": true}))
     }
 
+    /// Recovers a live or stalled worker without discarding its worktree or uncommitted
+    /// changes (firstmate cutover step 5): parks the running attempt into `Waiting` (preserving
+    /// worktree + session) and queues a recovery instruction if provided, waking resume.
+    fn recover_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: UserMessageParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "tasks.recover",
+            &key,
+            &request,
+            || {
+                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+                if task.state != TaskState::Running && task.state != TaskState::Waiting {
+                    return Err(RpcError::Conflict);
+                }
+                let mut parked = false;
+                if task.state == TaskState::Running {
+                    if let Some(executor) = &self.executor {
+                        let _ = executor.interrupt_task(&request.task_id);
+                    }
+                    let attempt_id = task
+                        .attempts
+                        .iter()
+                        .rev()
+                        .find(|a| a.state == AttemptState::Running)
+                        .or_else(|| task.attempts.last())
+                        .map(|a| a.id.clone())
+                        .ok_or(RpcError::Conflict)?;
+                    let session_id = task
+                        .sessions
+                        .iter()
+                        .rev()
+                        .find(|s| s.attempt_id == attempt_id)
+                        .map(|s| s.id.clone())
+                        .ok_or(RpcError::Conflict)?;
+                    self.store
+                        .interrupt_running_to_waiting(&request.task_id, &attempt_id, &session_id)
+                        .map_err(map_store_error)?;
+                    parked = true;
+                }
+                self.store
+                    .queue_message(
+                        &request.task_id,
+                        &request.idempotency_key,
+                        &request.text,
+                        MessageAuthor::User,
+                        false,
+                    )
+                    .map_err(map_wait_error)?;
+                self.wake_resumes();
+                let workspaces = self
+                    .store
+                    .workspaces_for_task(&request.task_id)
+                    .map_err(map_store_error)?;
+                Ok(json!({
+                    "task_id": request.task_id,
+                    "recovered": true,
+                    "parked_from_running": parked,
+                    "preserved_workspaces": workspaces.len(),
+                }))
+            },
+        )
+    }
+
     /// Archives the finished tasks in one store transaction, without the idempotency gate (the
     /// caller holds it). Returns the ids this call archived.
     pub(super) fn archive_tasks_locked(
         &self,
         task_ids: &[String],
     ) -> Result<Vec<String>, RpcError> {
+        for task_id in task_ids {
+            if self
+                .store
+                .report_needs_current_inventory(task_id)
+                .map_err(map_store_error)?
+            {
+                return Err(RpcError::Conflict);
+            }
+        }
         self.store
             .archive_tasks(task_ids)
             .map_err(|error| match ArchiveError::of(&error) {
@@ -3023,6 +3104,8 @@ mod queue_tests;
 #[path = "api_settings_tests.rs"]
 mod settings_tests;
 
+#[path = "api_crew_transport.rs"]
+pub(crate) mod crew_transport;
 #[cfg(test)]
 #[path = "api_storage_tests.rs"]
 mod storage_tests;
@@ -3058,6 +3141,9 @@ mod cli_grants_tests;
 #[cfg(test)]
 #[path = "api_coordinator_tests.rs"]
 mod coordinator_tests;
+#[cfg(test)]
+#[path = "crew_transport_tests.rs"]
+mod crew_transport_tests;
 #[cfg(test)]
 #[path = "api_decisions_tests.rs"]
 mod decisions_tests;

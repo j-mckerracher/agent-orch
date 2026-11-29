@@ -596,7 +596,10 @@ impl SqliteStore {
             let state = current_task_state(&mut transaction, &task_id).await?;
             let attempt_id = match state {
                 TaskState::Waiting => waiting_attempt(&mut transaction, &task_id).await?,
-                TaskState::Running if author == MessageAuthor::User => {
+                // Both user and coordinator/global orchestrator messages can target a running
+                // task (firstmate cutover step 3): queued for immediate delivery/steer, or held
+                // if an open conflict/question is active.
+                TaskState::Running => {
                     let running_state = encode(&AttemptState::Running)?;
                     let running: Option<String> = sqlx::query_scalar(
                         "SELECT id FROM attempts WHERE task_id = ? AND state = ? \
@@ -619,7 +622,6 @@ impl SqliteStore {
                         }
                     }
                 }
-                // Only the user reaches past a wait: the orchestrator's messages go to a waiting
                 // worker alone. A task that has not started has no attempt yet; the launch
                 // delivers the message with the brief.
                 TaskState::Created | TaskState::Queued if author == MessageAuthor::User => None,
@@ -642,7 +644,7 @@ impl SqliteStore {
             .bind(&task_id)
             .fetch_one(&mut *transaction)
             .await?;
-            if asked && author == MessageAuthor::User {
+            if asked {
                 return Err(WaitError::QuestionOpen.into());
             }
             let queued: i64 = sqlx::query_scalar(
@@ -693,6 +695,29 @@ impl SqliteStore {
                  WHERE task_id = ? AND delivered_session_id IS NULL)",
             )
             .bind(&task_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(exists)
+        })
+    }
+
+    /// Whether `task_id` has an undelivered order queued by a different `author`
+    /// (firstmate cutover step 3: pause on conflicting orders instead of silently overwriting).
+    pub fn has_conflicting_undelivered_order(
+        &self,
+        task_id: &str,
+        author: MessageAuthor,
+    ) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        let author = author.as_str().to_owned();
+        self.call(move |pool| async move {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages \
+                 WHERE task_id = ? AND kind = 'message' AND author <> ? \
+                 AND delivered_session_id IS NULL)",
+            )
+            .bind(&task_id)
+            .bind(&author)
             .fetch_one(&pool)
             .await?;
             Ok(exists)

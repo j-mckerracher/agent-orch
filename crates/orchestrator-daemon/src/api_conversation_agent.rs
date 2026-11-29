@@ -46,7 +46,7 @@ use orchestrator_agents::{
     CopilotAdapter, CopilotRun, CopilotSignIn, McpWiring, SelectionReason, SignInState,
     TurnOutcome, UsageReport, COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
-use orchestrator_core::cli_permission::CliGuardProjection;
+use orchestrator_core::cli_permission::{CliGuardProjection, CliRole};
 use orchestrator_core::orchestrator_action::TASK_AGENTS;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_ipc::RpcError;
@@ -934,12 +934,20 @@ impl ConversationRuntime for AgentRuntime {
             .as_ref()
             .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
         let prompt = build_prompt_reserving(&request, reserve);
-        let project_code = match &request.target {
-            ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
-            ConversationTarget::Global | ConversationTarget::Workstream(_) => None,
+        let (cli_role, project_code) = match &request.target {
+            ConversationTarget::Project(id) => (
+                CliRole::ProjectCoordinator,
+                Some(super::actions::project_code(id)),
+            ),
+            ConversationTarget::Workstream(_) => (CliRole::WorkstreamCoordinator, None),
+            ConversationTarget::Global => (CliRole::Global, None),
         };
-        let cli_guard =
-            crate::executor::cli_guard_for_launch(&self.store, mode.tier, project_code.as_deref());
+        let cli_guard = crate::executor::cli_guard_for_launch(
+            &self.store,
+            cli_role,
+            mode.tier,
+            project_code.as_deref(),
+        );
         let custom_dir = (mode.tier == PermissionLevel::Full)
             .then(|| request.working_dir.clone())
             .flatten()
@@ -1071,12 +1079,20 @@ impl AgentRuntime {
         } else {
             INSTRUCTIONS
         };
-        let project_code = match &request.target {
-            ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
-            ConversationTarget::Global | ConversationTarget::Workstream(_) => None,
+        let (cli_role, project_code) = match &request.target {
+            ConversationTarget::Project(id) => (
+                CliRole::ProjectCoordinator,
+                Some(super::actions::project_code(id)),
+            ),
+            ConversationTarget::Workstream(_) => (CliRole::WorkstreamCoordinator, None),
+            ConversationTarget::Global => (CliRole::Global, None),
         };
-        let cli_guard =
-            crate::executor::cli_guard_for_launch(&self.store, mode.tier, project_code.as_deref());
+        let cli_guard = crate::executor::cli_guard_for_launch(
+            &self.store,
+            cli_role,
+            mode.tier,
+            project_code.as_deref(),
+        );
         let Ok(dir) = super::conversation_session::SessionDir::create(&self.config.scratch) else {
             return Err((slot, request));
         };

@@ -133,6 +133,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "memory.remove",
     "memory.restore",
     "reports.get",
+    "reports.inventory",
     "reports.relay",
     "decisions.list",
     "decisions.answer",
@@ -140,6 +141,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "decisions.reconcile",
     "tasks.discard",
     "tasks.message",
+    "tasks.recover",
     "tasks.force_start",
     "coordinator.set_scope",
     "sessions.attach",
@@ -156,6 +158,10 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "cloud.review_release",
     "cli_permissions.grant",
     "cli_permissions.revoke",
+    "crew_hosts.list",
+    "crew_hosts.register",
+    "crew_hosts.bind",
+    "crew_hosts.revoke",
     "storage.cleanup",
 ];
 

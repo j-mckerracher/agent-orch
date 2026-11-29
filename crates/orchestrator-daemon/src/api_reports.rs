@@ -37,6 +37,14 @@ struct ReportRelayParams {
     idempotency_key: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReportInventoryParams {
+    task_id: String,
+    decision_ids: Vec<String>,
+    idempotency_key: String,
+}
+
 /// The title of a task on the wire and in the snapshot: its objective on one line, cut to
 /// 80 bytes on a character boundary.
 pub(super) fn report_title(objective: &str) -> String {
@@ -130,6 +138,47 @@ impl DaemonApi {
             "captured_at": report.captured_at,
             "relayed_at": report.relayed_at,
         }}))
+    }
+
+    /// `reports.inventory`: attests the exact linked decision IDs raised by a scout report
+    /// (firstmate cutover step 9). Rejects duplicate, foreign, or missing decision IDs.
+    pub(super) fn reports_inventory(&self, params: Value) -> Result<Value, RpcError> {
+        let request: ReportInventoryParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "reports.inventory",
+            &key,
+            &request,
+            || {
+                let inv = self
+                    .store
+                    .record_report_inventory(&request.task_id, &request.decision_ids, "global")
+                    .map_err(
+                        |error| match orchestrator_store::InventoryError::of(&error) {
+                            Some(orchestrator_store::InventoryError::NoReport) => {
+                                RpcError::NotFound
+                            }
+                            Some(
+                                orchestrator_store::InventoryError::DuplicateDecisionId
+                                | orchestrator_store::InventoryError::MismatchDecisionIds,
+                            ) => RpcError::InvalidParams,
+                            None => map_store_error(error),
+                        },
+                    )?;
+                Ok(json!({
+                    "inventory": {
+                        "task_id": inv.task_id,
+                        "report_digest": inv.report_digest,
+                        "decision_ids": inv.decision_ids,
+                        "question_generation": inv.question_generation,
+                        "attested_by": inv.attested_by,
+                        "attested_at": inv.attested_at,
+                    }
+                }))
+            },
+        )
     }
 
     /// `reports.relay`: starts a chat turn that reads one report. The turn is Restricted

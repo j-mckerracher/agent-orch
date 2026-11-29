@@ -18,6 +18,7 @@ pub mod delivery;
 pub mod delivery_reconcile;
 pub mod env_policy;
 mod error;
+pub mod fleet_forge;
 mod git;
 mod git_path;
 pub mod github;

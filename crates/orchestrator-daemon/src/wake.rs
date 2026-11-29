@@ -164,14 +164,22 @@ fn coordinator_fact(event: &StreamEvent, candidate: Option<&Candidate>) -> Optio
     succeeded.then_some(CoordinatorFact::TaskDone)
 }
 
-/// The owning coordinator's project, when `facts` place the task in a coordinator's scope.
-fn owning_project(facts: Option<&TaskWakeFacts>) -> Option<&str> {
-    facts?
-        .scope
+/// The owning coordinator target, when `facts` place a task in a project or workstream scope.
+fn owning_target(facts: Option<&TaskWakeFacts>) -> Option<orchestrator_store::CoordinatorTarget> {
+    let scope = &facts?.scope;
+    if let Some(project_id) = scope
         .strip_prefix(PROJECT_PREFIX)
         .filter(|id| !id.is_empty())
+    {
+        return Some(orchestrator_store::CoordinatorTarget::Project(
+            project_id.to_owned(),
+        ));
+    }
+    scope
+        .strip_prefix(WORKSTREAM_PREFIX)
+        .filter(|id| !id.is_empty())
+        .map(|id| orchestrator_store::CoordinatorTarget::Workstream(id.to_owned()))
 }
-
 /// Whether a coordinator report needs the global orchestrator's judgment now: the coordinator's
 /// own report, a failure, or something that waits. Progress (ready, done, answered, merged) is a
 /// notice, and the next turn reads it in the app state.
@@ -860,11 +868,11 @@ impl WakeService {
             // A coordinator's task leaves a durable fact on its parent channel, from the same
             // event that wakes the coordinator. Its id derives from the event, so a replay
             // after a crash writes it once.
-            if let Some(project_id) = owning_project(facts.as_ref()) {
+            if let Some(target) = owning_target(facts.as_ref()) {
                 if let Some(fact) = coordinator_fact(event, candidate.as_ref()) {
                     coordinator_facts.push(NewCoordinatorFact {
                         id: stable_id("fact", &format!("{}:{}", event.sequence, fact.as_str())),
-                        project_id: project_id.to_owned(),
+                        target,
                         fact,
                         task_id: event.task_id.clone(),
                         key: None,
@@ -918,7 +926,7 @@ impl WakeService {
         let mut records: Vec<NewWakeRecord> = requests
             .iter()
             .map(|request| NewWakeRecord {
-                scope: scope_of(&ConversationTarget::Project(request.project_id.clone())),
+                scope: scope_of(&request.target.conversation_target()),
                 kind: WakeKind::RoutedRequest,
                 subject: request.id.clone(),
                 dedupe_key: format!("routed:{}", request.id),
@@ -928,18 +936,25 @@ impl WakeService {
                 task_id: None,
             })
             .collect();
-        records.extend(reports.iter().map(|report| NewWakeRecord {
-            scope: GLOBAL_SCOPE.to_owned(),
-            kind: WakeKind::CoordinatorReport,
-            subject: report.id.clone(),
-            dedupe_key: format!("coordinator_report:{}", report.id),
-            notice: coordinator_report_notice(
-                &super::conversation_snapshot::project_label(&report.project_id),
-                report,
-            ),
-            needs_model: report_needs_model(&report.author, &report.verb),
-            stalled_task_id: None,
-            task_id: report.task_id.clone(),
+        records.extend(reports.iter().map(|report| {
+            let label = match &report.target {
+                orchestrator_store::CoordinatorTarget::Project(project_id) => {
+                    super::conversation_snapshot::project_label(project_id)
+                }
+                orchestrator_store::CoordinatorTarget::Workstream(workstream_id) => {
+                    format!("workstream {workstream_id}")
+                }
+            };
+            NewWakeRecord {
+                scope: GLOBAL_SCOPE.to_owned(),
+                kind: WakeKind::CoordinatorReport,
+                subject: report.id.clone(),
+                dedupe_key: format!("coordinator_report:{}", report.id),
+                notice: coordinator_report_notice(&label, report),
+                needs_model: report_needs_model(&report.author, &report.verb),
+                stalled_task_id: None,
+                task_id: report.task_id.clone(),
+            }
         }));
         let recorded = self.record(settings, &records, now)?;
         let report_ids: Vec<String> = reports.into_iter().map(|report| report.id).collect();

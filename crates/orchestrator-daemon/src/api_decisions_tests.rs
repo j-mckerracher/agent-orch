@@ -201,3 +201,523 @@ fn an_ask_on_a_missing_task_fails_and_raises_nothing() {
     assert_eq!(result["proposal"]["state"], "failed", "{result}");
     assert!(listed(&api).is_empty());
 }
+
+#[test]
+fn cutover_03_deliver_orders_pause_on_conflicts_and_resolve_in_both_scopes() {
+    use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
+    use orchestrator_core::permission::PermissionLevel;
+    use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
+    use orchestrator_core::workstream::Workstream;
+    use orchestrator_store::{ConversationTarget, TurnBlock, TurnPermission};
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let task = submit_queued(&api, "s-cutover-03", "Build feature");
+    api.store
+        .create_workstream(&Workstream::new("ws-03", "WS 03", "").unwrap(), "user")
+        .unwrap();
+    api.store.link_task("ws-03", &task, None).unwrap();
+    api.store
+        .add_attempt(
+            &task,
+            &Attempt {
+                id: "a-03".into(),
+                task_id: task.clone(),
+                attempt_number: 1,
+                state: AttemptState::Pending,
+                failure_reason: None,
+                summary: None,
+                changed_files: None,
+            },
+        )
+        .unwrap();
+    api.store
+        .update_attempt_state(&task, "a-03", AttemptState::Running)
+        .unwrap();
+    api.store
+        .transition(&task, TaskEvent::ExecutionStarted)
+        .unwrap();
+
+    // User sends an order to the running task via tasks.message.
+    call(
+        &api,
+        "tasks.message",
+        json!({
+            "task_id": task,
+            "text": "Keep backward compatibility.",
+            "idempotency_key": "u-order-1"
+        }),
+    )
+    .unwrap();
+    assert!(api.store.has_undelivered_task_messages(&task).unwrap());
+
+    // Coordinator attempts to send a conflicting order via task.message; instead of silently
+    // racing or overwriting, it raises an open order-conflict decision question.
+    let ws_target = ConversationTarget::Workstream("ws-03".into());
+    api.store
+        .begin_conversation_turn(&ws_target, "ws-turn-1", "hi", "test-runtime", "1.0.0")
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            "ws-turn-1",
+            TurnPermission {
+                level: PermissionLevel::Restricted,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let held = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"task.message\", \"task_id\": \"{task}\", \"text\": \"Drop legacy API.\"}}]}}\n```"
+    );
+    let block = parse_block(&held, BlockScope::Workstream("ws-03")).unwrap();
+    let ids = api
+        .store
+        .complete_conversation_turn("ws-turn-1", TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    let resolved = resolve(&api, &ids[0], "approve", "ws-msg-approve").unwrap();
+    let q_ref = resolved["proposal"]["result_ref"].as_str().unwrap();
+    assert!(
+        q_ref.starts_with("question:"),
+        "expected conflict question, got {q_ref}"
+    );
+    let qid = q_ref.strip_prefix("question:").unwrap();
+
+    // While the conflict question is open, further messages are refused (Conflict).
+    let blocked = call(
+        &api,
+        "tasks.message",
+        json!({
+            "task_id": task,
+            "text": "Another order while paused.",
+            "idempotency_key": "u-order-2"
+        }),
+    );
+    assert!(matches!(blocked, Err(RpcError::Conflict)), "{blocked:?}");
+
+    // User resolves the conflict once via decisions.answer.
+    let answered = call(
+        &api,
+        "decisions.answer",
+        json!({
+            "question_id": qid,
+            "answer": "Keep backward compatibility and ignore drop.",
+            "idempotency_key": "ans-conflict-1"
+        }),
+    )
+    .unwrap();
+    assert_eq!(answered["question"]["state"], "answered");
+    // Resolving records a parent-channel fact for the owning workstream coordinator.
+    let reports = api
+        .store
+        .coordinator_reports_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream("ws-03".into()),
+            10,
+        )
+        .unwrap();
+    assert!(
+        reports.iter().any(|r| r.verb == "question_answered"),
+        "expected question_answered fact for workstream: {reports:?}"
+    );
+}
+
+#[test]
+fn cutover_09_close_auxiliary_firstmate_delivery_and_decision_gaps() {
+    use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
+
+    let (_directory, api) = new_api();
+    let (task, question) = asked(&api);
+
+    // 1. Deferring a decision hides it until the date while keeping the task held.
+    let until = date_in(5);
+    let deferred = call(
+        &api,
+        "decisions.defer",
+        json!({
+            "question_id": question,
+            "until": until,
+            "idempotency_key": "cut09-defer"
+        }),
+    )
+    .unwrap();
+    assert_eq!(deferred["question"]["state"], "open");
+    assert_eq!(deferred["question"]["deferred_until"], until);
+    assert_eq!(queued(&api, &task)["waiting_reason"], "decision");
+
+    // 2. Reconciling closes the question as moot with explicit evidence and releases the hold.
+    let reconciled = call(
+        &api,
+        "decisions.reconcile",
+        json!({
+            "question_id": question,
+            "evidence": "Superseded by PR #42 merge.",
+            "idempotency_key": "cut09-reconcile"
+        }),
+    )
+    .unwrap();
+    assert_eq!(reconciled["question"]["state"], "reconciled");
+    assert_eq!(
+        reconciled["question"]["closing"]["text"],
+        "Superseded by PR #42 merge."
+    );
+    assert!(listed(&api).is_empty());
+
+    // 3. A finished task with an unlanded candidate cannot be archived until discarded or landed.
+    api.store
+        .add_attempt(
+            &task,
+            &Attempt {
+                id: "a-09".into(),
+                task_id: task.clone(),
+                attempt_number: 1,
+                state: AttemptState::Pending,
+                failure_reason: None,
+                summary: None,
+                changed_files: Some(3),
+            },
+        )
+        .unwrap();
+    api.store
+        .update_attempt_state(&task, "a-09", AttemptState::Running)
+        .unwrap();
+    api.store
+        .transition(&task, TaskEvent::ExecutionStarted)
+        .unwrap();
+    api.store
+        .record_attempt_summary(&task, "a-09", Some("implemented"), Some(3))
+        .unwrap();
+    api.store
+        .update_attempt_state(&task, "a-09", AttemptState::CandidateReady)
+        .unwrap();
+    api.store
+        .transition(&task, TaskEvent::CandidateReady)
+        .unwrap();
+    api.store
+        .transition(&task, TaskEvent::VerificationOutcome { passed: true })
+        .unwrap();
+
+    let archive_blocked = call(
+        &api,
+        "tasks.archive",
+        json!({"task_ids": [task], "idempotency_key": "cut09-arch-1"}),
+    );
+    assert!(
+        matches!(archive_blocked, Err(RpcError::Conflict)),
+        "unlanded candidate must block archive: {archive_blocked:?}"
+    );
+
+    // Explicit user discard allows archiving without silent data loss.
+    call(
+        &api,
+        "tasks.discard",
+        json!({
+            "task_id": task,
+            "idempotency_key": "cut09-discard"
+        }),
+    )
+    .unwrap();
+    let archived = call(
+        &api,
+        "tasks.archive",
+        json!({"task_ids": [task], "idempotency_key": "cut09-arch-2"}),
+    )
+    .unwrap();
+    assert_eq!(archived["archived"], json!([task]));
+
+    // 4. Managed checkout fast-forward refreshes only a clean enrolled managed clone, never a
+    // dirty/diverged or personal checkout (`managed_checkout = false`).
+    {
+        use orchestrator_git::fleet_forge::{fast_forward_managed_checkout, ManagedRefreshOutcome};
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let seed = tmp.path().join("seed");
+        let managed = tmp.path().join("managed");
+        let personal = tmp.path().join("personal");
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let st = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@e")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@e")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        assert!(Command::new("git")
+            .args(["init", "--bare", "-b", "main"])
+            .arg(&bare)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["clone", bare.to_str().unwrap(), seed.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(seed.join("f.txt"), "v1\n").unwrap();
+        git(&seed, &["add", "f.txt"]);
+        git(&seed, &["commit", "-m", "v1"]);
+        git(&seed, &["push", "origin", "main"]);
+        assert!(Command::new("git")
+            .args(["clone", bare.to_str().unwrap(), managed.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["clone", bare.to_str().unwrap(), personal.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success());
+
+        std::fs::write(seed.join("f.txt"), "v2\n").unwrap();
+        git(&seed, &["commit", "-am", "v2"]);
+        git(&seed, &["push", "origin", "main"]);
+
+        assert_eq!(
+            fast_forward_managed_checkout(&personal, false, "main"),
+            ManagedRefreshOutcome::SkippedNotManaged
+        );
+        assert_eq!(
+            std::fs::read_to_string(personal.join("f.txt")).unwrap(),
+            "v1\n"
+        );
+
+        assert!(matches!(
+            fast_forward_managed_checkout(&managed, true, "main"),
+            ManagedRefreshOutcome::FastForwarded { .. }
+        ));
+        assert_eq!(
+            std::fs::read_to_string(managed.join("f.txt")).unwrap(),
+            "v2\n"
+        );
+
+        std::fs::write(managed.join("dirty.txt"), "wip\n").unwrap();
+        assert_eq!(
+            fast_forward_managed_checkout(&managed, true, "main"),
+            ManagedRefreshOutcome::Blocked {
+                reason: "dirty_checkout"
+            }
+        );
+    }
+
+    // 5. GitLab (non-default host + subgroup), Forgejo exact-host login, and Gerrit revision
+    // observations: exact head matches pass; malformed/stale/Gerrit-submit refuse.
+    {
+        use orchestrator_git::fleet_forge::{
+            gitlab_mr_view_argv, parse_forgejo_observation, parse_gerrit_observation,
+            parse_gitlab_mr_observation, validate_forge_merge_request, ForgeChangeState,
+        };
+
+        let argv = gitlab_mr_view_argv("gitlab.corp.internal", "org/sub/repo", 17);
+        assert_eq!(
+            argv,
+            vec![
+                "glab",
+                "mr",
+                "view",
+                "17",
+                "-R",
+                "https://gitlab.corp.internal/org/sub/repo",
+                "-F",
+                "json"
+            ]
+        );
+        let gl_ok = parse_gitlab_mr_observation(
+            "gitlab.corp.internal",
+            "org/sub/repo",
+            17,
+            r#"{"iid":17,"sha":"abc123","state":"opened","head_pipeline":{"sha":"abc123","status":"success"}}"#,
+        )
+        .unwrap();
+        assert!(gl_ok.checks_green);
+        assert!(validate_forge_merge_request(&gl_ok, "abc123").is_ok());
+        assert_eq!(
+            validate_forge_merge_request(&gl_ok, "stale000"),
+            Err("stale_head")
+        );
+        let gl_stale_pipe = parse_gitlab_mr_observation(
+            "gitlab.corp.internal",
+            "org/sub/repo",
+            17,
+            r#"{"iid":17,"sha":"abc123","state":"opened","head_pipeline":{"sha":"old999","status":"success"}}"#,
+        )
+        .unwrap();
+        assert!(!gl_stale_pipe.checks_green);
+
+        let fj = parse_forgejo_observation(
+            "code.example.org",
+            "team/app",
+            9,
+            r#"[{"url":"https://code.example.org"}]"#,
+            r#"{"index":9,"state":"open","merged":false,"head":{"sha":"def456"},"checks_status":"success"}"#,
+        )
+        .unwrap();
+        assert!(validate_forge_merge_request(&fj, "def456").is_ok());
+        assert!(parse_forgejo_observation(
+            "other.example.org",
+            "team/app",
+            9,
+            r#"[{"url":"https://code.example.org"}]"#,
+            r#"{"index":9,"state":"open","merged":false,"head":{"sha":"def456"},"checks_status":"success"}"#,
+        )
+        .is_err());
+
+        let gerrit = parse_gerrit_observation(
+            "gerrit.corp.internal",
+            "platform/core",
+            42,
+            ")]}'\n{\"_number\":42,\"status\":\"NEW\",\"current_revision\":\"rev999\",\"labels\":{\"Verified\":{\"approved\":{}}}}",
+        )
+        .unwrap();
+        assert_eq!(gerrit.state, ForgeChangeState::Open);
+        assert!(gerrit.checks_green);
+        assert_eq!(
+            validate_forge_merge_request(&gerrit, "rev999"),
+            Err("gerrit_submit_refused")
+        );
+    }
+
+    // 6. Scout report decision inventory: fails archive with `[]` or partial IDs, succeeds with
+    // exact durable IDs, and a third later question invalidates the attestation.
+    {
+        use orchestrator_core::contract::{
+            AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind,
+            VerificationPolicy,
+        };
+        use orchestrator_core::permission::PermissionLevel;
+        use orchestrator_store::QuestionRaiser;
+
+        let scout = "scout-inv-09";
+        let scout_contract = TaskContract {
+            id: scout.into(),
+            project_id: ALPHA.into(),
+            parent_id: None,
+            title: None,
+            objective: "Scout architecture".into(),
+            kind: TaskKind::Investigate,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::ReportOnly,
+            autonomy: AutonomyPolicy::ReadOnly,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: PermissionLevel::Restricted,
+            work_item: None,
+            execution_target: Some(ExecutionTarget::Local),
+        };
+        api.store
+            .create(
+                &scout_contract,
+                &crate::base_resolver::test_assignment(&scout_contract),
+            )
+            .unwrap();
+        api.store.transition(scout, TaskEvent::Admit).unwrap();
+        api.store
+            .transition(scout, TaskEvent::ExecutionStarted)
+            .unwrap();
+        api.store
+            .transition(scout, TaskEvent::CandidateReady)
+            .unwrap();
+        api.store
+            .transition(scout, TaskEvent::VerificationOutcome { passed: true })
+            .unwrap();
+        api.store
+            .capture_task_report(
+                scout,
+                "a-s1",
+                "Scout findings.",
+                false,
+                "2026-11-29T19:00:00Z",
+            )
+            .unwrap();
+        let q1 = api
+            .store
+            .raise_question(
+                "q-s1",
+                scout,
+                "Pick DB?",
+                &[],
+                Some("db"),
+                QuestionRaiser::Worker,
+            )
+            .unwrap()
+            .id;
+        let q2 = api
+            .store
+            .raise_question(
+                "q-s2",
+                scout,
+                "Pick cache?",
+                &[],
+                Some("cache"),
+                QuestionRaiser::Worker,
+            )
+            .unwrap()
+            .id;
+        assert!(matches!(
+            call(
+                &api,
+                "tasks.archive",
+                json!({"task_ids": [scout], "idempotency_key": "inv-arch-0"})
+            ),
+            Err(RpcError::Conflict)
+        ));
+        assert!(matches!(
+            call(
+                &api,
+                "reports.inventory",
+                json!({"task_id": scout, "decision_ids": [], "idempotency_key": "inv-empty"})
+            ),
+            Err(RpcError::InvalidParams)
+        ));
+        assert!(matches!(
+            call(
+                &api,
+                "reports.inventory",
+                json!({"task_id": scout, "decision_ids": [q1], "idempotency_key": "inv-partial"})
+            ),
+            Err(RpcError::InvalidParams)
+        ));
+
+        let attested = call(
+            &api,
+            "reports.inventory",
+            json!({"task_id": scout, "decision_ids": [q1, q2], "idempotency_key": "inv-full"}),
+        )
+        .unwrap();
+        assert_eq!(
+            attested["inventory"]["decision_ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(!api.store.report_needs_current_inventory(scout).unwrap());
+
+        api.store
+            .raise_question(
+                "q-s3",
+                scout,
+                "Pick queue?",
+                &[],
+                Some("queue"),
+                QuestionRaiser::Worker,
+            )
+            .unwrap();
+        assert!(matches!(
+            call(
+                &api,
+                "tasks.archive",
+                json!({"task_ids": [scout], "idempotency_key": "inv-arch-stale"})
+            ),
+            Err(RpcError::Conflict)
+        ));
+    }
+}

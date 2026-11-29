@@ -70,32 +70,60 @@ pub fn validate_rules(text: &str) -> Result<(), RulesError> {
 
 /// Renders the `=== USER RULES ===` block when at least one non-empty rule set is present.
 pub fn render(global: Option<&str>, project: Option<(&str, &str)>) -> Option<String> {
+    let projects: Vec<(&str, &str)> = project.into_iter().collect();
+    render_all(global, &projects, &[])
+}
+
+/// Renders the `=== USER RULES ===` block across global rules, zero or more project rules,
+/// and explicit user-written standing directives (firstmate cutover step 4).
+pub fn render_all(
+    global: Option<&str>,
+    projects: &[(&str, &str)],
+    directives: &[(&str, &str)],
+) -> Option<String> {
     let global = global.map(str::trim).filter(|text| !text.is_empty());
-    let project = project.and_then(|(label, rules)| {
-        let rules = rules.trim();
-        (!rules.is_empty()).then_some((label.trim(), rules))
-    });
-    if global.is_none() && project.is_none() {
+    let projects: Vec<(&str, &str)> = projects
+        .iter()
+        .filter_map(|(label, rules)| {
+            let rules = rules.trim();
+            (!rules.is_empty()).then_some((label.trim(), rules))
+        })
+        .collect();
+    let directives: Vec<(&str, &str)> = directives
+        .iter()
+        .filter_map(|(key, text)| {
+            let text = text.trim();
+            (!text.is_empty()).then_some((key.trim(), text))
+        })
+        .collect();
+    if global.is_none() && projects.is_empty() && directives.is_empty() {
         return None;
     }
 
-    let mut sections = Vec::with_capacity(5);
+    let mut sections = Vec::with_capacity(3 + projects.len() + usize::from(!directives.is_empty()));
     sections.push(RULES_BEGIN.to_owned());
     sections.push(INTRO.to_owned());
     if let Some(rules) = global {
         sections.push(format!("Global rules:\n{rules}"));
     }
-    if let Some((label, rules)) = project {
+    for (label, rules) in projects {
         if label.is_empty() {
             sections.push(format!("Project rules:\n{rules}"));
         } else {
             sections.push(format!("Project rules ({label}):\n{rules}"));
         }
     }
+    if !directives.is_empty() {
+        let mut lines = Vec::with_capacity(directives.len() + 1);
+        lines.push("Saved user directives:".to_owned());
+        for (key, text) in directives {
+            lines.push(format!("- [{key}] {text}"));
+        }
+        sections.push(lines.join("\n"));
+    }
     sections.push(RULES_END.to_owned());
     Some(sections.join("\n"))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,6 +9,35 @@ use serde::{Deserialize, Serialize};
 /// External/credentialed CLIs guarded by default until the user grants time-bound permission.
 pub const GUARDED_CLIS: &[&str] = &["gh", "az", "gcloud", "aws", "kubectl", "terraform"];
 
+/// Role for explicit CLI access projection (firstmate cutover step 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliRole {
+    Global,
+    WorkstreamCoordinator,
+    ProjectCoordinator,
+    Worker,
+    Reviewer,
+}
+
+impl CliRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::WorkstreamCoordinator => "workstream_coordinator",
+            Self::ProjectCoordinator => "project_coordinator",
+            Self::Worker => "worker",
+            Self::Reviewer => "reviewer",
+        }
+    }
+
+    /// Roles that never receive direct external/credentialed CLI grants unless explicitly
+    /// elevated: reviewers are always read-only verification agents and never run guarded CLIs.
+    pub const fn denies_all_guarded_clis(self) -> bool {
+        matches!(self, Self::Reviewer)
+    }
+}
+
 /// Maximum length in characters for a project code (`p-xxxxxxxx`).
 pub const MAX_PROJECT_CODE_CHARS: usize = 128;
 
@@ -277,6 +306,31 @@ impl CliGuardPolicy {
             denied_clis,
             allowed_clis,
         }
+    }
+
+    /// Projects explicit CLI access for a specific role (firstmate cutover step 7).
+    /// - `Reviewer` always denies all guarded CLIs regardless of machine/project grants.
+    /// - `Global`, `WorkstreamCoordinator`, `ProjectCoordinator`, and `Worker` only receive
+    ///   guarded CLIs explicitly covered by an active, unrevoked grant in their scope.
+    pub fn project_for_role(
+        &self,
+        role: CliRole,
+        grants: &[CliGrant],
+        project_code: Option<&str>,
+        now_ms: u64,
+    ) -> CliGuardProjection {
+        if role.denies_all_guarded_clis() {
+            return CliGuardProjection {
+                denied_clis: self.guarded.clone(),
+                allowed_clis: Vec::new(),
+            };
+        }
+        let scoped_code = match role {
+            CliRole::Global | CliRole::WorkstreamCoordinator => None,
+            CliRole::ProjectCoordinator | CliRole::Worker => project_code,
+            CliRole::Reviewer => None,
+        };
+        self.project(grants, scoped_code, now_ms)
     }
 }
 

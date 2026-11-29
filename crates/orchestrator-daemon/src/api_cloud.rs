@@ -1427,7 +1427,9 @@ fn submit_with_retries<U: Uploader>(
         Err(LaunchFailure::Refused(
             CloudRefusal::SubmitAttemptsExhausted { .. } | CloudRefusal::SubmitRejected { .. }
         ))
-    ) && store.cloud_outcome_unknown(task_id).map_err(map_store_error)?
+    ) && store
+        .cloud_outcome_unknown(task_id)
+        .map_err(map_store_error)?
     {
         return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
     }

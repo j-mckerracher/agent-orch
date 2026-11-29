@@ -585,3 +585,144 @@ fn an_approved_brief_and_commitment_from_a_user_turn_write_the_conversations_doc
     assert_eq!(resolved["proposal"]["state"], "executed", "{resolved}");
     assert!(texts(&list(&api, "commitment", "global")).is_empty());
 }
+
+#[test]
+fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
+    let (_directory, api) = new_api();
+    let proj_a = "/repo/alpha-04";
+    let proj_b = "/repo/beta-04";
+    for (idx, p) in [proj_a, proj_b].into_iter().enumerate() {
+        api.store
+            .register_project(&orchestrator_core::records::Project {
+                id: p.into(),
+                root_path: p.into(),
+                settings: json!({}),
+            })
+            .unwrap();
+        call(
+            &api,
+            "coordinator.restore",
+            json!({"project_id": p, "idempotency_key": format!("rest-04-{idx}")}),
+        )
+        .unwrap();
+    }
+    let ws = create_workstream(&api, "ws-04", "ws-04-key");
+    // Global rule + project rules on both A and B.
+    call(
+        &api,
+        "settings.set",
+        json!({
+            "idempotency_key": "rules-global-04",
+            "orchestrator_rules": "Always keep PRs under 300 lines."
+        }),
+    )
+    .unwrap();
+    for (p, rule_text) in [
+        (proj_a, "Run cargo clippy before finishing."),
+        (proj_b, "Never touch legacy migrations."),
+    ] {
+        api.store
+            .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+                project_id: p.to_owned(),
+                mode: "local-only".to_owned(),
+                base_branch: None,
+                branch_prefix: None,
+                checks: Vec::new(),
+                focused_checks: Vec::new(),
+                merge_method: "squash".to_owned(),
+                agent: None,
+                rules: Some(rule_text.to_owned()),
+                updated_at: String::new(),
+                cloud_execution: false,
+            })
+            .unwrap();
+    }
+    // Save user directives in global and workstream scopes.
+    call(
+        &api,
+        "memory.set",
+        set(
+            "preference",
+            "global",
+            "no-force-push",
+            "Never force-push main.",
+            "dir-g-1",
+        ),
+    )
+    .unwrap();
+    call(
+        &api,
+        "memory.set",
+        set(
+            "preference",
+            &format!("workstream:{ws}"),
+            "ws-style",
+            "Prefer boring synchronous code.",
+            "dir-ws-1",
+        ),
+    )
+    .unwrap();
+
+    // Link tasks from both projects into the workstream.
+    for (idx, p) in [(1, proj_a), (2, proj_b)] {
+        let task = orchestrator_core::contract::TaskContract {
+            id: format!("t-04-{idx}"),
+            project_id: p.into(),
+            parent_id: None,
+            objective: "Do work".into(),
+            kind: orchestrator_core::contract::TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: orchestrator_core::contract::VerificationPolicy::None,
+            delivery: orchestrator_core::contract::DeliveryPolicy::LocalReview,
+            autonomy: orchestrator_core::contract::AutonomyPolicy::WorkspaceWrites,
+            max_retries: 1,
+            max_repairs: 0,
+            model_selection: None,
+            permission: PermissionLevel::Restricted,
+            work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+            title: None,
+        };
+        api.store
+            .create(&task, &crate::base_resolver::test_assignment(&task))
+            .unwrap();
+        api.store.link_task(&ws, &task.id, None).unwrap();
+    }
+
+    // Global turn gets global rules + global user directive, NOT workstream-local directive.
+    let global_rules =
+        super::conversation_runtime::turn_rules(&api.store, &ConversationTarget::Global).unwrap();
+    assert!(global_rules.contains("Always keep PRs under 300 lines."));
+    assert!(global_rules.contains("[no-force-push] Never force-push main."));
+    assert!(!global_rules.contains("Prefer boring synchronous code."));
+
+    // Multi-project workstream turn gets global rules, BOTH project rules, global directive, and local directive.
+    let ws_rules = super::conversation_runtime::turn_rules(
+        &api.store,
+        &ConversationTarget::Workstream(ws.clone()),
+    )
+    .unwrap();
+    assert!(ws_rules.contains("Always keep PRs under 300 lines."));
+    assert!(ws_rules.contains("Run cargo clippy before finishing."));
+    assert!(ws_rules.contains("Never touch legacy migrations."));
+    assert!(ws_rules.contains("[no-force-push] Never force-push main."));
+    assert!(ws_rules.contains("[ws-style] Prefer boring synchronous code."));
+
+    // Removing the directive immediately drops it from future turns.
+    call(
+        &api,
+        "memory.remove",
+        json!({
+            "kind": "preference",
+            "scope": format!("workstream:{ws}"),
+            "key": "ws-style",
+            "idempotency_key": "dir-ws-rm"
+        }),
+    )
+    .unwrap();
+    let ws_rules_after =
+        super::conversation_runtime::turn_rules(&api.store, &ConversationTarget::Workstream(ws))
+            .unwrap();
+    assert!(!ws_rules_after.contains("Prefer boring synchronous code."));
+}

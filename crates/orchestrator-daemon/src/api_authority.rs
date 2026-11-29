@@ -210,18 +210,27 @@ impl DaemonApi {
                 }
             }
             Action::CoordinatorRoute(route) => {
-                let Some(project) = project_id_for_code(&self.store, &route.project) else {
-                    return Ok(false);
-                };
-                if self
-                    .store
-                    .coordinator_scope(&project)
-                    .map_err(|_| ())?
-                    .removed
-                {
+                if let Some(code) = &route.project {
+                    let Some(project) = project_id_for_code(&self.store, code) else {
+                        return Ok(false);
+                    };
+                    if self
+                        .store
+                        .coordinator_scope(&project)
+                        .map_err(|_| ())?
+                        .removed
+                    {
+                        return Ok(false);
+                    }
+                    project
+                } else if let Some(workstream_id) = &route.workstream_id {
+                    let active = self.store.get_workstream(workstream_id).is_ok_and(|ws| {
+                        ws.state != orchestrator_core::workstream::WorkstreamState::Archived
+                    });
+                    return Ok(active);
+                } else {
                     return Ok(false);
                 }
-                project
             }
             Action::WorkstreamLinkTask(link) => match self.task_project(&link.task_id)? {
                 Some(project) => project,
