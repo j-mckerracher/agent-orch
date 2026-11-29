@@ -529,10 +529,7 @@ mod tests {
     fn cloud_execution_needs_a_pull_request_mode() {
         let mut row = ProjectDefaultsRow::local("p1");
         row.cloud_execution = true;
-        assert_eq!(
-            validate(&row),
-            Err(ProjectDefaultsError::CloudNeedsPullRequestMode)
-        );
+        assert_eq!(validate(&row), Err(ProjectDefaultsError::CloudNeedsPullRequestMode));
         row.mode = "direct-pr".to_owned();
         assert_eq!(validate(&row), Ok(()));
     }

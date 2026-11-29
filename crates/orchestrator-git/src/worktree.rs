@@ -1363,19 +1363,13 @@ mod tests {
         // Configured after the setup commits, so only the reset can reach it.
         let marker = tmp.path().join("filter-ran");
         let smudge = format!("touch '{}'; exit 1", marker.display());
-        git(
-            repo.path(),
-            &["config", "filter.broken.smudge", smudge.as_str()],
-        );
+        git(repo.path(), &["config", "filter.broken.smudge", smudge.as_str()]);
         git(repo.path(), &["config", "filter.broken.required", "true"]);
 
         reset_slot_to(wt.path(), wt.branch(), &target).unwrap();
 
         assert!(!marker.exists(), "the configured filter ran");
-        assert_eq!(
-            std::fs::read_to_string(wt.path().join("a.txt")).unwrap(),
-            "two\n"
-        );
+        assert_eq!(std::fs::read_to_string(wt.path().join("a.txt")).unwrap(), "two\n");
     }
 
     #[test]
@@ -1401,15 +1395,9 @@ mod tests {
 
         let error = reset_slot_to(wt.path(), wt.branch(), &target).unwrap_err();
 
-        assert!(
-            matches!(error, Error::AttributesNotNeutralised { .. }),
-            "{error:?}"
-        );
+        assert!(matches!(error, Error::AttributesNotNeutralised { .. }), "{error:?}");
         assert_eq!(git(wt.path(), &["rev-parse", "HEAD"]), start);
-        assert_eq!(
-            std::fs::read_to_string(wt.path().join("base.txt")).unwrap(),
-            "base\n"
-        );
+        assert_eq!(std::fs::read_to_string(wt.path().join("base.txt")).unwrap(), "base\n");
     }
 
     #[test]

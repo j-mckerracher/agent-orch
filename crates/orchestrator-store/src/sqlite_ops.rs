@@ -2311,10 +2311,7 @@ impl SqliteStore {
         if states.is_empty() {
             return Ok(0);
         }
-        let states = states
-            .iter()
-            .map(encode)
-            .collect::<Result<Vec<String>, StoreError>>()?;
+        let states = states.iter().map(encode).collect::<Result<Vec<String>, StoreError>>()?;
         let placeholders = vec!["?"; states.len()].join(", ");
         // Safe to assert: `placeholders` holds only `?` marks, and every state is bound.
         let sql = sqlx::AssertSqlSafe(format!(
@@ -2881,22 +2878,14 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(
-            store.count_tasks_in_states(&[TaskState::Queued]).unwrap(),
-            2
-        );
+        assert_eq!(store.count_tasks_in_states(&[TaskState::Queued]).unwrap(), 2);
         assert_eq!(
             store
                 .count_tasks_in_states(&[TaskState::Queued, TaskState::Running])
                 .unwrap(),
             3
         );
-        assert_eq!(
-            store
-                .count_tasks_in_states(&[TaskState::Succeeded])
-                .unwrap(),
-            0
-        );
+        assert_eq!(store.count_tasks_in_states(&[TaskState::Succeeded]).unwrap(), 0);
         assert_eq!(store.count_tasks_in_states(&[]).unwrap(), 0);
     }
 }

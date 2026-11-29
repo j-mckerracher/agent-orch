@@ -210,10 +210,7 @@ pub struct WorktreeMark {
 /// it matches the check before, so the first check only records it and counts as activity.
 pub fn fold_worktree(previous: Option<WorktreeMark>, fingerprint: Option<u64>) -> WorktreeMark {
     match fingerprint {
-        None => WorktreeMark {
-            fingerprint: None,
-            held_still: true,
-        },
+        None => WorktreeMark { fingerprint: None, held_still: true },
         Some(fingerprint) => WorktreeMark {
             fingerprint: Some(fingerprint),
             held_still: previous.and_then(|mark| mark.fingerprint) == Some(fingerprint),
@@ -722,9 +719,7 @@ mod tests {
     fn between_due_checks_the_worktree_is_not_read() {
         let carried = fold_worktree(None, Some(7));
         let (mark, checked) =
-            advance_worktree(Some(carried), false, || -> Result<Option<u64>, ()> {
-                panic!("read")
-            });
+            advance_worktree(Some(carried), false, || -> Result<Option<u64>, ()> { panic!("read") });
         assert_eq!(mark, Some(carried));
         assert!(!checked);
     }
@@ -733,10 +728,7 @@ mod tests {
     fn a_due_check_folds_the_fingerprint_and_holds_still_on_the_second_match() {
         let (first, checked) = advance_worktree(None, true, || Ok::<_, ()>(Some(7)));
         assert!(checked);
-        assert!(
-            !first.unwrap().held_still,
-            "the first check counts as activity"
-        );
+        assert!(!first.unwrap().held_still, "the first check counts as activity");
         let (second, _) = advance_worktree(first, true, || Ok::<_, ()>(Some(7)));
         assert!(second.unwrap().held_still);
         let (changed, _) = advance_worktree(second, true, || Ok::<_, ()>(Some(8)));

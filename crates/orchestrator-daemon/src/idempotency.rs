@@ -306,9 +306,7 @@ mod tests {
         assert_eq!(conflict, Err(RpcError::IdempotencyConflict));
 
         let claim = fingerprint("tasks.submit", &params).unwrap();
-        store
-            .begin_idempotency("key-2", "tasks.submit", &claim)
-            .unwrap();
+        store.begin_idempotency("key-2", "tasks.submit", &claim).unwrap();
         let in_progress = run_guarded(
             &store,
             &gate,
