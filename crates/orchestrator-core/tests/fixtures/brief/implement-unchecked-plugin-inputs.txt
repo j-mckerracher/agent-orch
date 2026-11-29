@@ -16,7 +16,7 @@ You run directly in the user's directory, not in a copy. Change only what the ta
 - Permission level: restricted.
 - Shell: yes, with no permission checks. Local git works in your working copy. Still never push or open a pull request.
 - Working directory: the user's project, not a copy.
-- Workflow agent plugin: a copy at /data/task-status/t-1/1/plugin. Edits there affect only this attempt.
+- Workflow agent plugin: a copy at /data/task-status/t-1/1/plugin (workflow-router skill: /data/task-status/t-1/1/plugin/workflow-router/SKILL.md). Edits there affect only this attempt.
 - Input files your task names, copied so you can read them (read the copy, not the original):
   - /Users/me/notes/spec.md -> /data/task-status/t-1/1/inputs/spec.md
 
@@ -25,6 +25,7 @@ You run directly in the user's directory, not in a copy. Change only what the ta
 - If you hit the same obstacle twice, report `blocked` (see Status) and end your turn.
 - If the work needs a decision above you (a product choice, or anything destructive or irreversible), report `needs-decision` with the question and end your turn.
 - Report failures plainly. Never claim a check passed unless you ran it.
+- Never search `/` or the user's home directory (for example `find /`, `find ~`, or scanning `$HOME`); stay inside your working directory and the exact paths named in this brief.
 
 ## Project memory
 A project's AGENTS.md or CLAUDE.md is read by every agent session in that project. Edit one only to correct text that is wrong, including text your own change made wrong. Never add to it because something is missing.

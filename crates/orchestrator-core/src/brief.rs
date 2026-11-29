@@ -33,6 +33,7 @@ const RULES: &str = "\
 - If the work needs a decision above you (a product choice, or anything destructive or \
 irreversible), report `needs-decision` with the question and end your turn.
 - Report failures plainly. Never claim a check passed unless you ran it.
+- Never search `/` or the user's home directory (for example `find /`, `find ~`, or scanning `$HOME`); stay inside your working directory and the exact paths named in this brief.
 
 ## Project memory
 A project's AGENTS.md or CLAUDE.md is read by every agent session in that project. Edit one \
@@ -217,8 +218,10 @@ fn environment_section(env: &Environment<'_>) -> String {
     }
     if let Some(plugin) = env.plugin_dir {
         section.push_str(&format!(
-            "- Workflow agent plugin: a copy at {}. Edits there affect only this attempt.\n",
-            plugin.display()
+            "- Workflow agent plugin: a copy at {} (workflow-router skill: {}). Edits there affect \
+             only this attempt.\n",
+            plugin.display(),
+            plugin.join("workflow-router/SKILL.md").display()
         ));
     }
     if !env.inputs.is_empty() {
@@ -646,7 +649,10 @@ mod tests {
         assert!(text.contains("- Permission level: restricted."));
         assert!(text.contains("- Shell: none. You cannot run commands, tests or git"));
         assert!(text.contains("- Working copy: /wt/slot-1."));
-        assert!(text.contains("- Workflow agent plugin: a copy at /data/task-status/t-1/1/plugin."));
+        assert!(text.contains(
+            "- Workflow agent plugin: a copy at /data/task-status/t-1/1/plugin \
+             (workflow-router skill: /data/task-status/t-1/1/plugin/workflow-router/SKILL.md)."
+        ));
         assert!(
             text.contains("  - /Users/me/notes/spec.md -> /data/task-status/t-1/1/inputs/spec.md")
         );
