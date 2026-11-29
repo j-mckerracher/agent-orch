@@ -271,6 +271,8 @@ receipt holds the pull request, so a second grant finds it. The user opens every
 by hand. The poller finds it by its head branch name (`gh pr list --head`). A pull request from a
 fork is refused (`cross_repo`) and is never bound to a task.
 
+**Known limit (pull request create).** A lost create reply after a destination drift and a replacement grant ends the receipt as `approval_ambiguous`. The receipt does not record the approval that authorized the push, and both granted approvals match it. That outcome is safe: no second pull request is created, and the receipt is terminal and visible. Recording the authorizing approval id on the receipt (a migration) is the fix if it ever occurs.
+
 - **Reads.** The poller checks each bound task on an interval: 120 seconds while work is busy, 600
   seconds when idle, at most 20 calls per tick, and a backoff capped at 15 minutes. A rate-limit
   answer pauses it for 15 minutes. `pulls.list` is read only. `pulls.refresh` is read only and

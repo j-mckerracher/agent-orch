@@ -18,6 +18,10 @@ serde_json = "=1.0.154"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
+[target.'cfg(unix)'.dependencies]
+# Signals a bounded child's process group on timeout; the same pin as orchestrator-agents.
+libc = "=0.2.191"
+
 
 [dev-dependencies]
 tempfile = "=3.27.0"

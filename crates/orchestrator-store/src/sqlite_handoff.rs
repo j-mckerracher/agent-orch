@@ -321,15 +321,21 @@ impl SqliteStore {
     /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
     /// approval that is not granted for exactly that action, so a withdrawal or a changed destination
     /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
+    /// `delivery` is the destination a pull request is created for, with the configured base as the caller
+    /// read it. The receipt moves only while the project is unarchived, has a delivery mode, and still has
+    /// that configured base. `None` records a pull request that already exists, which no later check can undo.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
         run_id: &str,
         attempt: u32,
         grant: Option<(&str, &ApprovalAction)>,
+        delivery: Option<(&str, Option<&str>)>,
     ) -> Result<bool, StoreError> {
         let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
         let grant = grant.map(|(approval_id, action)| (approval_id.to_owned(), action.clone()));
+        let delivery =
+            delivery.map(|(base, observed)| (base.to_owned(), observed.map(str::to_owned)));
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             read_receipt(&mut transaction, &task_id, &run_id, attempt)
@@ -357,7 +363,35 @@ impl SqliteStore {
                     })
                 }
             };
-            if discarded || !granted {
+            // The create path publishes to `delivery`, so the project must still be unarchived, with a delivery
+            // mode, and with the configured base the caller read. A base set, changed or cleared since that read is
+            // a change: the grant waits for a new one. Checked here, with the grant, so a change committed after the
+            // caller's read is seen.
+            let delivery_ok = match &delivery {
+                None => true,
+                Some((base, observed)) => {
+                    let project: Option<(Option<String>, Option<String>, Option<String>)> =
+                        sqlx::query_as(
+                            "SELECT p.archived_at, d.mode, d.base_branch FROM tasks t \
+                             JOIN projects p ON p.id = t.project_id \
+                             LEFT JOIN project_defaults d ON d.project_id = p.id \
+                             WHERE t.id = ?",
+                        )
+                        .bind(task_id.as_str())
+                        .fetch_optional(&mut *transaction)
+                        .await?;
+                    match project {
+                        None => false,
+                        Some((archived, mode, configured)) => {
+                            archived.is_none()
+                                && !matches!(mode.as_deref(), None | Some("local-only"))
+                                && configured.as_deref() == observed.as_deref()
+                                && observed.as_deref().is_none_or(|named| named == base.as_str())
+                        }
+                    }
+                }
+            };
+            if discarded || !granted || !delivery_ok {
                 transaction.rollback().await?;
                 return Ok(false);
             }
@@ -475,6 +509,55 @@ impl SqliteStore {
                     Ok::<_, StoreError>((row.try_get::<i64, _>("rowid")?, handoff_from_row(row)?))
                 })
                 .collect()
+        })
+    }
+
+    /// The page of returned receipts after `after_rowid`, with their rowids: `adopted` past version 2, so a
+    /// create was made and nothing reached the host as a pull request when it returned. Keyset paging, as above.
+    pub fn returned_receipt_page(
+        &self,
+        after_rowid: i64,
+    ) -> Result<Vec<(i64, HandoffReceipt)>, StoreError> {
+        let state = HandoffState::Adopted.as_str();
+        let limit = i64::try_from(HANDOFF_PAGE_SIZE).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `HANDOFF_COLUMNS` is a fixed list of column names; the rest is bound.
+                "SELECT rowid, {HANDOFF_COLUMNS} FROM handoff_receipts \
+                 WHERE state = ? AND version > 2 AND rowid > ? ORDER BY rowid LIMIT ?"
+            )))
+            .bind(state)
+            .bind(after_rowid)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter()
+                .map(|row| {
+                    Ok::<_, StoreError>((row.try_get::<i64, _>("rowid")?, handoff_from_row(row)?))
+                })
+                .collect()
+        })
+    }
+
+    /// Pending receipts, and adopted receipts that never issued, of tasks the user discarded, oldest first,
+    /// up to one page. A returned receipt (adopted past version 2) may have a pull request behind it, so it
+    /// is left out: a discarded task's withdrawal settles only receipts that never reached a push.
+    pub fn discarded_unissued_receipts(&self) -> Result<Vec<HandoffReceipt>, StoreError> {
+        let limit = i64::try_from(HANDOFF_PAGE_SIZE).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `HANDOFF_COLUMNS` is a fixed list of column names; the rest is bound.
+                "SELECT {HANDOFF_COLUMNS} FROM handoff_receipts AS r \
+                 WHERE (r.state = ? OR (r.state = ? AND r.version <= 2)) \
+                 AND EXISTS (SELECT 1 FROM task_discards AS d WHERE d.task_id = r.task_id) \
+                 ORDER BY r.rowid LIMIT ?"
+            )))
+            .bind(HandoffState::Pending.as_str())
+            .bind(HandoffState::Adopted.as_str())
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter().map(handoff_from_row).collect()
         })
     }
 }

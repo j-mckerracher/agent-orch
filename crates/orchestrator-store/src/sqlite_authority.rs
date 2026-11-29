@@ -324,6 +324,8 @@ impl SqliteStore {
     /// `Failed`, `VerificationFailed` or `Cancelled` is refused with
     /// [`ArchiveError::NotFinished`]; an unknown one fails with `RecordNotFound`. Nothing on
     /// disk changes: the task's branch stays.
+    /// A create that may have pushed (`pr_pending`, or `adopted` after a return) refuses the discard with
+    /// [`ArchiveError::CreateUnresolved`] until the create settles.
     pub fn discard_task_candidate(&self, task_id: &str) -> Result<bool, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
@@ -339,6 +341,17 @@ impl SqliteStore {
             let state: TaskState = serde_json::from_str(&state)?;
             if !finished(state) {
                 return Err(StoreError::from(ArchiveError::NotFinished));
+            }
+            // A create that may have pushed keeps the candidate in the open until it settles.
+            let unresolved: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM handoff_receipts WHERE task_id = ? \
+                 AND (state = 'pr_pending' OR (state = 'adopted' AND version > 2))",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if unresolved > 0 {
+                return Err(StoreError::from(ArchiveError::CreateUnresolved));
             }
             let written = sqlx::query(
                 "INSERT INTO task_discards (task_id, discarded_by) VALUES (?, 'user') \

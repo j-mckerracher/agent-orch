@@ -102,7 +102,8 @@ pub fn default_branch(repository: &Repository, remote: &str) -> Result<Option<St
 /// The one URL `remote` fetches from and pushes to, when there is exactly one of each and they are
 /// the same. Git pushes to every push URL, so any other shape is refused (`None`). The URL is then
 /// pinned for the run: the reads and the push use it, not the remote's name, whose configuration may
-/// change while the run waits on the host.
+/// change while the run waits on the host. A rewrite rule that matches the URL is refused too: git
+/// would apply it again to the URL the push names, and send the write elsewhere.
 pub fn single_endpoint(repository: &Repository, remote: &str) -> Result<Option<String>, Error> {
     let fetch = git_bounded(
         "remote_fetch_url",
@@ -116,7 +117,39 @@ pub fn single_endpoint(repository: &Repository, remote: &str) -> Result<Option<S
         &["remote", "get-url", "--push", "--all", remote],
         READ_TIMEOUT,
     )?;
-    Ok((fetch.lines().count() == 1 && push == fetch).then_some(fetch))
+    let prefixes = rewrite_prefixes(repository)?;
+    let pinned = fetch.lines().count() == 1
+        && push == fetch
+        && !prefixes
+            .iter()
+            .any(|prefix| fetch.starts_with(prefix.as_str()));
+    Ok(pinned.then_some(fetch))
+}
+
+/// The prefixes of the `insteadOf` and `pushInsteadOf` rules in the repository's configuration. Git prints
+/// each rule as a NUL-terminated record, `key NEWLINE value`, so a subsection name with a space still parses.
+fn rewrite_prefixes(repository: &Repository) -> Result<Vec<String>, Error> {
+    let records = match git_bounded(
+        "remote_rewrites",
+        repository.path(),
+        &[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^url\..*\.(push)?insteadof$",
+        ],
+        READ_TIMEOUT,
+    ) {
+        Ok(records) => records,
+        // `git config` exits 1 when no key matches, which means there are no rules.
+        Err(Error::Git { status, .. }) if status.code() == Some(1) => String::new(),
+        Err(error) => return Err(error),
+    };
+    Ok(records
+        .split('\0')
+        .filter_map(|record| record.split_once('\n').map(|(_, prefix)| prefix.to_owned()))
+        .filter(|prefix| !prefix.is_empty())
+        .collect())
 }
 
 /// The commit the work tree at `worktree` has checked out.
@@ -139,10 +172,13 @@ pub fn push_new_branch(
     match (pushed, read) {
         (_, Err(_)) => Err(PushError::Unknown),
         (_, Ok(Some(head))) if head == sha => Ok(()),
-        (_, Ok(Some(_))) => Err(PushError::BranchExists),
+        (Err(error), Ok(Some(_))) if known_not_landed(&error, branch) => {
+            Err(PushError::BranchExists)
+        }
+        (_, Ok(Some(_))) => Err(PushError::Unknown),
         (Ok(()), Ok(None)) => Err(PushError::Unknown),
         (Err(error), Ok(None)) => {
-            if known_not_landed(&error) {
+            if known_not_landed(&error, branch) {
                 Err(PushError::Git(error))
             } else {
                 Err(PushError::Unknown)
@@ -151,26 +187,40 @@ pub fn push_new_branch(
     }
 }
 
-/// Whether a failed push is known not to have landed: git never started, or git's own words say the
-/// remote refused the update. Any other failure, such as a connection dropped after the update was
-/// sent, may have landed, so its outcome is unknown.
-fn known_not_landed(error: &Error) -> bool {
-    const REFUSALS: [&str; 6] = [
-        "rejected",
-        "denied",
-        "declined",
-        "protected branch",
-        "stale info",
-        "non-fast-forward",
-    ];
+/// Whether a failed push is known not to have landed: git never started, or git printed a status line
+/// that refuses `branch`. Any other failure may have landed, so its outcome is unknown.
+fn known_not_landed(error: &Error, branch: &str) -> bool {
     match error {
         Error::GitSpawn { .. } => true,
-        Error::Git { stderr, .. } => {
-            let lowered = stderr.to_ascii_lowercase();
-            REFUSALS.iter().any(|marker| lowered.contains(marker))
-        }
+        Error::Git { stderr, .. } => refused_ref(stderr, branch),
         _ => false,
     }
+}
+
+/// Whether git's output has a status line that refuses `branch`. Git prints a refused ref as `! [rejected]`
+/// (the client refused it) or `! [remote rejected]` (the server did), then `<source> -> <destination>` and
+/// a reason. Only a line of that shape whose destination is the branch counts.
+fn refused_ref(stderr: &str, branch: &str) -> bool {
+    let full = format!("refs/heads/{branch}");
+    stderr.lines().any(|line| {
+        let Some(status) = line.trim_start().strip_prefix('!') else {
+            return false;
+        };
+        let status = status.trim_start();
+        let Some(fields) = status
+            .strip_prefix("[remote rejected]")
+            .or_else(|| status.strip_prefix("[rejected]"))
+        else {
+            return false;
+        };
+        let mut fields = fields.split_whitespace();
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(_source), Some("->"), Some(destination)) => {
+                destination == branch || destination == full
+            }
+            _ => false,
+        }
+    })
 }
 
 /// The push itself. Git refuses it while the remote branch exists, because the lease expects no
@@ -302,6 +352,48 @@ mod tests {
     }
 
     #[test]
+    fn an_endpoint_a_rewrite_rule_applies_to_is_not_pinned() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
+        let set = |key: &str, value: &str| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(["config", key, value])
+                .status()
+                .unwrap()
+                .success());
+        };
+        // The remote names an alias. `insteadOf` rewrites it to the approved URL, for fetch and push alike,
+        // and a `pushInsteadOf` rule for that URL would rewrite the push a second time, to another place.
+        set("remote.origin.url", "alias:origin");
+        set(&format!("url.{origin}.insteadOf"), "alias:");
+        set("url.file:///elsewhere/.pushInsteadOf", &origin);
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
+    }
+
+    #[test]
+    fn a_rewrite_rule_whose_name_has_a_space_still_pins_no_endpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
+        // A subsection name may hold a space. The rule sends pushes to the approved URL somewhere else.
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args([
+                "config",
+                "url.file:///elsewhere with space/.pushInsteadOf",
+                &origin
+            ])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
+    }
+
+    #[test]
     fn create_only_push_is_refused_by_git_while_the_remote_branch_exists() {
         let root = tempfile::tempdir().unwrap();
         let repo = clone_of_origin(root.path());
@@ -348,5 +440,52 @@ mod tests {
             &["config", "--add", "remote.origin.url", "/elsewhere.git"],
         );
         assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
+    }
+
+    #[test]
+    fn a_push_is_refused_only_by_a_status_line_that_names_the_branch() {
+        assert!(refused_ref(
+            " ! [rejected]        moa/x -> moa/x (stale info)\n",
+            "moa/x"
+        ));
+        assert!(refused_ref(
+            "To https://example.test/x.git\n ! [remote rejected] moa/x -> refs/heads/moa/x (hook declined)\n",
+            "moa/x"
+        ));
+        // A status line for another branch is not a refusal of this one.
+        assert!(!refused_ref(
+            " ! [rejected]        main -> main (non-fast-forward)\n",
+            "moa/x"
+        ));
+        // Text that merely contains the marker is not a status line.
+        assert!(!refused_ref("! connection to [rejected] lost\n", "moa/x"));
+        // A transport failure is not a refusal, even when the repository's name contains the word.
+        assert!(!refused_ref(
+            "fatal: the remote end hung up unexpectedly\nerror: acme/rejected-tools.git: connection reset",
+            "moa/x"
+        ));
+    }
+
+    #[test]
+    fn a_failed_push_is_known_not_to_have_landed_only_when_git_never_ran_or_refused_the_branch() {
+        assert!(known_not_landed(
+            &Error::GitSpawn {
+                step: "push_new_branch",
+                detail: "git is not installed".to_owned(),
+            },
+            "moa/x"
+        ));
+        assert!(!known_not_landed(
+            &Error::GitTimedOut {
+                step: "push_new_branch"
+            },
+            "moa/x"
+        ));
+        assert!(!known_not_landed(
+            &Error::GitInterrupted {
+                step: "push_new_branch"
+            },
+            "moa/x"
+        ));
     }
 }

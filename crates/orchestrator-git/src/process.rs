@@ -5,7 +5,9 @@
 //! child never blocks on a full pipe.
 
 use std::io::{self, Read};
-use std::process::{Command, Output, Stdio};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,6 +39,8 @@ pub(crate) fn run_bounded(
 ) -> Result<Output, RunError> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -50,13 +54,13 @@ pub(crate) fn run_bounded(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
+                kill_tree(&mut child);
                 let _ = child.wait();
                 return Err(RunError::Timeout);
             }
             Ok(None) => thread::sleep(POLL_INTERVAL),
             Err(_) => {
-                let _ = child.kill();
+                kill_tree(&mut child);
                 let _ = child.wait();
                 return Err(RunError::Failed("wait"));
             }
@@ -76,6 +80,22 @@ pub(crate) fn run_bounded(
         stdout: stdout.bytes,
         stderr: stderr.bytes,
     })
+}
+
+/// Kills a bounded child and the process group it leads, so the children it started stop with it. Off
+/// unix only the child is killed.
+#[cfg(unix)]
+fn kill_tree(child: &mut Child) {
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: a negative pid signals the process group `process_group(0)` made for this child.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+}
+
+#[cfg(not(unix))]
+fn kill_tree(child: &mut Child) {
+    let _ = child.kill();
 }
 
 struct Drained {
@@ -126,5 +146,40 @@ mod tests {
         let output = run_bounded(&mut command, Duration::from_secs(45), 1024).unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn a_timed_out_run_takes_its_children_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("sleep 30 & echo $! > \"$1\"; wait")
+            .arg("sh")
+            .arg(&pid_file);
+        let result = run_bounded(&mut command, Duration::from_millis(500), 1024);
+        assert!(matches!(result, Err(RunError::Timeout)), "{result:?}");
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The child led its own group, so the `sleep` went with it. A zombie waiting to be reaped still
+        // answers the probe, so the check waits for it to disappear.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "grandchild {pid} still running"
+        );
     }
 }

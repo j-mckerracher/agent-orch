@@ -76,11 +76,12 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
 /// Refusals that come from a read or write that may succeed on a later pass. They never end a receipt.
-const RETRYABLE: [&str; 4] = [
+const RETRYABLE: [&str; 5] = [
     "remote_unreachable",
     "lookup_failed",
     "claim_refused",
     "internal",
+    "host_unavailable",
 ];
 /// Refusals that are expected states, not faults, so they are never logged.
 const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
@@ -98,7 +99,9 @@ pub(super) struct PrCreateState {
     /// The last refusal logged for each task, so a standing refusal is logged once, not every pass.
     reported: HashMap<String, Refusal>,
     /// The remote default branch of each project, with when it was read.
-    default_branches: HashMap<String, (Instant, String)>,
+    default_branches: HashMap<(String, String), (Instant, String)>,
+    /// The origin endpoint of each project, read once per landing pass.
+    endpoints: HashMap<String, String>,
 }
 
 /// The candidate check an approval was requested for: the commit it names, the base it was checked
@@ -131,7 +134,13 @@ impl DaemonApi {
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return;
         };
+        self.pr_create
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .endpoints
+            .clear();
         self.settle_pull_request_receipts(crate::executor::unix_now_ms());
+        self.settle_discarded_receipts();
         // A rate limit the settle pass just hit pauses creation as well: the pause is shared with the pollers.
         if crate::executor::unix_now_ms() < lock(&self.landing.schedule).paused_until_ms {
             return;
@@ -223,6 +232,38 @@ impl DaemonApi {
         }
     }
 
+    /// Settles the handoffs of discarded tasks that never reached a push: a pending receipt, or an adopted one
+    /// that never issued, is failed as withdrawn. A returned receipt may have a pull request behind it, so it is
+    /// left as it is. One bounded page is read per pass, without loading the tasks.
+    fn settle_discarded_receipts(&self) {
+        let receipts = match self.store.discarded_unissued_receipts() {
+            Ok(receipts) => receipts,
+            Err(_) => {
+                self.config
+                    .diagnostics
+                    .warn(LOG, "pr_discard_list_failed", &[]);
+                return;
+            }
+        };
+        for receipt in receipts {
+            let binding = &receipt.binding;
+            if self
+                .store
+                .advance_handoff_receipt(
+                    &binding.task_id,
+                    &binding.run_id,
+                    binding.attempt,
+                    HandoffState::Failed,
+                    Some("withdrawn"),
+                )
+                .is_err()
+            {
+                self.config.diagnostics.warn(LOG, "pr_withdraw_failed", &[]);
+                return;
+            }
+        }
+    }
+
     /// Requests the pull request approval of the task's candidate for its newest attempt, unless the
     /// exact action is already pending or granted, or the candidate's handoff has settled or is in
     /// flight. A requirement that fails here is refused before anything is asked of the user.
@@ -252,19 +293,23 @@ impl DaemonApi {
         }) {
             return Ok(());
         }
+        if self.slot_returned(task_id).map_err(|_| "internal")? {
+            return Ok(());
+        }
         jira_key(&task)?;
         verification_record(&self.store, &task, &check.commit)?;
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
         }
-        let target = self.base_branch(&task.contract.project_id)?;
+        let (_, target) = self.base_target(&task.contract.project_id, true)?;
         let remote = self
             .repo_for_project(&task.contract.project_id)
             .map_err(|_| "no_remote")?;
         if is_own_upstream(&remote) {
             return Ok(());
         }
+        RepoSlug::parse(remote.owner(), remote.name()).map_err(|_| "bad_repository")?;
         let action = bind_repository(
             authorization::pull_request_create(
                 task_id,
@@ -324,7 +369,7 @@ impl DaemonApi {
 
     /// Whether a pull request may be opened for `task`: a succeeded, undiscarded cloud task in a pull
     /// request mode, whose envelope grants both the pull request delivery and the cloud execution.
-    fn may_open_pull_request(&self, task: &TaskRecord) -> Result<bool, Refusal> {
+    pub(super) fn may_open_pull_request(&self, task: &TaskRecord) -> Result<bool, Refusal> {
         let contract = &task.contract;
         if task.state != TaskState::Succeeded
             || contract.execution_target != Some(ExecutionTarget::Cloud)
@@ -362,44 +407,91 @@ impl DaemonApi {
     /// The branch the pull request merges into: the project's configured base, else the remote's
     /// default. Either must be a branch name the pull request can name.
     fn base_branch(&self, project_id: &str) -> Result<String, Refusal> {
+        Ok(self.base_target(project_id, false)?.1)
+    }
+
+    /// The configured base as it is read now, with the branch the pull request merges into. The commit point
+    /// compares the configured base again, so a base set, changed or cleared since this read waits for a new
+    /// grant. `pass` reuses the endpoint each project resolved earlier in the same landing pass.
+    fn base_target(
+        &self,
+        project_id: &str,
+        pass: bool,
+    ) -> Result<(Option<String>, String), Refusal> {
         let configured = self
             .store
             .project_defaults(project_id)
             .map_err(|_| "internal")?
             .and_then(|row| row.base_branch);
-        let branch = match configured {
-            Some(branch) => branch,
-            None => self.default_branch(project_id)?,
+        let branch = match &configured {
+            Some(branch) => branch.clone(),
+            None => self.default_branch(project_id, pass)?,
         };
         if !is_safe_branch_name(&branch) {
             return Err("unsafe_base");
         }
-        Ok(branch)
+        Ok((configured, branch))
     }
 
-    /// The remote's default branch, read at most once per project per `DEFAULT_BRANCH_TTL`.
-    fn default_branch(&self, project_id: &str) -> Result<String, Refusal> {
+    /// The remote's default branch, read at most once per project and endpoint per `DEFAULT_BRANCH_TTL`.
+    /// The endpoint is part of the key, so a repointed origin is read again.
+    fn default_branch(&self, project_id: &str, pass: bool) -> Result<String, Refusal> {
+        let repository = Repository::new(Path::new(project_id)).map_err(|_| "no_repository")?;
+        let endpoint = self.endpoint(project_id, &repository, pass)?;
+        let key = (project_id.to_owned(), endpoint.clone());
         let cached = self
             .pr_create
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .default_branches
-            .get(project_id)
+            .get(&key)
             .filter(|(read_at, _)| read_at.elapsed() < DEFAULT_BRANCH_TTL)
             .map(|(_, branch)| branch.clone());
         if let Some(branch) = cached {
             return Ok(branch);
         }
-        let repository = Repository::new(Path::new(project_id)).map_err(|_| "no_repository")?;
-        let branch = branch_push::default_branch(&repository, "origin")
+        let branch = branch_push::default_branch(&repository, &endpoint)
             .map_err(|_| "remote_unreachable")?
             .ok_or("no_default_branch")?;
         self.pr_create
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .default_branches
-            .insert(project_id.to_owned(), (Instant::now(), branch.clone()));
+            .insert(key, (Instant::now(), branch.clone()));
         Ok(branch)
+    }
+
+    /// The origin endpoint of a project. A landing pass reads it once per project and keeps it for the pass
+    /// (`pass`). The commit point reads it fresh, so a repointed origin is still refused there.
+    fn endpoint(
+        &self,
+        project_id: &str,
+        repository: &Repository,
+        pass: bool,
+    ) -> Result<String, Refusal> {
+        if pass {
+            let known = self
+                .pr_create
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .endpoints
+                .get(project_id)
+                .cloned();
+            if let Some(endpoint) = known {
+                return Ok(endpoint);
+            }
+        }
+        let endpoint = branch_push::single_endpoint(repository, "origin")
+            .map_err(|_| "remote_unreachable")?
+            .ok_or("remote_push_url")?;
+        if pass {
+            self.pr_create
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .endpoints
+                .insert(project_id.to_owned(), endpoint.clone());
+        }
+        Ok(endpoint)
     }
 
     /// Opens the pull request a granted approval names, once. See the module documentation.
@@ -458,7 +550,7 @@ impl DaemonApi {
         );
         self.store
             .check_approval(approval_id, &pull_request_approval(&expected)?)
-            .map_err(|_| "approval_moved")?;
+            .map_err(|error| grant_refusal(&error))?;
 
         let repository =
             Repository::new(Path::new(&task.contract.project_id)).map_err(|_| "no_repository")?;
@@ -542,7 +634,13 @@ impl DaemonApi {
                 let granted = Some((approval_id, &approval));
                 if !self
                     .store
-                    .issue_handoff_pr(&binding.task_id, &binding.run_id, binding.attempt, granted)
+                    .issue_handoff_pr(
+                        &binding.task_id,
+                        &binding.run_id,
+                        binding.attempt,
+                        granted,
+                        None,
+                    )
                     .map_err(|_| fail("internal"))?
                 {
                     return Err(fail("withdrawn"));
@@ -597,6 +695,10 @@ impl DaemonApi {
             }
             reason
         };
+
+        if self.slot_returned(task_id).map_err(|_| "internal")? {
+            return Err(fail("slot_returned"));
+        }
 
         let slot = Path::new(&candidate.path);
         match Repository::new(slot).and_then(|tree| tree.guarded_uncommitted_paths(slot)) {
@@ -654,17 +756,28 @@ impl DaemonApi {
 
         // The task, the destination and the grant are read again here, after the remote reads. The
         // destination and the grant are rebuilt from current state, so a changed target never matches the
-        // grant made for the old one. The store repeats the discard and grant checks inside the
-        // transaction that moves the receipt.
-        let current = self.store.get(task_id).map_err(|_| fail("internal"))?;
-        match self.may_open_pull_request(&current) {
-            Ok(true) => {}
-            Ok(false) => return Err(fail("withdrawn")),
-            Err(reason) => return Err(fail(reason)),
+        // grant made for the old one. A changed destination or a superseded grant waits for a new grant:
+        // the receipt stays adopted and nothing is pushed. Only a discarded task ends the receipt. The
+        // store repeats the discard and grant checks inside the transaction that moves the receipt.
+        if self.store.task_discarded(task_id).map_err(|_| "internal")? {
+            return Err(fail("withdrawn"));
         }
-        let target = self.base_branch(&task.contract.project_id).map_err(&fail)?;
+        let current = self.store.get(task_id).map_err(|_| "internal")?;
+        let eligible = self.may_open_pull_request(&current);
+        // A discard that lands between the two reads is a withdrawal, not a wait.
+        if matches!(eligible, Ok(false))
+            && self.store.task_discarded(task_id).map_err(|_| "internal")?
+        {
+            return Err(fail("withdrawn"));
+        }
+        match eligible {
+            Ok(true) => {}
+            Ok(false) => return Err("not_eligible"),
+            Err(reason) => return Err(reason),
+        }
+        let (configured, target) = self.base_target(&task.contract.project_id, false)?;
         if target != candidate.target {
-            return Err(fail("approval_moved"));
+            return Err("approval_moved");
         }
         let expected = bind_repository(
             authorization::pull_request_create(
@@ -678,21 +791,39 @@ impl DaemonApi {
             ),
             &remote.to_string(),
         );
-        let approval = pull_request_approval(&expected).map_err(&fail)?;
+        let approval = pull_request_approval(&expected)?;
         self.store
             .check_approval(&candidate.approval_id, &approval)
-            .map_err(|_| fail("approval_moved"))?;
-        if !self
+            .map_err(|error| grant_refusal(&error))?;
+        // The origin is read again before the commit. A repository that changed during the lookups is a
+        // drift: the grant for the old one waits for a new grant, and nothing is pushed to the new one.
+        match branch_push::single_endpoint(repository, "origin") {
+            Ok(Some(url)) if url == endpoint => {}
+            Ok(_) => return Err("approval_moved"),
+            Err(_) => return Err("remote_unreachable"),
+        }
+        // Known limitation: the receipt does not record the approval that authorized this push. After a
+        // destination drift and a replacement grant, a lost create reply leaves two granted approvals for the
+        // binding, and the reconcile fails the receipt as `approval_ambiguous`. That outcome is safe: no second
+        // pull request is created, and the receipt is terminal and visible. Recording the authorizing approval
+        // id on the receipt (a migration) is the fix if it ever occurs.
+        let issued = self
             .store
             .issue_handoff_pr(
                 task_id,
                 run,
                 attempt,
                 Some((candidate.approval_id.as_str(), &approval)),
+                Some((candidate.target.as_str(), configured.as_deref())),
             )
-            .map_err(|_| fail("internal"))?
-        {
-            return Err(fail("withdrawn"));
+            .map_err(|_| "internal")?;
+        if !issued {
+            // Refused in the transaction: a discard committed since the check above ends the receipt, and
+            // any other change to the grant waits for a new one.
+            if self.store.task_discarded(task_id).map_err(|_| "internal")? {
+                return Err(fail("withdrawn"));
+            }
+            return Err("approval_moved");
         }
 
         match branch_push::push_new_branch(
@@ -723,6 +854,13 @@ impl DaemonApi {
         match self.github.create_pull_request(remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),
+            // Refused before the host saw it, and a later pass may succeed. The branch is pushed already, so
+            // the receipt stays pending.
+            Err(
+                orchestrator_git::github::GitHubError::NotAvailable
+                | orchestrator_git::github::GitHubError::NotSignedIn
+                | orchestrator_git::github::GitHubError::RateLimited,
+            ) => return Err("host_unavailable"),
             Err(_) => return Err(fail("create_failed")),
         }
 
@@ -883,19 +1021,42 @@ fn jira_key(task: &TaskRecord) -> Result<&str, Refusal> {
 /// the whole title stays within the length bound.
 fn pull_request_title(task: &TaskRecord, jira: &str) -> String {
     let prefix = format!("feat(cloud): {jira} - ");
-    let room = MAX_TITLE_CHARS.saturating_sub(prefix.chars().count());
-    let description: String = task
-        .contract
-        .display_title()
+    let original = task.contract.display_title();
+    // Controls become spaces for display, so no two words join. The text is screened as written, with the
+    // controls removed (a token split by a control rejoins), and with them as spaces, all before anything is
+    // clipped, so no form of a credential reaches the title.
+    let spaced: String = original
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let joined: String = original
         .chars()
         .filter(|character| !character.is_control())
-        .take(room)
         .collect();
-    let description = description.trim();
-    if description.is_empty() || looks_sensitive(description) {
-        format!("{prefix}cloud candidate")
-    } else {
-        format!("{prefix}{description}")
+    let spaced = spaced.trim();
+    let sensitive = [original, spaced, joined.as_str()]
+        .iter()
+        .any(|text| looks_sensitive(text));
+    if spaced.is_empty() || sensitive {
+        return format!("{prefix}cloud candidate");
+    }
+    let room = MAX_TITLE_CHARS.saturating_sub(prefix.chars().count());
+    let description: String = spaced.chars().take(room).collect();
+    format!("{prefix}{}", description.trim_end())
+}
+
+/// The refusal for a grant the store will not confirm. A storage failure may pass on a later pass; a grant
+/// that is missing or no longer matches is waiting for a new one.
+fn grant_refusal(error: &orchestrator_core::approval::ApprovalError) -> Refusal {
+    match error {
+        orchestrator_core::approval::ApprovalError::Persistence(_) => "internal",
+        _ => "approval_moved",
     }
 }
 

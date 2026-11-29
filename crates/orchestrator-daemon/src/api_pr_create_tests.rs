@@ -661,7 +661,10 @@ fn a_receipt_issued_before_any_push_returns_to_adopted_after_its_wait_and_nothin
     pr.store()
         .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
         .unwrap();
-    assert!(pr.store().issue_handoff_pr(TASK, RUN, 1, None).unwrap());
+    assert!(pr
+        .store()
+        .issue_handoff_pr(TASK, RUN, 1, None, None)
+        .unwrap());
     let pushes = push_marker(&pr);
 
     settle_until_returned(&pr);
@@ -823,7 +826,10 @@ fn a_crash_after_the_issue_and_before_the_push_retries_into_exactly_one_pull_req
         .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
         .unwrap();
     // The crash: the receipt is pr_pending, and nothing was pushed.
-    assert!(pr.store().issue_handoff_pr(TASK, RUN, 1, None).unwrap());
+    assert!(pr
+        .store()
+        .issue_handoff_pr(TASK, RUN, 1, None, None)
+        .unwrap());
     assert_eq!(pr.remote_head(BRANCH), None);
     settle_until_returned(&pr);
 
@@ -1109,4 +1115,469 @@ fn a_paused_pass_creates_no_pull_request() {
 
     assert!(pr.created().is_empty());
     assert!(pr.receipt().is_none());
+}
+
+impl Pr {
+    /// The pull request approval the landing pass requested and no one has granted or superseded.
+    fn pending_pull_request(&self) -> Option<String> {
+        self.store()
+            .approval_records_for_task(TASK)
+            .unwrap()
+            .into_iter()
+            .find(|record| {
+                record.action.kind()
+                    == ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate)
+                    && record.state == orchestrator_core::approval::ApprovalState::Requested
+            })
+            .map(|record| record.id)
+    }
+}
+
+#[test]
+fn a_superseded_grant_during_the_lookup_waits_for_a_replacement_and_completes_the_same_receipt() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let store = pr.api.store.clone();
+    let candidate = pr.candidate.clone();
+    pr.github.on_next_find_by_branch(move || {
+        let other = ApprovalAction::new(
+            ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate),
+            ParameterDigest::from_sha256([9; 32]),
+            candidate,
+            TASK,
+        )
+        .unwrap();
+        let (actor, allowlist) = crate::api::local_approval_policy().unwrap();
+        store
+            .request_approval("supersede", &other, &actor, &allowlist)
+            .unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("approval_moved")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    // The landing pass asks for a replacement of the same action; its grant completes the same receipt.
+    pr.api.pr_create_pending();
+    let replacement = pr
+        .pending_pull_request()
+        .expect("the replacement is requested");
+    pr.store()
+        .approve_approval(&replacement, &pr.actor, &pr.allowlist)
+        .unwrap();
+    pr.api.create_pull_request(TASK, &replacement).unwrap();
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrOpened)
+    );
+}
+
+#[test]
+fn a_destination_change_during_the_lookup_waits_for_a_replacement_grant_and_keeps_the_receipt_adopted(
+) {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // A release branch at the candidate's base, so the replacement destination's base check passes.
+    let refspec = format!("{}:refs/heads/release", pr.base);
+    git(&pr.project, &["push", "-q", "origin", refspec.as_str()]);
+    let store = pr.api.store.clone();
+    let project = pr.project.to_str().unwrap().to_owned();
+    pr.github.on_next_find_by_branch(move || {
+        store
+            .update_project_defaults(
+                &project,
+                &orchestrator_store::ProjectDefaultsPatch {
+                    base_branch: Some(Some("release".to_owned())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("approval_moved")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    // The landing pass asks for a grant of the new destination; that grant completes the same receipt.
+    pr.api.pr_create_pending();
+    let replacement = pr
+        .pending_pull_request()
+        .expect("the new destination is requested");
+    pr.store()
+        .approve_approval(&replacement, &pr.actor, &pr.allowlist)
+        .unwrap();
+    pr.api.create_pull_request(TASK, &replacement).unwrap();
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(pr.created()[0].base, "release");
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrOpened)
+    );
+}
+
+fn discard(pr: &Pr) {
+    assert!(pr.store().discard_task_candidate(TASK).unwrap());
+}
+
+#[test]
+fn a_discarded_pending_receipt_fails_on_the_landing_pass_and_pushes_nothing() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // The origin cannot be read, so the claim is written and the attempt stops before the push.
+    let parked = pr.origin.with_extension("parked");
+    fs::rename(&pr.origin, &parked).unwrap();
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("remote_unreachable")
+    );
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Pending)
+    );
+    fs::rename(&parked, &pr.origin).unwrap();
+    discard(&pr);
+
+    pr.api.pr_create_pending();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("withdrawn"));
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+}
+
+#[test]
+fn a_discarded_adopted_receipt_fails_on_the_landing_pass_while_its_replacement_is_requested() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let store = pr.api.store.clone();
+    let candidate = pr.candidate.clone();
+    pr.github.on_next_find_by_branch(move || {
+        let other = ApprovalAction::new(
+            ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate),
+            ParameterDigest::from_sha256([9; 32]),
+            candidate,
+            TASK,
+        )
+        .unwrap();
+        let (actor, allowlist) = crate::api::local_approval_policy().unwrap();
+        store
+            .request_approval("supersede", &other, &actor, &allowlist)
+            .unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("approval_moved")
+    );
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    assert!(pr.pending_pull_request().is_some());
+    discard(&pr);
+
+    pr.api.pr_create_pending();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("withdrawn"));
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert_eq!(pr.created().len(), 0);
+}
+
+#[test]
+fn a_discard_is_refused_while_a_pr_pending_create_is_unresolved() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+
+    let refused = pr.store().discard_task_candidate(TASK);
+
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_discarded(TASK).unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+}
+
+#[test]
+fn a_discard_is_refused_while_a_returned_create_is_unresolved() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+
+    let refused = pr.store().discard_task_candidate(TASK);
+
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_discarded(TASK).unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+}
+
+fn granted_action(pr: &Pr, approval: &str) -> ApprovalAction {
+    pr.store()
+        .approval_records_for_task(TASK)
+        .unwrap()
+        .into_iter()
+        .find(|record| record.id == approval)
+        .unwrap()
+        .action
+}
+
+fn adopted_receipt(pr: &Pr) {
+    pr.store().claim_handoff_receipt(&binding(pr)).unwrap();
+    pr.store()
+        .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+}
+
+fn project_of(pr: &Pr) -> String {
+    pr.project.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_commit_refuses_a_base_cleared_after_the_read() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+    // The base was read as `main`, and it is cleared before the commit point.
+    pr.store()
+        .update_project_defaults(
+            &project_of(&pr),
+            &orchestrator_store::ProjectDefaultsPatch {
+                base_branch: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(!pr
+        .store()
+        .issue_handoff_pr(
+            TASK,
+            RUN,
+            1,
+            Some((&approval, &action)),
+            Some(("main", Some("main"))),
+        )
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+}
+
+#[test]
+fn a_commit_refuses_a_project_that_went_local_only_after_the_read() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+    set_mode(&pr.api, &project_of(&pr), "local-only");
+
+    assert!(!pr
+        .store()
+        .issue_handoff_pr(
+            TASK,
+            RUN,
+            1,
+            Some((&approval, &action)),
+            Some(("main", Some("main"))),
+        )
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+}
+
+#[test]
+fn a_commit_moves_the_receipt_while_the_read_still_holds() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+
+    assert!(pr
+        .store()
+        .issue_handoff_pr(
+            TASK,
+            RUN,
+            1,
+            Some((&approval, &action)),
+            Some(("main", Some("main"))),
+        )
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+}
+
+#[test]
+fn a_commit_that_records_an_existing_pr_ignores_the_destination_settings() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+    pr.store()
+        .update_project_defaults(
+            &project_of(&pr),
+            &orchestrator_store::ProjectDefaultsPatch {
+                base_branch: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(pr
+        .store()
+        .issue_handoff_pr(TASK, RUN, 1, Some((&approval, &action)), None)
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+}
+
+/// The lost create lands on the host after the receipt returned.
+fn lost_create_lands(pr: &Pr) {
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+}
+
+#[test]
+fn a_late_pr_is_recorded_once_delivery_is_switched_off() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    lost_create_lands(&pr);
+    set_mode(&pr.api, &project_of(&pr), "local-only");
+
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_late_pr_is_recorded_once_the_grant_is_superseded_with_no_replacement() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    lost_create_lands(&pr);
+    // The grant is superseded by a request that nobody grants, so no current grant remains.
+    let other = ApprovalAction::new(
+        ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate),
+        ParameterDigest::from_sha256([9; 32]),
+        pr.candidate.clone(),
+        TASK,
+    )
+    .unwrap();
+    let (actor, allowlist) = crate::api::local_approval_policy().unwrap();
+    pr.store()
+        .request_approval("supersede", &other, &actor, &allowlist)
+        .unwrap();
+
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_late_pr_is_recorded_exactly_once() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    lost_create_lands(&pr);
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+    let recorded = pr.receipt().unwrap();
+    assert_eq!(recorded.state, HandoffState::PrOpened);
+
+    pr.api.settle_pull_request_receipts(NOW + 3 * WAIT);
+
+    let again = pr.receipt().unwrap();
+    assert_eq!(
+        (again.state, again.version),
+        (recorded.state, recorded.version)
+    );
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_returned_receipt_with_nothing_on_the_host_fails_once_its_create_cannot_retry() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    set_mode(&pr.api, &project_of(&pr), "local-only");
+
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("retry_unavailable"));
+    assert!(pr.store().discard_task_candidate(TASK).unwrap());
+    assert_eq!(pr.created().len(), 0);
 }

@@ -2356,13 +2356,13 @@ impl DaemonApi {
     /// its pull request is merged). The recorded path may then be leased to another task, so it
     /// is not read.
     pub(super) fn slot_returned(&self, task_id: &str) -> Result<bool, RpcError> {
-        let archived = self.store.archived_task_ids().map_err(map_store_error)?;
+        let archived = self.store.task_archived(task_id).map_err(map_store_error)?;
         let merged = self
             .store
             .latest_pull_request_merge(task_id)
             .map_err(map_store_error)?
             .is_some_and(|merge| merge.state == MergeState::Merged);
-        Ok(merged || archived.contains(task_id))
+        Ok(merged || archived)
     }
 
     fn selected_workspace(

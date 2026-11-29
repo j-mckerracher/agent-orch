@@ -34,6 +34,9 @@ pub enum ArchiveError {
     /// A task named for archiving has a committed candidate that is not merged, not delivered
     /// as a pull request or a local review ref, and not discarded by the user (DPES-1108).
     UnlandedWork,
+    /// A pull request create for the task may have pushed and has not settled, so the candidate cannot be
+    /// discarded yet.
+    CreateUnresolved,
 }
 
 impl fmt::Display for ArchiveError {
@@ -45,6 +48,7 @@ impl fmt::Display for ArchiveError {
             Self::UnlandedWork => {
                 "a task has committed work that is not delivered and was not discarded"
             }
+            Self::CreateUnresolved => "a pull request create for the task is still unresolved",
         })
     }
 }
@@ -255,6 +259,21 @@ impl SqliteStore {
             .await?
             .into_iter()
             .collect())
+        })
+    }
+
+    /// Whether the task is archived: the same answer as `archived_task_ids` for that task, read for that
+    /// task alone.
+    pub fn task_archived(&self, task_id: &str) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM tasks WHERE id = ? AND archived_at IS NOT NULL",
+            )
+            .bind(&task_id)
+            .fetch_optional(&pool)
+            .await?
+            .is_some())
         })
     }
 }
