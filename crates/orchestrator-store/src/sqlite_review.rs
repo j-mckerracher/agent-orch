@@ -16,8 +16,9 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
 use crate::sqlite_approvals::{
-    approval_call, authorize_decision, decode_approval, load_approval, persistence,
-    update_approval, validate_actor, validate_approval_id,
+    append_refusal_event, approval_call, authorize_decision, decode_approval,
+    journal_decision_refusal_for_id, load_approval, persistence, update_approval, validate_actor,
+    validate_approval_id, ApprovalRefusal,
 };
 use crate::sqlite_events::append_durable_event;
 use crate::{SqliteStore, StoreError};
@@ -272,7 +273,9 @@ impl SqliteStore {
     ) -> Result<Approval, ReviewError> {
         validate_approval_id(id)?;
         validate_actor(actor)?;
-        authorize_decision(actor, allowlist)?;
+        if let Err(error) = authorize_decision(actor, allowlist) {
+            return Err(journal_decision_refusal_for_id(self, id, actor, error).into());
+        }
         let id = id.to_owned();
         let actor = actor.clone();
         approval_call_review(self, move |pool| async move {
@@ -290,9 +293,43 @@ impl SqliteStore {
             if open > 0 {
                 return Err(ReviewError::ChangesRequested { approval_id: id });
             }
-            let event = ApprovalEvent::Approved { by: actor };
-            let next = approval::transition(Some(&current.state), &event)?;
-            let updated = update_approval(&mut transaction, &current, &event, &next).await?;
+            let event = ApprovalEvent::Approved { by: actor.clone() };
+            let next = match approval::transition(Some(&current.state), &event) {
+                Ok(next) => next,
+                Err(error) => {
+                    if let Some(refusal) = ApprovalRefusal::from_error(&error) {
+                        transaction.rollback().await.map_err(persistence)?;
+                        append_refusal_event(
+                            &pool,
+                            current.action.task_id(),
+                            &current.id,
+                            Some(current.action.kind()),
+                            actor.id(),
+                            refusal,
+                        )
+                        .await?;
+                    }
+                    return Err(error.into());
+                }
+            };
+            let updated = match update_approval(&mut transaction, &current, &event, &next).await {
+                Ok(updated) => updated,
+                Err(error) => {
+                    if let Some(refusal) = ApprovalRefusal::from_error(&error) {
+                        transaction.rollback().await.map_err(persistence)?;
+                        append_refusal_event(
+                            &pool,
+                            current.action.task_id(),
+                            &current.id,
+                            Some(current.action.kind()),
+                            actor.id(),
+                            refusal,
+                        )
+                        .await?;
+                    }
+                    return Err(error.into());
+                }
+            };
             transaction.commit().await.map_err(persistence)?;
             Ok(updated)
         })
@@ -314,7 +351,9 @@ impl SqliteStore {
     ) -> Result<ChangeRequest, ReviewError> {
         validate_approval_id(approval_id)?;
         validate_actor(actor)?;
-        authorize_decision(actor, allowlist)?;
+        if let Err(error) = authorize_decision(actor, allowlist) {
+            return Err(journal_decision_refusal_for_id(self, approval_id, actor, error).into());
+        }
         if feedback.trim().is_empty() || feedback.len() > MAX_FEEDBACK_BYTES {
             return Err(ReviewError::InvalidFeedback);
         }
@@ -330,11 +369,21 @@ impl SqliteStore {
                 .map_err(persistence)?;
             let current = load_approval(&mut transaction, &approval_id).await?;
             if current.state != ApprovalState::Requested {
-                return Err(ApprovalError::IllegalTransition {
+                let error = ApprovalError::IllegalTransition {
                     from: Some(current.state.kind()),
                     event: approval::ApprovalEventKind::Requested,
-                }
-                .into());
+                };
+                transaction.rollback().await.map_err(persistence)?;
+                append_refusal_event(
+                    &pool,
+                    current.action.task_id(),
+                    &current.id,
+                    Some(current.action.kind()),
+                    &requested_by,
+                    ApprovalRefusal::IllegalTransition,
+                )
+                .await?;
+                return Err(error.into());
             }
             if current.action.candidate_commit().as_str() != candidate_commit {
                 return Err(ReviewError::CandidateMismatch);
