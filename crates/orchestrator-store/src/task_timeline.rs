@@ -25,7 +25,6 @@ const DETAIL_PAYLOAD_KEYS: &[&str] = &[
     "action_kind",
     "outcome",
     "reason",
-    "tool_id",
     "tool_name",
     "success",
     "duration_ms",

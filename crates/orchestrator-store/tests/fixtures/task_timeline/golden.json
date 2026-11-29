@@ -65,7 +65,6 @@
   {
     "at": "2026-01-03T04:05:08Z",
     "detail": {
-      "tool_id": "toolu_1",
       "tool_name": "shell"
     },
     "kind": "tool.call_started",
@@ -76,8 +75,7 @@
     "at": "2026-01-03T04:05:09Z",
     "detail": {
       "duration_ms": 420,
-      "success": true,
-      "tool_id": "toolu_1"
+      "success": true
     },
     "kind": "tool.call_finished",
     "sequence": 9,
