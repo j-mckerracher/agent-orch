@@ -16,8 +16,8 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::TaskEvent;
 use orchestrator_core::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
-use orchestrator_git::github::{GitHub, RepoRef};
-use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub};
+use orchestrator_git::github::{GitHub, GitHubError, RepoRef};
+use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub, Method};
 use orchestrator_store::{
     HandoffReceipt, HandoffState, ProjectDefaultsRow, SettingsPatch, SqliteStore, Store,
 };
@@ -481,4 +481,116 @@ fn an_own_upstream_project_requests_no_pull_request_approval() {
         .set_repo(RepoRef::parse("mc-innersource", "motif-mcao").unwrap());
     pr.api.pr_create_pending();
     assert_eq!(pr.requested_pull_request(), None);
+}
+
+#[test]
+fn a_moved_base_is_refused_before_anything_is_pushed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    commit(&pr.project, "moved.txt", "moved");
+    git(&pr.project, &["push", "-q", "origin", "HEAD:main"]);
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("base_moved")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
+}
+
+#[test]
+fn a_dirty_candidate_worktree_is_refused_and_nothing_is_pushed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    fs::write(pr.workspace.join("stray.txt"), "not committed").unwrap();
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("dirty_worktree")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
+}
+
+#[test]
+fn a_push_url_that_differs_from_the_fetch_url_is_refused_and_nothing_is_pushed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    git(
+        &pr.project,
+        &["remote", "set-url", "--push", "origin", "/elsewhere.git"],
+    );
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("remote_push_url")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
+}
+
+#[test]
+fn a_create_whose_reply_is_lost_leaves_the_receipt_pending_and_is_never_repeated() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github.lose_next_create_reply();
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("in_flight")
+    );
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_failed_read_back_leaves_the_receipt_pending_and_is_never_repeated() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::View, GitHubError::Failed("gh_failed"));
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("in_flight")
+    );
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_withdrawal_during_the_host_lookup_refuses_before_any_push_or_create() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let store = pr.api.store.clone();
+    pr.github.on_next_find_by_branch(move || {
+        store.discard_task_candidate(TASK).unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("withdrawn")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
 }

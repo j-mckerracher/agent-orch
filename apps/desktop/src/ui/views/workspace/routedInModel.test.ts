@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { RoutedIn } from "../../../sources/surfaces/types";
-import { ROUTED_IN_MAX_ROWS, announcement, labelFor, rowsFrom } from "./routedInModel";
+import {
+  ROUTED_IN_DISMISSED_KEY,
+  ROUTED_IN_MAX_ROWS,
+  announcement,
+  labelFor,
+  readDismissed,
+  rowsFrom,
+  saveDismissed,
+} from "./routedInModel";
 
 const row = (taskId: string, extra: Partial<RoutedIn> = {}): RoutedIn => ({
   taskId,
@@ -25,6 +33,19 @@ describe("routedInModel", () => {
     expect(shown).toHaveLength(ROUTED_IN_MAX_ROWS);
   });
 
+  it("routed_in_rows_drop_terminal_tasks_and_dismissed_keys", () => {
+    const rows = [
+      row("t-cancelled", { state: "cancelled" }),
+      row("t-done", { state: "succeeded" }),
+      row("t-active", { state: "running" }),
+      row("t-queued", { state: "queued" }),
+    ];
+    expect(rowsFrom({ routedIn: rows }).map((item) => item.taskId)).toEqual(["t-active", "t-queued"]);
+    expect(
+      rowsFrom({ routedIn: rows }, new Set(["t-active:2026-11-16T21:04:11Z"])).map((item) => item.taskId),
+    ).toEqual(["t-queued"]);
+  });
+
   it("routed_in_label_names_the_task_and_its_state_in_text", () => {
     const label = labelFor(row("t-12ab"));
     expect(label).toContain("t-12ab (Fix the login bug), queued, ");
@@ -44,5 +65,32 @@ describe("routedInModel", () => {
     const rows = [row("t-1")];
     expect(announcement(rows, rows)).toBeNull();
     expect(announcement(rows, [])).toBeNull();
+  });
+
+  it("routed_in_dismissed_storage_caps_at_200_and_handles_bad_storage", () => {
+    const keys = new Set(Array.from({ length: 205 }, (_, i) => `t-${i}:2026-11-16T21:04:11Z`));
+    saveDismissed(keys);
+    const restored = readDismissed();
+    expect(restored.size).toBe(200);
+    expect(restored.has("t-0:2026-11-16T21:04:11Z")).toBe(false);
+    expect(restored.has("t-204:2026-11-16T21:04:11Z")).toBe(true);
+
+    window.localStorage.setItem(ROUTED_IN_DISMISSED_KEY, "{not-json");
+    expect(readDismissed()).toEqual(new Set());
+
+    window.localStorage.setItem(ROUTED_IN_DISMISSED_KEY, JSON.stringify({ bad: true }));
+    expect(readDismissed()).toEqual(new Set());
+
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+    };
+    expect(readDismissed(null)).toEqual(new Set());
+    expect(readDismissed(throwingStorage)).toEqual(new Set());
+    expect(() => saveDismissed(new Set(["t-1:at"]), throwingStorage)).not.toThrow();
   });
 });

@@ -1,10 +1,10 @@
 //! Creating the remote branch that a pull request opens from (DPES-880 S3).
 //!
-//! The push is create-only. A branch that is absent is pushed; a branch already at the same commit
-//! is left alone; a branch at another commit is refused, and nothing is pushed. The push carries
-//! `--force-with-lease` with an empty expectation, which git accepts only while the remote branch
-//! does not exist, so a branch that appears after the check is refused as well. Nothing overwrites
-//! a remote branch. Every remote call has a deadline, and the remote head is read back after the push.
+//! The push is create-only. It carries `--force-with-lease` with an empty expectation, which git
+//! accepts only while the remote branch does not exist, so a branch that appears before the push is
+//! refused too. Nothing overwrites a remote branch. Hooks are off for the push, and follow-tags and
+//! submodule recursion are too, so the write stays on the approved ref. Every remote call has a
+//! deadline, and the remote head is read back after the push.
 
 use std::path::Path;
 use std::process::Command;
@@ -24,12 +24,11 @@ pub enum PushError {
     /// The remote branch exists at another commit. Nothing was pushed.
     #[error("the remote branch exists at another commit")]
     BranchExists,
-    /// The remote branch does not read back at the commit that was pushed.
-    #[error("the remote branch does not read back at the pushed commit")]
-    ReadBackMismatch,
-    /// The remote could not be read, so the branch may or may not exist.
-    #[error("the remote could not be read, so the outcome is unknown")]
+    /// The outcome is not known: the remote could not be read, or a push may have landed and does
+    /// not read back yet. The branch may or may not exist.
+    #[error("the outcome of the push is unknown")]
     Unknown,
+    /// The push did not land, so nothing was written to the remote.
     #[error(transparent)]
     Git(#[from] Error),
 }
@@ -55,21 +54,15 @@ fn git_bounded(
         Ok(output) => Err(Error::Git {
             step,
             status: output.status,
-            stderr: String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         }),
         Err(RunError::Timeout) => Err(Error::GitTimedOut { step }),
         Err(RunError::Spawn(error)) => Err(Error::GitSpawn {
             step,
             detail: error.to_string(),
         }),
-        Err(RunError::Failed(code)) => Err(Error::GitSpawn {
-            step,
-            detail: code.to_owned(),
-        }),
+        // The child ran, and reading its outcome failed: whether it wrote anything is not known.
+        Err(RunError::Failed(_)) => Err(Error::GitInterrupted { step }),
     }
 }
 
@@ -106,22 +99,24 @@ pub fn default_branch(repository: &Repository, remote: &str) -> Result<Option<St
     }))
 }
 
-/// Whether pushes to `remote` go where fetches come from. A separate push URL would send the
-/// candidate somewhere the approval did not name, so the executor refuses when they differ.
-pub fn push_url_is_fetch_url(repository: &Repository, remote: &str) -> Result<bool, Error> {
+/// The one URL `remote` fetches from and pushes to, when there is exactly one of each and they are
+/// the same. Git pushes to every push URL, so any other shape is refused (`None`). The URL is then
+/// pinned for the run: the reads and the push use it, not the remote's name, whose configuration may
+/// change while the run waits on the host.
+pub fn single_endpoint(repository: &Repository, remote: &str) -> Result<Option<String>, Error> {
     let fetch = git_bounded(
         "remote_fetch_url",
         repository.path(),
-        &["remote", "get-url", remote],
+        &["remote", "get-url", "--all", remote],
         READ_TIMEOUT,
     )?;
     let push = git_bounded(
         "remote_push_url",
         repository.path(),
-        &["remote", "get-url", "--push", remote],
+        &["remote", "get-url", "--push", "--all", remote],
         READ_TIMEOUT,
     )?;
-    Ok(fetch == push)
+    Ok((fetch.lines().count() == 1 && push == fetch).then_some(fetch))
 }
 
 /// The commit the work tree at `worktree` has checked out.
@@ -129,34 +124,57 @@ pub fn head_commit(worktree: &Path) -> Result<String, Error> {
     git("read_head", worktree, ["rev-parse", "--verify", "HEAD"])
 }
 
-/// Creates `branch` on `remote` at `sha`, unless it exists already: at `sha` that is a no-op, at
-/// another commit it is refused. Returns once the remote reads back at `sha`.
+/// Pushes `branch` to `remote` at `sha`, create-only, then reads the remote back. The lease refuses a
+/// push over an existing branch, and the read-back then says whether that branch is at `sha` already.
+/// The caller reads the branch before it claims the write slot, so a failure here may mean a push
+/// has happened.
 pub fn push_new_branch(
     repository: &Repository,
     remote: &str,
     sha: &str,
     branch: &str,
 ) -> Result<(), PushError> {
-    if let Some(head) = remote_head(repository, remote, branch).map_err(|_| PushError::Unknown)? {
-        return if head == sha {
-            Ok(())
-        } else {
-            Err(PushError::BranchExists)
-        };
-    }
     let pushed = push_if_absent(repository, remote, sha, branch);
     let read = remote_head(repository, remote, branch);
     match (pushed, read) {
         (_, Err(_)) => Err(PushError::Unknown),
         (_, Ok(Some(head))) if head == sha => Ok(()),
         (_, Ok(Some(_))) => Err(PushError::BranchExists),
-        (Ok(()), Ok(None)) => Err(PushError::ReadBackMismatch),
-        (Err(error), Ok(None)) => Err(PushError::Git(error)),
+        (Ok(()), Ok(None)) => Err(PushError::Unknown),
+        (Err(error), Ok(None)) => {
+            if known_not_landed(&error) {
+                Err(PushError::Git(error))
+            } else {
+                Err(PushError::Unknown)
+            }
+        }
+    }
+}
+
+/// Whether a failed push is known not to have landed: git never started, or git's own words say the
+/// remote refused the update. Any other failure, such as a connection dropped after the update was
+/// sent, may have landed, so its outcome is unknown.
+fn known_not_landed(error: &Error) -> bool {
+    const REFUSALS: [&str; 6] = [
+        "rejected",
+        "denied",
+        "declined",
+        "protected branch",
+        "stale info",
+        "non-fast-forward",
+    ];
+    match error {
+        Error::GitSpawn { .. } => true,
+        Error::Git { stderr, .. } => {
+            let lowered = stderr.to_ascii_lowercase();
+            REFUSALS.iter().any(|marker| lowered.contains(marker))
+        }
+        _ => false,
     }
 }
 
 /// The push itself. Git refuses it while the remote branch exists, because the lease expects no
-/// branch. Hooks are off for the push, so no hook of the repository runs for it.
+/// branch. Hooks, follow-tags and submodule recursion are off, so the write is the approved ref only.
 fn push_if_absent(
     repository: &Repository,
     remote: &str,
@@ -171,6 +189,10 @@ fn push_if_absent(
         &[
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "push.followTags=false",
+            "-c",
+            "push.recurseSubmodules=no",
             "push",
             lease.as_str(),
             remote,
@@ -305,14 +327,26 @@ mod tests {
     }
 
     #[test]
-    fn push_url_matches_the_fetch_url_only_when_no_separate_push_url_is_set() {
+    fn single_endpoint_is_the_fetch_url_only_when_no_separate_push_url_is_set() {
         let root = tempfile::tempdir().unwrap();
         let repo = clone_of_origin(root.path());
-        assert!(push_url_is_fetch_url(&repo, "origin").unwrap());
+        let origin = root.path().join("origin.git").display().to_string();
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), Some(origin));
         run_git(
             repo.path(),
             &["remote", "set-url", "--push", "origin", "/elsewhere.git"],
         );
-        assert!(!push_url_is_fetch_url(&repo, "origin").unwrap());
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
+    }
+
+    #[test]
+    fn single_endpoint_refuses_a_second_url_that_git_would_also_push_to() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        run_git(
+            repo.path(),
+            &["config", "--add", "remote.origin.url", "/elsewhere.git"],
+        );
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
     }
 }

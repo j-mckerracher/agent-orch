@@ -25,6 +25,7 @@
 use std::fmt;
 use std::io;
 
+use orchestrator_core::approval::ApprovalAction;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
@@ -312,19 +313,49 @@ impl SqliteStore {
     /// Moves a receipt from `adopted` to `pr_pending`, a compare-and-set: `true` for the ONE call
     /// that moved it. Only that caller may push and create the pull request, and it commits this
     /// move before the remote call. Any other call gets `false`, because the receipt is in another
-    /// state. An unknown receipt fails with `RecordNotFound`.
+    /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
+    /// approval that is not granted for exactly that action, so a withdrawal or a changed destination
+    /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
         run_id: &str,
         attempt: u32,
+        grant: Option<(&str, &ApprovalAction)>,
     ) -> Result<bool, StoreError> {
         let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
+        let grant = grant.map(|(approval_id, action)| (approval_id.to_owned(), action.clone()));
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             read_receipt(&mut transaction, &task_id, &run_id, attempt)
                 .await?
                 .ok_or_else(|| missing(&task_id, &run_id, attempt))?;
+            let discarded =
+                sqlx::query_scalar::<_, i64>("SELECT 1 FROM task_discards WHERE task_id = ?")
+                    .bind(task_id.as_str())
+                    .fetch_optional(&mut *transaction)
+                    .await?
+                    .is_some();
+            let granted = match &grant {
+                None => true,
+                Some((approval_id, expected)) => {
+                    let stored: Option<String> = sqlx::query_scalar(
+                        "SELECT action FROM approvals WHERE id = ? AND task_id = ? AND status = 'approved'",
+                    )
+                    .bind(approval_id.as_str())
+                    .bind(task_id.as_str())
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+                    stored.is_some_and(|json| {
+                        serde_json::from_str::<ApprovalAction>(&json)
+                            .is_ok_and(|action| action == *expected)
+                    })
+                }
+            };
+            if discarded || !granted {
+                transaction.rollback().await?;
+                return Ok(false);
+            }
             let moved = sqlx::query(
                 "UPDATE handoff_receipts SET state = 'pr_pending', version = version + 1, \
                  updated_at = CURRENT_TIMESTAMP \

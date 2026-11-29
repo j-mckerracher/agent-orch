@@ -296,6 +296,12 @@ pub trait GitHub: Send + Sync {
     /// The repository `origin` points at, when it is on github.com.
     fn repo_of(&self, repository: &Repository) -> Result<RepoRef, GitHubError>;
 
+    /// The repository a pinned push endpoint belongs to, when the forge can say. A GitHub URL names its
+    /// repository; any other endpoint names none, so a push to it is refused.
+    fn endpoint_repo(&self, endpoint: &str) -> Option<RepoRef> {
+        RepoRef::from_remote_url(endpoint)
+    }
+
     /// The open pull request whose head branch is `branch`, else the most recent one.
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError>;
 
