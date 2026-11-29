@@ -448,6 +448,8 @@ impl GitHub for FakeGitHub {
                 title: request.title.to_owned(),
                 checks: Vec::new(),
                 merge_sha: None,
+                merged_at: None,
+                closed_at: None,
                 same_repository: true,
             },
         );
@@ -492,6 +494,8 @@ mod tests {
                 state: CheckState::Passed,
             }],
             merge_sha: None,
+            merged_at: None,
+            closed_at: None,
             same_repository: true,
         }
     }

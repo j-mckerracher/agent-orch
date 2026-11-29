@@ -39,7 +39,7 @@ const MAX_POLL_FAILURES: i64 = 1_000_000;
 
 const PULL_REQUEST_COLUMNS: &str = "task_id, project_id, number, branch, base_branch, state, \
      head_sha, mergeable, required_total, required_passed, required_failed, required_unknown, \
-     checks_json, title, observed_ms, changed_ms, poll_failures";
+     checks_json, title, merged_at, closed_at, observed_ms, changed_ms, poll_failures";
 const MERGE_COLUMNS: &str = "proposal_id, task_id, number, head_sha, method, state, refusal, \
      merge_sha, created_at, updated_at";
 
@@ -80,6 +80,10 @@ pub struct PullRequestSeen {
     pub checks: Vec<StoredCheck>,
     /// Remote text; the store strips controls and caps it at 200 characters.
     pub title: String,
+    /// GitHub's merge time, RFC 3339 UTC. Set only when `state` is `Merged`.
+    pub merged_at: Option<String>,
+    /// GitHub's close time, RFC 3339 UTC. Set only when `state` is `Closed`.
+    pub closed_at: Option<String>,
 }
 
 /// One stored pull request.
@@ -99,6 +103,8 @@ pub struct PullRequestRow {
     pub required_unknown: u32,
     pub checks: Vec<StoredCheck>,
     pub title: String,
+    pub merged_at: Option<String>,
+    pub closed_at: Option<String>,
     pub observed_ms: i64,
     pub changed_ms: i64,
     pub poll_failures: u32,
@@ -418,8 +424,9 @@ impl SqliteStore {
                     "INSERT INTO pull_requests \
                      (task_id, project_id, number, branch, base_branch, state, head_sha, \
                       mergeable, required_total, required_passed, required_failed, \
-                      required_unknown, checks_json, title, observed_ms, changed_ms) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                      required_unknown, checks_json, title, merged_at, closed_at, observed_ms, \
+                      changed_ms) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                      ON CONFLICT DO NOTHING",
                 )
                 .bind(&seen.task_id)
@@ -436,6 +443,8 @@ impl SqliteStore {
                 .bind(unknown)
                 .bind(&checks_text)
                 .bind(&seen.title)
+                .bind(seen.merged_at.as_deref())
+                .bind(seen.closed_at.as_deref())
                 .bind(now_ms)
                 .bind(now_ms)
                 .execute(&mut *transaction)
@@ -449,6 +458,7 @@ impl SqliteStore {
                     "UPDATE pull_requests SET base_branch = ?, state = ?, head_sha = ?, \
                      mergeable = ?, required_total = ?, required_passed = ?, \
                      required_failed = ?, required_unknown = ?, checks_json = ?, title = ?, \
+                     merged_at = ?, closed_at = ?, \
                      observed_ms = ?, changed_ms = CASE WHEN ? THEN ? ELSE changed_ms END, \
                      poll_failures = 0 WHERE task_id = ?",
                 )
@@ -462,6 +472,8 @@ impl SqliteStore {
                 .bind(unknown)
                 .bind(&checks_text)
                 .bind(&seen.title)
+                .bind(seen.merged_at.as_deref())
+                .bind(seen.closed_at.as_deref())
                 .bind(now_ms)
                 .bind(changed)
                 .bind(now_ms)
@@ -929,6 +941,8 @@ fn pull_request_from_row(row: &SqliteRow) -> Result<PullRequestRow, StoreError> 
         required_unknown: small(row, "required_unknown")?,
         checks: parse_checks(&checks_text)?,
         title: row.try_get("title")?,
+        merged_at: row.try_get("merged_at")?,
+        closed_at: row.try_get("closed_at")?,
         observed_ms: row.try_get("observed_ms")?,
         changed_ms: row.try_get("changed_ms")?,
         poll_failures: small(row, "poll_failures")?,
