@@ -442,7 +442,7 @@ impl DaemonApi {
         );
         self.store
             .check_approval(approval_id, &pull_request_approval(&expected)?)
-            .map_err(|_| "approval_moved")?;
+            .map_err(|error| grant_refusal(&error))?;
 
         let repository =
             Repository::new(Path::new(&task.contract.project_id)).map_err(|_| "no_repository")?;
@@ -560,17 +560,21 @@ impl DaemonApi {
 
         // The task, the destination and the grant are read again here, after the remote reads. The
         // destination and the grant are rebuilt from current state, so a changed target never matches the
-        // grant made for the old one. The store repeats the discard and grant checks inside the
-        // transaction that moves the receipt.
-        let current = self.store.get(task_id).map_err(|_| fail("internal"))?;
+        // grant made for the old one. A changed destination or a superseded grant waits for a new grant:
+        // the receipt stays adopted and nothing is pushed. Only a discarded task ends the receipt. The
+        // store repeats the discard and grant checks inside the transaction that moves the receipt.
+        if self.store.task_discarded(task_id).map_err(|_| "internal")? {
+            return Err(fail("withdrawn"));
+        }
+        let current = self.store.get(task_id).map_err(|_| "internal")?;
         match self.may_open_pull_request(&current) {
             Ok(true) => {}
-            Ok(false) => return Err(fail("withdrawn")),
-            Err(reason) => return Err(fail(reason)),
+            Ok(false) => return Err("not_eligible"),
+            Err(reason) => return Err(reason),
         }
-        let target = self.base_branch(&task.contract.project_id).map_err(&fail)?;
+        let target = self.base_branch(&task.contract.project_id)?;
         if target != candidate.target {
-            return Err(fail("approval_moved"));
+            return Err("approval_moved");
         }
         let expected = bind_repository(
             authorization::pull_request_create(
@@ -584,11 +588,11 @@ impl DaemonApi {
             ),
             &remote.to_string(),
         );
-        let approval = pull_request_approval(&expected).map_err(&fail)?;
+        let approval = pull_request_approval(&expected)?;
         self.store
             .check_approval(&candidate.approval_id, &approval)
-            .map_err(|_| fail("approval_moved"))?;
-        if !self
+            .map_err(|error| grant_refusal(&error))?;
+        let issued = self
             .store
             .issue_handoff_pr(
                 task_id,
@@ -596,9 +600,14 @@ impl DaemonApi {
                 attempt,
                 Some((candidate.approval_id.as_str(), &approval)),
             )
-            .map_err(|_| fail("internal"))?
-        {
-            return Err(fail("withdrawn"));
+            .map_err(|_| "internal")?;
+        if !issued {
+            // Refused in the transaction: a discard committed since the check above ends the receipt, and
+            // any other change to the grant waits for a new one.
+            if self.store.task_discarded(task_id).map_err(|_| "internal")? {
+                return Err(fail("withdrawn"));
+            }
+            return Err("approval_moved");
         }
 
         match branch_push::push_new_branch(
@@ -789,19 +798,34 @@ fn jira_key(task: &TaskRecord) -> Result<&str, Refusal> {
 /// the whole title stays within the length bound.
 fn pull_request_title(task: &TaskRecord, jira: &str) -> String {
     let prefix = format!("feat(cloud): {jira} - ");
-    let room = MAX_TITLE_CHARS.saturating_sub(prefix.chars().count());
-    let description: String = task
-        .contract
-        .display_title()
+    let original = task.contract.display_title();
+    // Controls become spaces, so no two words join. Both the original and the normalised text are screened
+    // whole, before anything is clipped, so a token cannot shrink below the detector's threshold and pass.
+    let normalised: String = original
         .chars()
-        .filter(|character| !character.is_control())
-        .take(room)
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
         .collect();
-    let description = description.trim();
-    if description.is_empty() || looks_sensitive(description) {
-        format!("{prefix}cloud candidate")
-    } else {
-        format!("{prefix}{description}")
+    let normalised = normalised.trim();
+    if normalised.is_empty() || looks_sensitive(original) || looks_sensitive(normalised) {
+        return format!("{prefix}cloud candidate");
+    }
+    let room = MAX_TITLE_CHARS.saturating_sub(prefix.chars().count());
+    let description: String = normalised.chars().take(room).collect();
+    format!("{prefix}{}", description.trim_end())
+}
+
+/// The refusal for a grant the store will not confirm. A storage failure may pass on a later pass; a grant
+/// that is missing or no longer matches is waiting for a new one.
+fn grant_refusal(error: &orchestrator_core::approval::ApprovalError) -> Refusal {
+    match error {
+        orchestrator_core::approval::ApprovalError::Persistence(_) => "internal",
+        _ => "approval_moved",
     }
 }
 

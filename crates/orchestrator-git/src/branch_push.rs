@@ -151,26 +151,24 @@ pub fn push_new_branch(
     }
 }
 
-/// Whether a failed push is known not to have landed: git never started, or git's own words say the
-/// remote refused the update. Any other failure, such as a connection dropped after the update was
-/// sent, may have landed, so its outcome is unknown.
+/// Whether a failed push is known not to have landed: git never started, or git printed a status line that
+/// refuses the ref. Any other failure may have landed, so its outcome is unknown.
 fn known_not_landed(error: &Error) -> bool {
-    const REFUSALS: [&str; 6] = [
-        "rejected",
-        "denied",
-        "declined",
-        "protected branch",
-        "stale info",
-        "non-fast-forward",
-    ];
     match error {
         Error::GitSpawn { .. } => true,
-        Error::Git { stderr, .. } => {
-            let lowered = stderr.to_ascii_lowercase();
-            REFUSALS.iter().any(|marker| lowered.contains(marker))
-        }
+        Error::Git { stderr, .. } => refused_ref(stderr),
         _ => false,
     }
+}
+
+/// Whether git's output has a status line that refuses the ref: `! [rejected]` for a ref the client
+/// refused, or `! [remote rejected]` for one the server refused. Only that structured line counts. Other
+/// text, such as a repository name inside a connection error, does not.
+fn refused_ref(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with('!') && (line.contains("[rejected]") || line.contains("[remote rejected]"))
+    })
 }
 
 /// The push itself. Git refuses it while the remote branch exists, because the lease expects no
@@ -348,5 +346,36 @@ mod tests {
             &["config", "--add", "remote.origin.url", "/elsewhere.git"],
         );
         assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
+    }
+
+    #[test]
+    fn a_push_is_refused_only_by_a_status_line_that_names_the_ref() {
+        assert!(refused_ref(
+            " ! [rejected]        moa/x -> moa/x (stale info)\n"
+        ));
+        assert!(refused_ref(
+            "To https://example.test/x.git\n ! [remote rejected] moa/x -> moa/x (hook declined)\n"
+        ));
+        // A transport failure is not a refusal, even when the repository's name contains the word.
+        assert!(!refused_ref(
+            "fatal: the remote end hung up unexpectedly\nerror: acme/rejected-tools.git: connection reset"
+        ));
+        assert!(!refused_ref(
+            "remote: Permission to acme/denied.git denied to user."
+        ));
+    }
+
+    #[test]
+    fn a_failed_push_is_known_not_to_have_landed_only_when_git_never_ran_or_refused_the_ref() {
+        assert!(known_not_landed(&Error::GitSpawn {
+            step: "push_new_branch",
+            detail: "git is not installed".to_owned(),
+        }));
+        assert!(!known_not_landed(&Error::GitTimedOut {
+            step: "push_new_branch"
+        }));
+        assert!(!known_not_landed(&Error::GitInterrupted {
+            step: "push_new_branch"
+        }));
     }
 }
