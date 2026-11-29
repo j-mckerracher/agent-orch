@@ -135,7 +135,9 @@ pub use sqlite_replace::{ReplaceError, ReplacementTask, TaskReplacement};
 pub use sqlite_reports::{
     ReportScope, TaskReport, TaskReportError, TaskReportSummary, MAX_REPORT_BYTES,
 };
-pub use sqlite_review::{ChangeRequest, CoordinatorEntry, ReviewError, MAX_FEEDBACK_BYTES};
+pub use sqlite_review::{
+    ApprovalDecisionView, ChangeRequest, CoordinatorEntry, ReviewError, MAX_FEEDBACK_BYTES,
+};
 pub use sqlite_settings::{
     AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings, OrchestratorSettings,
     SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch,

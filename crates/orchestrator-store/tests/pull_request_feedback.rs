@@ -86,6 +86,8 @@ fn observe(store: &SqliteStore, task: &str, number: u64) {
                 mergeable: Some(true),
                 checks: Vec::new(),
                 title: format!("Ship {task}"),
+                merged_at: None,
+                closed_at: None,
             },
             NOW,
         )

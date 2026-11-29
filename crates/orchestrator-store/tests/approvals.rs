@@ -653,3 +653,121 @@ fn refusal_persistence_failure_returns_persistence_error_and_denies_action() {
         Err(ApprovalError::Persistence(_))
     ));
 }
+
+const PULL_REQUEST_CREATE: &str = "delivery.pull_request_create";
+
+fn decision_rows(
+    store: &SqliteStore,
+    task_id: &str,
+) -> Vec<(String, &'static str, ApprovalStateKind, Option<Actor>)> {
+    store
+        .approval_decisions_for_task(task_id)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.approval_id, row.action_kind, row.state, row.approved_by))
+        .collect()
+}
+
+#[test]
+fn approval_decisions_for_task_names_the_approver_of_a_superseded_grant() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    store
+        .request_approval(
+            "approval-1",
+            &delivery_action(6, COMMIT_A),
+            &agent(),
+            &policy,
+        )
+        .unwrap();
+    store
+        .approve_approval("approval-1", &user(), &policy)
+        .unwrap();
+    store
+        .request_approval(
+            "approval-2",
+            &delivery_action(7, COMMIT_A),
+            &agent(),
+            &policy,
+        )
+        .unwrap();
+
+    assert_eq!(
+        decision_rows(&store, "t1"),
+        vec![
+            (
+                "approval-1".to_owned(),
+                PULL_REQUEST_CREATE,
+                ApprovalStateKind::Superseded,
+                Some(user()),
+            ),
+            (
+                "approval-2".to_owned(),
+                PULL_REQUEST_CREATE,
+                ApprovalStateKind::Requested,
+                None,
+            ),
+        ]
+    );
+}
+
+#[test]
+fn approval_decisions_for_task_report_rejected_and_approved_states() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    store
+        .request_approval(
+            "approval-1",
+            &delivery_action(8, COMMIT_A),
+            &agent(),
+            &policy,
+        )
+        .unwrap();
+    store
+        .reject_approval("approval-1", &reviewer(), &policy)
+        .unwrap();
+    store
+        .request_approval(
+            "approval-2",
+            &delivery_action(9, COMMIT_B),
+            &agent(),
+            &policy,
+        )
+        .unwrap();
+    store
+        .approve_approval("approval-2", &reviewer(), &policy)
+        .unwrap();
+
+    assert_eq!(
+        decision_rows(&store, "t1"),
+        vec![
+            (
+                "approval-1".to_owned(),
+                PULL_REQUEST_CREATE,
+                ApprovalStateKind::Rejected,
+                None,
+            ),
+            (
+                "approval-2".to_owned(),
+                PULL_REQUEST_CREATE,
+                ApprovalStateKind::Approved,
+                Some(reviewer()),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn approval_decisions_for_an_unknown_task_are_empty() {
+    let (_directory, store) = new_store();
+    assert!(decision_rows(&store, "no-such-task").is_empty());
+}
+
+#[test]
+fn approval_decisions_refuse_an_empty_task_id() {
+    let (_directory, store) = new_store();
+    assert_eq!(
+        store.approval_decisions_for_task("").map(|rows| rows.len()),
+        Err(ApprovalError::InvalidTaskId)
+    );
+}

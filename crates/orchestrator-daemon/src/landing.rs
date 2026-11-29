@@ -610,5 +610,7 @@ fn seen_of(task: &Watched, number: u64, view: &PullRequestView) -> PullRequestSe
             })
             .collect(),
         title: view.title.clone(),
+        merged_at: view.merged_at.clone(),
+        closed_at: view.closed_at.clone(),
     }
 }
