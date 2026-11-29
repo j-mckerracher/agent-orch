@@ -148,3 +148,38 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
     }
 }
+
+#[cfg(all(test, unix))]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn a_timed_out_run_takes_its_children_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("sleep 30 & echo $! > \"$1\"; wait")
+            .arg("sh")
+            .arg(&pid_file);
+        let result = run_bounded(&mut command, Duration::from_millis(500), 1024);
+        assert!(matches!(result, Err(RunError::Timeout)), "{result:?}");
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The child led its own group, so the `sleep` went with it. A zombie waiting to be reaped still
+        // answers the probe, so the check waits for it to disappear.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "grandchild {pid} still running"
+        );
+    }
+}
