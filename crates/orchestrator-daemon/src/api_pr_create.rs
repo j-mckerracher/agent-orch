@@ -55,6 +55,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::landing_api::is_own_upstream;
+use super::pr_settle::opened_facts;
 use super::projects_defaults::envelope_for;
 use super::DaemonApi;
 
@@ -99,7 +100,7 @@ impl DaemonApi {
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return;
         };
-        self.settle_pull_request_receipts();
+        self.settle_pull_request_receipts(crate::executor::unix_now_ms());
 
         let Ok((actor, allowlist)) = crate::api::local_approval_policy() else {
             self.config
@@ -270,7 +271,7 @@ impl DaemonApi {
     }
 
     /// The branch a project's pull requests merge into: its configured base, else the remote default.
-    pub(super) fn base_branch(&self, project_id: &str) -> Result<String, Refusal> {
+    fn base_branch(&self, project_id: &str) -> Result<String, Refusal> {
         let configured = self
             .store
             .project_defaults(project_id)
@@ -436,7 +437,27 @@ impl DaemonApi {
             .map_err(|_| "approval_moved")?;
         match self.github.find_by_branch(remote, &candidate.branch) {
             Ok(None) => {}
-            Ok(Some(_)) => return Err(fail("pr_exists")),
+            // A create whose reply was lost may already have opened the candidate's pull request. That one
+            // is recorded here; any other pull request on the branch is refused.
+            Ok(Some(number)) => {
+                let view = self
+                    .github
+                    .view(remote, number)
+                    .map_err(|_| "lookup_failed")?;
+                let facts = opened_facts(&view, remote, &receipt.binding, &candidate.target)
+                    .map_err(|_| fail("pr_exists"))?;
+                if !self
+                    .store
+                    .issue_handoff_pr(task_id, run, attempt)
+                    .map_err(|_| "internal")?
+                {
+                    return Err("in_flight");
+                }
+                self.store
+                    .settle_handoff_pr_opened(task_id, run, attempt, &facts)
+                    .map_err(|_| "record_failed")?;
+                return Ok(());
+            }
             Err(_) => return Err("lookup_failed"),
         }
         // The branch is read while the receipt can still retry. A branch at another commit is a

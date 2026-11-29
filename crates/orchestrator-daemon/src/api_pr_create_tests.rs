@@ -25,6 +25,7 @@ use orchestrator_store::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use super::pr_settle::MAX_RETURNS;
 use super::DaemonApi;
 
 const TASK: &str = "task-pr";
@@ -536,7 +537,7 @@ fn a_pull_request_opened_before_a_lost_reply_is_recorded_by_the_settle() {
     lost_reply_after_the_pull_request_opened(&pr);
     assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
 
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
 
     let receipt = pr.receipt().unwrap();
     assert_eq!(receipt.state, HandoffState::PrOpened);
@@ -555,7 +556,7 @@ fn a_pull_request_at_another_head_fails_the_receipt_with_a_reason() {
     lost_reply_after_the_pull_request_opened(&pr);
     pr.github.set_head(&repo(), 1, &pr.base);
 
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
 
     let receipt = pr.receipt().unwrap();
     assert_eq!(receipt.state, HandoffState::Failed);
@@ -571,7 +572,7 @@ fn a_pull_request_into_another_base_fails_the_receipt_as_a_readback_mismatch() {
     view.base_branch = "release".to_owned();
     pr.github.set_pull_request(&repo(), view);
 
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
 
     let receipt = pr.receipt().unwrap();
     assert_eq!(receipt.state, HandoffState::Failed);
@@ -583,8 +584,8 @@ fn a_replayed_settle_and_executor_pass_creates_no_second_pull_request() {
     let pr = ready();
     let approval = lost_reply_after_the_pull_request_opened(&pr);
 
-    pr.api.settle_pull_request_receipts();
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
+    pr.api.settle_pull_request_receipts(NOW);
     pr.api.create_pull_request(TASK, &approval).unwrap();
     pr.api.pr_create_pending();
 
@@ -599,9 +600,9 @@ fn a_restart_settles_each_receipt_once() {
     let github = pr.github.clone() as Arc<dyn GitHub>;
     let restarted = DaemonApi::with_github(pr._data.path(), github).unwrap();
 
-    restarted.settle_pull_request_receipts();
+    restarted.settle_pull_request_receipts(NOW);
     let reads = pr.github.calls().len();
-    restarted.settle_pull_request_receipts();
+    restarted.settle_pull_request_receipts(NOW);
 
     assert_eq!(
         pr.github.calls().len(),
@@ -624,16 +625,16 @@ fn an_unreachable_host_leaves_the_receipt_in_flight_until_the_next_pass() {
     pr.github
         .fail_next(Method::FindByBranch, GitHubError::Timeout);
 
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
     assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
 
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
     assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
 }
 
 #[cfg(unix)]
 #[test]
-fn a_settle_returns_a_branch_at_the_candidate_to_adopted_and_pushes_nothing() {
+fn a_settle_waits_then_returns_a_branch_at_the_candidate_to_adopted_and_pushes_nothing() {
     let pr = ready();
     let approval = pr.request_and_grant();
     pr.github
@@ -641,7 +642,9 @@ fn a_settle_returns_a_branch_at_the_candidate_to_adopted_and_pushes_nothing() {
     assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
     let pushes = push_marker(&pr);
 
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+    pr.api.settle_pull_request_receipts(NOW + WAIT);
 
     assert!(!pushes.exists(), "the settle pushed to the remote");
     assert!(pr.created().is_empty());
@@ -651,8 +654,9 @@ fn a_settle_returns_a_branch_at_the_candidate_to_adopted_and_pushes_nothing() {
 
 #[cfg(unix)]
 #[test]
-fn a_receipt_issued_before_any_push_returns_to_adopted_and_nothing_is_pushed() {
+fn a_receipt_issued_before_any_push_returns_to_adopted_after_its_wait_and_nothing_is_pushed() {
     let pr = ready();
+    pr.request_and_grant();
     pr.store().claim_handoff_receipt(&binding(&pr)).unwrap();
     pr.store()
         .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
@@ -660,7 +664,7 @@ fn a_receipt_issued_before_any_push_returns_to_adopted_and_nothing_is_pushed() {
     assert!(pr.store().issue_handoff_pr(TASK, RUN, 1).unwrap());
     let pushes = push_marker(&pr);
 
-    pr.api.settle_pull_request_receipts();
+    settle_until_returned(&pr);
 
     assert!(!pushes.exists(), "the settle pushed to the remote");
     assert!(pr.created().is_empty());
@@ -681,7 +685,7 @@ fn a_remote_branch_at_another_commit_with_no_pull_request_fails_the_receipt() {
         &["push", "-q", "--force", pr.origin.to_str().unwrap(), &other],
     );
 
-    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts(NOW);
 
     let receipt = pr.receipt().unwrap();
     assert_eq!(receipt.state, HandoffState::Failed);
@@ -781,6 +785,35 @@ fn a_failed_read_back_leaves_the_receipt_pending_and_is_never_repeated() {
     assert_eq!(pr.created().len(), 1);
 }
 
+/// The settle pass's clock in these tests. The wait is longer than the longest wait the pass ever sets.
+const NOW: u64 = 1_000_000_000;
+const WAIT: u64 = 16 * 60 * 1000;
+
+/// Settles at `NOW`, which sets the first wait, and again once that wait is over, which returns the receipt.
+fn settle_until_returned(pr: &Pr) {
+    pr.api.settle_pull_request_receipts(NOW);
+    pr.api.settle_pull_request_receipts(NOW + WAIT);
+}
+
+/// Sets the project's base branch, as a later settings change would.
+fn set_base(api: &DaemonApi, project: &str, base: &str) {
+    api.store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: project.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: Some(base.to_owned()),
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: true,
+        })
+        .unwrap();
+}
+
 #[test]
 fn a_crash_after_the_issue_and_before_the_push_retries_into_exactly_one_pull_request() {
     let pr = ready();
@@ -792,6 +825,7 @@ fn a_crash_after_the_issue_and_before_the_push_retries_into_exactly_one_pull_req
     // The crash: the receipt is pr_pending, and nothing was pushed.
     assert!(pr.store().issue_handoff_pr(TASK, RUN, 1).unwrap());
     assert_eq!(pr.remote_head(BRANCH), None);
+    settle_until_returned(&pr);
 
     pr.api.pr_create_pending();
 
@@ -810,10 +844,120 @@ fn a_crash_after_the_push_and_before_the_create_retries_into_exactly_one_pull_re
     // The crash: the branch is pushed, and no pull request exists yet.
     assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
     assert!(pr.created().is_empty());
+    settle_until_returned(&pr);
 
     pr.api.pr_create_pending();
 
     assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
     assert_eq!(pr.created().len(), 1);
     assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
+}
+
+#[test]
+fn a_settle_reconciles_against_the_repository_and_base_the_approval_named() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    // The project's base changes after the approval; the pull request still merges into the approved one.
+    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().base_branch, "main");
+}
+
+#[test]
+fn a_moved_origin_fails_the_receipt_instead_of_reading_another_repository() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    // The origin now names another repository, so the branch cannot be read where it was pushed.
+    pr.github
+        .set_repo(RepoRef::parse("acme", "elsewhere").unwrap());
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("repository_moved"));
+    assert!(pr.created().is_empty());
+}
+
+#[test]
+fn an_absent_then_present_pull_request_is_recorded_by_the_executor_without_a_second_create() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    // The settle finds no pull request, so the receipt is returned to adopted.
+    settle_until_returned(&pr);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::Adopted);
+    // The lost create lands, and the host shows the pull request only now.
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    assert_eq!(pr.created().len(), 1);
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
+}
+
+#[test]
+fn a_rate_limited_read_pauses_the_settle_pass_until_the_pause_is_over() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    pr.github
+        .fail_next(Method::FindByBranch, GitHubError::RateLimited);
+
+    pr.api.settle_pull_request_receipts(NOW);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+    let reads = pr.github.calls().len();
+    pr.api.settle_pull_request_receipts(NOW + 60_000);
+    assert_eq!(
+        pr.github.calls().len(),
+        reads,
+        "a paused pass read the host"
+    );
+
+    pr.api.settle_pull_request_receipts(NOW + WAIT);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
+}
+
+#[test]
+fn a_receipt_returned_too_often_fails_with_retry_exhausted() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    let mut now = NOW;
+    for _ in 0..MAX_RETURNS {
+        // The wait is over: the receipt goes back to adopted, and the executor's create fails again.
+        pr.api.settle_pull_request_receipts(now);
+        now += WAIT;
+        pr.api.settle_pull_request_receipts(now);
+        pr.github
+            .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+        assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    }
+    // The budget is spent: the next settle that finds the branch not landed fails the receipt.
+    pr.api.settle_pull_request_receipts(now);
+    now += WAIT;
+    pr.api.settle_pull_request_receipts(now);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("retry_exhausted"));
+    assert!(pr.created().is_empty());
 }

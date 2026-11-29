@@ -57,7 +57,7 @@ pub(super) const SETTLE_INTERVAL_MS: u64 = 120_000;
 /// Reads of a still-open pull request after which a lost merge reply is given up.
 pub(super) const SETTLE_READS: u8 = 3;
 /// Entries a schedule map may hold before stale ones are dropped.
-const SCHEDULE_CAP: usize = 1_000;
+pub(super) const SCHEDULE_CAP: usize = 1_000;
 /// Pending merge proposals read when a pull request moves.
 const SUPERSEDE_PAGE: usize = 200;
 
@@ -92,6 +92,10 @@ pub(super) struct Schedule {
     pub(super) settle_due: BTreeMap<String, u64>,
     /// Reads that found a lost-reply merge still open, per proposal.
     pub(super) unknown_reads: BTreeMap<String, u8>,
+    /// When each pending pull request receipt may next be read, by `task/run/attempt` (`api_pr_settle`).
+    pub(super) pr_settle_due: BTreeMap<String, u64>,
+    /// Where the next settle pass resumes among the `pr_pending` receipts; 0 starts over.
+    pub(super) pr_settle_cursor: i64,
 }
 
 /// The landing thread's handle, signal and schedule, kept by the API.
