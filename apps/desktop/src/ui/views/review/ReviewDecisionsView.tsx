@@ -214,19 +214,19 @@ function TaskDecision({
   const chosen = pullRequestFor(taskId, unsettled, listing);
   const options = pullRequestsOf(taskId, unsettled, listing);
   const [picked, setPicked] = useState<string | null>(null);
-  const current = options.find((item) => item.id === picked) ?? chosen;
-  // The card last shown. While the list is untrusted it stays on screen, so a refresh never swaps it mid-decision; a
-  // trusted list that selects no approval for the task clears it.
+  // An explicit pick wins, even while the list is untrusted, so a selector click always shows the approval it names.
+  const picking = options.find((item) => item.id === picked);
+  // The card last shown stays through an untrusted list read, so a refresh never swaps it mid-decision. A trusted list
+  // that selects no approval for the task clears it. The card is cached whether or not the list is trusted.
   const [shown, setShown] = useState<Approval | undefined>(undefined);
+  const displayed = picking ?? (!trusted && shown?.action.task_id === taskId ? shown : chosen);
   useEffect(() => {
-    if (!trusted) return;
-    if (current === undefined) {
-      if (shown !== undefined) setShown(undefined);
-    } else if (current.id !== shown?.id) {
-      setShown(current);
+    if (displayed !== undefined) {
+      if (displayed.id !== shown?.id) setShown(displayed);
+    } else if (trusted && shown !== undefined) {
+      setShown(undefined);
     }
-  }, [current, trusted, shown]);
-  const displayed = !trusted && shown?.action.task_id === taskId ? shown : current;
+  }, [displayed, trusted, shown]);
   // A failed list read, while connected, is said here whether or not a card is shown, and offers a check again.
   const notice =
     queue.status === "error" && snapshot.status === "connected" ? (

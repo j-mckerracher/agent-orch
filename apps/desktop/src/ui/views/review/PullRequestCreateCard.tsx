@@ -246,10 +246,20 @@ export function PullRequestCreateCard({
     api
       .reviewEvidence(task, approval.id)
       .then((wire) => {
-        if (current && session.state().resolved[approval.id] === receiptAtStart) void settleDecided(apply(wire));
+        if (!current) return;
+        // A receipt stored while this read was in flight makes the reply stale: the evidence is read again.
+        if (session.state().resolved[approval.id] !== receiptAtStart) {
+          again();
+          return;
+        }
+        void settleDecided(apply(wire));
       })
       .catch((error: unknown) => {
-        if (!current || session.state().resolved[approval.id] !== receiptAtStart) return;
+        if (!current) return;
+        if (session.state().resolved[approval.id] !== receiptAtStart) {
+          again();
+          return;
+        }
         const reason = asDaemonError(error);
         if (reason.kind === "not-found") {
           forget(session, approval.id);
@@ -339,7 +349,9 @@ export function PullRequestCreateCard({
   const phase = phaseOf(bound, view, workspaceHead, outcomeUnknown);
   const moved = movedOf(bound, view, workspaceHead);
   const decided = view.state === "approved" || view.state === "rejected" || view.state === "superseded";
-  const busy = sending !== null || flightsOf(session).has(approval.id);
+  // Another mount's send for this approval keeps this card's controls disabled until that send ends.
+  const elsewhere = sending === null && flightsOf(session).has(approval.id);
+  const busy = sending !== null || elsewhere;
   const open = facts !== null && (phase === "pending" || phase === "unknown");
   const settleable = facts !== null && outcomeUnknown && decided;
   const approveBlocked = !approver || moved || changesRequested;
@@ -369,7 +381,7 @@ export function PullRequestCreateCard({
             <Button
               variant="primary"
               pending={sending === "approve"}
-              disabled={approveBlocked || busy}
+              disabled={approveBlocked || sending === "reject" || elsewhere}
               aria-describedby={approveBlocked ? reasonId : undefined}
               onClick={() => void decide("approve")}
             >
@@ -378,7 +390,7 @@ export function PullRequestCreateCard({
             <Button
               variant="quiet"
               pending={sending === "reject"}
-              disabled={!approver || busy}
+              disabled={!approver || sending === "approve" || elsewhere}
               aria-describedby={!approver ? reasonId : undefined}
               onClick={() => void decide("reject")}
             >

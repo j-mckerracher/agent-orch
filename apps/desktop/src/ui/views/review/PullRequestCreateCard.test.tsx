@@ -567,4 +567,23 @@ describe("pull request approval card (DPES-880 S6)", () => {
     await screen.findByRole("status");
     expect(session.state().unsettled[approval.id]).toBeUndefined();
   });
+
+  it("a receipt that overtakes a card's first evidence read starts a fresh read, so the card is not left loading", async () => {
+    const fake = new FakeDaemon();
+    const session = createReviewSession();
+    const approval = pullRequestApproval();
+    let reads = 0;
+    fake.stub("review.evidence", () => {
+      reads += 1;
+      // The receipt lands while the first read is in flight, so its reply is stale.
+      if (reads === 1) {
+        session.update((state) => ({ ...state, resolved: { [approval.id]: decided({ state: "approved", by: { kind: "user", id: "u1" } }) } }));
+      }
+      return evidence(SHA, { approval: approvalAs("approved") });
+    });
+    await mount(fake, { session });
+
+    await screen.findByRole("status");
+    expect(fake.callsTo("review.evidence")).toHaveLength(2);
+  });
 });
