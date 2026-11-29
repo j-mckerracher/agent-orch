@@ -321,20 +321,21 @@ impl SqliteStore {
     /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
     /// approval that is not granted for exactly that action, so a withdrawal or a changed destination
     /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
-    /// `delivery` names the destination a pull request is created for. The create path passes it, and the
-    /// receipt moves only while that project is unarchived, has a delivery mode and still names that base.
-    /// `None` records a pull request that already exists, which no later check can undo.
+    /// `delivery` is the destination a pull request is created for, with the configured base as the caller
+    /// read it. The receipt moves only while the project is unarchived, has a delivery mode, and still has
+    /// that configured base. `None` records a pull request that already exists, which no later check can undo.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
         run_id: &str,
         attempt: u32,
         grant: Option<(&str, &ApprovalAction)>,
-        delivery: Option<&str>,
+        delivery: Option<(&str, Option<&str>)>,
     ) -> Result<bool, StoreError> {
         let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
         let grant = grant.map(|(approval_id, action)| (approval_id.to_owned(), action.clone()));
-        let delivery = delivery.map(str::to_owned);
+        let delivery =
+            delivery.map(|(base, observed)| (base.to_owned(), observed.map(str::to_owned)));
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             read_receipt(&mut transaction, &task_id, &run_id, attempt)
@@ -362,12 +363,13 @@ impl SqliteStore {
                     })
                 }
             };
-            // The create path publishes to `delivery`, so its project must still be unarchived, with a delivery
-            // mode, and with the base it names when the project names one. Checked here, with the grant, so a
-            // change committed after the caller's read is seen.
-            let delivery_ok = match delivery.as_deref() {
+            // The create path publishes to `delivery`, so the project must still be unarchived, with a delivery
+            // mode, and with the configured base the caller read. A base set, changed or cleared since that read is
+            // a change: the grant waits for a new one. Checked here, with the grant, so a change committed after the
+            // caller's read is seen.
+            let delivery_ok = match &delivery {
                 None => true,
-                Some(base) => {
+                Some((base, observed)) => {
                     let project: Option<(Option<String>, Option<String>, Option<String>)> =
                         sqlx::query_as(
                             "SELECT p.archived_at, d.mode, d.base_branch FROM tasks t \
@@ -381,13 +383,10 @@ impl SqliteStore {
                     match project {
                         None => false,
                         Some((archived, mode, configured)) => {
-                            let base_kept = match configured.as_deref() {
-                                None => true,
-                                Some(branch) => branch == base,
-                            };
                             archived.is_none()
                                 && !matches!(mode.as_deref(), None | Some("local-only"))
-                                && base_kept
+                                && configured.as_deref() == observed.as_deref()
+                                && observed.as_deref().is_none_or(|named| named == base.as_str())
                         }
                     }
                 }

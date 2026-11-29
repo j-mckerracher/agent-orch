@@ -100,6 +100,8 @@ pub(super) struct PrCreateState {
     reported: HashMap<String, Refusal>,
     /// The remote default branch of each project, with when it was read.
     default_branches: HashMap<(String, String), (Instant, String)>,
+    /// The origin endpoint of each project, read once per landing pass.
+    endpoints: HashMap<String, String>,
 }
 
 /// The candidate check an approval was requested for: the commit it names, the base it was checked
@@ -132,6 +134,11 @@ impl DaemonApi {
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return;
         };
+        self.pr_create
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .endpoints
+            .clear();
         self.settle_pull_request_receipts(crate::executor::unix_now_ms());
         self.settle_discarded_receipts();
         // A rate limit the settle pass just hit pauses creation as well: the pause is shared with the pollers.
@@ -270,9 +277,6 @@ impl DaemonApi {
         if !self.may_open_pull_request(&task)? {
             return Ok(());
         }
-        if self.slot_returned(task_id).map_err(|_| "internal")? {
-            return Ok(());
-        }
         let attempt = newest_attempt(&task).ok_or("no_attempt")?;
         let Some(check) = candidate_check(&self.store, task_id, &attempt.id)? else {
             return Ok(());
@@ -289,13 +293,16 @@ impl DaemonApi {
         }) {
             return Ok(());
         }
+        if self.slot_returned(task_id).map_err(|_| "internal")? {
+            return Ok(());
+        }
         jira_key(&task)?;
         verification_record(&self.store, &task, &check.commit)?;
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
         }
-        let target = self.base_branch(&task.contract.project_id)?;
+        let (_, target) = self.base_target(&task.contract.project_id, true)?;
         let remote = self
             .repo_for_project(&task.contract.project_id)
             .map_err(|_| "no_remote")?;
@@ -400,28 +407,37 @@ impl DaemonApi {
     /// The branch the pull request merges into: the project's configured base, else the remote's
     /// default. Either must be a branch name the pull request can name.
     fn base_branch(&self, project_id: &str) -> Result<String, Refusal> {
+        Ok(self.base_target(project_id, false)?.1)
+    }
+
+    /// The configured base as it is read now, with the branch the pull request merges into. The commit point
+    /// compares the configured base again, so a base set, changed or cleared since this read waits for a new
+    /// grant. `pass` reuses the endpoint each project resolved earlier in the same landing pass.
+    fn base_target(
+        &self,
+        project_id: &str,
+        pass: bool,
+    ) -> Result<(Option<String>, String), Refusal> {
         let configured = self
             .store
             .project_defaults(project_id)
             .map_err(|_| "internal")?
             .and_then(|row| row.base_branch);
-        let branch = match configured {
-            Some(branch) => branch,
-            None => self.default_branch(project_id)?,
+        let branch = match &configured {
+            Some(branch) => branch.clone(),
+            None => self.default_branch(project_id, pass)?,
         };
         if !is_safe_branch_name(&branch) {
             return Err("unsafe_base");
         }
-        Ok(branch)
+        Ok((configured, branch))
     }
 
     /// The remote's default branch, read at most once per project and endpoint per `DEFAULT_BRANCH_TTL`.
     /// The endpoint is part of the key, so a repointed origin is read again.
-    fn default_branch(&self, project_id: &str) -> Result<String, Refusal> {
+    fn default_branch(&self, project_id: &str, pass: bool) -> Result<String, Refusal> {
         let repository = Repository::new(Path::new(project_id)).map_err(|_| "no_repository")?;
-        let endpoint = branch_push::single_endpoint(&repository, "origin")
-            .map_err(|_| "remote_unreachable")?
-            .ok_or("remote_push_url")?;
+        let endpoint = self.endpoint(project_id, &repository, pass)?;
         let key = (project_id.to_owned(), endpoint.clone());
         let cached = self
             .pr_create
@@ -443,6 +459,39 @@ impl DaemonApi {
             .default_branches
             .insert(key, (Instant::now(), branch.clone()));
         Ok(branch)
+    }
+
+    /// The origin endpoint of a project. A landing pass reads it once per project and keeps it for the pass
+    /// (`pass`). The commit point reads it fresh, so a repointed origin is still refused there.
+    fn endpoint(
+        &self,
+        project_id: &str,
+        repository: &Repository,
+        pass: bool,
+    ) -> Result<String, Refusal> {
+        if pass {
+            let known = self
+                .pr_create
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .endpoints
+                .get(project_id)
+                .cloned();
+            if let Some(endpoint) = known {
+                return Ok(endpoint);
+            }
+        }
+        let endpoint = branch_push::single_endpoint(repository, "origin")
+            .map_err(|_| "remote_unreachable")?
+            .ok_or("remote_push_url")?;
+        if pass {
+            self.pr_create
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .endpoints
+                .insert(project_id.to_owned(), endpoint.clone());
+        }
+        Ok(endpoint)
     }
 
     /// Opens the pull request a granted approval names, once. See the module documentation.
@@ -726,7 +775,7 @@ impl DaemonApi {
             Ok(false) => return Err("not_eligible"),
             Err(reason) => return Err(reason),
         }
-        let target = self.base_branch(&task.contract.project_id)?;
+        let (configured, target) = self.base_target(&task.contract.project_id, false)?;
         if target != candidate.target {
             return Err("approval_moved");
         }
@@ -765,7 +814,7 @@ impl DaemonApi {
                 run,
                 attempt,
                 Some((candidate.approval_id.as_str(), &approval)),
-                Some(candidate.target.as_str()),
+                Some((candidate.target.as_str(), configured.as_deref())),
             )
             .map_err(|_| "internal")?;
         if !issued {

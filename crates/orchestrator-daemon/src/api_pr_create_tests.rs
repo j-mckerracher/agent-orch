@@ -1348,3 +1348,130 @@ fn a_discard_is_refused_while_a_returned_create_is_unresolved() {
         Some(HandoffState::Adopted)
     );
 }
+
+fn granted_action(pr: &Pr, approval: &str) -> ApprovalAction {
+    pr.store()
+        .approval_records_for_task(TASK)
+        .unwrap()
+        .into_iter()
+        .find(|record| record.id == approval)
+        .unwrap()
+        .action
+}
+
+fn adopted_receipt(pr: &Pr) {
+    pr.store().claim_handoff_receipt(&binding(pr)).unwrap();
+    pr.store()
+        .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+}
+
+fn project_of(pr: &Pr) -> String {
+    pr.project.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_commit_refuses_a_base_cleared_after_the_read() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+    // The base was read as `main`, and it is cleared before the commit point.
+    pr.store()
+        .update_project_defaults(
+            &project_of(&pr),
+            &orchestrator_store::ProjectDefaultsPatch {
+                base_branch: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(!pr
+        .store()
+        .issue_handoff_pr(
+            TASK,
+            RUN,
+            1,
+            Some((&approval, &action)),
+            Some(("main", Some("main"))),
+        )
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+}
+
+#[test]
+fn a_commit_refuses_a_project_that_went_local_only_after_the_read() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+    set_mode(&pr.api, &project_of(&pr), "local-only");
+
+    assert!(!pr
+        .store()
+        .issue_handoff_pr(
+            TASK,
+            RUN,
+            1,
+            Some((&approval, &action)),
+            Some(("main", Some("main"))),
+        )
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+}
+
+#[test]
+fn a_commit_moves_the_receipt_while_the_read_still_holds() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+
+    assert!(pr
+        .store()
+        .issue_handoff_pr(
+            TASK,
+            RUN,
+            1,
+            Some((&approval, &action)),
+            Some(("main", Some("main"))),
+        )
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+}
+
+#[test]
+fn a_commit_that_records_an_existing_pr_ignores_the_destination_settings() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = granted_action(&pr, &approval);
+    adopted_receipt(&pr);
+    pr.store()
+        .update_project_defaults(
+            &project_of(&pr),
+            &orchestrator_store::ProjectDefaultsPatch {
+                base_branch: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(pr
+        .store()
+        .issue_handoff_pr(TASK, RUN, 1, Some((&approval, &action)), None)
+        .unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+}
