@@ -6,7 +6,7 @@ import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import { DaemonSession } from "../../../daemon/session";
 import { ALL_CAPABILITIES, type Approval } from "../../../daemon/types";
 import { createReviewSession, type ReviewSession } from "../../../review/reviewSession";
-import { FakeDaemon } from "../../../test/fakeDaemon";
+import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { decisionKey, PullRequestCreateCard } from "./PullRequestCreateCard";
 
 const TASK = "task-1";
@@ -334,5 +334,91 @@ describe("pull request approval card (DPES-880 S6)", () => {
       expect(text).not.toContain(secret);
     }
     expect(screen.getByText("No branch is shown for this candidate.")).toBeTruthy();
+  });
+
+  it("a worktree that moved at decision time voids the approval, and the saved request is not sent", async () => {
+    const fake = new FakeDaemon();
+    let reads = 0;
+    fake.stub("review.evidence", () => {
+      reads += 1;
+      return reads === 1 ? evidence() : evidence(SHA, { candidate: { commit: SHA, source: "approval", workspace_head: OTHER } });
+    });
+    const session = createReviewSession();
+    session.keys.set(decisionKey(APPROVAL, "approve"), "saved-key");
+    const { user } = await mount(fake, { session });
+
+    await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
+
+    expect(await screen.findByText(/^Voided\./)).toBeTruthy();
+    expect(fake.callsTo("approvals.resolve")).toEqual([]);
+  });
+
+  it("a voided approval forgets an unknown outcome, so the other decision is not blocked", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(OTHER));
+    const session = createReviewSession();
+    session.keys.set(decisionKey(APPROVAL, "approve"), "saved-key");
+    await mount(fake, { session });
+
+    expect(await screen.findByText(/^Voided\./)).toBeTruthy();
+    expect(session.keys.has(decisionKey(APPROVAL, "approve"))).toBe(false);
+  });
+
+  it("a failed read on a retry keeps the unknown wording while an earlier decision is unknown", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    const session = createReviewSession();
+    session.keys.set(decisionKey(APPROVAL, "approve"), "saved-key");
+    const { user } = await mount(fake, { session });
+    const approve = await screen.findByRole("button", { name: "Approve pull request" });
+
+    fake.failNext("review.evidence", { code: -32000, message: "evidence unavailable" });
+    await user.click(approve);
+
+    expect(await screen.findByText(/The earlier decision is still unknown/)).toBeTruthy();
+    expect(fake.callsTo("approvals.resolve")).toEqual([]);
+  });
+
+  it("a superseded approval stays changed when replaying a recorded decision returns its old receipt", async () => {
+    const fake = new FakeDaemon();
+    fake.stub(
+      "review.evidence",
+      evidence(SHA, { approval: { id: APPROVAL, state: "superseded", kind: "delivery", task_id: TASK, candidate_commit: SHA } }),
+    );
+    const receipt = decided({ state: "approved", by: { kind: "user", id: "u1" } });
+    fake.stub("approvals.resolve", receipt);
+    const session = createReviewSession();
+    session.keys.set(decisionKey(APPROVAL, "approve"), "saved-key");
+    await mount(fake, { session });
+
+    expect(await screen.findByText(/^Changed\./)).toBeTruthy();
+    await until(() => session.state().resolved[APPROVAL] !== undefined);
+    expect(session.state().resolved[APPROVAL]).toEqual(receipt);
+    expect(screen.queryByText(/^Approved\./)).toBeNull();
+  });
+
+  it("a replay that times out leaves a settle action, which keeps the receipt", async () => {
+    const fake = new FakeDaemon();
+    fake.stub(
+      "review.evidence",
+      evidence(SHA, { approval: { id: APPROVAL, state: "approved", kind: "delivery", task_id: TASK, candidate_commit: SHA } }),
+    );
+    fake.failNext("approvals.resolve", "hang");
+    const receipt = decided({ state: "approved", by: { kind: "user", id: "u1" } });
+    fake.stub("approvals.resolve", receipt);
+    const session = createReviewSession();
+    session.keys.set(decisionKey(APPROVAL, "approve"), "saved-key");
+    const { user } = await mount(fake, { session });
+
+    expect(await screen.findByText(/not confirmed yet/, undefined, { timeout: 3000 })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Settle the earlier decision" }));
+
+    await until(() => session.state().resolved[APPROVAL] !== undefined);
+    expect(session.state().resolved[APPROVAL]).toEqual(receipt);
+    expect(session.keys.has(decisionKey(APPROVAL, "approve"))).toBe(false);
+    const keys = fake
+      .callsTo("approvals.resolve")
+      .map((call) => (typeof call.params === "object" && call.params !== null && "idempotency_key" in call.params ? call.params.idempotency_key : null));
+    expect(keys).toEqual(["saved-key", "saved-key"]);
   });
 });

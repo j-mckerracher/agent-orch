@@ -68,6 +68,7 @@ export function PullRequestCreateCard({
   const [loadFailure, setLoadFailure] = useState<string | null>(null);
   const [actionFailure, setActionFailure] = useState<string | null>(null);
   const [sending, setSending] = useState<Decision | null>(null);
+  const [recovering, setRecovering] = useState(false);
   // Counts the evidence reads the card asks for: a retry, or an unknown outcome, reads the approval again.
   const [reads, setReads] = useState(0);
 
@@ -80,29 +81,45 @@ export function PullRequestCreateCard({
     setFacts(factsOf(wire));
     setWorkspaceHead(wire.candidate.workspace_head);
     setChangesRequested(wire.review_state === "changes_requested");
-    return phaseOf(bound, now, wire.candidate.workspace_head);
+    const phase = phaseOf(bound, now, wire.candidate.workspace_head);
+    // A voided approval cannot have recorded a decision, so an unknown outcome on it is settled as not recorded.
+    if (phase === "voided") forgetDecisions();
+    return phase;
+  }
+
+  // Drops the saved keys of both decisions: nothing on this approval is unknown any more.
+  function forgetDecisions() {
+    session.keys.delete(decisionKey(approval.id, "approve"));
+    session.keys.delete(decisionKey(approval.id, "reject"));
   }
 
   // Keeps what the daemon returned for a decision in the shared session, so Back and a refreshed list keep it.
-  function record(answer: Approval) {
-    session.keys.delete(decisionKey(approval.id, "approve"));
-    session.keys.delete(decisionKey(approval.id, "reject"));
+  function keep(answer: Approval) {
+    forgetDecisions();
     session.update((state) => ({ ...state, resolved: { ...state.resolved, [approval.id]: answer } }));
-    setLive({ state: answer.state.state, candidateCommit: answer.action.candidate_commit });
   }
 
-  // Settles a decision whose outcome is unknown by replaying its saved key. A recorded decision returns its receipt.
+  // Settles an earlier decision whose outcome is unknown by replaying its saved key. A replay of a recorded decision
+  // returns its receipt, which is kept. The state shown stays the one the evidence reports: a superseded approval's old
+  // approved receipt does not change the card.
   async function settle() {
     for (const decision of ["approve", "reject"] as const) {
       const fingerprint = decisionKey(approval.id, decision);
       const key = session.keys.get(fingerprint);
       if (key === undefined) continue;
       try {
-        record(await api.approvalsResolve(approval.id, decision, key));
+        keep(await api.approvalsResolve(approval.id, decision, key));
+        setActionFailure(null);
         return;
       } catch (error) {
         const reason = asDaemonError(error);
-        if (reason.indeterminate) return;
+        if (reason.indeterminate) {
+          // A late timeout must not raise an alert once the receipt has been stored.
+          if (session.keys.has(fingerprint)) {
+            setActionFailure("The earlier decision is not confirmed yet. Settle it again to keep its receipt.");
+          }
+          return;
+        }
         session.keys.delete(fingerprint);
       }
     }
@@ -116,6 +133,7 @@ export function PullRequestCreateCard({
       .then((wire) => {
         if (!current) return;
         apply(wire);
+        // Only a decided approval can have an earlier decision recorded. A requested one has none, so nothing is replayed.
         if (wire.approval?.state !== "requested") void settle();
       })
       .catch((error: unknown) => {
@@ -154,8 +172,9 @@ export function PullRequestCreateCard({
       // decision goes out.
       const wire = await api.reviewEvidence(task, approval.id);
       if (apply(wire) !== "pending") {
+        // Nothing is sent. A decided approval settles an earlier unknown outcome; a moved one replays nothing.
         if (prior === undefined) session.keys.delete(fingerprint);
-        await settle();
+        if (wire.approval?.state !== "requested") await settle();
         return;
       }
       if (decision === "approve" && wire.review_state === "changes_requested") {
@@ -164,12 +183,18 @@ export function PullRequestCreateCard({
         return;
       }
       sent = true;
-      record(await api.approvalsResolve(approval.id, decision, key));
+      const answer = await api.approvalsResolve(approval.id, decision, key);
+      keep(answer);
+      setLive({ state: answer.state.state, candidateCommit: answer.action.candidate_commit });
     } catch (error) {
       const reason = asDaemonError(error);
       if (!sent) {
         if (prior === undefined) session.keys.delete(fingerprint);
-        setActionFailure(`The approval could not be read, so nothing was decided: ${reason.message}`);
+        setActionFailure(
+          prior === undefined
+            ? `The approval could not be read, so nothing was decided: ${reason.message}`
+            : `The approval could not be read. The earlier decision is still unknown: ${reason.message}`,
+        );
       } else if (reason.indeterminate) {
         setActionFailure(
           "The outcome is unknown: the decision may have been recorded. Retry the same decision to settle it. The other one stays blocked until then.",
@@ -184,7 +209,24 @@ export function PullRequestCreateCard({
     }
   }
 
+  // Re-reads the approval and settles an earlier decision with its saved key, so its receipt is kept.
+  async function recover() {
+    setRecovering(true);
+    try {
+      const wire = await api.reviewEvidence(task, approval.id);
+      apply(wire);
+      if (wire.approval?.state !== "requested") await settle();
+    } catch (error) {
+      setActionFailure(`The earlier decision could not be checked: ${asDaemonError(error).message}`);
+    } finally {
+      setRecovering(false);
+    }
+  }
+
   const phase = phaseOf(bound, live, workspaceHead);
+  const unknownOutcome =
+    session.keys.has(decisionKey(approval.id, "approve")) || session.keys.has(decisionKey(approval.id, "reject"));
+  const recoverable = unknownOutcome && phase !== "pending" && phase !== "voided";
   const approveBlocked = !approver || changesRequested;
   const reason = !approver
     ? APPROVER_REQUIRED_NOTICE
@@ -200,12 +242,18 @@ export function PullRequestCreateCard({
       {facts === null && loadFailure === null && <p>Loading the evidence.</p>}
       {loadFailure !== null && (
         <p role="alert">
-          {loadFailure}{" "}
-          <Button onClick={() => setReads((n) => n + 1)}>Try again</Button>
+          {loadFailure} <Button onClick={() => setReads((n) => n + 1)}>Try again</Button>
         </p>
       )}
       <p role="status">{PHASE_TEXT[phase]}</p>
       {actionFailure !== null && <p role="alert">{actionFailure}</p>}
+      {recoverable && (
+        <p>
+          <Button pending={recovering} onClick={() => void recover()}>
+            Settle the earlier decision
+          </Button>
+        </p>
+      )}
       {phase === "pending" && facts !== null && (
         <>
           {reason !== null && <p id={reasonId}>{reason}</p>}
