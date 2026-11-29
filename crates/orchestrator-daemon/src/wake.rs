@@ -140,15 +140,6 @@ pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
     }
 }
 
-/// Whether a record hands agent text to a turn: a scout report's relay or a worker's full note. A
-/// turn takes one such text, so the others wait for a turn of their own.
-fn carries_text(kind: WakeKind) -> bool {
-    matches!(
-        kind,
-        WakeKind::ScoutReportReady | WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
-    )
-}
-
 /// The durable fact a coordinator's parent channel gets for one event of a task it owns
 /// (DPES-1108 phase 7), from the same classification that drives the wake. A task that
 /// succeeded has no wake of its own, so its transition is read here. `None` for an event that
@@ -1148,78 +1139,83 @@ impl WakeService {
         self.record(settings, &records, now)
     }
 
-    /// The one block of agent text a wake turn is handed: the first scout report's relay, else the
-    /// first waiting worker's full note, else the first candidate's summary and file count. A
-    /// report wins, since its findings are what the user waits for; a worker's question outranks
-    /// a summary. Any other record still has its notice.
-    fn evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
-        if let Some(record) = records
-            .iter()
-            .find(|record| record.kind == WakeKind::ScoutReportReady)
-        {
-            let report = self
-                .store
-                .task_report(&record.subject)
-                .map_err(|_| "cannot read task report".to_owned())?
-                .ok_or_else(|| "wake report is missing".to_owned())?;
-            return Ok(Some(Evidence {
-                block: super::report::relay_block(&report.task_id, &report.body, report.truncated),
-                is_report: true,
-            }));
-        }
-        if let Some(evidence) = self.wait_evidence(records)? {
-            return Ok(Some(evidence));
-        }
-        if let Some(record) = records
+    /// The summary block of the batch's first candidate, when no record holds the text slot. A
+    /// candidate's notice always goes in; its summary is the turn's text only when nothing else is.
+    fn candidate_evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
+        let Some(record) = records
             .iter()
             .find(|record| record.kind == WakeKind::CandidateReady)
-        {
-            let facts = self
-                .store
-                .task_wake_facts(&record.subject)
-                .map_err(|_| "cannot read task facts".to_owned())?;
-            return Ok(facts.map(|facts| Evidence {
-                block: super::report::candidate_block(
-                    &record.subject,
-                    facts.changed_files,
-                    facts.summary.as_deref(),
-                ),
-                is_report: false,
-            }));
-        }
-        Ok(None)
+        else {
+            return Ok(None);
+        };
+        let facts = self
+            .store
+            .task_wake_facts(&record.subject)
+            .map_err(|_| "cannot read task facts".to_owned())?;
+        Ok(facts.map(|facts| Evidence {
+            block: super::report::candidate_block(
+                &record.subject,
+                facts.changed_files,
+                facts.summary.as_deref(),
+            ),
+            is_report: false,
+        }))
     }
 
-    /// The full note of the first waiting worker whose notice quotes the task's latest note.
-    fn wait_evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
-        for record in records.iter().filter(|record| {
+    /// The relay block of a task's report, for the turn's one text slot.
+    fn report_evidence(&self, task_id: &str) -> Result<Evidence, String> {
+        let report = self
+            .store
+            .task_report(task_id)
+            .map_err(|_| "cannot read task report".to_owned())?
+            .ok_or_else(|| "wake report is missing".to_owned())?;
+        Ok(Evidence {
+            block: super::report::relay_block(&report.task_id, &report.body, report.truncated),
+            is_report: true,
+        })
+    }
+
+    /// The full note of a waiting worker, when the task still quotes the note its notice was
+    /// written from. A newer note is a newer question with its own wait, so this record gets no
+    /// evidence rather than that note.
+    fn wait_evidence_of(&self, record: &WakeRecord) -> Result<Option<Evidence>, String> {
+        let facts = self
+            .store
+            .task_wake_facts(&record.subject)
+            .map_err(|_| "cannot read task facts".to_owned())?;
+        let Some(note) = facts
+            .as_ref()
+            .and_then(|facts| facts.wait_note.as_deref())
+            .filter(|note| !note.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        if wait_digest_of(&record.dedupe_key) != Some(wait_note_digest(note).as_str()) {
+            return Ok(None);
+        }
+        Ok(Some(Evidence {
+            block: super::report::wait_note_block(&record.subject, note),
+            is_report: false,
+        }))
+    }
+
+    /// The evidence of each queued worker wait whose note the task still quotes, by record id.
+    fn usable_wait_evidence(
+        &self,
+        queued: &[&WakeRecord],
+    ) -> Result<HashMap<String, Evidence>, String> {
+        let mut usable = HashMap::new();
+        for record in queued.iter().copied().filter(|record| {
             matches!(
                 record.kind,
                 WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
             )
         }) {
-            let facts = self
-                .store
-                .task_wake_facts(&record.subject)
-                .map_err(|_| "cannot read task facts".to_owned())?;
-            let Some(note) = facts
-                .as_ref()
-                .and_then(|facts| facts.wait_note.as_deref())
-                .filter(|note| !note.trim().is_empty())
-            else {
-                continue;
-            };
-            // The notice quotes the note the wait had when it was recorded. A newer note is a newer
-            // question with its own wait, so this record gets no evidence rather than that note.
-            if wait_digest_of(&record.dedupe_key) != Some(wait_note_digest(note).as_str()) {
-                continue;
+            if let Some(evidence) = self.wait_evidence_of(record)? {
+                usable.insert(record.id.clone(), evidence);
             }
-            return Ok(Some(Evidence {
-                block: super::report::wait_note_block(&record.subject, note),
-                is_report: false,
-            }));
         }
-        Ok(None)
+        Ok(usable)
     }
 
     /// Start the batches whose window is due. The settings are read again for each
@@ -1279,12 +1275,20 @@ impl WakeService {
                 continue;
             };
             // One block of agent text per turn keeps the prompt bound: a scout report's relay, or a
-            // worker's note that the task still quotes. Other such records stay pending rather than
-            // being marked handled without their text reaching the model. A wait without such a note
-            // has no text to give, so it stays in the batch as its notice. Candidates are not
-            // deferred: their notices always go in the batch.
-            let usable = self.or_offer(self.usable_waits(&queued), &scope, &ids, now)?;
-            let mut has_text = false;
+            // worker's note that the task still quotes. The first queued record of the route that
+            // has text holds the slot, and its evidence is read now, once, so the block the turn
+            // gets is the one that reserved the slot. Other such records stay pending rather than
+            // being marked handled without their text reaching the model. A wait without such a
+            // note stays in the batch as its notice. Candidates are not deferred.
+            let mut texts = self.or_offer(self.usable_wait_evidence(&queued), &scope, &ids, now)?;
+            let holder = queued
+                .iter()
+                .find(|record| {
+                    wake_route(record.kind) == route
+                        && (record.kind == WakeKind::ScoutReportReady
+                            || texts.contains_key(&record.id))
+                })
+                .map(|record| (record.id.clone(), record.subject.clone(), record.kind));
             let mut deferred = Vec::new();
             let records: Vec<&WakeRecord> = queued
                 .into_iter()
@@ -1293,14 +1297,11 @@ impl WakeService {
                         deferred.push(record.id.clone());
                         return false;
                     }
-                    let gives_text = record.kind == WakeKind::ScoutReportReady
-                        || (carries_text(record.kind) && usable.contains(&record.id));
-                    if gives_text {
-                        if has_text {
-                            deferred.push(record.id.clone());
-                            return false;
-                        }
-                        has_text = true;
+                    let gives_text =
+                        record.kind == WakeKind::ScoutReportReady || texts.contains_key(&record.id);
+                    if gives_text && holder.as_ref().map(|(id, _, _)| id) != Some(&record.id) {
+                        deferred.push(record.id.clone());
+                        return false;
                     }
                     true
                 })
@@ -1330,7 +1331,15 @@ impl WakeService {
                     self.or_offer(self.skip(&ids, skip_reason(reason)), &scope, &ids, now)?;
                 continue;
             }
-            let evidence = self.or_offer(self.evidence(&records), &scope, &ids, now)?;
+            // The turn's evidence is the slot holder's: its report or its note, read when it took
+            // the slot. A batch without a holder gets its first candidate's summary, if any.
+            let evidence = match holder {
+                Some((_, subject, WakeKind::ScoutReportReady)) => {
+                    Some(self.or_offer(self.report_evidence(&subject), &scope, &ids, now)?)
+                }
+                Some((id, _, _)) => texts.remove(&id),
+                None => self.or_offer(self.candidate_evidence(&records), &scope, &ids, now)?,
+            };
             // The turn count in the ledger joins the seed, so a batch that a user message
             // cancelled and that is requeued unchanged still gets a new turn id. A replayed
             // claim sees the same count, so a restart never makes a second turn for a record.
@@ -1508,23 +1517,6 @@ impl WakeService {
                 .debounce
                 .offer(scope, id, now.saturating_sub(DEBOUNCE_MS));
         }
-    }
-
-    /// The ids of the queued worker waits whose note the task still quotes. Only these can give
-    /// their turn the one text slot.
-    fn usable_waits(&self, queued: &[&WakeRecord]) -> Result<HashSet<String>, String> {
-        let mut usable = HashSet::new();
-        for record in queued.iter().copied().filter(|record| {
-            matches!(
-                record.kind,
-                WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
-            )
-        }) {
-            if self.wait_evidence(&[record])?.is_some() {
-                usable.insert(record.id.clone());
-            }
-        }
-        Ok(usable)
     }
 
     /// Step 6: hourly, forget ledger rows older than two days.
