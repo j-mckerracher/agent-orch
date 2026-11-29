@@ -1840,3 +1840,34 @@ fn a_returned_receipt_with_nothing_on_the_host_fails_once_its_create_cannot_retr
     assert!(pr.store().discard_task_candidate(TASK).unwrap());
     assert_eq!(pr.created().len(), 0);
 }
+
+#[test]
+fn a_held_pending_receipt_waits_out_its_cooldown_before_the_host_is_read_again() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github.lose_next_create_reply();
+    assert!(pr.api.create_pull_request(TASK, &approval).is_err());
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+    let host_reads = |p: &Pr| {
+        p.github
+            .calls()
+            .iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    orchestrator_git::github_fake::Call::FindByBranch { .. }
+                        | orchestrator_git::github_fake::Call::View { .. }
+                )
+            })
+            .count()
+    };
+    let first = host_reads(&pr);
+    pr.api.pr_create_pending();
+    pr.api.pr_create_pending();
+
+    assert_eq!(host_reads(&pr), first);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+}
