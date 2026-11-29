@@ -96,6 +96,8 @@ pub(super) struct Schedule {
     pub(super) pr_settle_due: BTreeMap<String, u64>,
     /// Where the next settle pass resumes among the `pr_pending` receipts; 0 starts over.
     pub(super) pr_settle_cursor: i64,
+    /// When each pull request receipt may next be read after a failure of its own (`api_pr_settle`).
+    pub(super) pr_settle_cooldown: BTreeMap<String, u64>,
 }
 
 /// The landing thread's handle, signal and schedule, kept by the API.

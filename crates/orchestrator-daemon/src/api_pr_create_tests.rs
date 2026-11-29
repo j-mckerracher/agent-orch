@@ -1033,3 +1033,80 @@ fn a_fresh_receipt_refuses_a_pull_request_already_on_the_branch() {
     assert_eq!(pr.remote_head(BRANCH), None);
     assert_eq!(pr.created().len(), 1);
 }
+
+#[test]
+fn a_returned_receipt_reconciles_against_the_destination_its_approval_named() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    // The lost create lands at the approved base, and the project's base moves after the approval.
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    assert_eq!(pr.created().len(), 1);
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().base_branch, "main");
+}
+
+#[test]
+fn a_returned_receipt_whose_destination_changed_fails_when_no_pull_request_is_visible() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("approval_moved")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("approval_moved"));
+    assert!(pr.created().is_empty());
+}
+
+#[test]
+fn a_pull_request_number_above_the_store_limit_fails_the_receipt() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    // An open pull request numbered past the store's cap is the highest on the branch, so the lookup finds it.
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.number = 1_000_000;
+    view.url = format!("https://github.com/{}/pull/1000000", repo());
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_facts_refused"));
+}
+
+#[test]
+fn a_paused_pass_creates_no_pull_request() {
+    let pr = ready();
+    pr.request_and_grant();
+    // A rate limit a poller hit a moment ago: the pass must not create while the pause holds.
+    pr.api.pause(crate::executor::unix_now_ms());
+
+    pr.api.pr_create_pending();
+
+    assert!(pr.created().is_empty());
+    assert!(pr.receipt().is_none());
+}

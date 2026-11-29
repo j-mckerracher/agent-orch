@@ -20,7 +20,8 @@
 //!    state, so a closed pull request on the branch is found too.
 //! 2. A pull request found is viewed. At the candidate head, on the receipt's branch, into the approved
 //!    base, at its own page, its facts are recorded (`pr_opened`). At another head the receipt fails with
-//!    `pr_head_mismatch`; any other difference fails it with `readback_mismatch`.
+//!    `pr_head_mismatch`; any other difference fails it with `readback_mismatch`. Facts the store cannot
+//!    hold, such as a pull request number above its cap, fail it with `pr_facts_refused`.
 //! 3. No pull request found: the project's origin must still be the repository the approval named, or
 //!    the receipt fails with `repository_moved`. The remote branch is read. At another commit the receipt
 //!    fails with `branch_exists`, the refusal the executor gives the same state. Absent, or at the
@@ -28,9 +29,10 @@
 //!    because a create that landed may show only later; the wait starts at one minute, doubles with each
 //!    return, and is capped. Once it is due, the receipt returns to `adopted` unless it has returned
 //!    `MAX_RETURNS` times, in which case it fails with `retry_exhausted`.
-//! 4. A failed host read stops the pass, and a rate limit also pauses the pollers, as the poller does. The
-//!    next tick retries from the same receipt. A project the daemon cannot read on this machine waits, and
-//!    the pass goes on.
+//! 4. A failed host read stops the pass when the host is at fault: a rate limit also pauses the pollers,
+//!    as the poller does. A failure of one receipt alone, such as a repository the host no longer finds, a
+//!    project this machine cannot read, or a branch read that fails, puts that receipt on its own cooldown,
+//!    and the pass goes on. A cooldown is kept apart from the visibility wait, so it never counts as one.
 //!
 //! The returns are counted from the receipt's version: the claim, the adoption and the first issue make
 //! three changes, and each later return and issue adds two.
@@ -44,8 +46,8 @@ use orchestrator_git::branch_push;
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::Repository;
 use orchestrator_store::{
-    HandoffBinding, HandoffPullRequest, HandoffReceipt, HandoffState, Store, TaskRecord,
-    HANDOFF_PAGE_SIZE,
+    HandoffBinding, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState, Store,
+    TaskRecord, HANDOFF_PAGE_SIZE,
 };
 
 use super::landing::{lock, BACKOFF_CAP_MS};
@@ -58,11 +60,13 @@ const MAX_READS_PER_PASS: usize = 8;
 pub(super) const MAX_RETURNS: u32 = 5;
 /// The first wait once a receipt is first seen with nothing on the host. It doubles with each return.
 const FIRST_WAIT_MS: u64 = 60_000;
+/// How long a receipt waits after a read that failed for it alone. Kept apart from the visibility wait.
+const COOLDOWN_MS: u64 = 60_000;
 
 /// What one visit of a receipt leaves for the pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Visit {
-    /// Not due yet: nothing was read.
+    /// Not due yet, or cooling down: nothing was read.
     Skipped,
     /// Settled, or left for a later pass, after its reads.
     Done,
@@ -86,7 +90,7 @@ impl PassClock {
 }
 
 /// What the stored approvals say about one receipt's pull request.
-enum Issued {
+pub(super) enum Issued {
     /// The destination the approvals for this binding name.
     Found(Action),
     /// No approval names this binding.
@@ -145,15 +149,22 @@ impl DaemonApi {
         lock(&self.landing.schedule).pr_settle_cursor = if at_end { 0 } else { cursor };
     }
 
-    /// Settles one receipt by reading the host and the remote, unless it is not due yet. Never pushes or
-    /// creates.
+    /// Settles one receipt by reading the host and the remote, unless it is not due or is cooling down.
+    /// Never pushes or creates.
     fn settle_receipt(&self, receipt: &HandoffReceipt, clock: &PassClock) -> Visit {
         let binding = &receipt.binding;
-        let due = lock(&self.landing.schedule)
-            .pr_settle_due
-            .get(&key(binding))
-            .copied();
-        if due.is_some_and(|due| clock.now() < due) {
+        let now = clock.now();
+        let (cooling, due) = {
+            let schedule = lock(&self.landing.schedule);
+            (
+                schedule
+                    .pr_settle_cooldown
+                    .get(&key(binding))
+                    .is_some_and(|until| now < *until),
+                schedule.pr_settle_due.get(&key(binding)).copied(),
+            )
+        };
+        if cooling || due.is_some_and(|due| now < due) {
             return Visit::Skipped;
         }
         let Ok(task) = self.store.get(&binding.task_id) else {
@@ -171,13 +182,18 @@ impl DaemonApi {
         match self.github.find_by_branch(&remote, &binding.branch) {
             Ok(Some(number)) => self.settle_found(receipt, &remote, &target, number, clock),
             Ok(None) => self.settle_absent(receipt, &task, &remote, clock, due.is_some()),
-            Err(error) => self.host_failure(error, clock),
+            Err(error) => self.host_failure(error, receipt, clock),
         }
     }
 
-    /// The destination the receipt's approvals name, read back from the stored parameters. Approvals for
-    /// the binding that are granted are preferred. Several destinations among the candidates are ambiguous.
-    fn issued_action(&self, receipt: &HandoffReceipt, task: &TaskRecord) -> Result<Issued, ()> {
+    /// The pull request action the receipt's approval named, read back from the stored parameters. Granted
+    /// approvals for the binding are preferred, and a granted approval that was later superseded still
+    /// counts as granted. Several destinations among the candidates are ambiguous.
+    pub(super) fn issued_action(
+        &self,
+        receipt: &HandoffReceipt,
+        task: &TaskRecord,
+    ) -> Result<Issued, ()> {
         let binding = &receipt.binding;
         let Some(attempt) = task
             .attempts
@@ -240,7 +256,7 @@ impl DaemonApi {
     ) -> Visit {
         let view = match self.github.view(remote, number) {
             Ok(view) => view,
-            Err(error) => return self.host_failure(error, clock),
+            Err(error) => return self.host_failure(error, receipt, clock),
         };
         match opened_facts(&view, remote, &receipt.binding, target) {
             Ok(facts) => self.record_opened(receipt, &facts),
@@ -263,26 +279,16 @@ impl DaemonApi {
         let project = task.contract.project_id.as_str();
         let origin = match self.repo_for_project(project) {
             Ok(origin) => origin,
-            Err(_) => {
-                // A project this machine cannot read: logged, and it waits before the next look.
-                self.config.diagnostics.warn(
-                    LOG,
-                    "pr_settle_project_unreadable",
-                    &[("task_id", &binding.task_id)],
-                );
-                self.set_due(receipt, clock.now() + FIRST_WAIT_MS);
-                return Visit::Done;
-            }
+            Err(_) => return self.defer(receipt, clock, "pr_settle_project_unreadable"),
         };
         if origin != *remote {
             return self.fail_receipt(receipt, "repository_moved");
         }
         let Ok(repository) = Repository::new(Path::new(project)) else {
-            self.set_due(receipt, clock.now() + FIRST_WAIT_MS);
-            return Visit::Done;
+            return self.defer(receipt, clock, "pr_settle_project_unreadable");
         };
         match branch_push::remote_head(&repository, "origin", &binding.branch) {
-            Err(_) => Visit::Stop,
+            Err(_) => self.defer(receipt, clock, "pr_settle_branch_unreadable"),
             Ok(Some(head)) if head != binding.candidate_sha => {
                 self.fail_receipt(receipt, "branch_exists")
             }
@@ -316,7 +322,8 @@ impl DaemonApi {
         }
     }
 
-    /// Records the pull request the receipt opened. A failed write stops the pass.
+    /// Records the pull request the receipt opened. The store refuses facts it cannot hold, such as a number
+    /// above its cap; that fails this receipt alone, so the pass goes on. Any other store failure stops it.
     fn record_opened(&self, receipt: &HandoffReceipt, facts: &HandoffPullRequest) -> Visit {
         let binding = &receipt.binding;
         match self.store.settle_handoff_pr_opened(
@@ -328,6 +335,9 @@ impl DaemonApi {
             Ok(_) => {
                 self.forget(receipt);
                 Visit::Done
+            }
+            Err(error) if HandoffError::of(&error) == Some(HandoffError::BadPullRequest) => {
+                self.fail_receipt(receipt, "pr_facts_refused")
             }
             Err(_) => Visit::Stop,
         }
@@ -361,22 +371,38 @@ impl DaemonApi {
         if error == GitHubError::RateLimited {
             self.pause(clock.now());
         }
-        Visit::Stop
     }
 
-    /// Sets when a receipt may next be read. Entries are dropped only when their receipt settles: a wait
-    /// that is already over is the state a returned receipt waits in, so it is never evicted.
+    /// A read that failed for this receipt alone: logged, and the receipt waits on its own cooldown. Its
+    /// visibility wait is not touched, so when the cooldown ends it is first seen as before.
+    fn defer(&self, receipt: &HandoffReceipt, clock: &PassClock, event: &'static str) -> Visit {
+        self.config
+            .diagnostics
+            .warn(LOG, event, &[("task_id", &receipt.binding.task_id)]);
+        self.cool_down(receipt, clock.now() + COOLDOWN_MS);
+        Visit::Done
+    }
+
+    /// Sets when a receipt may next be read after its visibility wait.
     fn set_due(&self, receipt: &HandoffReceipt, due: u64) {
         lock(&self.landing.schedule)
             .pr_settle_due
             .insert(key(&receipt.binding), due);
     }
 
-    /// Drops a receipt from the schedule once it is settled.
-    fn forget(&self, receipt: &HandoffReceipt) {
+    /// Sets when a receipt may next be read after a failure of its own. It is not a visibility wait.
+    fn cool_down(&self, receipt: &HandoffReceipt, until: u64) {
         lock(&self.landing.schedule)
-            .pr_settle_due
-            .remove(&key(&receipt.binding));
+            .pr_settle_cooldown
+            .insert(key(&receipt.binding), until);
+    }
+
+    /// Drops a receipt from the schedule once it is settled. Entries are never evicted before that: a wait
+    /// that is over is the state a returned receipt waits in.
+    fn forget(&self, receipt: &HandoffReceipt) {
+        let mut schedule = lock(&self.landing.schedule);
+        schedule.pr_settle_due.remove(&key(&receipt.binding));
+        schedule.pr_settle_cooldown.remove(&key(&receipt.binding));
     }
 }
 
@@ -420,7 +446,7 @@ fn names_binding(action: &Action, binding: &HandoffBinding, attempt_id: &str) ->
 
 /// The repository and target branch an issued action names: the repository it was bound to, and the base
 /// branch it merges into.
-fn issued_target(action: &Action) -> Option<(RepoRef, String)> {
+pub(super) fn issued_target(action: &Action) -> Option<(RepoRef, String)> {
     let repository = action.parameters.get("repository")?;
     let (owner, name) = repository.split_once('/')?;
     let remote = RepoRef::parse(owner, name)?;

@@ -61,8 +61,9 @@ use orchestrator_store::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::landing::lock;
 use super::landing_api::is_own_upstream;
-use super::pr_settle::opened_facts;
+use super::pr_settle::{issued_target, opened_facts, Issued};
 use super::projects_defaults::envelope_for;
 use super::DaemonApi;
 
@@ -131,6 +132,10 @@ impl DaemonApi {
             return;
         };
         self.settle_pull_request_receipts(crate::executor::unix_now_ms());
+        // A rate limit the settle pass just hit pauses creation as well: the pause is shared with the pollers.
+        if crate::executor::unix_now_ms() < lock(&self.landing.schedule).paused_until_ms {
+            return;
+        }
 
         let Ok((actor, allowlist)) = crate::api::local_approval_policy() else {
             self.config
@@ -418,6 +423,13 @@ impl DaemonApi {
             match stored.state {
                 HandoffState::PrOpened | HandoffState::Failed => return Ok(()),
                 HandoffState::PrPending => return Err("in_flight"),
+                // A returned receipt reconciles against the destination its approval named, not the current
+                // settings: a pull request the host shows there is recorded before those settings are read.
+                HandoffState::Adopted if stored.version > 2 => {
+                    if self.reconcile_returned(&task, &stored, approval_id)? {
+                        return Ok(());
+                    }
+                }
                 HandoffState::Pending | HandoffState::Adopted => {}
             }
         }
@@ -485,6 +497,80 @@ impl DaemonApi {
         }
     }
 
+    /// Settles a returned receipt against the destination its approval named (see `api_pr_settle`), before
+    /// the current settings are read. `Ok(true)`: the pull request the host shows there is recorded.
+    /// `Ok(false)`: none is visible and the current settings still name that destination, so the normal path
+    /// may create it. Any other outcome is a refusal, and the receipt is failed where that outcome is final.
+    fn reconcile_returned(
+        &self,
+        task: &TaskRecord,
+        receipt: &HandoffReceipt,
+        approval_id: &str,
+    ) -> Result<bool, Refusal> {
+        let binding = &receipt.binding;
+        let fail = |reason: Refusal| -> Refusal {
+            let _ = self.store.advance_handoff_receipt(
+                &binding.task_id,
+                &binding.run_id,
+                binding.attempt,
+                HandoffState::Failed,
+                Some(reason),
+            );
+            reason
+        };
+        let action = match self.issued_action(receipt, task).map_err(|()| "internal")? {
+            Issued::Found(action) => action,
+            Issued::Missing => return Err(fail("approval_missing")),
+            Issued::Ambiguous => return Err(fail("approval_ambiguous")),
+        };
+        let Some((remote, target)) = issued_target(&action) else {
+            return Err(fail("approval_unreadable"));
+        };
+        let approval = pull_request_approval(&action).map_err(&fail)?;
+        self.store
+            .check_approval(approval_id, &approval)
+            .map_err(|_| fail("approval_moved"))?;
+        match self.github.find_by_branch(&remote, &binding.branch) {
+            Ok(None) => {}
+            Ok(Some(number)) => {
+                let view = self
+                    .github
+                    .view(&remote, number)
+                    .map_err(|_| "lookup_failed")?;
+                let facts = opened_facts(&view, &remote, binding, &target)
+                    .map_err(|_| fail("pr_exists"))?;
+                let granted = Some((approval_id, &approval));
+                if !self
+                    .store
+                    .issue_handoff_pr(&binding.task_id, &binding.run_id, binding.attempt, granted)
+                    .map_err(|_| fail("internal"))?
+                {
+                    return Err(fail("withdrawn"));
+                }
+                self.store
+                    .settle_handoff_pr_opened(
+                        &binding.task_id,
+                        &binding.run_id,
+                        binding.attempt,
+                        &facts,
+                    )
+                    .map_err(|_| "record_failed")?;
+                return Ok(true);
+            }
+            Err(_) => return Err("lookup_failed"),
+        }
+        // Nothing is visible at the approved destination. The approval covers a create there only while the
+        // current settings still name it.
+        let current_target = self.base_branch(&task.contract.project_id)?;
+        let current_remote = self
+            .repo_for_project(&task.contract.project_id)
+            .map_err(|_| "no_remote")?;
+        if current_remote != remote || current_target != target {
+            return Err(fail("approval_moved"));
+        }
+        Ok(false)
+    }
+
     /// The steps after the claim. A refusal the store can settle ends the receipt `failed`; a read or
     /// write that may succeed later leaves it where it is; after the commit point an outcome the daemon
     /// cannot establish leaves it `pr_pending` for reconciliation.
@@ -511,56 +597,6 @@ impl DaemonApi {
             }
             reason
         };
-
-        // A receipt that went back to adopted (see `api_pr_settle`) has version 4 or more. Its create may have
-        // landed while the host showed nothing, so a pull request the host now shows on the branch is recorded
-        // before any check that could fail the receipt for a new push. A fresh receipt is never reconciled.
-        if receipt.version > 2 {
-            let expected = bind_repository(
-                authorization::pull_request_create(
-                    task_id,
-                    run,
-                    &candidate.attempt_id,
-                    &candidate.base,
-                    &candidate.target,
-                    &candidate.branch,
-                    &candidate.commit,
-                ),
-                &remote.to_string(),
-            );
-            let approval = pull_request_approval(&expected).map_err(&fail)?;
-            self.store
-                .check_approval(&candidate.approval_id, &approval)
-                .map_err(|_| fail("approval_moved"))?;
-            match self.github.find_by_branch(remote, &candidate.branch) {
-                Ok(None) => {}
-                Ok(Some(number)) => {
-                    let view = self
-                        .github
-                        .view(remote, number)
-                        .map_err(|_| "lookup_failed")?;
-                    let facts = opened_facts(&view, remote, &receipt.binding, &candidate.target)
-                        .map_err(|_| fail("pr_exists"))?;
-                    if !self
-                        .store
-                        .issue_handoff_pr(
-                            task_id,
-                            run,
-                            attempt,
-                            Some((candidate.approval_id.as_str(), &approval)),
-                        )
-                        .map_err(|_| fail("internal"))?
-                    {
-                        return Err(fail("withdrawn"));
-                    }
-                    self.store
-                        .settle_handoff_pr_opened(task_id, run, attempt, &facts)
-                        .map_err(|_| "record_failed")?;
-                    return Ok(());
-                }
-                Err(_) => return Err("lookup_failed"),
-            }
-        }
 
         let slot = Path::new(&candidate.path);
         match Repository::new(slot).and_then(|tree| tree.guarded_uncommitted_paths(slot)) {
@@ -598,10 +634,14 @@ impl DaemonApi {
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task, jira);
 
-        match self.github.find_by_branch(remote, &candidate.branch) {
-            Ok(None) => {}
-            Ok(Some(_)) => return Err(fail("pr_exists")),
-            Err(_) => return Err("lookup_failed"),
+        // A returned receipt was looked up before the settings were read (see `reconcile_returned`). A pull
+        // request that appears after that look is left to the next pass, not refused here.
+        if receipt.version <= 2 {
+            match self.github.find_by_branch(remote, &candidate.branch) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err(fail("pr_exists")),
+                Err(_) => return Err("lookup_failed"),
+            }
         }
         // The branch is read while the receipt can still be retried. A branch at another commit is a
         // refusal; a branch at this commit is a push the create-only lease will not repeat.
