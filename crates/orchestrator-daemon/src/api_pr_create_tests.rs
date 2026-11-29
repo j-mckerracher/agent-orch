@@ -1221,3 +1221,98 @@ fn a_destination_change_during_the_lookup_waits_for_a_replacement_grant_and_keep
         Some(HandoffState::PrOpened)
     );
 }
+
+fn discard(pr: &Pr) {
+    assert!(pr.store().discard_task_candidate(TASK).unwrap());
+}
+
+#[test]
+fn a_discarded_pending_receipt_fails_on_the_landing_pass_and_pushes_nothing() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // The origin cannot be read, so the claim is written and the attempt stops before the push.
+    let parked = pr.origin.with_extension("parked");
+    fs::rename(&pr.origin, &parked).unwrap();
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("remote_unreachable")
+    );
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Pending)
+    );
+    fs::rename(&parked, &pr.origin).unwrap();
+    discard(&pr);
+
+    pr.api.pr_create_pending();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("withdrawn"));
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+}
+
+#[test]
+fn a_discarded_adopted_receipt_fails_on_the_landing_pass_while_its_replacement_is_requested() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let store = pr.api.store.clone();
+    let candidate = pr.candidate.clone();
+    pr.github.on_next_find_by_branch(move || {
+        let other = ApprovalAction::new(
+            ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate),
+            ParameterDigest::from_sha256([9; 32]),
+            candidate,
+            TASK,
+        )
+        .unwrap();
+        let (actor, allowlist) = crate::api::local_approval_policy().unwrap();
+        store
+            .request_approval("supersede", &other, &actor, &allowlist)
+            .unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("approval_moved")
+    );
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    assert!(pr.pending_pull_request().is_some());
+    discard(&pr);
+
+    pr.api.pr_create_pending();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("withdrawn"));
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert_eq!(pr.created().len(), 0);
+}
+
+#[test]
+fn a_discarded_pr_pending_receipt_is_left_for_reconciliation() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+    // The reconcile lookup fails this pass, so the pending receipt has no answer yet.
+    pr.github
+        .fail_next(Method::FindByBranch, GitHubError::Timeout);
+    discard(&pr);
+
+    pr.api.pr_create_pending();
+
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+    assert_eq!(pr.created().len(), 0);
+}
