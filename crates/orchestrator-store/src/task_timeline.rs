@@ -73,6 +73,7 @@ pub fn task_timeline_with_page_size(
 }
 
 fn is_known_kind(kind: &str) -> bool {
+    // Exact kinds only: a prefix match would expose allowlisted fields of unknown kinds.
     matches!(
         kind,
         "task.created"
@@ -93,12 +94,15 @@ fn is_known_kind(kind: &str) -> bool {
             | "review.changes_requested"
             | "tool.call_started"
             | "tool.call_finished"
-    ) || kind
-        .strip_prefix("approval.")
-        .is_some_and(|s| !s.is_empty())
-        || kind
-            .strip_prefix("delivery.")
-            .is_some_and(|s| !s.is_empty())
+            | "approval.requested"
+            | "approval.approved"
+            | "approval.rejected"
+            | "approval.superseded"
+            | "delivery.reported"
+            | "delivery.review_ref_created"
+            | "delivery.review_ref_already_matches"
+            | "delivery.refused"
+    )
 }
 
 fn project_event(event: TaskDurableEvent) -> TimelineEntry {

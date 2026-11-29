@@ -497,27 +497,37 @@ fn timeline_keeps_unknown_kinds_with_empty_detail() {
     store
         .create(&contract, &assignment_for(&contract))
         .expect("create task");
-    insert_raw_event(
-        &db_path,
-        TASK,
-        None,
+    let unknown_kinds = [
         "future.unrecognized_event",
-        &json!({
-            "state": "Running",
-            "reason": "should not be kept for unknown kind",
-            "tool_id": "toolu_99",
-        }),
-    );
+        "approval.future_event",
+        "delivery.future_event",
+    ];
+    for kind in unknown_kinds {
+        insert_raw_event(
+            &db_path,
+            TASK,
+            None,
+            kind,
+            &json!({
+                "state": "Running",
+                "reason": "should not be kept for unknown kind",
+                "tool_id": "toolu_99",
+                "approval_id": "approval-9",
+                "outcome": "review_ref_created",
+            }),
+        );
+    }
 
     let timeline = task_timeline(&store, TASK).expect("project timeline");
-    let unknown = timeline
-        .iter()
-        .find(|entry| entry.kind == "future.unrecognized_event")
-        .expect("unknown kind must be preserved");
-    assert_eq!(unknown.kind, "future.unrecognized_event");
-    assert!(
-        unknown.detail.is_empty(),
-        "unknown kind detail must be empty, got: {:?}",
-        unknown.detail
-    );
+    for kind in unknown_kinds {
+        let unknown = timeline
+            .iter()
+            .find(|entry| entry.kind == kind)
+            .unwrap_or_else(|| panic!("unknown kind {kind} must be preserved"));
+        assert!(
+            unknown.detail.is_empty(),
+            "unknown kind {kind} detail must be empty, got: {:?}",
+            unknown.detail
+        );
+    }
 }
