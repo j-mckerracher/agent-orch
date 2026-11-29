@@ -3413,6 +3413,40 @@ fn two_worker_waits_in_one_window_hand_over_one_note_per_turn() {
     assert_eq!(second.matches("BEGIN REPORT").count(), 1, "{second}");
 }
 
+/// The worker asks again before the window closes. The queued notice quotes the first question,
+/// so its turn gets no evidence rather than the newer note. The newer question is its own wait.
+#[test]
+fn a_queued_wait_notice_never_gets_a_newer_wait_note_as_evidence() {
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("cache".into()),
+                    note: Some(SECOND_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+
+    assert_eq!(start_batch(&f).started, 1);
+    let turn = f.probe.last().context;
+    assert!(!turn.contains(SECOND_NOTE), "{turn}");
+    assert!(!turn.contains("BEGIN REPORT"), "{turn}");
+}
+
 #[test]
 fn a_workstream_stall_journals_from_its_own_record_and_not_from_the_global_copy() {
     let stall = stall_candidate("t-12ab", "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);

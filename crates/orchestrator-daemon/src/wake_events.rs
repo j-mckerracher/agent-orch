@@ -8,6 +8,7 @@
 use orchestrator_core::supervision::Stall;
 use orchestrator_store::{StreamEvent, TaskWakeFacts, WakeKind};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::conversation_agent::sanitize;
 
@@ -213,6 +214,16 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
     }
 }
 
+/// The digest of a worker's wait note. A wait's dedupe key carries it, so a wake turn can tell
+/// whether the task still quotes the note its notice was written from (`wait_evidence` in wake.rs).
+pub(crate) fn wait_note_digest(note: &str) -> String {
+    Sha256::digest(note.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// A task whose worker waits. The worker's own note (its question or what blocks it) is named
 /// in the notice as data, redacted and on one line, as a failure reason is. The subject is the
 /// raw id, so the turn can read the task's facts.
@@ -244,9 +255,12 @@ fn wait(
         Some(note) => format!("{prefix}{lead}{note}"),
         None => cut(&prefix, limit),
     };
+    let quoted = facts
+        .and_then(|facts| facts.wait_note.as_deref())
+        .map_or_else(String::new, wait_note_digest);
     Some(Candidate {
         subject: event.task_id.clone(),
-        dedupe_key: format!("wait:{task_id}:{}", event.sequence),
+        dedupe_key: format!("wait:{task_id}:{}:{quoted}", event.sequence),
         notice,
         task_id,
         kind,
@@ -560,7 +574,7 @@ mod tests {
         .unwrap();
         assert_eq!(decision.kind, WakeKind::WorkerNeedsDecision);
         assert_eq!(decision.subject, "t-12ab");
-        assert_eq!(decision.dedupe_key, "wait:t-12ab:41");
+        assert_eq!(decision.dedupe_key, "wait:t-12ab:41:ac73a4065407b850");
         assert_eq!(
             decision.notice,
             "Task t-12ab (Pick a database) is waiting for the user's decision. Its worker \

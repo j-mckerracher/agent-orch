@@ -52,7 +52,7 @@ impl Clock for SystemClock {
 }
 use super::wake_events::{
     classify, coordinator_report_notice, proposal_notice, report_relay_failed_notice,
-    routed_request_notice, stall_candidate, Candidate,
+    routed_request_notice, stall_candidate, wait_note_digest, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -1126,7 +1126,7 @@ impl WakeService {
         Ok(None)
     }
 
-    /// The full note of the first waiting worker that has one.
+    /// The full note of the first waiting worker whose notice quotes the task's latest note.
     fn wait_evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
         for record in records.iter().filter(|record| {
             matches!(
@@ -1145,6 +1145,12 @@ impl WakeService {
             else {
                 continue;
             };
+            // The notice quotes the note the wait had when it was recorded. A newer note is a newer
+            // question with its own wait, so this record gets no evidence rather than that note.
+            let quoted = record.dedupe_key.rsplit_once(':').map(|(_, digest)| digest);
+            if quoted != Some(wait_note_digest(note).as_str()) {
+                continue;
+            }
             return Ok(Some(Evidence {
                 block: super::report::wait_note_block(&record.subject, note),
                 is_report: false,
