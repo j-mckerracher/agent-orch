@@ -36,6 +36,12 @@
 //!
 //! The returns are counted from the receipt's version: the claim, the adoption and the first issue make
 //! three changes, and each later return and issue adds two.
+//!
+//! Returned receipts (`adopted` past version 2) get a pass of their own, after the one above. It looks for a
+//! pull request under every destination the stored approvals name, in any state and whether or not delivery
+//! is still on. A pull request found is recorded, through `pr_pending` and without a push. A receipt with
+//! nothing found waits once; then, unless the create path can still retry it, it fails with
+//! `retry_unavailable`, so the candidate can be discarded.
 
 use std::path::Path;
 use std::time::Instant;
@@ -100,6 +106,14 @@ pub(super) enum Issued {
     Ambiguous,
 }
 
+/// A destination the stored approvals name for a receipt's binding. `granted` is set while a grant for it is
+/// current: approved, and not superseded.
+struct ApprovedDestination {
+    remote: RepoRef,
+    target: String,
+    granted: bool,
+}
+
 impl DaemonApi {
     /// One settle pass over the `pr_pending` receipts, from the cursor. See the module documentation.
     /// Never inside the idempotency gate.
@@ -147,6 +161,7 @@ impl DaemonApi {
         }
         let at_end = !stopped && page.len() < HANDOFF_PAGE_SIZE;
         lock(&self.landing.schedule).pr_settle_cursor = if at_end { 0 } else { cursor };
+        self.settle_returned_receipts(&clock);
     }
 
     /// Settles one receipt by reading the host and the remote, unless it is not due or is cooling down.
@@ -186,24 +201,22 @@ impl DaemonApi {
         }
     }
 
-    /// The pull request action the receipt's approval named, read back from the stored parameters. Granted
-    /// approvals for the binding are preferred, and a granted approval that was later superseded still
-    /// counts as granted. Several destinations among the candidates are ambiguous.
-    pub(super) fn issued_action(
+    /// Every stored approval that names a receipt's binding, with its state. `None` when the task has no
+    /// attempt with the receipt's number.
+    fn binding_actions(
         &self,
         receipt: &HandoffReceipt,
         task: &TaskRecord,
-    ) -> Result<Issued, ()> {
+    ) -> Result<Option<Vec<(Action, ApprovalState)>>, ()> {
         let binding = &receipt.binding;
         let Some(attempt) = task
             .attempts
             .iter()
             .find(|attempt| attempt.attempt_number == binding.attempt)
         else {
-            return Ok(Issued::Missing);
+            return Ok(None);
         };
-        let mut granted = Vec::new();
-        let mut others = Vec::new();
+        let mut actions = Vec::new();
         for approval in self
             .store
             .approval_records_for_task(&binding.task_id)
@@ -223,11 +236,29 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_value::<Action>(parameters) else {
                 continue;
             };
-            if !names_binding(&action, binding, &attempt.id) {
-                continue;
+            if names_binding(&action, binding, &attempt.id) {
+                actions.push((action, approval.state));
             }
+        }
+        Ok(Some(actions))
+    }
+
+    /// The pull request action the receipt's approval named, read back from the stored parameters. Granted
+    /// approvals for the binding are preferred, and a granted approval that was later superseded still
+    /// counts as granted. Several destinations among the candidates are ambiguous.
+    pub(super) fn issued_action(
+        &self,
+        receipt: &HandoffReceipt,
+        task: &TaskRecord,
+    ) -> Result<Issued, ()> {
+        let Some(actions) = self.binding_actions(receipt, task)? else {
+            return Ok(Issued::Missing);
+        };
+        let mut granted = Vec::new();
+        let mut others = Vec::new();
+        for (action, state) in actions {
             let was_granted = matches!(
-                approval.state,
+                state,
                 ApprovalState::Approved { .. }
                     | ApprovalState::Superseded {
                         approved_by: Some(_)
@@ -250,6 +281,157 @@ impl DaemonApi {
         } else {
             Ok(Issued::Ambiguous)
         }
+    }
+
+    /// The destinations the stored approvals name for a receipt's binding, in any state. `granted` is set
+    /// while a grant for the destination is current: approved, and not superseded.
+    fn binding_destinations(
+        &self,
+        receipt: &HandoffReceipt,
+        task: &TaskRecord,
+    ) -> Result<Vec<ApprovedDestination>, ()> {
+        let mut destinations: Vec<ApprovedDestination> = Vec::new();
+        for (action, state) in self.binding_actions(receipt, task)?.unwrap_or_default() {
+            let Some((remote, target)) = issued_target(&action) else {
+                continue;
+            };
+            let granted = matches!(state, ApprovalState::Approved { .. });
+            match destinations
+                .iter_mut()
+                .find(|known| known.remote == remote && known.target == target)
+            {
+                Some(known) => known.granted |= granted,
+                None => destinations.push(ApprovedDestination {
+                    remote,
+                    target,
+                    granted,
+                }),
+            }
+        }
+        Ok(destinations)
+    }
+
+    /// One pass over the returned receipts, from their own cursor. It reads the host and never pushes or
+    /// creates. See the module documentation.
+    fn settle_returned_receipts(&self, clock: &PassClock) {
+        let after = lock(&self.landing.schedule).returned_settle_cursor;
+        let page = match self.store.returned_receipt_page(after) {
+            Ok(page) => page,
+            Err(_) => {
+                self.config
+                    .diagnostics
+                    .warn(LOG, "pr_returned_list_failed", &[]);
+                return;
+            }
+        };
+        let mut reads = 0;
+        let mut cursor = after;
+        let mut stopped = false;
+        for (rowid, receipt) in &page {
+            if reads == MAX_READS_PER_PASS {
+                stopped = true;
+                break;
+            }
+            match self.settle_returned(receipt, clock) {
+                Visit::Skipped => {}
+                Visit::Done => reads += 1,
+                Visit::Stop => {
+                    stopped = true;
+                    break;
+                }
+            }
+            cursor = *rowid;
+        }
+        let at_end = !stopped && page.len() < HANDOFF_PAGE_SIZE;
+        lock(&self.landing.schedule).returned_settle_cursor = if at_end { 0 } else { cursor };
+    }
+
+    /// One returned receipt, when it is due and not cooling down. It is looked for under every destination its
+    /// approvals name, whatever their state. A pull request found is recorded. Nothing found: a receipt the
+    /// create path can still retry waits for that path; any other waits once, then fails with
+    /// `retry_unavailable`, so the candidate can be discarded.
+    fn settle_returned(&self, receipt: &HandoffReceipt, clock: &PassClock) -> Visit {
+        let binding = &receipt.binding;
+        let now = clock.now();
+        let (cooling, due) = {
+            let schedule = lock(&self.landing.schedule);
+            (
+                schedule
+                    .pr_settle_cooldown
+                    .get(&key(binding))
+                    .is_some_and(|until| now < *until),
+                schedule.returned_due.get(&key(binding)).copied(),
+            )
+        };
+        if cooling || due.is_some_and(|due| now < due) {
+            return Visit::Skipped;
+        }
+        let Ok(task) = self.store.get(&binding.task_id) else {
+            return Visit::Stop;
+        };
+        let Ok(destinations) = self.binding_destinations(receipt, &task) else {
+            return Visit::Stop;
+        };
+        for destination in &destinations {
+            match self
+                .github
+                .find_by_branch(&destination.remote, &binding.branch)
+            {
+                Ok(Some(number)) => {
+                    return self.record_returned(receipt, destination, number, clock)
+                }
+                Ok(None) => {}
+                Err(error) => return self.host_failure(error, receipt, clock),
+            }
+        }
+        let retry = destinations.iter().any(|destination| destination.granted)
+            && self.may_open_pull_request(&task).unwrap_or(false);
+        if due.is_none() || retry {
+            self.set_returned_due(receipt, now + FIRST_WAIT_MS);
+            return Visit::Done;
+        }
+        self.fail_receipt(receipt, "retry_unavailable")
+    }
+
+    /// A pull request is on the branch under one destination. The receipt is `adopted`, so it moves to
+    /// `pr_pending` first, without a push: the move the create path makes to record a pull request that already
+    /// exists. The settle call then records the facts. A move another writer made first settles on that
+    /// writer's pass, and a discarded task is not recorded.
+    fn record_returned(
+        &self,
+        receipt: &HandoffReceipt,
+        destination: &ApprovedDestination,
+        number: u64,
+        clock: &PassClock,
+    ) -> Visit {
+        let binding = &receipt.binding;
+        match self.store.issue_handoff_pr(
+            &binding.task_id,
+            &binding.run_id,
+            binding.attempt,
+            None,
+            None,
+        ) {
+            Ok(true) => self.settle_found(
+                receipt,
+                &destination.remote,
+                &destination.target,
+                number,
+                clock,
+            ),
+            Ok(false) => {
+                self.set_returned_due(receipt, clock.now() + FIRST_WAIT_MS);
+                Visit::Done
+            }
+            Err(_) => Visit::Stop,
+        }
+    }
+
+    /// Sets when a returned receipt may next be read.
+    fn set_returned_due(&self, receipt: &HandoffReceipt, due: u64) {
+        lock(&self.landing.schedule)
+            .returned_due
+            .insert(key(&receipt.binding), due);
     }
 
     /// A pull request is on the branch: the receipt settles by its head, branch, base and page.
@@ -425,6 +607,7 @@ impl DaemonApi {
         let mut schedule = lock(&self.landing.schedule);
         schedule.pr_settle_due.remove(&key(&receipt.binding));
         schedule.pr_settle_cooldown.remove(&key(&receipt.binding));
+        schedule.returned_due.remove(&key(&receipt.binding));
     }
 }
 

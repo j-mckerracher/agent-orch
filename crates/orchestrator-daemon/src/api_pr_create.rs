@@ -369,7 +369,7 @@ impl DaemonApi {
 
     /// Whether a pull request may be opened for `task`: a succeeded, undiscarded cloud task in a pull
     /// request mode, whose envelope grants both the pull request delivery and the cloud execution.
-    fn may_open_pull_request(&self, task: &TaskRecord) -> Result<bool, Refusal> {
+    pub(super) fn may_open_pull_request(&self, task: &TaskRecord) -> Result<bool, Refusal> {
         let contract = &task.contract;
         if task.state != TaskState::Succeeded
             || contract.execution_target != Some(ExecutionTarget::Cloud)

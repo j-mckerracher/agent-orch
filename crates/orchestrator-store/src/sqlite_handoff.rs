@@ -512,6 +512,33 @@ impl SqliteStore {
         })
     }
 
+    /// The page of returned receipts after `after_rowid`, with their rowids: `adopted` past version 2, so a
+    /// create was made and nothing reached the host as a pull request when it returned. Keyset paging, as above.
+    pub fn returned_receipt_page(
+        &self,
+        after_rowid: i64,
+    ) -> Result<Vec<(i64, HandoffReceipt)>, StoreError> {
+        let state = HandoffState::Adopted.as_str();
+        let limit = i64::try_from(HANDOFF_PAGE_SIZE).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `HANDOFF_COLUMNS` is a fixed list of column names; the rest is bound.
+                "SELECT rowid, {HANDOFF_COLUMNS} FROM handoff_receipts \
+                 WHERE state = ? AND version > 2 AND rowid > ? ORDER BY rowid LIMIT ?"
+            )))
+            .bind(state)
+            .bind(after_rowid)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter()
+                .map(|row| {
+                    Ok::<_, StoreError>((row.try_get::<i64, _>("rowid")?, handoff_from_row(row)?))
+                })
+                .collect()
+        })
+    }
+
     /// Pending receipts, and adopted receipts that never issued, of tasks the user discarded, oldest first,
     /// up to one page. A returned receipt (adopted past version 2) may have a pull request behind it, so it
     /// is left out: a discarded task's withdrawal settles only receipts that never reached a push.

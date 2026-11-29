@@ -1475,3 +1475,109 @@ fn a_commit_that_records_an_existing_pr_ignores_the_destination_settings() {
         Some(HandoffState::PrPending)
     );
 }
+
+/// The lost create lands on the host after the receipt returned.
+fn lost_create_lands(pr: &Pr) {
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+}
+
+#[test]
+fn a_late_pr_is_recorded_once_delivery_is_switched_off() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    lost_create_lands(&pr);
+    set_mode(&pr.api, &project_of(&pr), "local-only");
+
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_late_pr_is_recorded_once_the_grant_is_superseded_with_no_replacement() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    lost_create_lands(&pr);
+    // The grant is superseded by a request that nobody grants, so no current grant remains.
+    let other = ApprovalAction::new(
+        ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate),
+        ParameterDigest::from_sha256([9; 32]),
+        pr.candidate.clone(),
+        TASK,
+    )
+    .unwrap();
+    let (actor, allowlist) = crate::api::local_approval_policy().unwrap();
+    pr.store()
+        .request_approval("supersede", &other, &actor, &allowlist)
+        .unwrap();
+
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_late_pr_is_recorded_exactly_once() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    lost_create_lands(&pr);
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+    let recorded = pr.receipt().unwrap();
+    assert_eq!(recorded.state, HandoffState::PrOpened);
+
+    pr.api.settle_pull_request_receipts(NOW + 3 * WAIT);
+
+    let again = pr.receipt().unwrap();
+    assert_eq!(
+        (again.state, again.version),
+        (recorded.state, recorded.version)
+    );
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_returned_receipt_with_nothing_on_the_host_fails_once_its_create_cannot_retry() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    set_mode(&pr.api, &project_of(&pr), "local-only");
+
+    pr.api.settle_pull_request_receipts(NOW + 2 * WAIT);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("retry_unavailable"));
+    assert!(pr.store().discard_task_candidate(TASK).unwrap());
+    assert_eq!(pr.created().len(), 0);
+}
