@@ -633,7 +633,7 @@ fn an_unreachable_host_leaves_the_receipt_in_flight_until_the_next_pass() {
 
 #[cfg(unix)]
 #[test]
-fn a_settle_pushes_nothing_and_creates_nothing_when_no_pull_request_exists() {
+fn a_settle_returns_a_branch_at_the_candidate_to_adopted_and_pushes_nothing() {
     let pr = ready();
     let approval = pr.request_and_grant();
     pr.github
@@ -646,12 +646,12 @@ fn a_settle_pushes_nothing_and_creates_nothing_when_no_pull_request_exists() {
     assert!(!pushes.exists(), "the settle pushed to the remote");
     assert!(pr.created().is_empty());
     assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
-    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::Adopted);
 }
 
 #[cfg(unix)]
 #[test]
-fn a_receipt_issued_before_any_push_stays_in_flight_and_nothing_is_pushed() {
+fn a_receipt_issued_before_any_push_returns_to_adopted_and_nothing_is_pushed() {
     let pr = ready();
     pr.store().claim_handoff_receipt(&binding(&pr)).unwrap();
     pr.store()
@@ -665,7 +665,7 @@ fn a_receipt_issued_before_any_push_stays_in_flight_and_nothing_is_pushed() {
     assert!(!pushes.exists(), "the settle pushed to the remote");
     assert!(pr.created().is_empty());
     assert_eq!(pr.remote_head(BRANCH), None);
-    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::Adopted);
 }
 
 #[test]
@@ -779,4 +779,41 @@ fn a_failed_read_back_leaves_the_receipt_pending_and_is_never_repeated() {
         Err("in_flight")
     );
     assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_crash_after_the_issue_and_before_the_push_retries_into_exactly_one_pull_request() {
+    let pr = ready();
+    pr.request_and_grant();
+    pr.store().claim_handoff_receipt(&binding(&pr)).unwrap();
+    pr.store()
+        .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    // The crash: the receipt is pr_pending, and nothing was pushed.
+    assert!(pr.store().issue_handoff_pr(TASK, RUN, 1).unwrap());
+    assert_eq!(pr.remote_head(BRANCH), None);
+
+    pr.api.pr_create_pending();
+
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
+}
+
+#[test]
+fn a_crash_after_the_push_and_before_the_create_retries_into_exactly_one_pull_request() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    // The crash: the branch is pushed, and no pull request exists yet.
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert!(pr.created().is_empty());
+
+    pr.api.pr_create_pending();
+
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
 }

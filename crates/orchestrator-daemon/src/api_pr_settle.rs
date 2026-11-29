@@ -3,9 +3,10 @@
 //! A receipt in `pr_pending` is committed before the push and the create (see `api_pr_create.rs`),
 //! so a crash or a lost reply can leave it there with the remote branch pushed, the pull request
 //! open, or neither. This pass runs on the landing thread before the executor: on startup, and on
-//! each tick. It reads the host and the remote. It never pushes, never creates, and it moves a
-//! receipt only to `pr_opened` (the pull request is on the host at the candidate) or `failed` (with
-//! a reason). It mirrors `settle_attempt` in `api_landing.rs`.
+//! each tick. It reads the host and the remote. It never pushes and never creates. It moves a
+//! receipt only to `pr_opened` (the pull request is on the host at the candidate), to `failed` (with
+//! a reason), or back to `adopted` when nothing reached the host as a pull request (migration
+//! 0100). It mirrors `settle_attempt` in `api_landing.rs`.
 //!
 //! For each receipt, in order:
 //!
@@ -17,7 +18,8 @@
 //!    `readback_mismatch`.
 //! 3. No pull request found: the remote branch is read. At another commit the receipt fails with
 //!    `branch_exists`, the refusal the executor gives the same state. Absent, or at the candidate,
-//!    the receipt is left as it is.
+//!    the receipt returns to `adopted`. The executor then claims it again, and its push is a no-op
+//!    when the branch is already at the candidate.
 //! 4. A failed host or remote read leaves the receipt as it is and stops the pass. The next tick
 //!    retries. Receipts are read a page at a time (`HANDOFF_PAGE_SIZE`), in rowid order.
 
@@ -137,8 +139,8 @@ impl DaemonApi {
     }
 
     /// No pull request is on the branch: the remote branch decides. At another commit it is
-    /// refused. Absent, or at the candidate, nothing reached the host as a pull request, and the
-    /// receipt is left as it is.
+    /// refused. Absent, or at the candidate, nothing reached the host as a pull request, so the
+    /// receipt goes back to `adopted` for the executor to claim again.
     fn settle_absent(&self, receipt: &HandoffReceipt, repository: &Repository) -> Step {
         let binding = &receipt.binding;
         match branch_push::remote_head(repository, "origin", &binding.branch) {
@@ -146,7 +148,23 @@ impl DaemonApi {
             Ok(Some(head)) if head != binding.candidate_sha => {
                 self.fail_receipt(receipt, "branch_exists")
             }
+            Ok(_) => self.return_to_adopted(receipt),
+        }
+    }
+
+    /// Moves a receipt from `pr_pending` back to `adopted` (migration 0100). A failed write stops
+    /// the pass; the next tick retries.
+    fn return_to_adopted(&self, receipt: &HandoffReceipt) -> Step {
+        let binding = &receipt.binding;
+        match self.store.advance_handoff_receipt(
+            &binding.task_id,
+            &binding.run_id,
+            binding.attempt,
+            HandoffState::Adopted,
+            None,
+        ) {
             Ok(_) => Step::Next,
+            Err(_) => Step::Stop,
         }
     }
 
