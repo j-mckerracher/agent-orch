@@ -124,6 +124,9 @@ pub(crate) struct DaemonApi {
     /// The only door to a remote forge (DPES-1105 phase 4c). `GhCli` in the daemon; every test
     /// passes a `FakeGitHub`.
     github: Arc<dyn GitHub>,
+    /// The pull request worker's in-memory state: retry windows, repeated refusals and the default
+    /// branch of each project. Never held across a remote call.
+    pr_create: Mutex<pr_create::PrCreateState>,
     /// The pull request poller and merge worker: its thread, its signal and its in-memory
     /// schedule. Started by `main`; stopped by `shutdown`.
     landing: landing::LandingState,
@@ -417,6 +420,7 @@ impl DaemonApi {
             config,
             executor: None,
             idempotency_gate: Mutex::new(()),
+            pr_create: Mutex::new(pr_create::PrCreateState::default()),
             readiness_cache: Mutex::new(verification_readiness::ReadinessCache::default()),
             approval_actor,
             approval_allowlist,

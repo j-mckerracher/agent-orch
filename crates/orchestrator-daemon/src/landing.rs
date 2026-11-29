@@ -57,7 +57,7 @@ pub(super) const SETTLE_INTERVAL_MS: u64 = 120_000;
 /// Reads of a still-open pull request after which a lost merge reply is given up.
 pub(super) const SETTLE_READS: u8 = 3;
 /// Entries a schedule map may hold before stale ones are dropped.
-pub(super) const SCHEDULE_CAP: usize = 1_000;
+const SCHEDULE_CAP: usize = 1_000;
 /// Pending merge proposals read when a pull request moves.
 const SUPERSEDE_PAGE: usize = 200;
 

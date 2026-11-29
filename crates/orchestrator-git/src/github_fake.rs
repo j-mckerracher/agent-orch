@@ -97,6 +97,7 @@ struct FakeState {
     calls: Vec<Call>,
     failures: Vec<(Method, VecDeque<GitHubError>)>,
     after_next_view: Vec<AfterView>,
+    on_next_find_by_branch: Option<Box<dyn FnOnce() + Send>>,
     lose_next_merge_reply: bool,
     lose_next_create_reply: bool,
     /// What each pull request's feedback read answers. Unset, a read is `Forbidden`, as the
@@ -222,6 +223,12 @@ impl FakeGitHub {
         self.lock().lose_next_create_reply = true;
     }
 
+    /// Runs `hook` before the next `find_by_branch` answers, outside the fake's lock, as a host-side
+    /// write that lands during the lookup would.
+    pub fn on_next_find_by_branch(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().on_next_find_by_branch = Some(Box::new(hook));
+    }
+
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.lock().calls.clone()
@@ -268,7 +275,16 @@ impl GitHub for FakeGitHub {
         state.repo.clone().ok_or(GitHubError::NotFound)
     }
 
+    fn endpoint_repo(&self, _endpoint: &str) -> Option<RepoRef> {
+        // The fake host has one repository, and every endpoint a test pins belongs to it.
+        self.lock().repo.clone()
+    }
+
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError> {
+        let hook = self.lock().on_next_find_by_branch.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut state = self.lock();
         state.calls.push(Call::FindByBranch {
             repo: repo.clone(),

@@ -9,9 +9,10 @@
 //! `settle_attempt` in `api_landing.rs`.
 //!
 //! The repository and the target branch are the ones the approval named, read back from the approval's
-//! stored parameters, never the project's current settings. A pass reads at most `MAX_READS_PER_PASS`
-//! receipts, from a cursor, and a receipt is read only when it is due, so one backlog cannot hold up the
-//! landing thread.
+//! stored parameters, never the project's current settings. Approvals that name the binding but disagree
+//! on the destination are refused, not chosen between. A pass reads at most `MAX_READS_PER_PASS` receipts,
+//! from a cursor, and a receipt is read only when it is due, so one backlog cannot hold up the landing
+//! thread.
 //!
 //! For each receipt that is due, in order:
 //!
@@ -23,9 +24,10 @@
 //! 3. No pull request found: the project's origin must still be the repository the approval named, or
 //!    the receipt fails with `repository_moved`. The remote branch is read. At another commit the receipt
 //!    fails with `branch_exists`, the refusal the executor gives the same state. Absent, or at the
-//!    candidate, nothing reached the host as a pull request: the receipt waits, and its first sight sets a
-//!    wait that doubles with each return. Once it is due, the receipt returns to `adopted`. After
-//!    `MAX_RETURNS` returns it fails with `retry_exhausted`.
+//!    candidate, nothing reached the host as a pull request. The first sight of such a receipt waits,
+//!    because a create that landed may show only later; the wait starts at one minute, doubles with each
+//!    return, and is capped. Once it is due, the receipt returns to `adopted` unless it has returned
+//!    `MAX_RETURNS` times, in which case it fails with `retry_exhausted`.
 //! 4. A failed host read stops the pass, and a rate limit also pauses the pollers, as the poller does. The
 //!    next tick retries from the same receipt. A project the daemon cannot read on this machine waits, and
 //!    the pass goes on.
@@ -34,8 +36,9 @@
 //! three changes, and each later return and issue adds two.
 
 use std::path::Path;
+use std::time::Instant;
 
-use orchestrator_core::approval::ApprovalActionKind;
+use orchestrator_core::approval::{ApprovalActionKind, ApprovalState};
 use orchestrator_core::authorization::{Action, ActionKind, Destination};
 use orchestrator_git::branch_push;
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
@@ -45,7 +48,7 @@ use orchestrator_store::{
     HANDOFF_PAGE_SIZE,
 };
 
-use super::landing::{lock, BACKOFF_CAP_MS, SCHEDULE_CAP};
+use super::landing::{lock, BACKOFF_CAP_MS};
 use super::DaemonApi;
 
 const LOG: &str = "pr_settle";
@@ -53,7 +56,7 @@ const LOG: &str = "pr_settle";
 const MAX_READS_PER_PASS: usize = 8;
 /// Returns of one receipt to `adopted` before it fails with `retry_exhausted`.
 pub(super) const MAX_RETURNS: u32 = 5;
-/// The first wait once a receipt is found not landed. It doubles with each return, up to the cap.
+/// The first wait once a receipt is first seen with nothing on the host. It doubles with each return.
 const FIRST_WAIT_MS: u64 = 60_000;
 
 /// What one visit of a receipt leaves for the pass.
@@ -67,15 +70,45 @@ enum Visit {
     Stop,
 }
 
+/// The pass's clock: the time it started, advanced by the time it has actually taken. A read that takes
+/// minutes therefore moves every deadline the pass sets after it, so a receipt never gets a wait that has
+/// already passed.
+struct PassClock {
+    base: u64,
+    started: Instant,
+}
+
+impl PassClock {
+    fn now(&self) -> u64 {
+        let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.base.saturating_add(elapsed)
+    }
+}
+
+/// What the stored approvals say about one receipt's pull request.
+enum Issued {
+    /// The destination the approvals for this binding name.
+    Found(Action),
+    /// No approval names this binding.
+    Missing,
+    /// The approvals name different destinations, and the granted ones do not agree either. Refused, not
+    /// chosen between.
+    Ambiguous,
+}
+
 impl DaemonApi {
     /// One settle pass over the `pr_pending` receipts, from the cursor. See the module documentation.
     /// Never inside the idempotency gate.
     pub(super) fn settle_pull_request_receipts(&self, now_ms: u64) {
-        let (paused, after) = {
-            let schedule = lock(&self.landing.schedule);
-            (now_ms < schedule.paused_until_ms, schedule.pr_settle_cursor)
+        let clock = PassClock {
+            base: now_ms,
+            started: Instant::now(),
         };
-        if paused {
+        let (paused_until, after) = {
+            let schedule = lock(&self.landing.schedule);
+            (schedule.paused_until_ms, schedule.pr_settle_cursor)
+        };
+        if clock.now() < paused_until {
             return;
         }
         let page = match self
@@ -98,7 +131,7 @@ impl DaemonApi {
                 stopped = true;
                 break;
             }
-            match self.settle_receipt(receipt, now_ms) {
+            match self.settle_receipt(receipt, &clock) {
                 Visit::Skipped => {}
                 Visit::Done => reads += 1,
                 Visit::Stop => {
@@ -114,53 +147,52 @@ impl DaemonApi {
 
     /// Settles one receipt by reading the host and the remote, unless it is not due yet. Never pushes or
     /// creates.
-    fn settle_receipt(&self, receipt: &HandoffReceipt, now_ms: u64) -> Visit {
+    fn settle_receipt(&self, receipt: &HandoffReceipt, clock: &PassClock) -> Visit {
         let binding = &receipt.binding;
         let due = lock(&self.landing.schedule)
             .pr_settle_due
             .get(&key(binding))
             .copied();
-        if due.is_some_and(|due| now_ms < due) {
+        if due.is_some_and(|due| clock.now() < due) {
             return Visit::Skipped;
         }
         let Ok(task) = self.store.get(&binding.task_id) else {
             return Visit::Stop;
         };
         let action = match self.issued_action(receipt, &task) {
-            Ok(Some(action)) => action,
-            Ok(None) => return self.fail_receipt(receipt, "approval_missing"),
+            Ok(Issued::Found(action)) => action,
+            Ok(Issued::Missing) => return self.fail_receipt(receipt, "approval_missing"),
+            Ok(Issued::Ambiguous) => return self.fail_receipt(receipt, "approval_ambiguous"),
             Err(()) => return Visit::Stop,
         };
         let Some((remote, target)) = issued_target(&action) else {
             return self.fail_receipt(receipt, "approval_unreadable");
         };
         match self.github.find_by_branch(&remote, &binding.branch) {
-            Ok(Some(number)) => self.settle_found(receipt, &remote, &target, number, now_ms),
-            Ok(None) => self.settle_absent(receipt, &task, &remote, now_ms, due.is_some()),
-            Err(error) => self.host_failure(error, now_ms),
+            Ok(Some(number)) => self.settle_found(receipt, &remote, &target, number, clock),
+            Ok(None) => self.settle_absent(receipt, &task, &remote, clock, due.is_some()),
+            Err(error) => self.host_failure(error, clock),
         }
     }
 
-    /// The pull request action the receipt's approval named, read back from the stored parameters: the one
-    /// granted for this run, attempt, candidate, base and branch. `Ok(None)`: there is none.
-    fn issued_action(
-        &self,
-        receipt: &HandoffReceipt,
-        task: &TaskRecord,
-    ) -> Result<Option<Action>, ()> {
+    /// The destination the receipt's approvals name, read back from the stored parameters. Approvals for
+    /// the binding that are granted are preferred. Several destinations among the candidates are ambiguous.
+    fn issued_action(&self, receipt: &HandoffReceipt, task: &TaskRecord) -> Result<Issued, ()> {
         let binding = &receipt.binding;
         let Some(attempt) = task
             .attempts
             .iter()
             .find(|attempt| attempt.attempt_number == binding.attempt)
         else {
-            return Ok(None);
+            return Ok(Issued::Missing);
         };
-        let approvals = self
+        let mut granted = Vec::new();
+        let mut others = Vec::new();
+        for approval in self
             .store
             .approval_records_for_task(&binding.task_id)
-            .map_err(|_| ())?;
-        for approval in approvals {
+            .map_err(|_| ())?
+        {
             if approval.action.kind() != ApprovalActionKind::Delivery(ActionKind::PullRequestCreate)
             {
                 continue;
@@ -175,20 +207,26 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_value::<Action>(parameters) else {
                 continue;
             };
-            let same = action.candidate_commit == binding.candidate_sha
-                && action.parameters.get("run_id").map(String::as_str)
-                    == Some(binding.run_id.as_str())
-                && action.parameters.get("attempt_id").map(String::as_str)
-                    == Some(attempt.id.as_str())
-                && action.parameters.get("base_sha").map(String::as_str)
-                    == Some(binding.base_sha.as_str())
-                && action.parameters.get("branch").map(String::as_str)
-                    == Some(binding.branch.as_str());
-            if same {
-                return Ok(Some(action));
+            if !names_binding(&action, binding, &attempt.id) {
+                continue;
+            }
+            if matches!(approval.state, ApprovalState::Approved { .. }) {
+                granted.push(action);
+            } else {
+                others.push(action);
             }
         }
-        Ok(None)
+        let mut pool = if granted.is_empty() { others } else { granted };
+        if pool.is_empty() {
+            return Ok(Issued::Missing);
+        }
+        let first = pool.swap_remove(0);
+        let target = issued_target(&first);
+        if pool.iter().all(|action| issued_target(action) == target) {
+            Ok(Issued::Found(first))
+        } else {
+            Ok(Issued::Ambiguous)
+        }
     }
 
     /// A pull request is on the branch: the receipt settles by its head, branch, base and page.
@@ -198,11 +236,11 @@ impl DaemonApi {
         remote: &RepoRef,
         target: &str,
         number: u64,
-        now_ms: u64,
+        clock: &PassClock,
     ) -> Visit {
         let view = match self.github.view(remote, number) {
             Ok(view) => view,
-            Err(error) => return self.host_failure(error, now_ms),
+            Err(error) => return self.host_failure(error, clock),
         };
         match opened_facts(&view, remote, &receipt.binding, target) {
             Ok(facts) => self.record_opened(receipt, &facts),
@@ -218,7 +256,7 @@ impl DaemonApi {
         receipt: &HandoffReceipt,
         task: &TaskRecord,
         remote: &RepoRef,
-        now_ms: u64,
+        clock: &PassClock,
         waited: bool,
     ) -> Visit {
         let binding = &receipt.binding;
@@ -226,13 +264,13 @@ impl DaemonApi {
         let origin = match self.repo_for_project(project) {
             Ok(origin) => origin,
             Err(_) => {
-                // A project this machine cannot read: logged once per wait, and the pass goes on.
+                // A project this machine cannot read: logged, and it waits before the next look.
                 self.config.diagnostics.warn(
                     LOG,
                     "pr_settle_project_unreadable",
                     &[("task_id", &binding.task_id)],
                 );
-                self.set_due(receipt, now_ms + FIRST_WAIT_MS, now_ms);
+                self.set_due(receipt, clock.now() + FIRST_WAIT_MS);
                 return Visit::Done;
             }
         };
@@ -240,7 +278,7 @@ impl DaemonApi {
             return self.fail_receipt(receipt, "repository_moved");
         }
         let Ok(repository) = Repository::new(Path::new(project)) else {
-            self.set_due(receipt, now_ms + FIRST_WAIT_MS, now_ms);
+            self.set_due(receipt, clock.now() + FIRST_WAIT_MS);
             return Visit::Done;
         };
         match branch_push::remote_head(&repository, "origin", &binding.branch) {
@@ -248,22 +286,22 @@ impl DaemonApi {
             Ok(Some(head)) if head != binding.candidate_sha => {
                 self.fail_receipt(receipt, "branch_exists")
             }
-            Ok(_) => self.return_or_wait(receipt, now_ms, waited),
+            Ok(_) => self.return_or_wait(receipt, clock, waited),
         }
     }
 
-    /// The receipt has no pull request and nothing landed. Its first sight sets a wait; once that is due,
-    /// it returns to `adopted`, unless it has returned `MAX_RETURNS` times already.
-    fn return_or_wait(&self, receipt: &HandoffReceipt, now_ms: u64, waited: bool) -> Visit {
+    /// The receipt has no pull request and nothing landed. Its first sight waits, since a create that
+    /// landed may show only later. Once that wait is over, the receipt returns to `adopted`, unless it has
+    /// returned `MAX_RETURNS` times already.
+    fn return_or_wait(&self, receipt: &HandoffReceipt, clock: &PassClock, waited: bool) -> Visit {
         let binding = &receipt.binding;
-        let returns = returns_of(receipt);
-        if returns >= MAX_RETURNS {
-            return self.fail_receipt(receipt, "retry_exhausted");
-        }
         if !waited {
-            let wait = (FIRST_WAIT_MS << returns.min(20)).min(BACKOFF_CAP_MS);
-            self.set_due(receipt, now_ms + wait, now_ms);
+            let wait = (FIRST_WAIT_MS << returns_of(receipt).min(20)).min(BACKOFF_CAP_MS);
+            self.set_due(receipt, clock.now() + wait);
             return Visit::Done;
+        }
+        if returns_of(receipt) >= MAX_RETURNS {
+            return self.fail_receipt(receipt, "retry_exhausted");
         }
         self.forget(receipt);
         match self.store.advance_handoff_receipt(
@@ -319,20 +357,19 @@ impl DaemonApi {
     }
 
     /// A failed host read stops the pass. A rate limit also pauses the pollers, as the poller does.
-    fn host_failure(&self, error: GitHubError, now_ms: u64) -> Visit {
+    fn host_failure(&self, error: GitHubError, clock: &PassClock) -> Visit {
         if error == GitHubError::RateLimited {
-            self.pause(now_ms);
+            self.pause(clock.now());
         }
         Visit::Stop
     }
 
-    /// Sets when a receipt may next be read. A full schedule drops the entries already due.
-    fn set_due(&self, receipt: &HandoffReceipt, due: u64, now_ms: u64) {
-        let mut schedule = lock(&self.landing.schedule);
-        schedule.pr_settle_due.insert(key(&receipt.binding), due);
-        if schedule.pr_settle_due.len() > SCHEDULE_CAP {
-            schedule.pr_settle_due.retain(|_, due| *due > now_ms);
-        }
+    /// Sets when a receipt may next be read. Entries are dropped only when their receipt settles: a wait
+    /// that is already over is the state a returned receipt waits in, so it is never evicted.
+    fn set_due(&self, receipt: &HandoffReceipt, due: u64) {
+        lock(&self.landing.schedule)
+            .pr_settle_due
+            .insert(key(&receipt.binding), due);
     }
 
     /// Drops a receipt from the schedule once it is settled.
@@ -345,7 +382,7 @@ impl DaemonApi {
 
 /// What `view` must show to be the pull request a receipt opened: the candidate as its head, the receipt's
 /// branch, the approved base, and its own page. Any state: the receipt records what was opened, and a later
-/// close does not change that. The executor reconciles a pull request found during a retry with it too.
+/// close does not change that. The executor records a pull request found during a retry with it too.
 pub(super) fn opened_facts(
     view: &PullRequestView,
     remote: &RepoRef,
@@ -369,6 +406,16 @@ pub(super) fn opened_facts(
         base_branch: target.to_owned(),
         pushed_sha: binding.candidate_sha.clone(),
     })
+}
+
+/// Whether an action is the one a receipt's binding was issued under: the same run, attempt, base commit,
+/// branch and candidate.
+fn names_binding(action: &Action, binding: &HandoffBinding, attempt_id: &str) -> bool {
+    action.candidate_commit == binding.candidate_sha
+        && action.parameters.get("run_id").map(String::as_str) == Some(binding.run_id.as_str())
+        && action.parameters.get("attempt_id").map(String::as_str) == Some(attempt_id)
+        && action.parameters.get("base_sha").map(String::as_str) == Some(binding.base_sha.as_str())
+        && action.parameters.get("branch").map(String::as_str) == Some(binding.branch.as_str())
 }
 
 /// The repository and target branch an issued action names: the repository it was bound to, and the base
