@@ -16,10 +16,11 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::TaskEvent;
 use orchestrator_core::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
-use orchestrator_git::github::{GitHub, RepoRef};
-use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub};
+use orchestrator_git::github::{GitHub, GitHubError, NewPullRequest, RepoRef};
+use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub, Method};
 use orchestrator_store::{
-    HandoffReceipt, HandoffState, ProjectDefaultsRow, SettingsPatch, SqliteStore, Store,
+    HandoffBinding, HandoffReceipt, HandoffState, ProjectDefaultsRow, SettingsPatch, SqliteStore,
+    Store,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -481,4 +482,209 @@ fn an_own_upstream_project_requests_no_pull_request_approval() {
         .set_repo(RepoRef::parse("mc-innersource", "motif-mcao").unwrap());
     pr.api.pr_create_pending();
     assert_eq!(pr.requested_pull_request(), None);
+}
+
+// ----- settling the receipts an earlier attempt left in flight (DPES-880 S4) -----
+
+fn repo() -> RepoRef {
+    RepoRef::parse("acme", "widgets").unwrap()
+}
+
+/// The binding the executor claims for the candidate's receipt.
+fn binding(pr: &Pr) -> HandoffBinding {
+    HandoffBinding {
+        task_id: TASK.to_owned(),
+        run_id: RUN.to_owned(),
+        attempt: 1,
+        base_sha: pr.base.clone(),
+        candidate_sha: pr.candidate.clone(),
+        branch: BRANCH.to_owned(),
+    }
+}
+
+/// The host opens the candidate's pull request, and the executor's reply is lost: the receipt stays
+/// `pr_pending`, the branch is pushed, and the pull request is open. Returns the granted approval.
+fn lost_reply_after_the_pull_request_opened(pr: &Pr) -> String {
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    approval
+}
+
+/// A `pre-receive` hook on the remote that leaves a marker file for every push it receives.
+#[cfg(unix)]
+fn push_marker(pr: &Pr) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let marker = pr._data.path().join("pushed");
+    let hook = pr.origin.join("hooks").join("pre-receive");
+    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    marker
+}
+
+#[test]
+fn a_pull_request_opened_before_a_lost_reply_is_recorded_by_the_settle() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+
+    pr.api.settle_pull_request_receipts();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    let facts = receipt.pull_request.unwrap();
+    assert_eq!(facts.number, 1);
+    assert_eq!(facts.url, "https://github.com/acme/widgets/pull/1");
+    assert_eq!(facts.repository, "acme/widgets");
+    assert_eq!(facts.base_branch, "main");
+    assert_eq!(facts.pushed_sha, pr.candidate);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_pull_request_at_another_head_fails_the_receipt_with_a_reason() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    pr.github.set_head(&repo(), 1, &pr.base);
+
+    pr.api.settle_pull_request_receipts();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_head_mismatch"));
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_pull_request_into_another_base_fails_the_receipt_as_a_readback_mismatch() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.base_branch = "release".to_owned();
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("readback_mismatch"));
+}
+
+#[test]
+fn a_replayed_settle_and_executor_pass_creates_no_second_pull_request() {
+    let pr = ready();
+    let approval = lost_reply_after_the_pull_request_opened(&pr);
+
+    pr.api.settle_pull_request_receipts();
+    pr.api.settle_pull_request_receipts();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    pr.api.pr_create_pending();
+
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
+}
+
+#[test]
+fn a_restart_settles_each_receipt_once() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let github = pr.github.clone() as Arc<dyn GitHub>;
+    let restarted = DaemonApi::with_github(pr._data.path(), github).unwrap();
+
+    restarted.settle_pull_request_receipts();
+    let reads = pr.github.calls().len();
+    restarted.settle_pull_request_receipts();
+
+    assert_eq!(
+        pr.github.calls().len(),
+        reads,
+        "a settled receipt was read again"
+    );
+    let receipt = restarted
+        .store
+        .handoff_receipt(TASK, RUN, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn an_unreachable_host_leaves_the_receipt_in_flight_until_the_next_pass() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    pr.github
+        .fail_next(Method::FindByBranch, GitHubError::Timeout);
+
+    pr.api.settle_pull_request_receipts();
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+
+    pr.api.settle_pull_request_receipts();
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settle_pushes_nothing_and_creates_nothing_when_no_pull_request_exists() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    let pushes = push_marker(&pr);
+
+    pr.api.settle_pull_request_receipts();
+
+    assert!(!pushes.exists(), "the settle pushed to the remote");
+    assert!(pr.created().is_empty());
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_receipt_issued_before_any_push_stays_in_flight_and_nothing_is_pushed() {
+    let pr = ready();
+    pr.store().claim_handoff_receipt(&binding(&pr)).unwrap();
+    pr.store()
+        .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    assert!(pr.store().issue_handoff_pr(TASK, RUN, 1).unwrap());
+    let pushes = push_marker(&pr);
+
+    pr.api.settle_pull_request_receipts();
+
+    assert!(!pushes.exists(), "the settle pushed to the remote");
+    assert!(pr.created().is_empty());
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+}
+
+#[test]
+fn a_remote_branch_at_another_commit_with_no_pull_request_fails_the_receipt() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    let other = format!("{}:refs/heads/{BRANCH}", pr.base);
+    git(
+        &pr.project,
+        &["push", "-q", "--force", pr.origin.to_str().unwrap(), &other],
+    );
+
+    pr.api.settle_pull_request_receipts();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("branch_exists"));
+    assert!(pr.created().is_empty());
 }

@@ -88,13 +88,16 @@ struct Candidate {
 }
 
 impl DaemonApi {
-    /// One pass of the pull request worker on the landing thread: requests the approval for each
+    /// One pass of the pull request worker on the landing thread: first settles the receipts an
+    /// earlier attempt left in flight (`api_pr_settle.rs`), then requests the approval for each
     /// succeeded cloud candidate that lacks one, then runs each granted request. Never inside the
     /// idempotency gate: a push and a host call can take a while.
     pub(super) fn pr_create_pending(&self) {
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return;
         };
+        self.settle_pull_request_receipts();
+
         let Ok((actor, allowlist)) = crate::api::local_approval_policy() else {
             self.config
                 .diagnostics
@@ -259,7 +262,7 @@ impl DaemonApi {
     }
 
     /// The branch a project's pull requests merge into: its configured base, else the remote default.
-    fn base_branch(&self, project_id: &str) -> Result<String, Refusal> {
+    pub(super) fn base_branch(&self, project_id: &str) -> Result<String, Refusal> {
         let configured = self
             .store
             .project_defaults(project_id)
