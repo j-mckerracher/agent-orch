@@ -922,6 +922,13 @@ export interface WakeLimitSettings {
   dailyCap: number | null;
   dailyTokenBudget: number | null;
 }
+/** The level a task starts at when none is chosen. Extended is never offered here. */
+export type DefaultTaskPermission = Exclude<PermissionLevel, "extended">;
+/** The most worker agents that run at once, in all and in any one project. Whole numbers from 1 to 64, sent as a pair. */
+export interface WorkerLimits {
+  maxConcurrentWorkers: number;
+  maxWorkersPerProject: number;
+}
 /** What `settings.set` sends for the two Phase 3 groups. A key left out is unchanged; `null` clears a wake limit. */
 export interface GroupsPatch {
   supervision?: Partial<SupervisionSettings>;
@@ -939,6 +946,16 @@ export interface GroupsPatch {
   orchestratorRules?: string | null;
   /** Record retention, sent whole (DPES-1220). */
   retention?: RetentionSettings;
+  /** Whether the orchestrator may start a pull-request task without an approval card. */
+  unattendedPrTasks?: boolean;
+  /** Whether the orchestrator may start a Full-permission task without an approval card. */
+  unattendedFullPermission?: boolean;
+  /** The level a task starts at when none is chosen. */
+  defaultTaskPermission?: DefaultTaskPermission;
+  /** The most worker agents that run at once, sent whole. */
+  workerLimits?: WorkerLimits;
+  /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. */
+  autoCreatePullRequests?: boolean;
 }
 export interface DispatchDefaults {
   defaultAgent: string | null;
@@ -962,6 +979,16 @@ export interface SettingsSnapshot {
   orchestratorRules?: string | null;
   /** How long each kind of record is kept (DPES-1220). Absent from a daemon that cannot change it. */
   retention?: RetentionSettings;
+  /** Absent from a daemon that cannot change it. */
+  unattendedPrTasks?: boolean;
+  /** Absent from a daemon that cannot change it. */
+  unattendedFullPermission?: boolean;
+  /** The level a task starts at when none is chosen. Absent from a daemon that cannot change it. */
+  defaultTaskPermission?: DefaultTaskPermission;
+  /** The most worker agents that run at once. Absent from a daemon that cannot change it. */
+  workerLimits?: WorkerLimits;
+  /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from a daemon that cannot change it. */
+  autoCreatePullRequests?: boolean;
   gate: { state: "open" | "closed"; hold: LoadHold | null; readings: Record<LoadMeterName, LoadReading> };
   /** `disabled_by_environment` only on a test daemon: no load check runs there, so tasks start whatever the load. */
   feed: "sampler" | "disabled_by_environment";
@@ -1027,6 +1054,8 @@ export interface WakeRecord {
   event: string;
   /** The task id for a task event; the request or report id for `routed_request` and `coordinator_report`. */
   subject: string;
+  /** The task the notice is about, as the daemon sent it; null when it names none. Absent from an older daemon. */
+  taskId?: string | null;
   notice: string;
   /** `noticed`, `pending`, `running`, `handled`, `skipped` or `failed`; kept as the daemon's string. */
   state: string;

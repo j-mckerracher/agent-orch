@@ -1195,6 +1195,22 @@ export interface SettingsWire {
   orchestrator_rules?: string | null;
   /** Record retention: how long each kind of record is kept (DPES-1220). Absent from an older daemon. */
   retention?: RetentionSettings;
+  /** Whether autonomous actions and standing approvals may start a pull-request task without an approval card. Absent from an older daemon. */
+  unattended_pr_tasks?: boolean;
+  /** Whether they may start a Full-permission task without an approval card. Absent from an older daemon. */
+  unattended_full_permission?: boolean;
+  /** The level a task starts at when none is chosen; never Extended. Absent from an older daemon. */
+  default_task_permission?: "restricted" | "auto" | "full";
+  /** The most worker agents that run at once, in all and in any one project. Absent from an older daemon. */
+  worker_limits?: WorkerLimitsWire;
+  /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from an older daemon. */
+  auto_create_pull_requests?: boolean;
+}
+
+/** `settings.get` and `settings.set` worker limits: whole numbers from 1 to 64, always sent as a pair. */
+export interface WorkerLimitsWire {
+  max_concurrent_workers: number;
+  max_workers_per_project: number;
 }
 
 export interface DispatchDefaultsWire {
@@ -1236,6 +1252,12 @@ export interface SettingsPatchWire {
   orchestrator_rules?: string | null;
   /** Record retention, always the whole group (DPES-1220): every field is sent. */
   retention?: RetentionSettings;
+  unattended_pr_tasks?: boolean;
+  unattended_full_permission?: boolean;
+  default_task_permission?: "restricted" | "auto" | "full";
+  /** Sent whole: both limits. */
+  worker_limits?: WorkerLimitsWire;
+  auto_create_pull_requests?: boolean;
 }
 
 /** How long each kind of record is kept (DPES-1220). `null` is Forever, Off or Never, as the field's choices say. */
@@ -1335,6 +1357,8 @@ export interface WakeRecordWire {
   id: string;
   event: string;
   subject: string;
+  /** The task the notice is about; null when it names none. Absent from an older daemon. */
+  task_id?: string | null;
   notice: string;
   state: string;
   outcome: string | null;

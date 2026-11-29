@@ -120,6 +120,20 @@ export const isQuiet = (record: WakeRecord): boolean =>
 /** True for a record whose subject is a task, so its notice can link to that task. */
 export const isTaskEvent = (record: WakeRecord): boolean => TASK_EVENTS.includes(record.event);
 
+/** A coordinator report's notice names its task after the project label (`: task task-…`, wake_events.rs). Older records have no `task_id`. */
+const COORDINATOR_NOTICE_TASK = /: task (task-[a-zA-Z0-9_-]+)/;
+
+/**
+ * The task a notice is about, or null: the daemon's `task_id`, the subject of a task event, or the task a coordinator
+ * report's notice names. A coordinator report's subject is a report id, so its notice is the only place the task appears.
+ */
+export function wakeTaskId(record: WakeRecord): string | null {
+  if (record.taskId) return record.taskId;
+  if (isTaskEvent(record)) return record.subject;
+  if (record.event === "coordinator_report") return COORDINATOR_NOTICE_TASK.exec(record.notice)?.[1] ?? null;
+  return null;
+}
+
 /** How many records count toward the badge and the live region. */
 export const notifyingCount = (wake: readonly WakeRecord[]): number => wake.filter((record) => record.notify).length;
 
