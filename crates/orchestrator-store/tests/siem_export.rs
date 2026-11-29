@@ -370,7 +370,24 @@ fn a_required_sink_holds_delivery_when_the_store_refuses_the_spool_probe() {
     let _exporter = site.exporter(Arc::clone(&store));
     refuse_spool_inserts(&site.dir.path().join("store.sqlite"));
     assert_eq!(
+        siem_export::delivery_sink_commit_ready(&store, site.dir.path()),
+        Err(SinkUnavailable::NotWritable)
+    );
+}
+
+#[test]
+fn the_read_only_check_passes_while_the_commit_check_refuses_the_store() {
+    let site = Site::new();
+    set_required(site.dir.path(), true);
+    let store = site.open_store();
+    let _exporter = site.exporter(Arc::clone(&store));
+    refuse_spool_inserts(&site.dir.path().join("store.sqlite"));
+    assert_eq!(
         siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Ok(())
+    );
+    assert_eq!(
+        siem_export::delivery_sink_commit_ready(&store, site.dir.path()),
         Err(SinkUnavailable::NotWritable)
     );
 }

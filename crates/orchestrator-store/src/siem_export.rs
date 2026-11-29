@@ -120,7 +120,7 @@ pub fn load_config(data_dir: &Path) -> Result<Option<ExportConfig>, ExportError>
 pub enum SinkUnavailable {
     /// The exporter has not armed the spool on this home, so there is no spool for the delivery's evidence.
     NotArmed,
-    /// The store refused the spool probe, so it cannot take records.
+    /// The store could not confirm the spool: a read, or the write probe at a commit point, failed.
     NotWritable,
     /// The file cannot be read or parsed, or a switch is not a boolean or is repeated while export may be on, so
     /// whether the sink is required is unknown.
@@ -128,10 +128,24 @@ pub enum SinkUnavailable {
 }
 
 /// Whether a pull request delivery may push or open one now. It waits only while export is on and `required`
-/// is set, and then only until the spool is armed and the store accepts a write. No receiver is contacted. An
-/// absent file, or one that says export is off, holds nothing. A file that cannot be read or parsed holds
-/// delivery as unknown, because an unknown policy must not read as safe.
+/// is set, and then only until the spool is armed. This reads the config and the armed flag and writes nothing,
+/// so it runs on every pass. An absent file, or one that says export is off, holds nothing. A file that cannot be
+/// read or parsed holds delivery as unknown, because an unknown policy must not read as safe.
 pub fn delivery_sink_ready(store: &SqliteStore, data_dir: &Path) -> Result<(), SinkUnavailable> {
+    sink_hold(store, data_dir, false)
+}
+
+/// `delivery_sink_ready` plus the store's writable probe. Call it only where a receipt is issued, or a branch or
+/// pull request is written, so the probe runs for work that needs it. Records, cursors and the armed flag are
+/// unchanged.
+pub fn delivery_sink_commit_ready(
+    store: &SqliteStore,
+    data_dir: &Path,
+) -> Result<(), SinkUnavailable> {
+    sink_hold(store, data_dir, true)
+}
+
+fn sink_hold(store: &SqliteStore, data_dir: &Path, probe: bool) -> Result<(), SinkUnavailable> {
     let text = match std::fs::read_to_string(data_dir.join(CONFIG_FILE)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -155,7 +169,14 @@ pub fn delivery_sink_ready(store: &SqliteStore, data_dir: &Path) -> Result<(), S
     if !requirement.required {
         return Ok(());
     }
-    match store.siem_spool_probe() {
+    if probe {
+        return match store.siem_spool_probe() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SinkUnavailable::NotArmed),
+            Err(_) => Err(SinkUnavailable::NotWritable),
+        };
+    }
+    match store.siem_armed() {
         Ok(true) => Ok(()),
         Ok(false) => Err(SinkUnavailable::NotArmed),
         Err(_) => Err(SinkUnavailable::NotWritable),

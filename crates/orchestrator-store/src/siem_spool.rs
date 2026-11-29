@@ -190,6 +190,17 @@ impl SqliteStore {
             Ok(armed == 1)
         })
     }
+
+    /// Whether the exporter has armed the spool. Reads only: nothing is written, so a waiting pass may call it.
+    pub(crate) fn siem_armed(&self) -> Result<bool, StoreError> {
+        self.call(|pool| async move {
+            let (armed,): (i64,) =
+                sqlx::query_as("SELECT armed FROM siem_export_state WHERE id = 1")
+                    .fetch_one(&pool)
+                    .await?;
+            Ok(armed == 1)
+        })
+    }
 }
 
 /// Once export is armed, rotation may drop only journal rows the spool has already projected.
