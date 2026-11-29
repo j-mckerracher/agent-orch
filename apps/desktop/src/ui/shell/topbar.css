@@ -25,6 +25,18 @@
   text-decoration: none;
 }
 
+/* The warn tone is the count > 0 state (NeedYouCount), so the pulse keys off it. 0% and 100% are omitted on
+   purpose: the pill returns to whatever its tone sets, so the pulse works for any amber background. */
+.top-need .ui-tone-warn {
+  animation: top-need-pulse 3s ease-in-out infinite;
+}
+
+@keyframes top-need-pulse {
+  50% {
+    background-color: var(--amber-pulse);
+  }
+}
+
 /* The top bar, not the pill, is the popover's containing block: the pill sits at the window's right edge, so a popover anchored to it ran past that edge. */
 .shell-topbar {
   position: relative;

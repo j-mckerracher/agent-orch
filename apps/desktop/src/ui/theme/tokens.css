@@ -19,6 +19,7 @@
  * Accent        --blue  --blue-bg  --accent (= --blue)  --focus
  * State         --success/--success-bg mirror the positive wireframe state.
  *               --green remains semantic green; amber and red remain semantic states.
+ *               --amber-pulse is the muted yellow a pending amber pill pulses to.
  * Meter         --meter-gradient  --meter-stop-1..5  --meter-track
  *               --meter-marker  --meter-marker-ring  --meter-fill-pattern
  * The sidebar has no palette of its own. It is a translucent tint of --soft (wireframe), so it
@@ -64,6 +65,7 @@
   --green-bg: #e8f1e8;
   --amber: #765000;
   --amber-bg: #fff5db;
+  --amber-pulse: #f5e6a3;
   --red: #a32d34;
   --red-bg: #fff0f0;
   --success: #0057a8;
@@ -133,6 +135,7 @@
   --green-bg: #264638;
   --amber: #ffdb95;
   --amber-bg: #4a3a20;
+  --amber-pulse: #6b5a1f;
   --red: #ffbdc2;
   --red-bg: #503137;
   --success: #a0ceff;
@@ -178,6 +181,7 @@
     --green-bg: #264638;
     --amber: #ffdb95;
     --amber-bg: #4a3a20;
+    --amber-pulse: #6b5a1f;
     --red: #ffbdc2;
     --red-bg: #503137;
     --success: #a0ceff;
