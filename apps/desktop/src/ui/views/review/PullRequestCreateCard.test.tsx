@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { DaemonApi } from "../../../daemon/api";
@@ -585,5 +585,52 @@ describe("pull request approval card (DPES-880 S6)", () => {
 
     await screen.findByRole("status");
     expect(fake.callsTo("review.evidence")).toHaveLength(2);
+  });
+
+  it("while Approve sends, it keeps keyboard focus and stays enabled, and Deny is disabled", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    fake.failNext("approvals.resolve", "hang");
+    const { user } = await mount(fake);
+    const approve = await screen.findByRole("button", { name: "Approve pull request" });
+
+    approve.focus();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByText("Sending your decision. The outcome is shown when the daemon answers.")).toBeTruthy();
+    expect(document.activeElement).toBe(approve);
+    expect(approve.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Deny" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("Approve keeps keyboard focus when its request is refused", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    fake.failNext("approvals.resolve", { code: -32012, message: "approver required" });
+    const { user } = await mount(fake);
+    const approve = await screen.findByRole("button", { name: "Approve pull request" });
+
+    approve.focus();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByText(APPROVER_REQUIRED_NOTICE)).toBeTruthy();
+    expect(document.activeElement).toBe(approve);
+  });
+
+  it("another mount of the card disables both decisions while a send holds the approval", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    fake.failNext("approvals.resolve", "hang");
+    const session = createReviewSession();
+    const { user } = await mount(fake, { session });
+    await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
+    expect(await screen.findByText("Sending your decision. The outcome is shown when the daemon answers.")).toBeTruthy();
+
+    await mount(fake, { session });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Approve pull request" })).toHaveLength(2));
+    const [, otherApprove] = screen.getAllByRole("button", { name: "Approve pull request" });
+    const [, otherDeny] = screen.getAllByRole("button", { name: "Deny" });
+    expect(otherApprove.hasAttribute("disabled")).toBe(true);
+    expect(otherDeny.hasAttribute("disabled")).toBe(true);
   });
 });
