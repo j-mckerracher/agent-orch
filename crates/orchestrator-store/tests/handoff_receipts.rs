@@ -201,14 +201,20 @@ fn every_legal_edge_moves_the_receipt_and_bumps_its_version() {
             .unwrap(),
     );
     // Nothing is adopted yet, so no caller may push.
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
     let adopted = store
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
         .unwrap();
     assert_eq!((adopted.state, adopted.version), (HandoffState::Adopted, 2));
     // Exactly one caller moves adopted to pr_pending and may push and create.
-    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
     let intent = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((intent.state, intent.version), (HandoffState::PrPending, 3));
     let opened = store
@@ -545,7 +551,9 @@ fn a_task_with_an_open_receipt_takes_no_second_one_and_the_database_refuses_one_
     store
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
         .unwrap();
-    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
     store
         .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
         .unwrap();
@@ -735,7 +743,9 @@ fn settling_refuses_another_commit_a_forged_url_and_a_receipt_before_pr_pending(
         HandoffError::of(&early),
         Some(HandoffError::IllegalTransition)
     );
-    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
     let other_commit = HandoffPullRequest {
         pushed_sha: OTHER_CANDIDATE.to_owned(),
         ..pull_request(7)
