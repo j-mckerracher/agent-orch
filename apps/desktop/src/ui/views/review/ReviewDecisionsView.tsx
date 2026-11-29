@@ -210,25 +210,35 @@ function TaskDecision({
   );
   // A list being read again is not trusted yet: meanwhile only this task's recovery records can show.
   const listing = queue.status === "ready" && !reading ? { pending: queue.candidates, resolved } : null;
+  const trusted = listing !== null;
   const chosen = pullRequestFor(taskId, unsettled, listing);
   const options = pullRequestsOf(taskId, unsettled, listing);
   const [picked, setPicked] = useState<string | null>(null);
   const current = options.find((item) => item.id === picked) ?? chosen;
-  // The card last shown: kept through a read, so a refresh does not swap it for the review screen mid-decision.
+  // The card last shown. While the list is untrusted it stays on screen, so a refresh never swaps it mid-decision; a
+  // trusted list that selects no approval for the task clears it.
   const [shown, setShown] = useState<Approval | undefined>(undefined);
   useEffect(() => {
-    if (current !== undefined && current.id !== shown?.id) setShown(current);
-  }, [current, shown]);
-  const approval = current ?? (listing === null && shown?.action.task_id === taskId ? shown : undefined);
-  if (approval === undefined) {
+    if (!trusted) return;
+    if (current === undefined) {
+      if (shown !== undefined) setShown(undefined);
+    } else if (current.id !== shown?.id) {
+      setShown(current);
+    }
+  }, [current, trusted, shown]);
+  const displayed = !trusted && shown?.action.task_id === taskId ? shown : current;
+  // A failed list read, while connected, is said here whether or not a card is shown, and offers a check again.
+  const notice =
+    queue.status === "error" && snapshot.status === "connected" ? (
+      <p aria-live="polite">
+        The pull request approvals for this task could not be checked: {queue.message}{" "}
+        <Button onClick={() => void refresh().catch(() => undefined)}>Check again</Button>
+      </p>
+    ) : null;
+  if (displayed === undefined) {
     return (
       <>
-        {queue.status === "error" && snapshot.status === "connected" && (
-          <p aria-live="polite">
-            The pull request approvals for this task could not be checked: {queue.message}{" "}
-            <Button onClick={() => void refresh().catch(() => undefined)}>Check again</Button>
-          </p>
-        )}
+        {notice}
         {children}
       </>
     );
@@ -238,26 +248,28 @@ function TaskDecision({
   }
   return (
     <>
+      {notice}
       <Button variant="quiet" onClick={onBack}>
         ← Review
       </Button>
       {options.length > 1 && (
-        <p>
+        <div role="group" aria-label="Pull request approvals for this task">
           {options.map((item, index) => (
             <Button
               key={item.id}
-              variant={item.id === approval.id ? "primary" : "quiet"}
+              variant={item.id === displayed.id ? "primary" : "quiet"}
+              aria-pressed={item.id === displayed.id}
               onClick={() => setPicked(item.id)}
             >
               {`Approval ${index + 1} (${item.action.candidate_commit.slice(0, 12)})`}
             </Button>
           ))}
-        </p>
+        </div>
       )}
       <PullRequestCreateCard
-        key={approval.id}
+        key={displayed.id}
         api={connection.api()}
-        approval={approval}
+        approval={displayed}
         session={session}
         approver={snapshot.approver}
       />

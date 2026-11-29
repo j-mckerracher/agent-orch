@@ -54,6 +54,7 @@ const PHASE_TEXT: Record<CardPhase, string> = {
 
 const SENDING = "Sending your decision. The outcome is shown when the daemon answers.";
 const MOVED = "The worktree moved, so this approval cannot be approved for this commit. Deny it, or check again.";
+const MOVED_VOIDED = "The worktree moved, so this approval can no longer be approved for this commit.";
 const CHANGES = "Changes were requested on this approval, so it cannot be approved. Deny it instead.";
 const UNKNOWN_OUTCOME =
   "The outcome is unknown: the decision may have been recorded. Choosing again retries the same decision.";
@@ -78,7 +79,8 @@ function hold(session: ReviewSession, approval: Approval, decision: Decision, ke
 
 /** Keeps an approval the daemon shows decided, with no key left, until its receipt is stored or it is gone. */
 function remember(session: ReviewSession, approval: Approval): void {
-  if (session.state().unsettled[approval.id] !== undefined) return;
+  const known = session.state();
+  if (known.unsettled[approval.id] !== undefined || known.resolved[approval.id] !== undefined) return;
   session.update((state) => ({ ...state, unsettled: { ...state.unsettled, [approval.id]: approval } }));
 }
 
@@ -108,6 +110,17 @@ function record(session: ReviewSession, answer: Approval): void {
     unsettled: Object.fromEntries(Object.entries(state.unsettled).filter(([id]) => id !== answer.id)),
     resolved: { ...state.resolved, [answer.id]: answer },
   }));
+}
+
+/** Decisions being sent, by session. A card mounted again while a send is in flight waits for it instead of sending. */
+const decisionsInFlight = new WeakMap<ReviewSession, Set<string>>();
+
+function flightsOf(session: ReviewSession): Set<string> {
+  const existing = decisionsInFlight.get(session);
+  if (existing !== undefined) return existing;
+  const created = new Set<string>();
+  decisionsInFlight.set(session, created);
+  return created;
 }
 
 /** Replays in progress, by session: a saved key replays once, however many mounts of the card ask for it. */
@@ -227,14 +240,16 @@ export function PullRequestCreateCard({
 
   useEffect(() => {
     let current = true;
+    // A receipt stored while this read is in flight means the reply describes a state that has since changed.
+    const receiptAtStart = session.state().resolved[approval.id];
     setLoadFailure(null);
     api
       .reviewEvidence(task, approval.id)
       .then((wire) => {
-        if (current) void settleDecided(apply(wire));
+        if (current && session.state().resolved[approval.id] === receiptAtStart) void settleDecided(apply(wire));
       })
       .catch((error: unknown) => {
-        if (!current) return;
+        if (!current || session.state().resolved[approval.id] !== receiptAtStart) return;
         const reason = asDaemonError(error);
         if (reason.kind === "not-found") {
           forget(session, approval.id);
@@ -251,7 +266,10 @@ export function PullRequestCreateCard({
   }, [approval.id, task, reads]);
 
   async function decide(decision: Decision): Promise<void> {
-    if (!approver || sending !== null) return;
+    if (!approver || sending !== null || flightsOf(session).has(approval.id)) return;
+    const flights = flightsOf(session);
+    flights.add(approval.id);
+    session.update((state) => ({ ...state }));
     setSending(decision);
     setActionFailure(null);
     let sent = false;
@@ -259,14 +277,17 @@ export function PullRequestCreateCard({
     try {
       // The evidence is read first, so a moved worktree, a changes request or a settled approval is answered before any
       // decision goes out.
+      const receiptAtStart = session.state().resolved[approval.id];
       const wire = await api.reviewEvidence(task, approval.id);
+      // A receipt stored during the read makes this reply stale: the card follows the receipt instead.
+      if (session.state().resolved[approval.id] !== receiptAtStart) return;
       const now = apply(wire);
       if (now.state !== "requested") {
         await settleDecided(now);
         return;
       }
       if (decision === "approve" && movedOf(bound, now, wire.candidate.workspace_head)) {
-        setActionFailure(MOVED);
+        setActionFailure(holdsDecision(session, approval.id) ? MOVED : MOVED_VOIDED);
         return;
       }
       if (decision === "approve" && wire.review_state === "changes_requested") {
@@ -291,6 +312,7 @@ export function PullRequestCreateCard({
       } else if (REFUSED[reason.kind] === true) {
         release(session, approval.id, decision);
         setActionFailure(`The decision was not recorded: ${reason.message}`);
+        again();
       } else if (reason.kind === "forbidden") {
         // Refused before the daemon looks up a key, so nothing was recorded: a fresh key is dropped, an earlier one stays.
         if (!reused) release(session, approval.id, decision);
@@ -301,14 +323,23 @@ export function PullRequestCreateCard({
         again();
       }
     } finally {
+      flights.delete(approval.id);
+      session.update((state) => ({ ...state }));
       setSending(null);
     }
   }
 
-  const phase = phaseOf(bound, live, workspaceHead, outcomeUnknown);
-  const moved = movedOf(bound, live, workspaceHead);
-  const decided = live.state === "approved" || live.state === "rejected" || live.state === "superseded";
-  const busy = sending !== null;
+  // A stored receipt shows a decision made elsewhere before this card reads the evidence again. Evidence the card has read
+  // wins over a receipt, such as the old one a replay returns for a superseded approval.
+  const receipt = session.state().resolved[approval.id];
+  const view: LiveApproval =
+    live.state === "requested" && receipt !== undefined
+      ? { state: receipt.state.state, candidateCommit: receipt.action.candidate_commit }
+      : live;
+  const phase = phaseOf(bound, view, workspaceHead, outcomeUnknown);
+  const moved = movedOf(bound, view, workspaceHead);
+  const decided = view.state === "approved" || view.state === "rejected" || view.state === "superseded";
+  const busy = sending !== null || flightsOf(session).has(approval.id);
   const open = facts !== null && (phase === "pending" || phase === "unknown");
   const settleable = facts !== null && outcomeUnknown && decided;
   const approveBlocked = !approver || moved || changesRequested;
@@ -338,7 +369,7 @@ export function PullRequestCreateCard({
             <Button
               variant="primary"
               pending={sending === "approve"}
-              disabled={approveBlocked || sending === "reject"}
+              disabled={approveBlocked || busy}
               aria-describedby={approveBlocked ? reasonId : undefined}
               onClick={() => void decide("approve")}
             >
@@ -347,7 +378,7 @@ export function PullRequestCreateCard({
             <Button
               variant="quiet"
               pending={sending === "reject"}
-              disabled={!approver || sending === "approve"}
+              disabled={!approver || busy}
               aria-describedby={!approver ? reasonId : undefined}
               onClick={() => void decide("reject")}
             >

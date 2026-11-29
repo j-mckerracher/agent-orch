@@ -372,6 +372,7 @@ describe("pull request approval card (DPES-880 S6)", () => {
     await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
 
     expect(await screen.findByText(/^Voided\./)).toBeTruthy();
+    expect(screen.queryByText(/can no longer be approved for this commit/)).toBeTruthy();
     expect(fake.callsTo("approvals.resolve")).toEqual([]);
   });
 
@@ -553,5 +554,17 @@ describe("pull request approval card (DPES-880 S6)", () => {
     expect(await screen.findByText(APPROVER_REQUIRED_NOTICE)).toBeTruthy();
     expect(session.keys.size).toBe(0);
     expect(screen.queryByText(/The outcome of an earlier decision is unknown/)).toBeNull();
+  });
+
+  it("a decided approval whose receipt is already stored is not listed again as unsettled", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { approval: approvalAs("approved") }));
+    const approval = pullRequestApproval();
+    const session = createReviewSession();
+    session.update((state) => ({ ...state, resolved: { [approval.id]: decided({ state: "approved", by: { kind: "user", id: "u1" } }) } }));
+    await mount(fake, { session });
+
+    await screen.findByRole("status");
+    expect(session.state().unsettled[approval.id]).toBeUndefined();
   });
 });
