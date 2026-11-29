@@ -1316,3 +1316,27 @@ fn a_discarded_pr_pending_receipt_is_left_for_reconciliation() {
     );
     assert_eq!(pr.created().len(), 0);
 }
+
+#[test]
+fn a_discarded_returned_receipt_is_left_adopted_for_reconciliation() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    discard(&pr);
+
+    pr.api.pr_create_pending();
+
+    // The lost create may have landed, so the returned receipt is not marked withdrawn.
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    assert_eq!(pr.created().len(), 0);
+}

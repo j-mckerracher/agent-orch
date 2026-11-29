@@ -132,6 +132,7 @@ impl DaemonApi {
             return;
         };
         self.settle_pull_request_receipts(crate::executor::unix_now_ms());
+        self.settle_discarded_receipts();
         // A rate limit the settle pass just hit pauses creation as well: the pause is shared with the pollers.
         if crate::executor::unix_now_ms() < lock(&self.landing.schedule).paused_until_ms {
             return;
@@ -223,38 +224,36 @@ impl DaemonApi {
         }
     }
 
-    /// Records the withdrawal of a discarded task's handoff. A receipt still `pending` or `adopted` has no
-    /// push behind it, so it is failed now; a receipt already `pr_pending` is left to reconciliation.
-    fn settle_withdrawn(&self, task_id: &str) -> Result<(), Refusal> {
-        if !self.store.task_discarded(task_id).map_err(|_| "internal")? {
-            return Ok(());
-        }
-        let task = self.store.get(task_id).map_err(|_| "internal")?;
-        let Some(attempt) = newest_attempt(&task) else {
-            return Ok(());
+    /// Settles the handoffs of discarded tasks that never reached a push: a pending receipt, or an adopted one
+    /// that never issued, is failed as withdrawn. A returned receipt may have a pull request behind it, so it is
+    /// left as it is. One bounded page is read per pass, without loading the tasks.
+    fn settle_discarded_receipts(&self) {
+        let receipts = match self.store.discarded_unissued_receipts() {
+            Ok(receipts) => receipts,
+            Err(_) => {
+                self.config
+                    .diagnostics
+                    .warn(LOG, "pr_discard_list_failed", &[]);
+                return;
+            }
         };
-        let Some(check) = candidate_check(&self.store, task_id, &attempt.id)? else {
-            return Ok(());
-        };
-        let Some(receipt) = self
-            .store
-            .handoff_receipt(task_id, &check.run_id, attempt.attempt_number)
-            .map_err(|_| "internal")?
-        else {
-            return Ok(());
-        };
-        if matches!(receipt.state, HandoffState::Pending | HandoffState::Adopted) {
-            self.store
+        for receipt in receipts {
+            let binding = &receipt.binding;
+            if self
+                .store
                 .advance_handoff_receipt(
-                    task_id,
-                    &check.run_id,
-                    attempt.attempt_number,
+                    &binding.task_id,
+                    &binding.run_id,
+                    binding.attempt,
                     HandoffState::Failed,
                     Some("withdrawn"),
                 )
-                .map_err(|_| "internal")?;
+                .is_err()
+            {
+                self.config.diagnostics.warn(LOG, "pr_withdraw_failed", &[]);
+                return;
+            }
         }
-        Ok(())
     }
 
     /// Requests the pull request approval of the task's candidate for its newest attempt, unless the
@@ -266,7 +265,6 @@ impl DaemonApi {
         actor: &Actor,
         allowlist: &ApproverAllowlist,
     ) -> Result<(), Refusal> {
-        self.settle_withdrawn(task_id)?;
         let task = self.store.get(task_id).map_err(|_| "internal")?;
         if !self.may_open_pull_request(&task)? {
             return Ok(());

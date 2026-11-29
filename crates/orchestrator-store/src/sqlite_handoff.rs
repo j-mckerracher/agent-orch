@@ -477,6 +477,28 @@ impl SqliteStore {
                 .collect()
         })
     }
+
+    /// Pending receipts, and adopted receipts that never issued, of tasks the user discarded, oldest first,
+    /// up to one page. A returned receipt (adopted past version 2) may have a pull request behind it, so it
+    /// is left out: a discarded task's withdrawal settles only receipts that never reached a push.
+    pub fn discarded_unissued_receipts(&self) -> Result<Vec<HandoffReceipt>, StoreError> {
+        let limit = i64::try_from(HANDOFF_PAGE_SIZE).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `HANDOFF_COLUMNS` is a fixed list of column names; the rest is bound.
+                "SELECT {HANDOFF_COLUMNS} FROM handoff_receipts AS r \
+                 WHERE (r.state = ? OR (r.state = ? AND r.version <= 2)) \
+                 AND EXISTS (SELECT 1 FROM task_discards AS d WHERE d.task_id = r.task_id) \
+                 ORDER BY r.rowid LIMIT ?"
+            )))
+            .bind(HandoffState::Pending.as_str())
+            .bind(HandoffState::Adopted.as_str())
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter().map(handoff_from_row).collect()
+        })
+    }
 }
 
 fn check_binding(binding: &HandoffBinding) -> Result<(), HandoffError> {
