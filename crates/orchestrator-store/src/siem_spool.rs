@@ -27,6 +27,8 @@ const PROJECT_PAGE: i64 = 500;
 const DAEMON_ACTOR_ID: &str = "mcao-daemon";
 /// The one journal kind a user performs, attributed to the resolved identity.
 const MANUAL_RELEASE_KIND: &str = "cancellation.owner_manually_released";
+/// Sequence of the writability probe's row. Records take the cursor's next seq, which never reaches it.
+const PROBE_SEQ: i64 = i64::MAX;
 
 /// A projected record awaiting acknowledgement, exactly as it will be exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,13 +121,20 @@ impl SqliteStore {
         })
     }
 
-    /// Probes the spool's store with a committed write that changes no row, then reports whether the exporter
-    /// has armed the spool. A store that refuses writes fails here. No record, cursor or journal row changes,
-    /// and nothing is sent.
+    /// Proves the spool takes a write, then reports whether the exporter has armed it. The probe inserts a
+    /// sentinel row and deletes it in one transaction, so the append path runs and the commit writes pages.
+    /// Records, cursors and the armed flag are unchanged, and nothing is sent.
     pub(crate) fn siem_spool_probe(&self) -> Result<bool, StoreError> {
         self.call(|pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            sqlx::query("UPDATE siem_export_state SET armed = armed WHERE id = 1")
+            sqlx::query(
+                "INSERT INTO siem_spool (seq, event_id, event_json) VALUES (?, 'writability-probe', x'')",
+            )
+            .bind(PROBE_SEQ)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query("DELETE FROM siem_spool WHERE seq = ?")
+                .bind(PROBE_SEQ)
                 .execute(&mut *transaction)
                 .await?;
             let (armed,): (i64,) =

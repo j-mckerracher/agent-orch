@@ -368,7 +368,7 @@ fn a_required_sink_holds_delivery_when_the_store_refuses_the_spool_probe() {
     set_required(site.dir.path(), true);
     let store = site.open_store();
     let _exporter = site.exporter(Arc::clone(&store));
-    refuse_export_state_writes(&site.dir.path().join("store.sqlite"));
+    refuse_spool_inserts(&site.dir.path().join("store.sqlite"));
     assert_eq!(
         siem_export::delivery_sink_ready(&store, site.dir.path()),
         Err(SinkUnavailable::NotWritable)
@@ -376,27 +376,52 @@ fn a_required_sink_holds_delivery_when_the_store_refuses_the_spool_probe() {
 }
 
 #[test]
-fn an_unparseable_config_holds_delivery_only_when_export_has_armed_the_spool() {
+fn an_unparseable_config_holds_delivery_as_unknown_before_the_spool_is_armed() {
     let site = Site::new();
-    let store = site.open_store();
     std::fs::write(site.dir.path().join(CONFIG_FILE), "{ not json")
         .expect("write siem-export.json");
     assert_eq!(
-        siem_export::delivery_sink_ready(&store, site.dir.path()),
-        Ok(())
-    );
-    write_config(
-        site.dir.path(),
-        site.port,
-        &site.dir.path().join(KEY_FILE),
-        true,
-    );
-    let _exporter = site.exporter(Arc::clone(&store));
-    std::fs::write(site.dir.path().join(CONFIG_FILE), "{ not json")
-        .expect("write siem-export.json");
-    assert_eq!(
-        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        siem_export::delivery_sink_ready(&site.open_store(), site.dir.path()),
         Err(SinkUnavailable::ConfigUnknown)
+    );
+}
+
+#[test]
+fn a_config_that_cannot_be_read_holds_delivery_as_unknown() {
+    let site = Site::new();
+    let path = site.dir.path().join(CONFIG_FILE);
+    std::fs::remove_file(&path).expect("remove siem-export.json");
+    std::fs::create_dir(&path).expect("make the config path unreadable");
+    assert_eq!(
+        siem_export::delivery_sink_ready(&site.open_store(), site.dir.path()),
+        Err(SinkUnavailable::ConfigUnknown)
+    );
+}
+
+#[test]
+fn an_invalid_required_value_holds_delivery_as_unknown_while_export_is_on() {
+    let site = Site::new();
+    set_member(site.dir.path(), "required", Value::Null);
+    assert_eq!(
+        siem_export::delivery_sink_ready(&site.open_store(), site.dir.path()),
+        Err(SinkUnavailable::ConfigUnknown)
+    );
+}
+
+#[test]
+fn a_disabled_file_with_an_invalid_required_value_starts_and_holds_nothing() {
+    let dir = tempfile::tempdir().expect("temporary data directory");
+    std::fs::write(
+        dir.path().join(CONFIG_FILE),
+        r#"{"enabled": false, "required": "maybe"}"#,
+    )
+    .expect("write siem-export.json");
+    assert!(siem_export::load_config(dir.path())
+        .expect("disabled file starts the daemon")
+        .is_none());
+    assert_eq!(
+        siem_export::delivery_sink_ready(&open_store_in(dir.path()), dir.path()),
+        Ok(())
     );
 }
 
@@ -415,15 +440,19 @@ fn open_store_in(dir: &Path) -> Arc<SqliteStore> {
 }
 
 fn set_required(data_dir: &Path, required: bool) {
+    set_member(data_dir, "required", json!(required));
+}
+
+fn set_member(data_dir: &Path, key: &str, value: Value) {
     let path = data_dir.join(CONFIG_FILE);
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(&path).expect("read siem-export.json"))
             .expect("siem-export.json is JSON");
-    config["required"] = json!(required);
+    config[key] = value;
     std::fs::write(&path, config.to_string()).expect("write siem-export.json");
 }
 
-fn refuse_export_state_writes(database: &Path) {
+fn refuse_spool_inserts(database: &Path) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -434,12 +463,12 @@ fn refuse_export_state_writes(database: &Path) {
             .await
             .expect("second connection");
         sqlx::query(
-            "CREATE TRIGGER refuse_export_state_writes BEFORE UPDATE ON siem_export_state \
+            "CREATE TRIGGER refuse_spool_inserts BEFORE INSERT ON siem_spool \
              BEGIN SELECT RAISE(ABORT, 'read only'); END",
         )
         .execute(&mut connection)
         .await
-        .expect("create the write refusal");
+        .expect("create the insert refusal");
     });
 }
 

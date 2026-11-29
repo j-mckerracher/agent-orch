@@ -442,8 +442,9 @@ fn an_enabled_sink_that_is_not_required_does_not_hold_a_grant() {
 #[test]
 fn a_required_sink_that_is_not_armed_refuses_the_grant_before_any_push_or_create() {
     let pr = ready();
-    write_sink_config(&pr, true, true);
+    write_sink_config(&pr, true, false);
     let approval = pr.request_and_grant();
+    write_sink_config(&pr, true, true);
     assert_eq!(
         pr.api.create_pull_request(TASK, &approval),
         Err("audit_sink_unavailable")
@@ -884,12 +885,12 @@ fn settle_until_returned(pr: &Pr) {
 }
 
 /// Sets the project's base branch, as a later settings change would.
-fn set_base(api: &DaemonApi, project: &str, base: &str) {
+fn set_base(api: &DaemonApi, project: &str, base: Option<&str>) {
     api.store
         .set_project_defaults(&ProjectDefaultsRow {
             project_id: project.to_owned(),
             mode: "direct-pr".to_owned(),
-            base_branch: Some(base.to_owned()),
+            base_branch: base.map(str::to_owned),
             branch_prefix: None,
             checks: Vec::new(),
             focused_checks: Vec::new(),
@@ -949,7 +950,7 @@ fn a_settle_reconciles_against_the_repository_and_base_the_approval_named() {
     let pr = ready();
     lost_reply_after_the_pull_request_opened(&pr);
     // The project's base changes after the approval; the pull request still merges into the approved one.
-    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+    set_base(&pr.api, pr.project.to_str().unwrap(), Some("release"));
 
     pr.api.settle_pull_request_receipts(NOW);
 
@@ -1141,7 +1142,7 @@ fn a_returned_receipt_reconciles_against_the_destination_its_approval_named() {
         body: "body",
     };
     pr.github.create_pull_request(&repo(), &request).unwrap();
-    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+    set_base(&pr.api, pr.project.to_str().unwrap(), Some("release"));
 
     pr.api.create_pull_request(TASK, &approval).unwrap();
 
@@ -1159,7 +1160,7 @@ fn a_returned_receipt_whose_destination_changed_fails_when_no_pull_request_is_vi
         .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
     assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
     settle_until_returned(&pr);
-    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+    set_base(&pr.api, pr.project.to_str().unwrap(), Some("release"));
 
     assert_eq!(
         pr.api.create_pull_request(TASK, &approval),
@@ -1196,6 +1197,53 @@ fn a_returned_receipt_is_not_reconciled_while_a_required_sink_is_held() {
 
     assert_eq!(pr.receipt().unwrap().state, HandoffState::Adopted);
     assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_held_sink_requests_no_approval_and_reads_no_base_branch() {
+    let pr = ready();
+    set_base(&pr.api, pr.project.to_str().unwrap(), None);
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+
+    assert!(pr.requested_pull_request().is_none());
+}
+
+#[test]
+fn an_unheld_sink_requests_the_approval_against_the_remote_default_branch() {
+    let pr = ready();
+    set_base(&pr.api, pr.project.to_str().unwrap(), None);
+    write_sink_config(&pr, true, false);
+
+    pr.api.pr_create_pending();
+
+    assert!(pr.requested_pull_request().is_some());
+}
+
+#[test]
+fn a_held_sink_leaves_a_returned_receipt_to_the_landing_pass_until_it_is_released() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::Adopted);
+
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
 }
 
 #[test]

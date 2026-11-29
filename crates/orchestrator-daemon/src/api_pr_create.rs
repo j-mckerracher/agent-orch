@@ -133,6 +133,7 @@ impl DaemonApi {
     /// earlier attempt left in flight (`api_pr_settle.rs`), then requests the approval for each
     /// succeeded cloud candidate that lacks one, then runs each granted request. Never inside the
     /// idempotency gate: a push and a host call can take a while.
+    /// While a required audit sink is held, the pass settles and requests nothing; granted requests meet the gate.
     pub(super) fn pr_create_pending(&self) {
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return;
@@ -142,7 +143,11 @@ impl DaemonApi {
             .unwrap_or_else(PoisonError::into_inner)
             .endpoints
             .clear();
-        self.settle_pull_request_receipts(crate::executor::unix_now_ms());
+        // A held sink reads no host and changes no receipt, so nothing is settled while it is held.
+        let sink_ready = self.require_audit_sink().is_ok();
+        if sink_ready {
+            self.settle_pull_request_receipts(crate::executor::unix_now_ms());
+        }
         self.settle_discarded_receipts();
         // A rate limit the settle pass just hit pauses creation as well: the pause is shared with the pollers.
         if crate::executor::unix_now_ms() < lock(&self.landing.schedule).paused_until_ms {
@@ -165,9 +170,14 @@ impl DaemonApi {
             if self.waiting(&task_id) {
                 continue;
             }
-            let outcome = self
-                .request_pull_request_approval(&task_id, &actor, &allowlist)
-                .and_then(|()| self.run_granted_pull_requests(&task_id));
+            // A held sink requests nothing: the request reads the base branch from the remote. A granted request
+            // still reaches the gate in `create_pull_request`, after its store-only exits.
+            let requested = if sink_ready {
+                self.request_pull_request_approval(&task_id, &actor, &allowlist)
+            } else {
+                Ok(())
+            };
+            let outcome = requested.and_then(|()| self.run_granted_pull_requests(&task_id));
             self.note_outcome(&task_id, outcome);
         }
     }

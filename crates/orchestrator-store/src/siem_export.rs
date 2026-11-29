@@ -92,13 +92,11 @@ pub struct ExportConfig {
     pub home: HomeConfig,
 }
 
-/// The switches, so a disabled file needs no other field and never stops the daemon starting.
+/// Just the switch, so a disabled file needs no other field and never stops the daemon starting.
 #[derive(Deserialize)]
-struct ExportSwitch {
+struct EnabledSwitch {
     #[serde(default)]
     enabled: bool,
-    #[serde(default)]
-    required: bool,
 }
 
 /// Reads `siem-export.json` from `data_dir`. Returns `None` when the file is absent or disabled.
@@ -110,7 +108,7 @@ pub fn load_config(data_dir: &Path) -> Result<Option<ExportConfig>, ExportError>
         Err(error) => return Err(error.into()),
     };
     let invalid = |error: serde_json::Error| ExportError::Config(error.line());
-    let switch: ExportSwitch = serde_json::from_str(&text).map_err(invalid)?;
+    let switch: EnabledSwitch = serde_json::from_str(&text).map_err(invalid)?;
     if !switch.enabled {
         return Ok(None);
     }
@@ -122,33 +120,40 @@ pub fn load_config(data_dir: &Path) -> Result<Option<ExportConfig>, ExportError>
 pub enum SinkUnavailable {
     /// The exporter has not armed the spool on this home, so there is no spool for the delivery's evidence.
     NotArmed,
-    /// The store refused the probe write, so it cannot take records.
+    /// The store refused the spool probe, so it cannot take records.
     NotWritable,
-    /// The file cannot be parsed while export is on, so whether the sink is required is unknown.
+    /// The file cannot be read or parsed, or its switches are not booleans while export may be on, so whether
+    /// the sink is required is unknown.
     ConfigUnknown,
 }
 
-/// Whether a pull request delivery may push or open one now. It is held only when export is on and
-/// `required` is set, and then only until the spool is armed and the store accepts a write. No receiver
-/// is contacted. An unreadable or malformed file holds delivery only when export is on: the file's
-/// `enabled` switch says so if it can be read, and otherwise the armed flag does.
+/// Whether a pull request delivery may push or open one now. It waits only while export is on and `required`
+/// is set, and then only until the spool is armed and the store accepts a write. No receiver is contacted. An
+/// absent file, or one that says export is off, holds nothing. A file that cannot be read or parsed holds
+/// delivery as unknown, because an unknown policy must not read as safe.
 pub fn delivery_sink_ready(store: &SqliteStore, data_dir: &Path) -> Result<(), SinkUnavailable> {
     let text = match std::fs::read_to_string(data_dir.join(CONFIG_FILE)) {
-        Ok(text) => Some(text),
+        Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => None,
+        Err(_) => return Err(SinkUnavailable::ConfigUnknown),
     };
-    let switch = match text.as_deref().map(serde_json::from_str::<ExportSwitch>) {
-        Some(Ok(switch)) => switch,
-        _ => {
-            return match store.siem_spool_probe() {
-                Ok(true) => Err(SinkUnavailable::ConfigUnknown),
-                Ok(false) => Ok(()),
-                Err(_) => Err(SinkUnavailable::NotWritable),
-            }
-        }
+    let Ok(serde_json::Value::Object(members)) = serde_json::from_str::<serde_json::Value>(&text)
+    else {
+        return Err(SinkUnavailable::ConfigUnknown);
     };
-    if !(switch.enabled && switch.required) {
+    let enabled = match members.get("enabled") {
+        None => false,
+        Some(serde_json::Value::Bool(enabled)) => *enabled,
+        Some(_) => return Err(SinkUnavailable::ConfigUnknown),
+    };
+    let required = match members.get("required") {
+        None => false,
+        Some(serde_json::Value::Bool(required)) => *required,
+        // An invalid `required` matters only while export is on: a disabled file starts and holds nothing.
+        Some(_) if enabled => return Err(SinkUnavailable::ConfigUnknown),
+        Some(_) => false,
+    };
+    if !(enabled && required) {
         return Ok(());
     }
     match store.siem_spool_probe() {
