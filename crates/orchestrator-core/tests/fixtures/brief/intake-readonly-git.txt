@@ -28,6 +28,7 @@ You run in an isolated copy of the project at /wt/slot-1. Put scratch files in a
 - If you hit the same obstacle twice, report `blocked` (see Status) and end your turn.
 - If the work needs a decision above you (a product choice, or anything destructive or irreversible), report `needs-decision` with the question and end your turn.
 - Report failures plainly. Never claim a check passed unless you ran it.
+- Never search `/` or the user's home directory (for example `find /`, `find ~`, or scanning `$HOME`); stay inside your working directory and the exact paths named in this brief.
 
 ## Project memory
 A project's AGENTS.md or CLAUDE.md is read by every agent session in that project. Edit one only to correct text that is wrong, including text your own change made wrong. Never add to it because something is missing.

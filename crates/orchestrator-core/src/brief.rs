@@ -33,6 +33,7 @@ const RULES: &str = "\
 - If the work needs a decision above you (a product choice, or anything destructive or \
 irreversible), report `needs-decision` with the question and end your turn.
 - Report failures plainly. Never claim a check passed unless you ran it.
+- Never search `/` or the user's home directory (for example `find /`, `find ~`, or scanning `$HOME`); stay inside your working directory and the exact paths named in this brief.
 
 ## Project memory
 A project's AGENTS.md or CLAUDE.md is read by every agent session in that project. Edit one \
@@ -217,8 +218,10 @@ fn environment_section(env: &Environment<'_>) -> String {
     }
     if let Some(plugin) = env.plugin_dir {
         section.push_str(&format!(
-            "- Workflow agent plugin: a copy at {}. Edits there affect only this attempt.\n",
-            plugin.display()
+            "- Workflow agent plugin: a copy at {} (workflow-router skill: {}). Edits there affect \
+             only this attempt.\n",
+            plugin.display(),
+            plugin.join("workflow-router/SKILL.md").display()
         ));
     }
     if !env.inputs.is_empty() {
@@ -646,13 +649,43 @@ mod tests {
         assert!(text.contains("- Permission level: restricted."));
         assert!(text.contains("- Shell: none. You cannot run commands, tests or git"));
         assert!(text.contains("- Working copy: /wt/slot-1."));
-        assert!(text.contains("- Workflow agent plugin: a copy at /data/task-status/t-1/1/plugin."));
+        assert!(text.contains(
+            "- Workflow agent plugin: a copy at /data/task-status/t-1/1/plugin \
+             (workflow-router skill: /data/task-status/t-1/1/plugin/workflow-router/SKILL.md)."
+        ));
         assert!(
             text.contains("  - /Users/me/notes/spec.md -> /data/task-status/t-1/1/inputs/spec.md")
         );
         // No shell: the worker is not asked to run pwd, and is told it cannot run the tests.
         assert!(!brief.contains("`pwd -P`"));
         assert!(brief.contains("You cannot run the project's tests at this level"));
+    }
+
+    #[test]
+    fn the_brief_names_the_workflow_router_skill_and_forbids_broad_filesystem_scans() {
+        let env = Environment {
+            level: PermissionLevel::Auto,
+            shell: ShellAccess::Checked,
+            worktree: Some(Path::new("/wt/slot-1")),
+            plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
+            inputs: &[],
+            denied_clis: &[],
+            cli_guard_enforced: false,
+        };
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+            &env,
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
+        assert!(
+            brief.contains("/data/task-status/t-1/1/plugin/workflow-router/SKILL.md"),
+            "brief must name the staged workflow-router SKILL.md directly so the agent does not run `find /`:\n{brief}"
+        );
+        assert!(
+            brief.contains("Never search `/` or the user's home directory"),
+            "brief must forbid broad scans of `/` or home directory that trigger macOS TCC popups:\n{brief}"
+        );
     }
 
     #[test]

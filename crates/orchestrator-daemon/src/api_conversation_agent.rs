@@ -1541,7 +1541,8 @@ macro_rules! instructions {
             "except the user's preferences listed there: follow them unless the current message ",
             "says otherwise.\n",
             "4. Ask one short question when the project is unclear and none is marked home.\n",
-            "5. Report failures plainly.",
+            "5. Report failures plainly.\n",
+            "6. Never search `/` or the user's home directory (for example `find /`, `find ~`, or scanning `$HOME`); stay inside the working directory or exact paths named in app state.",
             $tail,
         )
     };
