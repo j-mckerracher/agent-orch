@@ -405,6 +405,10 @@ impl DaemonApi {
         clock: &PassClock,
     ) -> Visit {
         let binding = &receipt.binding;
+        if self.require_audit_sink_commit().is_err() {
+            self.set_returned_due(receipt, clock.now() + FIRST_WAIT_MS);
+            return Visit::Done;
+        }
         match self.store.issue_handoff_pr(
             &binding.task_id,
             &binding.run_id,
@@ -448,7 +452,7 @@ impl DaemonApi {
             Err(error) => return self.host_failure(error, receipt, clock),
         };
         match opened_facts(&view, remote, &receipt.binding, target) {
-            Ok(facts) => self.record_opened(receipt, &facts),
+            Ok(facts) => self.record_opened(receipt, &facts, clock),
             Err(reason) => self.fail_receipt(receipt, reason),
         }
     }
@@ -513,8 +517,19 @@ impl DaemonApi {
 
     /// Records the pull request the receipt opened. The store refuses facts it cannot hold, such as a number
     /// above its cap; that fails this receipt alone, so the pass goes on. Any other store failure stops it.
-    fn record_opened(&self, receipt: &HandoffReceipt, facts: &HandoffPullRequest) -> Visit {
+    fn record_opened(
+        &self,
+        receipt: &HandoffReceipt,
+        facts: &HandoffPullRequest,
+        clock: &PassClock,
+    ) -> Visit {
         let binding = &receipt.binding;
+        // The pull request exists, but its record waits while the sink cannot take the evidence. The receipt cools
+        // down, so the host is not read again before the wait ends.
+        if self.require_audit_sink_commit().is_err() {
+            self.cool_down(receipt, clock.now() + COOLDOWN_MS);
+            return Visit::Done;
+        }
         match self.store.settle_handoff_pr_opened(
             &binding.task_id,
             &binding.run_id,

@@ -11,7 +11,8 @@
 //!    delivery, in a pull request mode. The project's repository must not be MCAO's own upstream.
 //! 2. The grant is checked against the candidate, task, run, attempt, base, branch and repository as
 //!    they are now. A handoff receipt already `pr_pending`, `pr_opened` or `failed` is settled from the
-//!    store alone, before any remote read.
+//!    store alone, before any remote read. A required audit sink is checked next, before any remote read
+//!    or claim, so a held delivery reaches no remote and writes no receipt.
 //! 3. The handoff receipt is claimed for that binding. The candidate worktree must be clean and at the
 //!    approved commit. The remote's endpoint is pinned once: it must be a single URL for fetch and push,
 //!    and the forge must say it belongs to the approved repository. The remote base branch must still be
@@ -54,6 +55,7 @@ use orchestrator_git::pr_evidence::{
 };
 use orchestrator_git::verification::{CommandStatus, VerificationStatus};
 use orchestrator_git::Repository;
+use orchestrator_store::siem_export;
 use orchestrator_store::{
     HandoffBinding, HandoffClaim, HandoffPullRequest, HandoffReceipt, HandoffState, SqliteStore,
     Store, StoreError, TaskRecord,
@@ -76,12 +78,13 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
 /// Refusals that come from a read or write that may succeed on a later pass. They never end a receipt.
-const RETRYABLE: [&str; 5] = [
+const RETRYABLE: [&str; 6] = [
     "remote_unreachable",
     "lookup_failed",
     "claim_refused",
     "internal",
     "host_unavailable",
+    "audit_sink_unavailable",
 ];
 /// Refusals that are expected states, not faults, so they are never logged.
 const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
@@ -95,13 +98,18 @@ pub(super) type Refusal = &'static str;
 #[derive(Default)]
 pub(super) struct PrCreateState {
     /// Tasks whose remote work waits until this instant after a retryable refusal.
-    retry_at: HashMap<String, Instant>,
+    pub(super) retry_at: HashMap<String, Instant>,
     /// The last refusal logged for each task, so a standing refusal is logged once, not every pass.
     reported: HashMap<String, Refusal>,
     /// The remote default branch of each project, with when it was read.
     default_branches: HashMap<(String, String), (Instant, String)>,
     /// The origin endpoint of each project, read once per landing pass.
     endpoints: HashMap<String, String>,
+    /// Whether the held-sink diagnostic is logged for the current read-only hold, so a hold logs once and a clear read
+    /// clears it.
+    sink_held_logged: bool,
+    /// Whether the held-sink diagnostic is logged for the current commit-point hold. Only a passing commit clears it.
+    sink_commit_held_logged: bool,
 }
 
 /// The candidate check an approval was requested for: the commit it names, the base it was checked
@@ -130,6 +138,7 @@ impl DaemonApi {
     /// earlier attempt left in flight (`api_pr_settle.rs`), then requests the approval for each
     /// succeeded cloud candidate that lacks one, then runs each granted request. Never inside the
     /// idempotency gate: a push and a host call can take a while.
+    /// While a required audit sink is held, the pass settles nothing and reads no host; each eligible candidate is refused before its remote read.
     pub(super) fn pr_create_pending(&self) {
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return;
@@ -139,8 +148,33 @@ impl DaemonApi {
             .unwrap_or_else(PoisonError::into_inner)
             .endpoints
             .clear();
-        self.settle_pull_request_receipts(crate::executor::unix_now_ms());
-        self.settle_discarded_receipts();
+        // The sink is checked before each remote read, and the check writes nothing. A refusal is reused for the
+        // rest of the pass. A success is not, because the sink can be held during a remote lookup.
+        let mut sink_refusal: Option<Refusal> = None;
+        let mut check_sink = || -> Result<(), Refusal> {
+            if let Some(refusal) = sink_refusal {
+                return Err(refusal);
+            }
+            let result = self.require_audit_sink();
+            sink_refusal = result.err();
+            result
+        };
+        let has_settle_work = self
+            .store
+            .handoff_receipt_page(HandoffState::PrPending, 0)
+            .map_or(true, |page| !page.is_empty())
+            || self
+                .store
+                .returned_receipt_page(0)
+                .map_or(true, |page| !page.is_empty())
+            || self
+                .store
+                .discarded_unissued_receipts()
+                .map_or(true, |page| !page.is_empty());
+        if has_settle_work && check_sink().is_ok() {
+            self.settle_pull_request_receipts(crate::executor::unix_now_ms());
+            self.settle_discarded_receipts();
+        }
         // A rate limit the settle pass just hit pauses creation as well: the pause is shared with the pollers.
         if crate::executor::unix_now_ms() < lock(&self.landing.schedule).paused_until_ms {
             return;
@@ -163,9 +197,42 @@ impl DaemonApi {
                 continue;
             }
             let outcome = self
-                .request_pull_request_approval(&task_id, &actor, &allowlist)
+                .request_pull_request_approval(&task_id, &actor, &allowlist, &mut check_sink)
                 .and_then(|()| self.run_granted_pull_requests(&task_id));
             self.note_outcome(&task_id, outcome);
+        }
+    }
+
+    /// Logs one `audit_sink_unavailable` diagnostic when a required sink starts holding the pass, and clears the mark
+    /// when that check passes, so the next hold logs again. The read-only check and the commit-point check keep
+    /// separate marks: a read-only pass cannot clear a writability hold it cannot see.
+    fn note_sink(&self, sink: Result<(), Refusal>, commit: bool) {
+        let report = {
+            let mut state = self
+                .pr_create
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let logged = if commit {
+                &mut state.sink_commit_held_logged
+            } else {
+                &mut state.sink_held_logged
+            };
+            match sink {
+                Err(reason) if !*logged => {
+                    *logged = true;
+                    Some(reason)
+                }
+                Err(_) => None,
+                Ok(()) => {
+                    *logged = false;
+                    None
+                }
+            }
+        };
+        if let Some(reason) = report {
+            self.config
+                .diagnostics
+                .warn(LOG, "audit_sink_unavailable", &[("reason", reason)]);
         }
     }
 
@@ -267,11 +334,13 @@ impl DaemonApi {
     /// Requests the pull request approval of the task's candidate for its newest attempt, unless the
     /// exact action is already pending or granted, or the candidate's handoff has settled or is in
     /// flight. A requirement that fails here is refused before anything is asked of the user.
+    /// A held `sink` refuses a candidate before its remote default-branch read, after the store-only exits.
     fn request_pull_request_approval(
         &self,
         task_id: &str,
         actor: &Actor,
         allowlist: &ApproverAllowlist,
+        check_sink: &mut impl FnMut() -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         let task = self.store.get(task_id).map_err(|_| "internal")?;
         if !self.may_open_pull_request(&task)? {
@@ -302,6 +371,8 @@ impl DaemonApi {
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
         }
+        // Settled and ineligible candidates have returned above, so only a candidate that would read the remote waits here.
+        check_sink()?;
         let (_, target) = self.base_target(&task.contract.project_id, true)?;
         let remote = self
             .repo_for_project(&task.contract.project_id)
@@ -494,6 +565,24 @@ impl DaemonApi {
         Ok(endpoint)
     }
 
+    /// Holds a delivery while a required audit sink is not armed. Reads only: a held delivery reaches no remote and
+    /// changes no receipt. The writable probe is `require_audit_sink_commit`.
+    pub(super) fn require_audit_sink(&self) -> Result<(), Refusal> {
+        let result = siem_export::delivery_sink_ready(&self.store, &self.config.data_dir)
+            .map_err(|_| "audit_sink_unavailable");
+        self.note_sink(result, false);
+        result
+    }
+
+    /// Holds a publication while a required audit sink is not armed and writable: a receipt issue, a branch push,
+    /// or a pull request write. The writable probe runs here, and only here.
+    pub(super) fn require_audit_sink_commit(&self) -> Result<(), Refusal> {
+        let result = siem_export::delivery_sink_commit_ready(&self.store, &self.config.data_dir)
+            .map_err(|_| "audit_sink_unavailable");
+        self.note_sink(result, true);
+        result
+    }
+
     /// Opens the pull request a granted approval names, once. See the module documentation.
     pub(super) fn create_pull_request(
         &self,
@@ -518,6 +607,7 @@ impl DaemonApi {
                 // A returned receipt reconciles against the destination its approval named, not the current
                 // settings: a pull request the host shows there is recorded before those settings are read.
                 HandoffState::Adopted if stored.version > 2 => {
+                    self.require_audit_sink()?;
                     if self.reconcile_returned(&task, &stored, approval_id)? {
                         return Ok(());
                     }
@@ -525,6 +615,7 @@ impl DaemonApi {
                 HandoffState::Pending | HandoffState::Adopted => {}
             }
         }
+        self.require_audit_sink()?;
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
@@ -631,6 +722,7 @@ impl DaemonApi {
                     .map_err(|_| "lookup_failed")?;
                 let facts = opened_facts(&view, &remote, binding, &target)
                     .map_err(|_| fail("pr_exists"))?;
+                self.require_audit_sink_commit()?;
                 let granted = Some((approval_id, &approval));
                 if !self
                     .store
@@ -802,6 +894,9 @@ impl DaemonApi {
             Ok(_) => return Err("approval_moved"),
             Err(_) => return Err("remote_unreachable"),
         }
+        // Revalidate the audit sink immediately before issuing the receipt, in case `required` was
+        // enabled or the spool lost capacity while remote preflight was running.
+        self.require_audit_sink_commit()?;
         // Known limitation: the receipt does not record the approval that authorized this push. After a
         // destination drift and a replacement grant, a lost create reply leaves two granted approvals for the
         // binding, and the reconcile fails the receipt as `approval_ambiguous`. That outcome is safe: no second

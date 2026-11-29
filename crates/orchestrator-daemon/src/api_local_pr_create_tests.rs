@@ -549,3 +549,50 @@ fn a_credential_cut_by_the_body_bound_is_not_published() {
         format!("Opened by MCAO for task {TASK}.")
     );
 }
+
+#[test]
+fn local_pr_create_holds_while_required_audit_sink_is_unavailable_and_recovers() {
+    let local = local();
+    switch_on(&local.api);
+    let config = json!({
+        "enabled": true,
+        "required": true,
+        "endpoint": "https://ingest.example.com/v1/ingest/audit-batches",
+        "signing_principal_id": "firstmate-test",
+        "signing_key_id": "ed25519-test-1",
+        "key_path": local._data.path().join("siem-signing.key").to_str().unwrap(),
+        "home": {
+            "home_id": "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6",
+            "timezone": "UTC",
+            "user_id": "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "identity_source": "github_login",
+            "role": "orchestrator",
+        },
+    });
+    fs::write(
+        local._data.path().join("siem-export.json"),
+        config.to_string(),
+    )
+    .unwrap();
+
+    local.api.local_pr_create_pending(NOW);
+    assert_eq!(refusal(&local.api), Some("audit_sink_unavailable"));
+    assert!(local.github.calls().is_empty());
+    assert!(local.github.created_pull_requests().is_empty());
+
+    // Treated as transient (30s base backoff, not PERMANENT_RETRY_MS): still waiting at +10s,
+    // recovers once required is cleared after the 30s backoff elapses.
+    let mut released = config;
+    released["required"] = json!(false);
+    fs::write(
+        local._data.path().join("siem-export.json"),
+        released.to_string(),
+    )
+    .unwrap();
+
+    local.api.local_pr_create_pending(NOW + 10_000);
+    assert!(local.github.created_pull_requests().is_empty());
+
+    local.api.local_pr_create_pending(NOW + 30_000);
+    assert_eq!(local.github.created_pull_requests().len(), 1);
+}

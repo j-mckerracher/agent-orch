@@ -26,6 +26,7 @@ Create `siem-export.json` in the data directory. Without the file, or with `"ena
 | Field | Meaning |
 | --- | --- |
 | `enabled` | `true` to export. Default `false`. |
+| `required` | `true` holds pull request delivery until the spool is armed and writable. Default `false`. See [Required sink](#required-sink). |
 | `endpoint` | Receiver URL. `https`, or `http` only to `127.0.0.1`, `localhost`, or `[::1]`. No user name or password in the URL. |
 | `signing_principal_id`, `signing_key_id` | Written into each batch header so the receiver can pick the verification key. |
 | `key_path` | File holding the base64 of a 32-byte Ed25519 seed. The file holds the key; the config never does. |
@@ -55,6 +56,15 @@ There is no quarantine or skip policy yet. That is a follow-up.
 ## Audit rotation and export
 
 Once export has started, audit rotation refuses to drop journal rows the spool has not yet projected. To prune the journal after export was turned off or paused, set `"enabled": true` again and let the exporter run until the journal is projected, then rotate. A command to disarm export or drop unexported rows is a follow-up.
+
+## Required sink
+
+With `"enabled": true` and `"required": true`, MCAO refuses to open a pull request until the spool is armed and the store accepts a write. The refusal reason is `audit_sink_unavailable`, and MCAO tries again after 30 seconds. The check reads no remote, so a receiver outage never holds a pull request: records wait in the spool as they do now.
+
+- **Armed:** the exporter sets the flag when it starts. The daemon starts the exporter only at start-up, so turning export on in a running daemon holds pull requests (`NotArmed`) until the daemon restarts. Nothing clears the flag, so it shows that export has started on this home, not that the export thread is running now.
+- **Unknown configuration:** a file that cannot be read or parsed holds pull requests, whatever `required` says. So does a file that repeats `enabled`, or has an `enabled` that is not a boolean, or, while `enabled` is `true`, a `required` that is repeated or not a boolean. The daemon refuses to start on those files, so this applies only to an edit made while it runs.
+- **Disabled file:** never holds a pull request. A disabled file with an invalid `required` still starts the daemon.
+- **Landing pass:** while a required sink is held, the pull request worker settles no receipt, reads no host, and refuses each eligible candidate with `audit_sink_unavailable` before any remote read. A granted pull request is refused at the gate before any push.
 
 ## Delivery latency
 

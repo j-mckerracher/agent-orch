@@ -18,6 +18,8 @@ use orchestrator_core::task::TaskEvent;
 use orchestrator_core::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
 use orchestrator_git::github::{GitHub, GitHubError, NewPullRequest, RepoRef};
 use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub, Method};
+use orchestrator_private_fs::create_private_file;
+use orchestrator_store::siem_export::{self, Exporter, CONFIG_FILE};
 use orchestrator_store::{
     HandoffBinding, HandoffReceipt, HandoffState, ProjectDefaultsRow, SettingsPatch, SqliteStore,
     Store,
@@ -420,6 +422,77 @@ fn a_second_run_over_the_same_grant_opens_no_second_pull_request() {
 }
 
 #[test]
+fn a_disabled_sink_does_not_hold_a_grant_even_when_marked_required() {
+    let pr = ready();
+    write_sink_config(&pr, false, true);
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn an_enabled_sink_that_is_not_required_does_not_hold_a_grant() {
+    let pr = ready();
+    write_sink_config(&pr, true, false);
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_required_sink_that_is_not_armed_refuses_the_grant_before_any_push_or_create() {
+    let pr = ready();
+    write_sink_config(&pr, true, false);
+    let approval = pr.request_and_grant();
+    write_sink_config(&pr, true, true);
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("audit_sink_unavailable")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert!(pr.receipt().is_none());
+}
+
+#[test]
+fn a_required_sink_releases_the_grant_once_the_exporter_has_armed_the_spool() {
+    let pr = ready();
+    write_sink_config(&pr, true, true);
+    let config = siem_export::load_config(pr._data.path()).unwrap().unwrap();
+    let _exporter = Exporter::new(pr.api.store.clone(), config).unwrap();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    assert_eq!(pr.created().len(), 1);
+}
+
+/// Writes `siem-export.json` into the fixture's data directory. The key file is real and owner-only, so an
+/// exporter can start on it.
+fn write_sink_config(pr: &Pr, enabled: bool, required: bool) {
+    let key_path = pr._data.path().join("siem-signing.key");
+    create_private_file(&key_path).unwrap();
+    fs::write(&key_path, SIGNING_SEED_BASE64).unwrap();
+    let config = json!({
+        "enabled": enabled,
+        "required": required,
+        "endpoint": "https://ingest.example.com/v1/ingest/audit-batches",
+        "signing_principal_id": "firstmate-test",
+        "signing_key_id": "ed25519-test-1",
+        "key_path": key_path.to_str().unwrap(),
+        "home": {
+            "home_id": "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6",
+            "timezone": "UTC",
+            "user_id": "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "identity_source": "github_login",
+            "role": "firstmate",
+        },
+    });
+    fs::write(pr._data.path().join(CONFIG_FILE), config.to_string()).unwrap();
+}
+
+/// Base64 of 32 bytes of 0x07, the seed the exporter reads from the key file.
+const SIGNING_SEED_BASE64: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
+#[test]
 fn a_candidate_whose_head_moved_after_the_grant_is_refused_and_nothing_is_pushed() {
     let pr = ready();
     let approval = pr.request_and_grant();
@@ -812,12 +885,12 @@ fn settle_until_returned(pr: &Pr) {
 }
 
 /// Sets the project's base branch, as a later settings change would.
-fn set_base(api: &DaemonApi, project: &str, base: &str) {
+fn set_base(api: &DaemonApi, project: &str, base: Option<&str>) {
     api.store
         .set_project_defaults(&ProjectDefaultsRow {
             project_id: project.to_owned(),
             mode: "direct-pr".to_owned(),
-            base_branch: Some(base.to_owned()),
+            base_branch: base.map(str::to_owned),
             branch_prefix: None,
             checks: Vec::new(),
             focused_checks: Vec::new(),
@@ -877,7 +950,7 @@ fn a_settle_reconciles_against_the_repository_and_base_the_approval_named() {
     let pr = ready();
     lost_reply_after_the_pull_request_opened(&pr);
     // The project's base changes after the approval; the pull request still merges into the approved one.
-    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+    set_base(&pr.api, pr.project.to_str().unwrap(), Some("release"));
 
     pr.api.settle_pull_request_receipts(NOW);
 
@@ -1069,7 +1142,7 @@ fn a_returned_receipt_reconciles_against_the_destination_its_approval_named() {
         body: "body",
     };
     pr.github.create_pull_request(&repo(), &request).unwrap();
-    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+    set_base(&pr.api, pr.project.to_str().unwrap(), Some("release"));
 
     pr.api.create_pull_request(TASK, &approval).unwrap();
 
@@ -1087,7 +1160,7 @@ fn a_returned_receipt_whose_destination_changed_fails_when_no_pull_request_is_vi
         .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
     assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
     settle_until_returned(&pr);
-    set_base(&pr.api, pr.project.to_str().unwrap(), "release");
+    set_base(&pr.api, pr.project.to_str().unwrap(), Some("release"));
 
     assert_eq!(
         pr.api.create_pull_request(TASK, &approval),
@@ -1098,6 +1171,179 @@ fn a_returned_receipt_whose_destination_changed_fails_when_no_pull_request_is_vi
     assert_eq!(receipt.state, HandoffState::Failed);
     assert_eq!(receipt.reason.as_deref(), Some("approval_moved"));
     assert!(pr.created().is_empty());
+}
+
+#[test]
+fn a_returned_receipt_is_not_reconciled_while_a_required_sink_is_held() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    write_sink_config(&pr, true, true);
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("audit_sink_unavailable")
+    );
+
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::Adopted);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_held_sink_requests_no_approval_and_reads_no_base_branch() {
+    let mut pr = ready();
+    pr.api.config.diagnostics = orchestrator_diagnostics::Diagnostics::memory();
+    set_base(&pr.api, pr.project.to_str().unwrap(), None);
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+    assert!(pr.requested_pull_request().is_none());
+    assert!(pr.api.config.diagnostics.lines().iter().any(|line| {
+        line.contains("\"event\":\"pr_refused\"")
+            && line.contains(&format!("\"task_id\":\"{TASK}\""))
+            && line.contains("\"reason\":\"audit_sink_unavailable\"")
+    }));
+    // Releasing the sink does not bypass the task's retry window.
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    assert!(pr.requested_pull_request().is_none());
+}
+
+#[test]
+fn enabling_required_during_remote_preflight_stops_before_issuing_receipt_and_push() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let data_dir = pr._data.path().to_path_buf();
+    pr.github.on_next_find_by_branch(move || {
+        let key_path = data_dir.join("siem-signing.key");
+        create_private_file(&key_path).unwrap();
+        fs::write(&key_path, SIGNING_SEED_BASE64).unwrap();
+        let config = json!({
+            "enabled": true,
+            "required": true,
+            "endpoint": "https://ingest.example.com/v1/ingest/audit-batches",
+            "signing_principal_id": "firstmate-test",
+            "signing_key_id": "ed25519-test-1",
+            "key_path": key_path.to_str().unwrap(),
+            "home": {
+                "home_id": "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6",
+                "timezone": "UTC",
+                "user_id": "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+                "identity_source": "github_login",
+                "role": "orchestrator",
+            },
+        });
+        fs::write(data_dir.join("siem-export.json"), config.to_string()).unwrap();
+    });
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("audit_sink_unavailable")
+    );
+    assert_eq!(pr.receipt().map(|r| r.state), Some(HandoffState::Adopted));
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+}
+
+#[test]
+fn a_held_sink_logs_once_per_hold_and_again_after_it_recovers() {
+    let mut pr = ready();
+    pr.api.config.diagnostics = orchestrator_diagnostics::Diagnostics::memory();
+    let logged = |p: &Pr| {
+        p.api
+            .config
+            .diagnostics
+            .lines()
+            .iter()
+            .filter(|line| line.contains("\"event\":\"audit_sink_unavailable\""))
+            .count()
+    };
+    write_sink_config(&pr, true, true);
+    pr.api.pr_create_pending();
+    pr.api.pr_create_pending();
+    assert_eq!(logged(&pr), 1);
+
+    // Expire the retry window so the candidate runs again on the next pass.
+    pr.api.pr_create.lock().unwrap().retry_at.clear();
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    pr.api.pr_create.lock().unwrap().retry_at.clear();
+    write_sink_config(&pr, true, true);
+    pr.api.pr_create_pending();
+    assert_eq!(logged(&pr), 2);
+}
+#[test]
+fn an_unheld_sink_requests_the_approval_against_the_remote_default_branch() {
+    let pr = ready();
+    set_base(&pr.api, pr.project.to_str().unwrap(), None);
+    write_sink_config(&pr, true, false);
+
+    pr.api.pr_create_pending();
+
+    assert!(pr.requested_pull_request().is_some());
+}
+
+#[test]
+fn a_held_sink_leaves_a_returned_receipt_to_the_landing_pass_until_it_is_released() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::Adopted);
+
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
+}
+
+#[test]
+fn a_held_sink_leaves_a_discarded_receipt_to_the_landing_pass_until_it_is_released() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // The origin is unreadable, so the claim is written and the attempt stops before the push.
+    let parked = pr.origin.with_extension("parked");
+    fs::rename(&pr.origin, &parked).unwrap();
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("remote_unreachable")
+    );
+    fs::rename(&parked, &pr.origin).unwrap();
+    discard(&pr);
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Pending)
+    );
+
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("withdrawn"));
 }
 
 #[test]
@@ -1593,4 +1839,35 @@ fn a_returned_receipt_with_nothing_on_the_host_fails_once_its_create_cannot_retr
     assert_eq!(receipt.reason.as_deref(), Some("retry_unavailable"));
     assert!(pr.store().discard_task_candidate(TASK).unwrap());
     assert_eq!(pr.created().len(), 0);
+}
+
+#[test]
+fn a_held_pending_receipt_waits_out_its_cooldown_before_the_host_is_read_again() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github.lose_next_create_reply();
+    assert!(pr.api.create_pull_request(TASK, &approval).is_err());
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+    let host_reads = |p: &Pr| {
+        p.github
+            .calls()
+            .iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    orchestrator_git::github_fake::Call::FindByBranch { .. }
+                        | orchestrator_git::github_fake::Call::View { .. }
+                )
+            })
+            .count()
+    };
+    let first = host_reads(&pr);
+    pr.api.pr_create_pending();
+    pr.api.pr_create_pending();
+
+    assert_eq!(host_reads(&pr), first);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
 }
