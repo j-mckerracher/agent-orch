@@ -17,7 +17,7 @@ use crate::authorization::Authorization;
 use crate::contract::{
     limits, ContractError, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind,
 };
-use crate::permission::PermissionLevel;
+use crate::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use crate::project_mode::MergeMethod;
 use crate::task_envelope::{check_task, Denial};
 use crate::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
@@ -125,6 +125,17 @@ impl AutonomyRefusal {
 /// anything that would create or reshape work stays a card. Pure, so the live pass and the
 /// restart path apply the same rule.
 pub fn autonomy_check(action: &Action, from_user: bool, ran: usize) -> Result<(), AutonomyRefusal> {
+    autonomy_check_with(action, from_user, ran, UnattendedTaskPolicy::default())
+}
+
+/// [`autonomy_check`] under the user's unattended-task policy (migration 0101). A pull request or an
+/// elevated level passes only when the user allowed it; a work item still needs the user's approval.
+pub fn autonomy_check_with(
+    action: &Action,
+    from_user: bool,
+    ran: usize,
+    policy: UnattendedTaskPolicy,
+) -> Result<(), AutonomyRefusal> {
     if action.authority() == ActionAuthority::UserWord {
         return Err(AutonomyRefusal::UserWord);
     }
@@ -132,7 +143,7 @@ pub fn autonomy_check(action: &Action, from_user: bool, ran: usize) -> Result<()
         return Err(AutonomyRefusal::NoUserOrigin);
     }
     if let Action::TaskPropose(propose) = action {
-        if let Some(refusal) = propose.card_only_refusal() {
+        if let Some(refusal) = propose.card_only_refusal_with(policy) {
             return Err(refusal);
         }
     }
@@ -140,6 +151,30 @@ pub fn autonomy_check(action: &Action, from_user: bool, ran: usize) -> Result<()
         return Err(AutonomyRefusal::TurnCap);
     }
     Ok(())
+}
+
+/// What the user allowed the orchestrator to start without a click (migration 0101). Both are off by
+/// default: a pull request or a level above Auto waits for the user's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnattendedTaskPolicy {
+    /// A task whose delivery is a pull request may run unattended.
+    pub allow_pull_request: bool,
+    /// A task at the Full level may run unattended. Extended is never unlocked: it is not a settable
+    /// default, and only an explicit Extended request reaches the check.
+    pub allow_full_permission: bool,
+    /// The level a task takes when its proposal names none (the saved default). It is judged like a
+    /// named level, so a default of Full never starts a Full task the user did not allow.
+    pub default_permission: PermissionLevel,
+}
+
+impl Default for UnattendedTaskPolicy {
+    fn default() -> Self {
+        Self {
+            allow_pull_request: false,
+            allow_full_permission: false,
+            default_permission: TASK_DEFAULT_PERMISSION,
+        }
+    }
 }
 
 /// Whether a task at `level` may run without the user's click. Extended and Full are above
@@ -157,10 +192,22 @@ impl ProposeTask {
     /// pass, the grant matcher and the grant run all ask this, so none starts what the user has
     /// not seen.
     pub fn card_only_refusal(&self) -> Option<AutonomyRefusal> {
-        if self.delivery == DeliveryPolicy::PullRequest {
+        self.card_only_refusal_with(UnattendedTaskPolicy::default())
+    }
+
+    /// [`Self::card_only_refusal`] under the user's unattended-task policy.
+    pub fn card_only_refusal_with(&self, policy: UnattendedTaskPolicy) -> Option<AutonomyRefusal> {
+        if self.delivery == DeliveryPolicy::PullRequest && !policy.allow_pull_request {
             return Some(AutonomyRefusal::PullRequest);
         }
-        if self.permission.is_some_and(permission_above_auto) {
+        // A task that names no level takes the policy's default, so the default is judged here too.
+        let elevated = match self.permission.unwrap_or(policy.default_permission) {
+            // Full waits for the user unless the user allowed it. Extended is never unlocked: no
+            // setting reaches it.
+            PermissionLevel::Full => !policy.allow_full_permission,
+            level => permission_above_auto(level),
+        };
+        if elevated {
             return Some(AutonomyRefusal::ElevatedPermission);
         }
         self.work_item
@@ -2285,6 +2332,96 @@ mod tests {
         );
     }
 
+    /// The proposal a `task.propose` block names, for the checks that take the proposal itself.
+    fn proposal_of(text: &str) -> ProposeTask {
+        match action(text) {
+            Action::TaskPropose(propose) => *propose,
+            _ => panic!("not a task proposal"),
+        }
+    }
+
+    #[test]
+    fn the_unattended_policy_lets_a_pull_request_run_without_a_click_and_a_work_item_still_waits() {
+        let allowed = UnattendedTaskPolicy {
+            allow_pull_request: true,
+            ..UnattendedTaskPolicy::default()
+        };
+        let pull_request = action(&propose(&[("delivery", json!("PullRequest"))]));
+        assert_eq!(
+            autonomy_check_with(&pull_request, true, 0, UnattendedTaskPolicy::default()),
+            Err(AutonomyRefusal::PullRequest)
+        );
+        assert_eq!(autonomy_check_with(&pull_request, true, 0, allowed), Ok(()));
+        let with_item = action(&propose(&[
+            ("delivery", json!("PullRequest")),
+            (
+                "work_item",
+                json!({
+                    "title": "Fix login",
+                    "ask": "Stop the crash on sign-in.",
+                    "acceptance_criteria": ["Login stays signed in"],
+                }),
+            ),
+        ]));
+        assert_eq!(
+            autonomy_check_with(&with_item, true, 0, allowed),
+            Err(AutonomyRefusal::WorkItem)
+        );
+    }
+
+    #[test]
+    fn the_unattended_policy_lets_a_full_task_run_without_a_click_but_never_extended() {
+        let allowed = UnattendedTaskPolicy {
+            allow_full_permission: true,
+            ..UnattendedTaskPolicy::default()
+        };
+        let full = action(&propose(&[("permission", json!("full"))]));
+        assert_eq!(
+            autonomy_check_with(&full, true, 0, UnattendedTaskPolicy::default()),
+            Err(AutonomyRefusal::ElevatedPermission)
+        );
+        assert_eq!(autonomy_check_with(&full, true, 0, allowed), Ok(()));
+        // Extended is never unlocked: no setting reaches it, whatever else is allowed.
+        let extended = action(&propose(&[("permission", json!("extended"))]));
+        let everything = UnattendedTaskPolicy {
+            allow_pull_request: true,
+            allow_full_permission: true,
+            default_permission: PermissionLevel::Full,
+        };
+        assert_eq!(
+            autonomy_check_with(&extended, true, 0, everything),
+            Err(AutonomyRefusal::ElevatedPermission)
+        );
+        for level in ["restricted", "auto"] {
+            let named = action(&propose(&[("permission", json!(level))]));
+            assert_eq!(
+                autonomy_check_with(&named, true, 0, UnattendedTaskPolicy::default()),
+                Ok(()),
+                "{level}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_that_names_no_level_is_judged_at_the_default_level() {
+        let unnamed = proposal_of(&propose(&[]));
+        let full_default = UnattendedTaskPolicy {
+            default_permission: PermissionLevel::Full,
+            ..UnattendedTaskPolicy::default()
+        };
+        assert_eq!(
+            unnamed.card_only_refusal_with(full_default),
+            Some(AutonomyRefusal::ElevatedPermission)
+        );
+        let allowed = UnattendedTaskPolicy {
+            allow_full_permission: true,
+            ..full_default
+        };
+        assert_eq!(unnamed.card_only_refusal_with(allowed), None);
+        // The default Auto keeps an unnamed task unattended, as before.
+        assert_eq!(unnamed.card_only_refusal(), None);
+    }
+
     #[test]
     fn an_update_or_revise_that_changes_nothing_rejects_the_block() {
         for action in [
@@ -4076,8 +4213,6 @@ mod tests {
 
     const BAD_KEY_MEMORY: &str =
         r#"{"kind":"memory.set","document":"local","key":"Bad Key","text":"fine"}"#;
-    const GOOD_MEMORY: &str =
-        r#"{"kind":"memory.set","document":"local","key":"ok","text":"fine"}"#;
 
     fn register(path: &str) -> String {
         json!({"kind": "project.register", "path": path}).to_string()

@@ -543,6 +543,7 @@ mod tests {
                     notice: "Task t9 failed.".into(),
                     needs_model: true,
                     stalled_task_id: None,
+                    task_id: None,
                 }],
                 MonitoringMode::On,
                 1,
