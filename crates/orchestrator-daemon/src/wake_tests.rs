@@ -3509,6 +3509,61 @@ fn two_waits_on_one_open_note_observed_together_are_one_record() {
     assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
 }
 
+/// A worker resumes in a new session and the user interrupts it before it writes a status line. The
+/// interruption is a blocked wait with no note of its own, so its notice and turn must not quote the
+/// earlier question from the session that already ended.
+#[test]
+fn an_interrupted_wait_after_a_resume_does_not_quote_the_earlier_note() {
+    use orchestrator_core::task::WaitReason;
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    f.api
+        .store
+        .transition("t-wait", TaskEvent::ResumeStarted)
+        .unwrap();
+    f.api
+        .store
+        .update_attempt_state("t-wait", "t-wait-a1", AttemptState::Running)
+        .unwrap();
+    f.api
+        .store
+        .add_session(
+            "t-wait",
+            &Session {
+                id: "t-wait-s2".into(),
+                attempt_id: "t-wait-a1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            WaitReason::Blocker,
+            &[],
+        )
+        .unwrap();
+
+    tick(&f);
+
+    let blocked = records_of(&f, WakeKind::WorkerBlocked);
+    assert_eq!(blocked.len(), 1);
+    assert!(
+        !blocked[0].notice.contains(FIRST_NOTE),
+        "{}",
+        blocked[0].notice
+    );
+    assert_eq!(start_batch(&f).started, 1);
+    let turn = f.probe.last().context;
+    assert!(!turn.contains(FIRST_NOTE), "{turn}");
+    assert!(!turn.contains("BEGIN REPORT"), "{turn}");
+}
+
 #[test]
 fn a_workstream_stall_journals_from_its_own_record_and_not_from_the_global_copy() {
     let stall = stall_candidate("t-12ab", "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);
