@@ -1071,6 +1071,8 @@ fn evidence(
 ) -> Result<Evidence, Refusal> {
     Ok(Evidence {
         jira: JiraKey::parse(jira).map_err(|_| "no_jira_key")?,
+        task_id: task.contract.id.clone(),
+        approval_id: candidate.approval_id.clone(),
         run: RunId::parse(&candidate.run_id).map_err(|_| "bad_run_id")?,
         attempt: NonZeroU32::new(candidate.attempt_number).ok_or("bad_attempt")?,
         base: CommitSha::parse(&candidate.base).map_err(|_| "bad_base")?,

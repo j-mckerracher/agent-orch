@@ -1173,6 +1173,67 @@ fn a_candidate_ready_task_writes_a_notice_and_wakes_with_its_summary_as_evidence
 }
 
 #[test]
+fn a_worker_wait_wakes_with_its_full_note_as_evidence() {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    run_task(&f, "t-wait", "Incorporate gh-axi into motif-mcao");
+    let full_note = "key=gh-axi-vs-gh-deny gh-axi conflicts with motif-mcao policy, so I stopped \
+        before changing anything (no branch, no edits). Workers are denied `gh` by design. \
+        Options: (A) stop, no integration; (B) docs-only note; (C) allow only read subcommands \
+        for workers; (D) something else. Which one?";
+    assert!(full_note.len() > 160);
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            &[(
+                1,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("gh-axi-vs-gh-deny".into()),
+                    note: Some(full_note.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            WaitReason::Decision,
+            &[],
+        )
+        .unwrap();
+
+    tick(&f);
+
+    let records = records_of(&f, WakeKind::WorkerNeedsDecision);
+    assert_eq!(records.len(), 1);
+    assert!(
+        records[0].notice.len() <= crate::api::conversation_runtime::WAKE_BRIEF_LINE_BYTES,
+        "{}",
+        records[0].notice.len()
+    );
+    assert_eq!(start_batch(&f).started, 1);
+    let seen = f.probe.last();
+    assert!(seen.wake);
+    assert!(
+        seen.context.contains("Options: (A) stop, no integration; (B) docs-only note; (C) allow only read subcommands for workers; (D) something else. Which one?"),
+        "{}",
+        seen.context
+    );
+    assert_eq!(seen.context.matches("BEGIN REPORT").count(), 1);
+    let turn = running_turn(&f).unwrap();
+    assert!(!f.api.store.turn_read_report(&turn.id).unwrap());
+}
+
+#[test]
 fn a_candidate_and_a_report_in_one_batch_relay_only_the_report() {
     let f = fixture();
     finish_scout(&f, "scout-1", "The loader is slow.");
@@ -1660,6 +1721,8 @@ fn a_wake_turn_entry_carries_the_recorded_pull_request_link_of_its_task() {
                     state: CheckState::Failed,
                 }],
                 title: "Fix it".to_owned(),
+                merged_at: None,
+                closed_at: None,
             },
             1,
         )
@@ -3231,8 +3294,8 @@ fn every_wake_kind_has_a_route() {
         (WakeKind::ScoutReportReady, OneShot),
         (WakeKind::AgentFailing, Session),
         (WakeKind::CandidateReady, OneShot),
-        (WakeKind::WorkerNeedsDecision, Session),
-        (WakeKind::WorkerBlocked, Session),
+        (WakeKind::WorkerNeedsDecision, OneShot),
+        (WakeKind::WorkerBlocked, OneShot),
         (WakeKind::RoutedRequest, Session),
         (WakeKind::CoordinatorReport, Session),
     ];
@@ -3282,6 +3345,361 @@ fn a_mixed_window_runs_its_first_route_and_defers_the_other() {
         records_of(&f, WakeKind::TaskFailed)[0].state,
         WakeState::Running
     );
+}
+
+const FIRST_NOTE: &str = "Which store should hold the wake ledger, SQLite or Postgres?";
+const SECOND_NOTE: &str = "Which cache should the scout reuse, memory or disk?";
+
+/// A task that runs to a worker wait asking `note`. Its wake record comes with the next tick.
+fn worker_waits(f: &Fixture, id: &str, objective: &str, note: &str) {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    run_task(f, id, objective);
+    f.api
+        .store
+        .record_status_events(
+            id,
+            &format!("{id}-a1"),
+            &format!("{id}-s1"),
+            &[(
+                1,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("choice".into()),
+                    note: Some(note.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            id,
+            &format!("{id}-a1"),
+            &format!("{id}-s1"),
+            WaitReason::Decision,
+            &[],
+        )
+        .unwrap();
+}
+
+/// A worker wait never shares a turn with a session record: its note would take the session from
+/// the failure. The failure waits for a window of its own.
+#[test]
+fn a_worker_wait_never_shares_a_turn_with_a_session_failure() {
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    fail_task(&f, "t-failed", "Fix the signup bug");
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+    assert_eq!(records_of(&f, WakeKind::TaskFailed).len(), 1);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let wait = &records_of(&f, WakeKind::WorkerNeedsDecision)[0];
+    assert_eq!(wait.state, WakeState::Running);
+    let failure = &records_of(&f, WakeKind::TaskFailed)[0];
+    assert_eq!(failure.state, WakeState::Pending, "the other route waits");
+    assert_eq!(failure.batch_id, None);
+}
+
+/// Two workers wait in one window. A turn hands over one worker's note, and the other worker's
+/// record waits for a turn of its own instead of being marked handled unread.
+#[test]
+fn two_worker_waits_in_one_window_hand_over_one_note_per_turn() {
+    let f = fixture();
+    worker_waits(&f, "t-a", "Pick the store", FIRST_NOTE);
+    worker_waits(&f, "t-b", "Pick the cache", SECOND_NOTE);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 2);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let first = f.probe.last().context;
+    let (waiting, waiting_task) = if first.contains(FIRST_NOTE) {
+        (SECOND_NOTE, "t-b")
+    } else {
+        (FIRST_NOTE, "t-a")
+    };
+    assert!(!first.contains(waiting), "{first}");
+    assert_eq!(first.matches("BEGIN REPORT").count(), 1, "{first}");
+    let held = records_of(&f, WakeKind::WorkerNeedsDecision)
+        .into_iter()
+        .find(|record| record.subject == waiting_task)
+        .unwrap();
+    assert_eq!(held.state, WakeState::Pending);
+    assert_eq!(held.batch_id, None);
+
+    f.probe.finish(0, "Which store should I use?");
+    assert_eq!(start_batch(&f).started, 1);
+    let second = f.probe.last().context;
+    assert!(second.contains(waiting), "{second}");
+    assert_eq!(second.matches("BEGIN REPORT").count(), 1, "{second}");
+}
+
+/// The worker asks again before the window closes. The queued notice quotes the first question,
+/// so its turn gets no evidence rather than the newer note. The newer question is its own wait.
+#[test]
+fn a_queued_wait_notice_never_gets_a_newer_wait_note_as_evidence() {
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("cache".into()),
+                    note: Some(SECOND_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+
+    assert_eq!(start_batch(&f).started, 1);
+    let turn = f.probe.last().context;
+    assert!(!turn.contains(SECOND_NOTE), "{turn}");
+    assert!(!turn.contains("BEGIN REPORT"), "{turn}");
+}
+
+/// The observer classifies with a task's latest note. A worker that waits, resumes and waits again
+/// on a new note before the observer reads the first transition gives both transitions that note,
+/// and that is one open question: one record, one turn.
+#[test]
+fn two_waits_on_one_open_note_observed_together_are_one_record() {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    f.api
+        .store
+        .transition("t-wait", TaskEvent::ResumeStarted)
+        .unwrap();
+    f.api
+        .store
+        .update_attempt_state("t-wait", "t-wait-a1", AttemptState::Running)
+        .unwrap();
+    f.api
+        .store
+        .add_session(
+            "t-wait",
+            &Session {
+                id: "t-wait-s2".into(),
+                attempt_id: "t-wait-a1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("cache".into()),
+                    note: Some(SECOND_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            WaitReason::Decision,
+            &[],
+        )
+        .unwrap();
+
+    tick(&f);
+
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+}
+
+/// A worker resumes in a new session and the user interrupts it before it writes a status line. The
+/// interruption is a blocked wait with no note of its own, so its notice and turn must not quote the
+/// earlier question from the session that already ended.
+#[test]
+fn an_interrupted_wait_after_a_resume_does_not_quote_the_earlier_note() {
+    use orchestrator_core::task::WaitReason;
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    f.api
+        .store
+        .transition("t-wait", TaskEvent::ResumeStarted)
+        .unwrap();
+    f.api
+        .store
+        .update_attempt_state("t-wait", "t-wait-a1", AttemptState::Running)
+        .unwrap();
+    f.api
+        .store
+        .add_session(
+            "t-wait",
+            &Session {
+                id: "t-wait-s2".into(),
+                attempt_id: "t-wait-a1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting("t-wait", "t-wait-a1", "t-wait-s2", WaitReason::Blocker, &[])
+        .unwrap();
+
+    tick(&f);
+
+    let blocked = records_of(&f, WakeKind::WorkerBlocked);
+    assert_eq!(blocked.len(), 1);
+    assert!(
+        !blocked[0].notice.contains(FIRST_NOTE),
+        "{}",
+        blocked[0].notice
+    );
+    assert_eq!(start_batch(&f).started, 1);
+    let turn = f.probe.last().context;
+    assert!(!turn.contains(FIRST_NOTE), "{turn}");
+    assert!(!turn.contains("BEGIN REPORT"), "{turn}");
+}
+
+/// The user answers while a wake turn is running, and the worker resumes and asks the same question
+/// again. The running turn read an earlier snapshot, so the new wait is a new question with its own
+/// record.
+#[test]
+fn a_re_wait_during_a_running_turn_is_a_new_record() {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+    f.api
+        .store
+        .transition("t-wait", TaskEvent::ResumeStarted)
+        .unwrap();
+    f.api
+        .store
+        .update_attempt_state("t-wait", "t-wait-a1", AttemptState::Running)
+        .unwrap();
+    f.api
+        .store
+        .add_session(
+            "t-wait",
+            &Session {
+                id: "t-wait-s2".into(),
+                attempt_id: "t-wait-a1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("choice".into()),
+                    note: Some(FIRST_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            WaitReason::Decision,
+            &[],
+        )
+        .unwrap();
+
+    tick(&f);
+
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 2);
+}
+
+/// A worker's note that the task no longer quotes has no evidence. Its record must not take the one
+/// text slot, so the scout report of the same window still reaches this turn.
+#[test]
+fn a_wait_whose_note_changed_does_not_take_the_text_slot_from_a_report() {
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    tick(&f);
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("cache".into()),
+                    note: Some(SECOND_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+    finish_scout(&f, "scout-1", "A finding.");
+
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+    assert_eq!(records_of(&f, WakeKind::ScoutReportReady).len(), 1);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let turn = f.probe.last().context;
+    assert!(turn.contains("A finding."), "{turn}");
+    assert_eq!(turn.matches("BEGIN REPORT").count(), 1, "{turn}");
+    assert_eq!(
+        records_of(&f, WakeKind::WorkerNeedsDecision)[0].state,
+        WakeState::Running
+    );
+}
+
+/// A wait deferred by a turn was debounced when it arrived. It runs as soon as that turn ends, not
+/// after another window.
+#[test]
+fn a_deferred_wait_runs_as_soon_as_the_turn_before_it_ends() {
+    let f = fixture();
+    worker_waits(&f, "t-a", "Pick the store", FIRST_NOTE);
+    worker_waits(&f, "t-b", "Pick the cache", SECOND_NOTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+    assert_eq!(f.probe.started(), 1);
+
+    f.probe.finish(0, "Which store should I use?");
+    assert_eq!(tick(&f).started, 1, "no new window is needed");
+    assert_eq!(f.probe.started(), 2);
 }
 
 #[test]

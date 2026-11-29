@@ -61,7 +61,7 @@ mod wire {
     /// `gh pr view --json` fields.
     pub const VIEW_FIELDS: &str =
         "number,state,headRefName,baseRefName,headRefOid,mergeable,title,mergeCommit,\
-         isCrossRepository,headRepositoryOwner,url";
+         isCrossRepository,headRepositoryOwner,url,mergedAt,closedAt";
     /// `gh pr checks --required --json` fields. `bucket` is pass, fail, pending, skipping or cancel.
     pub const CHECK_FIELDS: &str = "name,bucket";
     /// `gh pr list --json` fields.
@@ -228,6 +228,10 @@ pub struct PullRequestView {
     pub checks: Vec<CheckRun>,
     /// Set when the pull request is merged.
     pub merge_sha: Option<String>,
+    /// GitHub's merge time, RFC 3339 UTC. Set only when the pull request is merged.
+    pub merged_at: Option<String>,
+    /// GitHub's close time, RFC 3339 UTC. Set only when the pull request is closed unmerged.
+    pub closed_at: Option<String>,
     /// The head lives in the base repository itself, not in a fork. A client that cannot tell
     /// refuses the view (`cross_repo`), so a real view is always `true`; the merge grant
     /// checks it again for itself.
@@ -507,6 +511,44 @@ fn parse_pr_state(text: &str) -> Result<PrState, GitHubError> {
     }
 }
 
+/// A GitHub timestamp: absent or `null` is `None`, and a string must be an RFC 3339 UTC time.
+fn outcome_time(value: &Value, key: &str) -> Result<Option<String>, GitHubError> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if is_utc_timestamp(text) => Ok(Some(text.clone())),
+        Some(_) => Err(GitHubError::Failed("bad_json")),
+    }
+}
+
+/// Whether `text` is `YYYY-MM-DDTHH:MM:SSZ` with a real calendar date and clock time.
+fn is_utc_timestamp(text: &str) -> bool {
+    let shaped = text.len() == 20
+        && text.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            10 => byte == b'T',
+            13 | 16 => byte == b':',
+            19 => byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        });
+    if !shaped {
+        return false;
+    }
+    let field = |start: usize, end: usize| text[start..end].parse::<u32>().unwrap_or(u32::MAX);
+    let (year, month, day) = (field(0, 4), field(5, 7), field(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month: u32 = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    (1..=days_in_month).contains(&day)
+        && field(11, 13) <= 23
+        && field(14, 16) <= 59
+        && field(17, 19) <= 59
+}
+
 /// Whether the pull request head lives in `repo` itself, not in a fork. Fails closed: a
 /// missing `isCrossRepository` is an error; a missing head owner (a deleted fork) is a fork.
 fn is_from_repo(item: &Value, repo: &RepoRef) -> Result<bool, GitHubError> {
@@ -554,6 +596,8 @@ pub fn parse_view(
     if !is_pull_request_url(url, repo, number) {
         return Err(GitHubError::Failed("bad_url"));
     }
+    let merged_at = outcome_time(&value, "mergedAt")?.filter(|_| state == PrState::Merged);
+    let closed_at = outcome_time(&value, "closedAt")?.filter(|_| state == PrState::Closed);
     Ok(PullRequestView {
         number,
         url: url.to_owned(),
@@ -565,6 +609,8 @@ pub fn parse_view(
         title: plain(text_field(&value, "title")?, MAX_TITLE_CHARS),
         checks: Vec::new(),
         merge_sha,
+        merged_at,
+        closed_at,
         // `is_from_repo` refused a fork above.
         same_repository: true,
     })
@@ -989,7 +1035,7 @@ mod tests {
         assert!(view.last().unwrap().contains("headRefOid"));
         assert!(view.last().unwrap().contains("isCrossRepository"));
         assert!(view.last().unwrap().contains("headRepositoryOwner"));
-        assert!(view.last().unwrap().ends_with(",url"));
+        assert!(view.last().unwrap().ends_with(",mergedAt,closedAt"));
         let checks = checks_args(&repo(), 7);
         assert!(checks.contains(&"--required".to_owned()));
         assert_eq!(checks.last().unwrap(), "name,bucket");
@@ -1142,6 +1188,54 @@ mod tests {
         let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
         assert_eq!(view.state, PrState::Merged);
         assert_eq!(view.merge_sha.as_deref(), Some(SHA));
+    }
+
+    #[test]
+    fn merged_fixture_records_merged_at_and_no_closed_at() {
+        // Synthetic values in the `gh pr view --json` shape, not a live GitHub response.
+        let json = include_str!("../tests/fixtures/pr_view/merged.json");
+        let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
+        assert_eq!(view.state, PrState::Merged);
+        assert_eq!(view.merged_at.as_deref(), Some("2026-11-28T10:00:00Z"));
+        assert_eq!(view.closed_at, None);
+    }
+
+    #[test]
+    fn closed_unmerged_fixture_records_closed_at_and_no_merged_at() {
+        // Synthetic values in the `gh pr view --json` shape, not a live GitHub response.
+        let json = include_str!("../tests/fixtures/pr_view/closed_unmerged.json");
+        let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
+        assert_eq!(view.state, PrState::Closed);
+        assert_eq!(view.closed_at.as_deref(), Some("2026-11-27T09:30:00Z"));
+        assert_eq!(view.merged_at, None);
+    }
+
+    #[test]
+    fn github_parse_view_leaves_both_outcome_times_empty_while_open() {
+        let json = view_json("OPEN", "MERGEABLE", "null");
+        let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
+        assert_eq!((view.merged_at, view.closed_at), (None, None));
+    }
+
+    #[test]
+    fn github_parse_view_refuses_an_outcome_time_that_is_not_rfc3339_utc() {
+        let merged = include_str!("../tests/fixtures/pr_view/merged.json");
+        for bad in [
+            r#""2026-11-28T10:00:00+01:00""#,
+            r#""2026-11-28 10:00:00Z""#,
+            r#""2026-02-30T10:00:00Z""#,
+            "5",
+        ] {
+            let json = merged.replace(
+                r#""mergedAt": "2026-11-28T10:00:00Z""#,
+                &format!(r#""mergedAt": {bad}"#),
+            );
+            assert_eq!(
+                parse_view(json.as_bytes(), 7, &repo()).err(),
+                Some(GitHubError::Failed("bad_json")),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

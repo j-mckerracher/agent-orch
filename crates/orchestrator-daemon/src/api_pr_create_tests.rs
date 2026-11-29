@@ -396,6 +396,19 @@ fn the_pull_request_body_names_the_jira_key_and_candidate_and_no_secret_or_signe
 }
 
 #[test]
+fn the_pull_request_body_names_the_task_and_the_approval() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let created = pr.created();
+    let body = &created[0].body;
+    assert!(body.contains(&format!("Task: `{TASK}`")), "{body}");
+    assert!(body.contains(&format!("Approval: `{approval}`")), "{body}");
+    assert!(body.contains(JIRA), "{body}");
+}
+
+#[test]
 fn a_second_run_over_the_same_grant_opens_no_second_pull_request() {
     let pr = ready();
     let approval = pr.request_and_grant();

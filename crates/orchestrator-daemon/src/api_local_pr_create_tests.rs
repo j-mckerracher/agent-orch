@@ -318,6 +318,8 @@ fn a_pull_request_already_open_for_the_branch_is_recorded_and_not_opened_again()
             title: "Add the export".to_owned(),
             checks: Vec::new(),
             merge_sha: None,
+            merged_at: None,
+            closed_at: None,
             same_repository: true,
         },
     );
@@ -496,6 +498,8 @@ fn a_pull_request_for_another_head_is_not_recorded_as_this_candidate() {
             title: "Add the export".to_owned(),
             checks: Vec::new(),
             merge_sha: None,
+            merged_at: None,
+            closed_at: None,
             same_repository: true,
         },
     );

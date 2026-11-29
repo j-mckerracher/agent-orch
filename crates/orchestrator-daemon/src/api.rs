@@ -322,6 +322,12 @@ struct ResolveApprovalParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ApprovalsForTaskParams {
+    task_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DiffParams {
     task_id: String,
     workspace_id: Option<String>,
@@ -628,6 +634,7 @@ impl RpcHandler for DaemonApi {
             "sessions.detach" => self.session_detach(params, context),
             "sessions.steer" => self.session_steer(params, context),
             "approvals.list" => self.list_approvals(params),
+            "approvals.for_task" => self.approvals_for_task(params),
             "approvals.resolve" => self.resolve_approval(params),
             "workspaces.diff" => self.workspace_diff(params),
             "delivery.request" => self.request_delivery(params),
@@ -2315,6 +2322,15 @@ impl DaemonApi {
             .map_err(|_| RpcError::Internal)
     }
 
+    fn approvals_for_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: ApprovalsForTaskParams = parse_params(params)?;
+        let decisions = self
+            .store
+            .approval_decisions_for_task(&request.task_id)
+            .map_err(map_approval_error)?;
+        serde_json::to_value(decisions).map_err(|_| RpcError::Internal)
+    }
+
     fn resolve_approval(&self, params: Value) -> Result<Value, RpcError> {
         let request: ResolveApprovalParams = parse_params(params)?;
         let key = request.idempotency_key.clone();
@@ -3030,6 +3046,9 @@ mod actions_task_tests;
 #[cfg(test)]
 #[path = "api_actions_tests.rs"]
 mod actions_tests;
+#[cfg(test)]
+#[path = "api_approvals_view_tests.rs"]
+mod approvals_view_tests;
 #[cfg(test)]
 #[path = "api_authority_tests.rs"]
 mod authority_tests;

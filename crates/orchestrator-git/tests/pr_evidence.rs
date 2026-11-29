@@ -15,10 +15,14 @@ const TEMPLATE: &str = include_str!("fixtures/org_pr_template.md");
 const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
 const CANDIDATE: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const RUN: &str = "run_0123456789abcdef0123456789abcdef";
+const TASK: &str = "task-880";
+const APPROVAL: &str = "pr-approval-0123456789abcdef";
 
 fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
     Evidence {
         jira: JiraKey::parse("DPES-880").unwrap(),
+        task_id: TASK.to_owned(),
+        approval_id: APPROVAL.to_owned(),
         run: RunId::parse(RUN).unwrap(),
         attempt: NonZeroU32::new(2).unwrap(),
         base: CommitSha::parse(BASE).unwrap(),
@@ -447,6 +451,68 @@ fn identifiers_accept_only_their_grammar() {
     assert!(RepoSlug::parse(&"a".repeat(40), "motif-mcao").is_err());
     assert!(RepoSlug::parse("mc-innersource", &"a".repeat(101)).is_err());
     assert!(RepoSlug::parse("mc-innersource", "motif-mcao").is_ok());
+}
+
+#[test]
+fn pr_body_names_task_and_approval_inside_summary() {
+    let body = build(evidence(Vec::new())).unwrap();
+    let summary = &body[body.find("## Summary").unwrap()..body.find("## Ticket").unwrap()];
+    assert!(
+        summary.contains(&format!("\n\nTask: `{TASK}`\n\n")),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(&format!("\n\nApproval: `{APPROVAL}`\n\n")),
+        "{summary}"
+    );
+}
+
+#[test]
+fn task_and_approval_ids_accept_only_their_grammar() {
+    let mut longest = evidence(Vec::new());
+    longest.task_id = "t".repeat(128);
+    assert!(build(longest).is_ok());
+
+    let long = "t".repeat(129);
+    for task_id in ["", "task 880", "task-880\n## Ticket", long.as_str()] {
+        let mut input = evidence(Vec::new());
+        input.task_id = task_id.to_owned();
+        assert_eq!(
+            build(input),
+            Err(EvidenceError::InvalidIdentifier { kind: "task id" }),
+            "{task_id:?}"
+        );
+    }
+
+    let mut input = evidence(Vec::new());
+    input.approval_id = "approval`880`".to_owned();
+    assert_eq!(
+        build(input),
+        Err(EvidenceError::InvalidIdentifier {
+            kind: "approval id"
+        })
+    );
+}
+
+#[test]
+fn a_credential_shaped_task_or_approval_id_refuses_the_body() {
+    let token = concat!("gh", "p_", "0123456789abcdefghij0123456789abcdef");
+    let mut task = evidence(Vec::new());
+    task.task_id = token.to_owned();
+    assert_eq!(
+        build(task),
+        Err(EvidenceError::CredentialLike {
+            field: "task id".to_owned()
+        })
+    );
+    let mut approval = evidence(Vec::new());
+    approval.approval_id = token.to_owned();
+    assert_eq!(
+        build(approval),
+        Err(EvidenceError::CredentialLike {
+            field: "approval id".to_owned()
+        })
+    );
 }
 
 #[test]

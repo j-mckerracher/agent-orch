@@ -157,6 +157,8 @@ fn seeded(directory: &Path, tasks: &[Seed<'_>]) -> SqliteStore {
                             state: CheckState::Passed,
                         }],
                         title: "Fix it".to_owned(),
+                        merged_at: None,
+                        closed_at: None,
                     },
                     i64::try_from(NOW).unwrap(),
                 )

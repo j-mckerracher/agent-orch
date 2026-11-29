@@ -141,6 +141,8 @@ fn seen(task: &str, project: &str, number: u64) -> PullRequestSeen {
         mergeable: Some(true),
         checks: vec![check("build", CheckState::Passed)],
         title: "Fix it".to_owned(),
+        merged_at: None,
+        closed_at: None,
     }
 }
 
@@ -288,6 +290,55 @@ fn pr_an_unchanged_read_records_the_time_without_an_event_or_a_new_change_time()
     assert_eq!(row.poll_failures, 0);
     assert_eq!(row.title, "Fix it, reworded");
     assert_eq!(event_count(&path), "1");
+}
+
+#[test]
+fn pr_outcome_times_are_written_with_the_settling_observation_and_never_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    store
+        .observe_pull_request(&seen("t1", "p1", 5), NOW)
+        .unwrap();
+    let open = store.pull_request("t1").unwrap().unwrap();
+    assert_eq!((open.merged_at, open.closed_at), (None, None));
+
+    let mut merged = seen("t1", "p1", 5);
+    merged.state = PrState::Merged;
+    merged.merged_at = Some("2026-11-28T10:00:00Z".to_owned());
+    store.observe_pull_request(&merged, NOW + 60_000).unwrap();
+    let settled = store.pull_request("t1").unwrap().unwrap();
+    assert_eq!(settled.state, PrState::Merged);
+    assert_eq!(settled.merged_at.as_deref(), Some("2026-11-28T10:00:00Z"));
+    assert_eq!(settled.closed_at, None);
+
+    let mut later = merged.clone();
+    later.merged_at = Some("2030-01-01T00:00:00Z".to_owned());
+    assert_eq!(
+        store.observe_pull_request(&later, NOW + 120_000).unwrap(),
+        PullRequestChange::Settled
+    );
+    let after = store.pull_request("t1").unwrap().unwrap();
+    assert_eq!(after.merged_at, settled.merged_at);
+    assert_eq!(after.closed_at, None);
+}
+
+#[test]
+fn pr_closed_without_merge_records_closed_at_and_no_merged_at() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    store
+        .observe_pull_request(&seen("t1", "p1", 5), NOW)
+        .unwrap();
+
+    let mut closed = seen("t1", "p1", 5);
+    closed.state = PrState::Closed;
+    closed.closed_at = Some("2026-11-27T09:30:00Z".to_owned());
+    store.observe_pull_request(&closed, NOW + 60_000).unwrap();
+
+    let row = store.pull_request("t1").unwrap().unwrap();
+    assert_eq!(row.state, PrState::Closed);
+    assert_eq!(row.closed_at.as_deref(), Some("2026-11-27T09:30:00Z"));
+    assert_eq!(row.merged_at, None);
 }
 
 #[test]
