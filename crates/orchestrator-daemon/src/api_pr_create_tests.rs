@@ -594,3 +594,65 @@ fn a_withdrawal_during_the_host_lookup_refuses_before_any_push_or_create() {
         Some(HandoffState::Failed)
     );
 }
+
+impl Pr {
+    /// The pull request approval the landing pass requested and no one has granted or superseded.
+    fn pending_pull_request(&self) -> Option<String> {
+        self.store()
+            .approval_records_for_task(TASK)
+            .unwrap()
+            .into_iter()
+            .find(|record| {
+                record.action.kind()
+                    == ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate)
+                    && record.state == orchestrator_core::approval::ApprovalState::Requested
+            })
+            .map(|record| record.id)
+    }
+}
+
+#[test]
+fn a_superseded_grant_during_the_lookup_waits_for_a_replacement_and_completes_the_same_receipt() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let store = pr.api.store.clone();
+    let candidate = pr.candidate.clone();
+    pr.github.on_next_find_by_branch(move || {
+        let other = ApprovalAction::new(
+            ApprovalActionKind::Delivery(authorization::ActionKind::PullRequestCreate),
+            ParameterDigest::from_sha256([9; 32]),
+            candidate,
+            TASK,
+        )
+        .unwrap();
+        let (actor, allowlist) = crate::api::local_approval_policy().unwrap();
+        store
+            .request_approval("supersede", &other, &actor, &allowlist)
+            .unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("approval_moved")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    // The landing pass asks for a replacement of the same action; its grant completes the same receipt.
+    pr.api.pr_create_pending();
+    let replacement = pr
+        .pending_pull_request()
+        .expect("the replacement is requested");
+    pr.store()
+        .approve_approval(&replacement, &pr.actor, &pr.allowlist)
+        .unwrap();
+    pr.api.create_pull_request(TASK, &replacement).unwrap();
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrOpened)
+    );
+}

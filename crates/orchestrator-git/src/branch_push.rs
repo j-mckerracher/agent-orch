@@ -142,7 +142,7 @@ pub fn push_new_branch(
         (_, Ok(Some(_))) => Err(PushError::BranchExists),
         (Ok(()), Ok(None)) => Err(PushError::Unknown),
         (Err(error), Ok(None)) => {
-            if known_not_landed(&error) {
+            if known_not_landed(&error, branch) {
                 Err(PushError::Git(error))
             } else {
                 Err(PushError::Unknown)
@@ -151,23 +151,39 @@ pub fn push_new_branch(
     }
 }
 
-/// Whether a failed push is known not to have landed: git never started, or git printed a status line that
-/// refuses the ref. Any other failure may have landed, so its outcome is unknown.
-fn known_not_landed(error: &Error) -> bool {
+/// Whether a failed push is known not to have landed: git never started, or git printed a status line
+/// that refuses `branch`. Any other failure may have landed, so its outcome is unknown.
+fn known_not_landed(error: &Error, branch: &str) -> bool {
     match error {
         Error::GitSpawn { .. } => true,
-        Error::Git { stderr, .. } => refused_ref(stderr),
+        Error::Git { stderr, .. } => refused_ref(stderr, branch),
         _ => false,
     }
 }
 
-/// Whether git's output has a status line that refuses the ref: `! [rejected]` for a ref the client
-/// refused, or `! [remote rejected]` for one the server refused. Only that structured line counts. Other
-/// text, such as a repository name inside a connection error, does not.
-fn refused_ref(stderr: &str) -> bool {
+/// Whether git's output has a status line that refuses `branch`. Git prints a refused ref as `! [rejected]`
+/// (the client refused it) or `! [remote rejected]` (the server did), then `<source> -> <destination>` and
+/// a reason. Only a line of that shape whose destination is the branch counts.
+fn refused_ref(stderr: &str, branch: &str) -> bool {
+    let full = format!("refs/heads/{branch}");
     stderr.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with('!') && (line.contains("[rejected]") || line.contains("[remote rejected]"))
+        let Some(status) = line.trim_start().strip_prefix('!') else {
+            return false;
+        };
+        let status = status.trim_start();
+        let Some(fields) = status
+            .strip_prefix("[remote rejected]")
+            .or_else(|| status.strip_prefix("[rejected]"))
+        else {
+            return false;
+        };
+        let mut fields = fields.split_whitespace();
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(_source), Some("->"), Some(destination)) => {
+                destination == branch || destination == full
+            }
+            _ => false,
+        }
     })
 }
 
@@ -349,33 +365,49 @@ mod tests {
     }
 
     #[test]
-    fn a_push_is_refused_only_by_a_status_line_that_names_the_ref() {
+    fn a_push_is_refused_only_by_a_status_line_that_names_the_branch() {
         assert!(refused_ref(
-            " ! [rejected]        moa/x -> moa/x (stale info)\n"
+            " ! [rejected]        moa/x -> moa/x (stale info)\n",
+            "moa/x"
         ));
         assert!(refused_ref(
-            "To https://example.test/x.git\n ! [remote rejected] moa/x -> moa/x (hook declined)\n"
+            "To https://example.test/x.git\n ! [remote rejected] moa/x -> refs/heads/moa/x (hook declined)\n",
+            "moa/x"
         ));
+        // A status line for another branch is not a refusal of this one.
+        assert!(!refused_ref(
+            " ! [rejected]        main -> main (non-fast-forward)\n",
+            "moa/x"
+        ));
+        // Text that merely contains the marker is not a status line.
+        assert!(!refused_ref("! connection to [rejected] lost\n", "moa/x"));
         // A transport failure is not a refusal, even when the repository's name contains the word.
         assert!(!refused_ref(
-            "fatal: the remote end hung up unexpectedly\nerror: acme/rejected-tools.git: connection reset"
-        ));
-        assert!(!refused_ref(
-            "remote: Permission to acme/denied.git denied to user."
+            "fatal: the remote end hung up unexpectedly\nerror: acme/rejected-tools.git: connection reset",
+            "moa/x"
         ));
     }
 
     #[test]
-    fn a_failed_push_is_known_not_to_have_landed_only_when_git_never_ran_or_refused_the_ref() {
-        assert!(known_not_landed(&Error::GitSpawn {
-            step: "push_new_branch",
-            detail: "git is not installed".to_owned(),
-        }));
-        assert!(!known_not_landed(&Error::GitTimedOut {
-            step: "push_new_branch"
-        }));
-        assert!(!known_not_landed(&Error::GitInterrupted {
-            step: "push_new_branch"
-        }));
+    fn a_failed_push_is_known_not_to_have_landed_only_when_git_never_ran_or_refused_the_branch() {
+        assert!(known_not_landed(
+            &Error::GitSpawn {
+                step: "push_new_branch",
+                detail: "git is not installed".to_owned(),
+            },
+            "moa/x"
+        ));
+        assert!(!known_not_landed(
+            &Error::GitTimedOut {
+                step: "push_new_branch"
+            },
+            "moa/x"
+        ));
+        assert!(!known_not_landed(
+            &Error::GitInterrupted {
+                step: "push_new_branch"
+            },
+            "moa/x"
+        ));
     }
 }

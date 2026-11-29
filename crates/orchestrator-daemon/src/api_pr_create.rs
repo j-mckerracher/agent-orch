@@ -214,6 +214,40 @@ impl DaemonApi {
         }
     }
 
+    /// Records the withdrawal of a discarded task's handoff. A receipt still `pending` or `adopted` has no
+    /// push behind it, so it is failed now; a receipt already `pr_pending` is left to reconciliation.
+    fn settle_withdrawn(&self, task_id: &str) -> Result<(), Refusal> {
+        if !self.store.task_discarded(task_id).map_err(|_| "internal")? {
+            return Ok(());
+        }
+        let task = self.store.get(task_id).map_err(|_| "internal")?;
+        let Some(attempt) = newest_attempt(&task) else {
+            return Ok(());
+        };
+        let Some(check) = candidate_check(&self.store, task_id, &attempt.id)? else {
+            return Ok(());
+        };
+        let Some(receipt) = self
+            .store
+            .handoff_receipt(task_id, &check.run_id, attempt.attempt_number)
+            .map_err(|_| "internal")?
+        else {
+            return Ok(());
+        };
+        if matches!(receipt.state, HandoffState::Pending | HandoffState::Adopted) {
+            self.store
+                .advance_handoff_receipt(
+                    task_id,
+                    &check.run_id,
+                    attempt.attempt_number,
+                    HandoffState::Failed,
+                    Some("withdrawn"),
+                )
+                .map_err(|_| "internal")?;
+        }
+        Ok(())
+    }
+
     /// Requests the pull request approval of the task's candidate for its newest attempt, unless the
     /// exact action is already pending or granted, or the candidate's handoff has settled or is in
     /// flight. A requirement that fails here is refused before anything is asked of the user.
@@ -223,6 +257,7 @@ impl DaemonApi {
         actor: &Actor,
         allowlist: &ApproverAllowlist,
     ) -> Result<(), Refusal> {
+        self.settle_withdrawn(task_id)?;
         let task = self.store.get(task_id).map_err(|_| "internal")?;
         if !self.may_open_pull_request(&task)? {
             return Ok(());
@@ -567,7 +602,14 @@ impl DaemonApi {
             return Err(fail("withdrawn"));
         }
         let current = self.store.get(task_id).map_err(|_| "internal")?;
-        match self.may_open_pull_request(&current) {
+        let eligible = self.may_open_pull_request(&current);
+        // A discard that lands between the two reads is a withdrawal, not a wait.
+        if matches!(eligible, Ok(false))
+            && self.store.task_discarded(task_id).map_err(|_| "internal")?
+        {
+            return Err(fail("withdrawn"));
+        }
+        match eligible {
             Ok(true) => {}
             Ok(false) => return Err("not_eligible"),
             Err(reason) => return Err(reason),
@@ -799,9 +841,10 @@ fn jira_key(task: &TaskRecord) -> Result<&str, Refusal> {
 fn pull_request_title(task: &TaskRecord, jira: &str) -> String {
     let prefix = format!("feat(cloud): {jira} - ");
     let original = task.contract.display_title();
-    // Controls become spaces, so no two words join. Both the original and the normalised text are screened
-    // whole, before anything is clipped, so a token cannot shrink below the detector's threshold and pass.
-    let normalised: String = original
+    // Controls become spaces for display, so no two words join. The text is screened as written, with the
+    // controls removed (a token split by a control rejoins), and with them as spaces, all before anything is
+    // clipped, so no form of a credential reaches the title.
+    let spaced: String = original
         .chars()
         .map(|character| {
             if character.is_control() {
@@ -811,12 +854,19 @@ fn pull_request_title(task: &TaskRecord, jira: &str) -> String {
             }
         })
         .collect();
-    let normalised = normalised.trim();
-    if normalised.is_empty() || looks_sensitive(original) || looks_sensitive(normalised) {
+    let joined: String = original
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let spaced = spaced.trim();
+    let sensitive = [original, spaced, joined.as_str()]
+        .iter()
+        .any(|text| looks_sensitive(text));
+    if spaced.is_empty() || sensitive {
         return format!("{prefix}cloud candidate");
     }
     let room = MAX_TITLE_CHARS.saturating_sub(prefix.chars().count());
-    let description: String = normalised.chars().take(room).collect();
+    let description: String = spaced.chars().take(room).collect();
     format!("{prefix}{}", description.trim_end())
 }
 
