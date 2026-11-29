@@ -410,14 +410,20 @@ impl DaemonApi {
         Ok(branch)
     }
 
-    /// The remote's default branch, read at most once per project per `DEFAULT_BRANCH_TTL`.
+    /// The remote's default branch, read at most once per project and endpoint per `DEFAULT_BRANCH_TTL`.
+    /// The endpoint is part of the key, so a repointed origin is read again.
     fn default_branch(&self, project_id: &str) -> Result<String, Refusal> {
+        let repository = Repository::new(Path::new(project_id)).map_err(|_| "no_repository")?;
+        let endpoint = branch_push::single_endpoint(&repository, "origin")
+            .map_err(|_| "remote_unreachable")?
+            .ok_or("remote_push_url")?;
+        let key = (project_id.to_owned(), endpoint.clone());
         let cached = self
             .pr_create
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .default_branches
-            .get(project_id)
+            .get(&key)
             .filter(|(read_at, _)| read_at.elapsed() < DEFAULT_BRANCH_TTL)
             .map(|(_, branch)| branch.clone());
         if let Some(branch) = cached {
@@ -431,7 +437,7 @@ impl DaemonApi {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .default_branches
-            .insert(project_id.to_owned(), (Instant::now(), branch.clone()));
+            .insert(key, (Instant::now(), branch.clone()));
         Ok(branch)
     }
 
@@ -726,6 +732,18 @@ impl DaemonApi {
         self.store
             .check_approval(&candidate.approval_id, &approval)
             .map_err(|error| grant_refusal(&error))?;
+        // The origin is read again before the commit. A repository that changed during the lookups is a
+        // drift: the grant for the old one waits for a new grant, and nothing is pushed to the new one.
+        match branch_push::single_endpoint(repository, "origin") {
+            Ok(Some(url)) if url == endpoint => {}
+            Ok(_) => return Err("approval_moved"),
+            Err(_) => return Err("remote_unreachable"),
+        }
+        // Known limitation: the receipt does not record the approval that authorized this push. After a
+        // destination drift and a replacement grant, a lost create reply leaves two granted approvals for the
+        // binding, and the reconcile fails the receipt as `approval_ambiguous`. That outcome is safe: no second
+        // pull request is created, and the receipt is terminal and visible. Recording the authorizing approval
+        // id on the receipt (a migration) is the fix if it ever occurs.
         let issued = self
             .store
             .issue_handoff_pr(
@@ -733,6 +751,7 @@ impl DaemonApi {
                 run,
                 attempt,
                 Some((candidate.approval_id.as_str(), &approval)),
+                Some(candidate.target.as_str()),
             )
             .map_err(|_| "internal")?;
         if !issued {

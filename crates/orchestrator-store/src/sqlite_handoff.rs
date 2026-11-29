@@ -321,15 +321,20 @@ impl SqliteStore {
     /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
     /// approval that is not granted for exactly that action, so a withdrawal or a changed destination
     /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
+    /// `delivery` names the destination a pull request is created for. The create path passes it, and the
+    /// receipt moves only while that project is unarchived, has a delivery mode and still names that base.
+    /// `None` records a pull request that already exists, which no later check can undo.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
         run_id: &str,
         attempt: u32,
         grant: Option<(&str, &ApprovalAction)>,
+        delivery: Option<&str>,
     ) -> Result<bool, StoreError> {
         let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
         let grant = grant.map(|(approval_id, action)| (approval_id.to_owned(), action.clone()));
+        let delivery = delivery.map(str::to_owned);
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             read_receipt(&mut transaction, &task_id, &run_id, attempt)
@@ -357,7 +362,37 @@ impl SqliteStore {
                     })
                 }
             };
-            if discarded || !granted {
+            // The create path publishes to `delivery`, so its project must still be unarchived, with a delivery
+            // mode, and with the base it names when the project names one. Checked here, with the grant, so a
+            // change committed after the caller's read is seen.
+            let delivery_ok = match delivery.as_deref() {
+                None => true,
+                Some(base) => {
+                    let project: Option<(Option<String>, Option<String>, Option<String>)> =
+                        sqlx::query_as(
+                            "SELECT p.archived_at, d.mode, d.base_branch FROM tasks t \
+                             JOIN projects p ON p.id = t.project_id \
+                             LEFT JOIN project_defaults d ON d.project_id = p.id \
+                             WHERE t.id = ?",
+                        )
+                        .bind(task_id.as_str())
+                        .fetch_optional(&mut *transaction)
+                        .await?;
+                    match project {
+                        None => false,
+                        Some((archived, mode, configured)) => {
+                            let base_kept = match configured.as_deref() {
+                                None => true,
+                                Some(branch) => branch == base,
+                            };
+                            archived.is_none()
+                                && !matches!(mode.as_deref(), None | Some("local-only"))
+                                && base_kept
+                        }
+                    }
+                }
+            };
+            if discarded || !granted || !delivery_ok {
                 transaction.rollback().await?;
                 return Ok(false);
             }

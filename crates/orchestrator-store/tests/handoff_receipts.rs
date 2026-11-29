@@ -236,7 +236,7 @@ fn a_receipt_fails_with_a_reason_from_each_open_state_and_then_stays_failed() {
                 .unwrap();
         }
         if issue {
-            assert!(store.issue_handoff_pr(task, RUN, 1, None).unwrap());
+            assert!(store.issue_handoff_pr(task, RUN, 1, None, None).unwrap());
         }
         let failed = store
             .advance_handoff_receipt(
@@ -679,7 +679,7 @@ fn pr_pending_receipt(store: &SqliteStore, task: &str) {
     store
         .advance_handoff_receipt(task, RUN, 1, HandoffState::Adopted, None)
         .unwrap();
-    assert!(store.issue_handoff_pr(task, RUN, 1, None).unwrap());
+    assert!(store.issue_handoff_pr(task, RUN, 1, None, None).unwrap());
 }
 
 #[test]
@@ -877,8 +877,8 @@ fn a_pr_pending_receipt_returns_to_adopted_and_one_caller_issues_it_again() {
         .unwrap();
     assert_eq!((back.state, back.version), (HandoffState::Adopted, 4));
     // The compare-and-set that moves adopted to pr_pending is the only way back in.
-    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None, None).unwrap());
+    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None, None).unwrap());
     let issued = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((issued.state, issued.version), (HandoffState::PrPending, 5));
 }
@@ -925,19 +925,19 @@ fn an_issue_moves_only_for_a_grant_approved_for_exactly_this_action() {
         .unwrap();
     // Unknown, not yet granted, and granted for another action: each refuses and writes nothing.
     assert!(!store
-        .issue_handoff_pr("cloud-1", RUN, 1, Some(("missing", &granted)))
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("missing", &granted)), None)
         .unwrap());
     assert!(!store
-        .issue_handoff_pr("cloud-1", RUN, 1, Some(("pending", &granted)))
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("pending", &granted)), None)
         .unwrap());
     assert!(!store
-        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &other)))
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &other)), None)
         .unwrap());
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
     // The one grant approved for this action moves the receipt.
     assert!(store
-        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &granted)))
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &granted)), None)
         .unwrap());
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!(
@@ -967,7 +967,7 @@ fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
         .unwrap();
     store.discard_task_candidate("cloud-1").unwrap();
     assert!(store.task_discarded("cloud-1").unwrap());
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None, None).unwrap());
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
 }
