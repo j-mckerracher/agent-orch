@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Approval } from "../../../daemon/types";
 import { sessionFor } from "../../../review/reviewSession";
@@ -100,5 +101,38 @@ describe("pull request approval on the review route (DPES-880 S6)", () => {
     await openTask();
 
     expect(await screen.findByRole("region", { name: "Pull request approval" })).toBeTruthy();
+  });
+
+  it("a failing approval list still lets the user pick the second of two unsettled approvals", async () => {
+    const second: Approval = { ...pullRequest, id: "approval-pr-2", action: { ...pullRequest.action, candidate_commit: "b".repeat(40) } };
+    const { client, openTask } = setup(() => {
+      throw new Error("list unavailable");
+    });
+    sessionFor(client).update((state) => ({ ...state, unsettled: { [pullRequest.id]: pullRequest, [second.id]: second } }));
+    await openTask();
+
+    await userEvent.click(await screen.findByRole("button", { name: /Approval 2/ }));
+
+    expect(await screen.findByText("b".repeat(40))).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approval 2/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("a card on screen stays when a receipt removes its approval from the unsettled list before any list read succeeds", async () => {
+    const { client, openTask } = setup(() => {
+      throw new Error("list unavailable");
+    });
+    sessionFor(client).update((state) => ({ ...state, unsettled: { [pullRequest.id]: pullRequest } }));
+    await openTask();
+    expect(await screen.findByRole("region", { name: "Pull request approval" })).toBeTruthy();
+
+    act(() => {
+      sessionFor(client).update((state) => ({
+        ...state,
+        unsettled: {},
+        resolved: { [pullRequest.id]: { ...pullRequest, state: { state: "approved", by: { kind: "user", id: "u1" } } } },
+      }));
+    });
+
+    expect(screen.getByRole("region", { name: "Pull request approval" })).toBeTruthy();
   });
 });
