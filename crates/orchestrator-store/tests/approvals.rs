@@ -370,3 +370,286 @@ fn approvals_and_events_survive_reopen() {
     );
     assert_eq!(reopened.check_approval("approval-1", &proposed), Ok(()));
 }
+
+fn refused_events(store: &SqliteStore) -> Vec<orchestrator_store::StreamEvent> {
+    store
+        .stream_events_after(0, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "approval.refused")
+        .collect()
+}
+
+fn assert_refusal_payload(
+    event: &orchestrator_store::StreamEvent,
+    task_id: &str,
+    approval_id: &str,
+    action_kind: &str,
+    by: &str,
+    reason: &str,
+) {
+    assert_eq!(event.kind, "approval.refused");
+    assert_eq!(event.task_id, task_id);
+    let object = event.payload.as_object().expect("object payload");
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["action_kind", "approval_id", "by", "reason"]);
+    assert_eq!(object["approval_id"], approval_id);
+    assert_eq!(object["action_kind"], action_kind);
+    assert_eq!(object["by"], by);
+    assert_eq!(object["reason"], reason);
+}
+
+fn create_durable_event_failure_trigger(path: &std::path::Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false)
+            .foreign_keys(true)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_durable_events BEFORE INSERT ON durable_events \
+             BEGIN SELECT RAISE(ABORT, 'forced durable event failure'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    });
+}
+
+#[test]
+fn unauthorized_rejection_is_journaled_with_reason() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    let proposed = delivery_action(20, COMMIT_A);
+    let stranger = Actor::User("stranger".into());
+
+    store
+        .request_approval("approval-1", &proposed, &agent(), &policy)
+        .unwrap();
+    assert_eq!(
+        store.reject_approval("approval-1", &stranger, &policy),
+        Err(ApprovalError::UnauthorizedActor {
+            actor_id: "stranger".into(),
+        })
+    );
+    assert_eq!(
+        store.get_approval("approval-1").unwrap().state,
+        ApprovalState::Requested
+    );
+
+    let refused = refused_events(&store);
+    assert_eq!(refused.len(), 1);
+    assert_refusal_payload(
+        &refused[0],
+        "t1",
+        "approval-1",
+        "delivery.pull_request_create",
+        "stranger",
+        "unauthorized_actor",
+    );
+}
+
+#[test]
+fn agent_rejection_is_journaled_with_agent_cannot_decide() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    let proposed = delivery_action(21, COMMIT_A);
+
+    store
+        .request_approval("approval-1", &proposed, &agent(), &policy)
+        .unwrap();
+    assert_eq!(
+        store.reject_approval("approval-1", &agent(), &policy),
+        Err(ApprovalError::UnauthorizedActor {
+            actor_id: "agent-1".into(),
+        })
+    );
+    assert_eq!(
+        store.get_approval("approval-1").unwrap().state,
+        ApprovalState::Requested
+    );
+
+    let refused = refused_events(&store);
+    assert_eq!(refused.len(), 1);
+    assert_refusal_payload(
+        &refused[0],
+        "t1",
+        "approval-1",
+        "delivery.pull_request_create",
+        "agent-1",
+        "agent_cannot_decide",
+    );
+}
+
+#[test]
+fn unauthorized_policy_change_is_journaled_with_reason() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    let change = action(22, COMMIT_A, ApprovalActionKind::PolicyChange);
+
+    assert_eq!(
+        store.request_approval("agent-policy", &change, &agent(), &policy),
+        Err(ApprovalError::UnauthorizedPolicyChange {
+            actor_id: "agent-1".into(),
+        })
+    );
+
+    let refused = refused_events(&store);
+    assert_eq!(refused.len(), 1);
+    assert_refusal_payload(
+        &refused[0],
+        "t1",
+        "agent-policy",
+        "policy_change",
+        "agent-1",
+        "unauthorized_policy_change",
+    );
+}
+
+#[test]
+fn redeciding_rejected_and_superseded_approvals_is_journaled_as_illegal_transition() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    let first = delivery_action(23, COMMIT_A);
+    let second = delivery_action(24, COMMIT_B);
+
+    store
+        .request_approval("approval-rej", &first, &agent(), &policy)
+        .unwrap();
+    store
+        .reject_approval("approval-rej", &user(), &policy)
+        .unwrap();
+    assert!(matches!(
+        store.reject_approval("approval-rej", &reviewer(), &policy),
+        Err(ApprovalError::IllegalTransition { .. })
+    ));
+    assert_eq!(
+        store.get_approval("approval-rej").unwrap().state,
+        ApprovalState::Rejected
+    );
+    assert!(matches!(
+        store.approve_approval("approval-rej", &reviewer(), &policy),
+        Err(ApprovalError::IllegalTransition { .. })
+    ));
+    assert_eq!(
+        store.get_approval("approval-rej").unwrap().state,
+        ApprovalState::Rejected
+    );
+
+    store
+        .request_approval("approval-sup", &first, &agent(), &policy)
+        .unwrap();
+    store
+        .request_approval("approval-new", &second, &agent(), &policy)
+        .unwrap();
+    assert!(matches!(
+        store.reject_approval("approval-sup", &user(), &policy),
+        Err(ApprovalError::IllegalTransition { .. })
+    ));
+    assert_eq!(
+        store.get_approval("approval-sup").unwrap().state,
+        ApprovalState::Superseded { approved_by: None }
+    );
+    assert!(matches!(
+        store.approve_approval("approval-sup", &user(), &policy),
+        Err(ApprovalError::IllegalTransition { .. })
+    ));
+    assert_eq!(
+        store.get_approval("approval-sup").unwrap().state,
+        ApprovalState::Superseded { approved_by: None }
+    );
+
+    let refused = refused_events(&store);
+    assert_eq!(refused.len(), 4);
+    assert_refusal_payload(
+        &refused[0],
+        "t1",
+        "approval-rej",
+        "delivery.pull_request_create",
+        "reviewer-1",
+        "illegal_transition",
+    );
+    assert_refusal_payload(
+        &refused[1],
+        "t1",
+        "approval-rej",
+        "delivery.pull_request_create",
+        "reviewer-1",
+        "illegal_transition",
+    );
+    assert_refusal_payload(
+        &refused[2],
+        "t1",
+        "approval-sup",
+        "delivery.pull_request_create",
+        "user-1",
+        "illegal_transition",
+    );
+    assert_refusal_payload(
+        &refused[3],
+        "t1",
+        "approval-sup",
+        "delivery.pull_request_create",
+        "user-1",
+        "illegal_transition",
+    );
+}
+
+#[test]
+fn missing_approval_refusal_writes_no_event() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    let stranger = Actor::User("stranger".into());
+
+    assert_eq!(
+        store.reject_approval("missing", &stranger, &policy),
+        Err(ApprovalError::UnauthorizedActor {
+            actor_id: "stranger".into(),
+        })
+    );
+    assert_eq!(
+        store.reject_approval("missing", &user(), &policy),
+        Err(ApprovalError::NotFound {
+            approval_id: "missing".into(),
+        })
+    );
+    assert!(refused_events(&store).is_empty());
+}
+
+#[test]
+fn refusal_persistence_failure_returns_persistence_error_and_denies_action() {
+    let (directory, store) = new_store();
+    let policy = allowlist();
+    let proposed = delivery_action(25, COMMIT_A);
+    let change = action(26, COMMIT_A, ApprovalActionKind::PolicyChange);
+    let stranger = Actor::User("stranger".into());
+
+    store
+        .request_approval("approval-1", &proposed, &agent(), &policy)
+        .unwrap();
+    create_durable_event_failure_trigger(&directory.path().join("store.sqlite"));
+
+    assert!(matches!(
+        store.reject_approval("approval-1", &stranger, &policy),
+        Err(ApprovalError::Persistence(_))
+    ));
+    assert_eq!(
+        store.get_approval("approval-1").unwrap().state,
+        ApprovalState::Requested
+    );
+    assert!(matches!(
+        store.request_approval("agent-policy", &change, &agent(), &policy),
+        Err(ApprovalError::Persistence(_))
+    ));
+}
