@@ -50,13 +50,6 @@ fn main() {
     {
         std::process::exit(mcp_relay::run(std::env::args_os().skip(1)));
     }
-    // Form B forced-command SSH stdio channel (step 10): runs before local approver/daemon startup.
-    if std::env::args_os()
-        .skip(1)
-        .any(|arg| arg == api::crew_transport::CREW_STDIO_FLAG)
-    {
-        std::process::exit(api::crew_transport::run_cli(std::env::args_os().skip(1)));
-    }
     // shell it starts inherits it, so Homebrew CLIs such as `gh` were "not found".
     if let Some(path) =
         orchestrator_agents::path_with_install_dirs(std::env::var_os("PATH").as_deref())

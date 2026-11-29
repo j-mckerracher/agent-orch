@@ -158,10 +158,6 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "cloud.review_release",
     "cli_permissions.grant",
     "cli_permissions.revoke",
-    "crew_hosts.list",
-    "crew_hosts.register",
-    "crew_hosts.bind",
-    "crew_hosts.revoke",
     "storage.cleanup",
 ];
 

@@ -611,10 +611,6 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "reports.list" | "reports.get" | "reports.inventory" | "reports.relay" => {
             Some(Capability::Coordinator)
         }
-        // Firstmate cutover step 10: user-only remote crew-host management.
-        "crew_hosts.list" | "crew_hosts.register" | "crew_hosts.bind" | "crew_hosts.revoke" => {
-            Some(Capability::Settings)
-        }
         // DPES-1105: clearing history and removing or restoring coordinators. An older
         // daemon does not know this capability, so the desktop disables these actions.
         "conversations.clear"

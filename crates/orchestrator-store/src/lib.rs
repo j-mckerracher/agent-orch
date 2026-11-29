@@ -108,10 +108,7 @@ pub use sqlite_coordinators::{
     CoordinatorError, CoordinatorFact, CoordinatorReport, CoordinatorSummary, CoordinatorTarget,
     NewCoordinatorFact, RoutedRequest,
 };
-pub use sqlite_cutover::{
-    CrewAuditRow, CrewHostBinding, CrewHostRecord, CrewIdempotencyOutcome, InventoryError,
-    ReportInventory,
-};
+pub use sqlite_cutover::{InventoryError, ReportInventory};
 pub use sqlite_delivery::{DeliveryOutcome, DeliveryStepRecord};
 pub use sqlite_grants::{GrantClaimError, GrantError, GrantEvent, GrantEventKind, GrantOutcome};
 pub use sqlite_handoff::{

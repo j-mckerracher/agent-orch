@@ -220,7 +220,7 @@ fn cutover_07_make_cli_access_explicit_for_each_role() {
             "cli": "gh",
             "scope": { "kind": "project", "id": alpha_code },
             "duration": "1d",
-            "idempotency_key": "cut07-gh-proj",
+            "idempotency_key": "grant-1",
         }),
     )
     .unwrap();
@@ -231,7 +231,7 @@ fn cutover_07_make_cli_access_explicit_for_each_role() {
             "cli": "gcloud",
             "scope": { "kind": "machine" },
             "duration": "1h",
-            "idempotency_key": "cut07-gcloud-mach",
+            "idempotency_key": "grant-2",
         }),
     )
     .unwrap();
@@ -265,7 +265,7 @@ fn cutover_07_make_cli_access_explicit_for_each_role() {
     call(
         &api,
         "cli_permissions.revoke",
-        json!({ "grant_id": gcloud_grant_id, "idempotency_key": "cut07-revoke" }),
+        json!({ "grant_id": gcloud_grant_id, "idempotency_key": "revoke-1" }),
     )
     .unwrap();
     let after = api.store.list_cli_grants(false, now + 1, 50).unwrap();

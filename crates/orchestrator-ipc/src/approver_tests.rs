@@ -653,10 +653,6 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "cloud.review_release",
             "cli_permissions.grant",
             "cli_permissions.revoke",
-            "crew_hosts.list",
-            "crew_hosts.register",
-            "crew_hosts.bind",
-            "crew_hosts.revoke",
             "storage.cleanup",
         ]
     );

@@ -721,10 +721,6 @@ impl RpcHandler for DaemonApi {
             "reports.relay" => {
                 self.reports_relay(params, context.negotiated(Capability::OrchestratorActions))
             }
-            "crew_hosts.list" => self.crew_hosts_list(params),
-            "crew_hosts.register" => self.crew_hosts_register(params),
-            "crew_hosts.bind" => self.crew_hosts_bind(params),
-            "crew_hosts.revoke" => self.crew_hosts_revoke(params),
             "pulls.list" => self.pulls_list(params),
             "pulls.refresh" => self.pulls_refresh(params),
             "pulls.feedback" => self.pulls_feedback(params),
@@ -3104,8 +3100,6 @@ mod queue_tests;
 #[path = "api_settings_tests.rs"]
 mod settings_tests;
 
-#[path = "api_crew_transport.rs"]
-pub(crate) mod crew_transport;
 #[cfg(test)]
 #[path = "api_storage_tests.rs"]
 mod storage_tests;
@@ -3141,9 +3135,6 @@ mod cli_grants_tests;
 #[cfg(test)]
 #[path = "api_coordinator_tests.rs"]
 mod coordinator_tests;
-#[cfg(test)]
-#[path = "crew_transport_tests.rs"]
-mod crew_transport_tests;
 #[cfg(test)]
 #[path = "api_decisions_tests.rs"]
 mod decisions_tests;

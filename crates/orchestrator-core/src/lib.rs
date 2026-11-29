@@ -41,7 +41,6 @@ pub mod retry;
 pub mod return_brief;
 pub mod rules;
 pub mod scheduler;
-pub mod ssh_host;
 pub mod standing_grant;
 pub mod supervision;
 pub mod task;
