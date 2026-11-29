@@ -165,6 +165,7 @@ impl DaemonApi {
                     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         api.merge_pending(now_ms);
                         api.pr_create_pending();
+                        api.local_pr_create_pending(now_ms);
                         api.landing_tick(now_ms);
                         api.feedback_tick(now_ms);
                     }));
@@ -467,7 +468,7 @@ impl DaemonApi {
     }
 
     /// Stores what a read found and supersedes the merge cards it outdates.
-    fn store_one(
+    pub(super) fn store_one(
         &self,
         task: &Watched,
         repo: &RepoRef,

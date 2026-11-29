@@ -71,3 +71,39 @@ fn an_unattended_task_is_admitted_when_its_commands_are_ready() {
     let (_directory, api) = new_api();
     submit(&api, "restricted", json!([["git", "--version"]])).unwrap();
 }
+
+/// A Full task whose only command cannot run: an approval no user watched refuses it, as an attended submit
+/// does not, because Full runs unattended under a grant or the orchestrator's own approval.
+#[test]
+fn an_approved_full_task_is_refused_when_a_command_cannot_run_unattended() {
+    let (_directory, api) = new_api();
+    let request: TaskSubmitParams = serde_json::from_value(json!({
+        "idempotency_key": "readiness-approved",
+        "contract": {
+            "execution_target": "local",
+            "project_id": "project-1",
+            "parent_id": null,
+            "objective": "verification readiness",
+            "kind": "Implement",
+            "agent": "codex",
+            "dependencies": [],
+            "verification": {"Commands": {"commands": [["fm782-no-such-tool", "check"]]}},
+            "delivery": "ReportOnly",
+            "autonomy": "WorkspaceWrites",
+            "max_retries": 0,
+            "max_repairs": 0,
+            "permission": "full",
+            "profile": "standard"
+        }
+    }))
+    .unwrap();
+    let Err(RpcError::InvalidParamsDetail(detail)) =
+        api.checked_contract_without_catalog(&request, "readiness-approved", true)
+    else {
+        panic!("expected a readiness refusal");
+    };
+    assert!(detail.contains("`fm782-no-such-tool check`"), "{detail}");
+    assert!(api
+        .checked_contract_without_catalog(&request, "readiness-attended", false)
+        .is_ok());
+}

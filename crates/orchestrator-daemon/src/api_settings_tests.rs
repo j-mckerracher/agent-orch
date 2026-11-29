@@ -540,3 +540,93 @@ fn settings_set_stores_the_retention_group_and_settings_get_returns_it() {
     );
     assert_eq!(get(&api)["retention"], retention);
 }
+
+#[test]
+fn the_unattended_worker_and_auto_pr_settings_round_trip_apply_live_and_survive_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    let defaults = get(&api);
+    assert_eq!(defaults["unattended_pr_tasks"], false);
+    assert_eq!(defaults["unattended_full_permission"], false);
+    assert_eq!(defaults["default_task_permission"], "auto");
+    assert_eq!(
+        defaults["worker_limits"],
+        json!({"max_concurrent_workers": 10, "max_workers_per_project": 10})
+    );
+    assert_eq!(defaults["auto_create_pull_requests"], false);
+
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "worker-1",
+            "unattended_pr_tasks": true,
+            "unattended_full_permission": true,
+            "default_task_permission": "full",
+            "worker_limits": {"max_concurrent_workers": 3, "max_workers_per_project": 2},
+            "auto_create_pull_requests": true,
+        }),
+    )
+    .unwrap();
+    let saved = get(&api);
+    assert_eq!(saved["unattended_pr_tasks"], true);
+    assert_eq!(saved["unattended_full_permission"], true);
+    assert_eq!(saved["default_task_permission"], "full");
+    assert_eq!(
+        saved["worker_limits"],
+        json!({"max_concurrent_workers": 3, "max_workers_per_project": 2})
+    );
+    assert_eq!(saved["auto_create_pull_requests"], true);
+    // The running scheduler takes the new pair at its next pass, with no restart.
+    let limits = api.config.limits.get();
+    assert_eq!(
+        (
+            limits.max_concurrent_workers(),
+            limits.max_workers_per_project()
+        ),
+        (3, 2)
+    );
+    assert_eq!(
+        api.unattended_policy().unwrap(),
+        orchestrator_core::orchestrator_action::UnattendedTaskPolicy {
+            allow_pull_request: true,
+            allow_full_permission: true,
+            default_permission: PermissionLevel::Full,
+        }
+    );
+
+    // A restart reads the saved pair before anything can start a task.
+    drop(api);
+    let restarted = DaemonApi::new(directory.path()).unwrap();
+    let limits = restarted.config.limits.get();
+    assert_eq!(
+        (
+            limits.max_concurrent_workers(),
+            limits.max_workers_per_project()
+        ),
+        (3, 2)
+    );
+    assert_eq!(get(&restarted)["default_task_permission"], "full");
+
+    // Refused before anything is written: Extended is never a default, and a limit is 1 to 64.
+    for (n, fields) in [
+        json!({"default_task_permission": "extended"}),
+        json!({"worker_limits": {"max_concurrent_workers": 0, "max_workers_per_project": 2}}),
+        json!({"worker_limits": {"max_concurrent_workers": 3, "max_workers_per_project": 65}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut params = fields;
+        params["idempotency_key"] = json!(format!("refused-{n}"));
+        assert_eq!(
+            restarted.dispatch("settings.set", params),
+            Err(RpcError::InvalidParams),
+            "case {n}"
+        );
+    }
+    assert_eq!(get(&restarted)["default_task_permission"], "full");
+    assert_eq!(
+        get(&restarted)["worker_limits"],
+        json!({"max_concurrent_workers": 3, "max_workers_per_project": 2})
+    );
+}

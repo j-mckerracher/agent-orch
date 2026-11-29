@@ -5,7 +5,7 @@ import type { Route } from "../../router";
 import { NavLink } from "../../shell/NavLink";
 import { Timestamp } from "../../chat/Timestamp";
 import { CopyButton } from "../../theme";
-import { WAKE_LABEL, isQuiet, isTaskEvent, quietLine, skipText } from "./monitoringModel";
+import { WAKE_LABEL, isQuiet, quietLine, skipText, wakeTaskId } from "./monitoringModel";
 
 /** The page of a task, or null when the app does not hold that task. */
 export type TaskRoute = (taskId: string) => Route | null;
@@ -49,11 +49,12 @@ function stateNote(record: WakeRecord): string | null {
 
 /**
  * One deterministic notice. It is written before any model turn starts, so a failed or skipped turn never hides it.
- * A task event also links to its task, when the app holds that task.
+ * A notice about a task also links to it, when the app holds that task.
  */
 export function WakeNotice({ record, taskRoute }: { record: WakeRecord; taskRoute?: TaskRoute }) {
   const note = stateNote(record);
-  const route = taskRoute && isTaskEvent(record) ? taskRoute(record.subject) : null;
+  const taskId = wakeTaskId(record);
+  const route = taskRoute && taskId ? taskRoute(taskId) : null;
   return (
     <div className="ws-wake ws-wake-item">
       <div role="status" className="ws-wake-body" data-state={record.state}>

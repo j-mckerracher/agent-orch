@@ -20,12 +20,14 @@ use std::fmt;
 use std::io;
 
 use orchestrator_core::landing::{CheckState, MergeMethod, PrObservation, PrState};
+use orchestrator_core::task::TaskState;
 use serde_json::{json, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
 use crate::sqlite_events::append_durable_event;
+use crate::sqlite_ops::encode;
 use crate::{SqliteStore, StoreError};
 
 /// Most required checks one row keeps. More is refused, never cut: a cut could drop a red one.
@@ -40,6 +42,19 @@ const MAX_POLL_FAILURES: i64 = 1_000_000;
 const PULL_REQUEST_COLUMNS: &str = "task_id, project_id, number, branch, base_branch, state, \
      head_sha, mergeable, required_total, required_passed, required_failed, required_unknown, \
      checks_json, title, merged_at, closed_at, observed_ms, changed_ms, poll_failures";
+
+/// Succeeded local tasks that deliver by pull request and have no pull request row, outside archived and discarded
+/// tasks and archived projects. The project's mode is checked by the caller: a project with no saved defaults
+/// takes the machine default, which the query cannot see.
+const LOCAL_PR_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
+     WHERE state = ? AND rowid > ? \
+       AND json_extract(contract_json, '$.delivery') = 'PullRequest' \
+       AND json_extract(contract_json, '$.execution_target') IS NOT 'cloud' \
+       AND archived_at IS NULL \
+       AND id NOT IN (SELECT task_id FROM pull_requests) \
+       AND id NOT IN (SELECT task_id FROM task_discards) \
+       AND project_id NOT IN (SELECT id FROM projects WHERE archived_at IS NOT NULL) \
+     ORDER BY rowid LIMIT ?";
 const MERGE_COLUMNS: &str = "proposal_id, task_id, number, head_sha, method, state, refusal, \
      merge_sha, created_at, updated_at";
 
@@ -565,6 +580,25 @@ impl SqliteStore {
             .fetch_all(&pool)
             .await?;
             rows.iter().map(pull_request_from_row).collect()
+        })
+    }
+
+    /// One page of the local tasks whose pull request may still need creating, in rowid order after
+    /// `after_rowid`. Writes nothing. The caller checks the project's mode, the workspace and the slot.
+    pub fn local_pull_request_task_page(
+        &self,
+        after_rowid: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        let state = encode(&TaskState::Succeeded)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            Ok(sqlx::query_as::<_, (i64, String)>(LOCAL_PR_TASK_PAGE_SQL)
+                .bind(state)
+                .bind(after_rowid)
+                .bind(limit)
+                .fetch_all(&pool)
+                .await?)
         })
     }
 

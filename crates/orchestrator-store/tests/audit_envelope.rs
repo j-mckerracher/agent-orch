@@ -850,6 +850,7 @@ fn stall_wake_record(task: &str) -> NewWakeRecord {
         notice: format!("{task} has run for 3 minutes, over its time limit."),
         needs_model: false,
         stalled_task_id: Some(task.into()),
+        task_id: None,
     }
 }
 

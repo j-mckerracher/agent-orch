@@ -311,6 +311,184 @@ fn a_grant_approved_full_task_is_refused_when_it_runs() {
     assert!(event_kinds(&api, &grant).contains(&GrantEventKind::Stopped));
 }
 
+/// Turns chat pull requests on for a project that delivers by one, so a pull-request proposal is admissible.
+fn chat_pull_requests_on(api: &DaemonApi) {
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            chat_pr_delivery: Some(true),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    api.store
+        .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+            project_id: ALPHA.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution: false,
+        })
+        .unwrap();
+}
+
+/// Sets the user's two unattended switches. The grant reads them at each decision.
+fn allow_unattended(api: &DaemonApi, pull_requests: bool, full: bool) {
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            unattended_pr_tasks: Some(pull_requests),
+            unattended_full_permission: Some(full),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+fn pull_request_task(code: &str) -> String {
+    task_action_with(
+        code,
+        "Open a pull request.",
+        json!({"delivery": "PullRequest"}),
+    )
+}
+
+#[test]
+fn a_grant_runs_a_pull_request_or_full_task_only_when_the_user_allowed_it() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let grant = project_grant(&api, ALPHA, "g-1");
+    chat_pull_requests_on(&api);
+    let held_pull_request = propose(&api, "t1", &pull_request_task(&code));
+    let held_full = propose(
+        &api,
+        "t2",
+        &task_action_with(&code, "Full work.", json!({"permission": "full"})),
+    );
+
+    // Off by default: neither runs and no use is spent. The matcher has tried them, so they wait for the user.
+    assert_eq!(tick(&api).approved, 0);
+    assert_eq!(
+        state_of(&api, &held_pull_request[0]),
+        ProposalState::Pending
+    );
+    assert_eq!(state_of(&api, &held_full[0]), ProposalState::Pending);
+    assert_eq!(uses_used(&api, &grant), 0);
+    assert_eq!(task_count(&api), 0);
+
+    // With the switches on, the proposals made from now on run without a click.
+    allow_unattended(&api, true, true);
+    // Identical pending requests are one card, so the phase-two requests say something else.
+    let pull_request = propose(
+        &api,
+        "t3",
+        &task_action_with(
+            &code,
+            "Open a second pull request.",
+            json!({"delivery": "PullRequest"}),
+        ),
+    );
+    let full = propose(
+        &api,
+        "t4",
+        &task_action_with(&code, "Full work, again.", json!({"permission": "full"})),
+    );
+    assert_eq!(tick(&api).approved, 2);
+    let card = proposal(&api, &pull_request[0]);
+    assert_eq!(
+        card.state,
+        ProposalState::Executed,
+        "{:?} {:?}",
+        card.error_code,
+        card.denial
+    );
+    assert_eq!(state_of(&api, &full[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &grant), 2);
+    assert_eq!(
+        api.store
+            .get(&proposed_task_id(&pull_request[0]))
+            .unwrap()
+            .contract
+            .delivery,
+        orchestrator_core::contract::DeliveryPolicy::PullRequest
+    );
+    assert_eq!(
+        api.store
+            .get(&proposed_task_id(&full[0]))
+            .unwrap()
+            .contract
+            .permission,
+        PermissionLevel::Full
+    );
+    // The proposals held before the switch remain the user's to decide.
+    assert_eq!(
+        state_of(&api, &held_pull_request[0]),
+        ProposalState::Pending
+    );
+    assert_eq!(state_of(&api, &held_full[0]), ProposalState::Pending);
+}
+
+#[test]
+fn a_grant_stops_a_pull_request_the_user_turned_off_before_it_runs() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let grant = project_grant(&api, ALPHA, "g-1");
+    chat_pull_requests_on(&api);
+    allow_unattended(&api, true, false);
+    let ids = propose(&api, "t1", &pull_request_task(&project_code(ALPHA)));
+    claim_only(&api, &ids[0], &grant);
+
+    // The switch goes off after the grant claimed the proposal and before it runs.
+    allow_unattended(&api, false, false);
+    let report = tick(&api);
+
+    assert_eq!(report.reconciled, 1);
+    let refused = proposal(&api, &ids[0]);
+    assert_eq!(refused.state, ProposalState::Failed);
+    assert_eq!(
+        refused.error_code.as_deref(),
+        Some("pull_request_needs_user")
+    );
+    assert_eq!(task_count(&api), 0);
+    assert!(event_kinds(&api, &grant).contains(&GrantEventKind::Stopped));
+}
+
+#[test]
+fn a_grant_judges_an_unnamed_task_at_the_saved_default_level() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let grant = project_grant(&api, ALPHA, "g-1");
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            default_task_permission: Some(PermissionLevel::Full),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    let held = propose(&api, "t1", &task_action(&code, "Unnamed work."));
+
+    // The task names no level, so it takes the saved default, Full, and waits for the user.
+    assert_eq!(tick(&api).approved, 0);
+    assert_eq!(state_of(&api, &held[0]), ProposalState::Pending);
+    assert_eq!(uses_used(&api, &grant), 0);
+
+    allow_unattended(&api, false, true);
+    let ids = propose(&api, "t2", &task_action(&code, "Unnamed work, again."));
+    assert_eq!(tick(&api).approved, 1);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(
+        api.store
+            .get(&proposed_task_id(&ids[0]))
+            .unwrap()
+            .contract
+            .permission,
+        PermissionLevel::Full
+    );
+}
+
 #[test]
 fn a_grant_never_covers_a_never_grantable_kind() {
     let (_directory, api) = new_api();
@@ -980,7 +1158,8 @@ fn a_transient_grant_read_error_leaves_the_approved_proposal_for_a_retry() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
-    let grant = project_grant(&api, ALPHA, "g-1");
+    // The forced-error set is process-wide and keyed by the grant id, so this grant has a key no other test uses.
+    let grant = project_grant(&api, ALPHA, "g-forced-read");
     let first = propose(&api, "t1", &task_action(&code, "First."));
     claim_only(&api, &first[0], &grant);
 

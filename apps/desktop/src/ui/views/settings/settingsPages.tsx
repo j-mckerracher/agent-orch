@@ -23,6 +23,7 @@ import { RulesSection } from "./RulesSection";
 import { StorageSection } from "./StorageSection";
 import { SupervisionSections } from "./SupervisionSection";
 import { WorkClassesSection } from "./WorkClassesSection";
+import { WorkerLimitsSection } from "./WorkerLimitsSection";
 import type { SettingsModel } from "./useSettings";
 
 export interface SettingsPageDef {
@@ -37,7 +38,7 @@ const Notifications = () => <NotificationsSection client={useServices().notifica
 
 export const PAGES: readonly SettingsPageDef[] = [
   { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },
-  { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, SupervisionSections] },
+  { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, WorkerLimitsSection, SupervisionSections] },
   { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, GrantsSection] },
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
@@ -64,9 +65,15 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "limits", label: "Machine load limits", keywords: "cpu memory disk busy percent" },
   { page: "limits", label: "Checks on running work", keywords: "supervision interval wake stuck" },
   { page: "limits", label: "Automatic replies", keywords: "wake replies per hour per day token budget" },
+  { page: "limits", label: "Max concurrent workers", keywords: "worker agents parallel tasks at once cap" },
+  { page: "limits", label: "Max workers per project", keywords: "worker agents project cap" },
   { page: "permissions", label: "Let the orchestrator act on its own", keywords: "autonomy autonomous actions" },
   { page: "permissions", label: "Propose tasks that end in a pull request", keywords: "chat delivery" },
   { page: "permissions", label: "Read-only task tools in chat", keywords: "mcp" },
+  { page: "permissions", label: "Run pull-request tasks without asking", keywords: "unattended autonomous standing approval" },
+  { page: "permissions", label: "Run full-permission tasks without asking", keywords: "unattended autonomous standing approval full" },
+  { page: "permissions", label: "Automatically create GitHub pull requests when workers finish", keywords: "auto push branch open pr" },
+  { page: "permissions", label: "Default worker permission", keywords: "restricted auto full level new tasks" },
   { page: "permissions", label: "CLI permissions", keywords: "cli gh aws gcloud az kubectl terraform grant approve duration" },
   { page: "permissions", label: "Standing approvals", keywords: "grants revoke add merge" },
   { page: "orchestrator", label: "Orchestrator rules", keywords: "rules instructions prompt system behavior" },

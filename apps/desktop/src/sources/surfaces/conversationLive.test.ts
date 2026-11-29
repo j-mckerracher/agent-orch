@@ -773,4 +773,23 @@ describe("wake mapping", () => {
       }),
     ).toMatchObject({ event: "brand_new_event", state: "waiting_room", skipReason: "limit_weekly", anchorSequence: 41 });
   });
+
+  it("conversation_live_maps_a_wake_records_task_id_and_reads_a_missing_one_as_null", () => {
+    const wire = {
+      id: "wake-2",
+      event: "task_failed",
+      subject: "t-1",
+      notice: "n",
+      state: "handled",
+      outcome: "replied",
+      skip_reason: null,
+      turn_id: null,
+      anchor_sequence: 1,
+      notify: true,
+      seen: false,
+      created_at: "x",
+    };
+    expect(mapWakeRecord({ ...wire, task_id: "task-1" }).taskId).toBe("task-1");
+    expect(mapWakeRecord(wire).taskId).toBeNull();
+  });
 });

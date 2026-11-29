@@ -45,11 +45,13 @@ use std::time::Instant;
 use orchestrator_core::load_gate::{
     LoadLimits, LoadMeter, LoadStatus, Reading, Unknown, MIN_LIMIT, OFF,
 };
+use orchestrator_core::orchestrator_action::UnattendedTaskPolicy;
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::policy_layers::PolicyDefaults;
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_store::{
     DispatchDefaults, LoadPatch, McpPatch, OrchestratorSettings, SettingsPatch, SupervisionPatch,
-    WakeLimitsPatch,
+    WakeLimitsPatch, WorkerLimits,
 };
 use serde::Deserializer;
 
@@ -114,6 +116,45 @@ struct SetParams {
     /// The retention settings (DPES-1220). The group replaces every field, so it names them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retention: Option<RetentionParams>,
+    /// Migration 0101: a standing grant may run a pull-request task unattended. Off by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unattended_pr_tasks: Option<bool>,
+    /// Migration 0101: a standing grant may run a Full-permission task unattended. Off by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unattended_full_permission: Option<bool>,
+    /// Migration 0101: the level a task takes when its request names none: `restricted`, `auto` or
+    /// `full`. `extended` is refused, so no default can start a task at a level the user did not name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_task_permission: Option<String>,
+    /// Migration 0101: the most workers running at once, machine-wide and per project. Each 1 to 64.
+    /// The group names both fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_limits: Option<WorkerLimitsParams>,
+    /// Migration 0101: a local task on a pull-request project opens its pull request when it succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_create_pull_requests: Option<bool>,
+}
+
+/// The worker limits group of `settings.set` (migration 0101). It names both fields, so a partial
+/// group cannot quietly reset the other. Each is 1 to 64; anything else is `InvalidParams`.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WorkerLimitsParams {
+    max_concurrent_workers: u32,
+    max_workers_per_project: u32,
+}
+
+impl WorkerLimitsParams {
+    fn validated(self) -> Result<WorkerLimits, RpcError> {
+        let in_range = |value: u32| (1..=64).contains(&value);
+        if !in_range(self.max_concurrent_workers) || !in_range(self.max_workers_per_project) {
+            return Err(RpcError::InvalidParams);
+        }
+        Ok(WorkerLimits {
+            max_concurrent_workers: self.max_concurrent_workers,
+            max_workers_per_project: self.max_workers_per_project,
+        })
+    }
 }
 
 /// RPC-boundary form of [`RetentionSettings`] requiring all eleven keys (including nullable ones)
@@ -336,6 +377,25 @@ impl DaemonApi {
         self.settings_body()
     }
 
+    /// What the saved settings let an unattended run start without a click (migration 0101). Read at
+    /// each decision, so a change applies to the next one.
+    pub(super) fn unattended_policy(&self) -> Result<UnattendedTaskPolicy, RpcError> {
+        Ok(self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .unattended_task_policy())
+    }
+
+    /// The level a task takes when its request names none (migration 0101).
+    pub(super) fn default_task_permission(&self) -> Result<PermissionLevel, RpcError> {
+        Ok(self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .default_task_permission)
+    }
+
     pub(super) fn settings_set(&self, params: Value) -> Result<Value, RpcError> {
         let request: SetParams = parse_params(params)?;
         if let Some(reply) = idempotency::replay(
@@ -357,6 +417,11 @@ impl DaemonApi {
             && request.autonomous_actions.is_none()
             && request.orchestrator_rules.is_none()
             && request.retention.is_none()
+            && request.unattended_pr_tasks.is_none()
+            && request.unattended_full_permission.is_none()
+            && request.default_task_permission.is_none()
+            && request.worker_limits.is_none()
+            && request.auto_create_pull_requests.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -372,6 +437,18 @@ impl DaemonApi {
         if let Some(mcp) = &request.mcp {
             mcp.validate()?;
         }
+        // Extended is never a default: the boundary refuses it before anything is written.
+        let default_task_permission = match request.default_task_permission.as_deref() {
+            None => None,
+            Some(text) => match PermissionLevel::parse(text) {
+                Some(level) if level != PermissionLevel::Extended => Some(level),
+                _ => return Err(RpcError::InvalidParams),
+            },
+        };
+        let worker_limits = request
+            .worker_limits
+            .map(WorkerLimitsParams::validated)
+            .transpose()?;
         let retention = request
             .retention
             .map(RetentionParams::into_validated)
@@ -467,6 +544,11 @@ impl DaemonApi {
                     autonomous_actions: request.autonomous_actions,
                     orchestrator_rules: orchestrator_rules.clone(),
                     retention,
+                    unattended_pr_tasks: request.unattended_pr_tasks,
+                    unattended_full_permission: request.unattended_full_permission,
+                    default_task_permission,
+                    worker_limits,
+                    auto_create_pull_requests: request.auto_create_pull_requests,
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));
@@ -512,6 +594,28 @@ impl DaemonApi {
                 if request.retention.is_some() {
                     fields.push(("retention", "updated".to_owned()));
                 }
+                if let Some(value) = request.unattended_pr_tasks {
+                    fields.push(("unattended_pr_tasks", value.to_string()));
+                }
+                if let Some(value) = request.unattended_full_permission {
+                    fields.push(("unattended_full_permission", value.to_string()));
+                }
+                if let Some(value) = request.auto_create_pull_requests {
+                    fields.push(("auto_create_pull_requests", value.to_string()));
+                }
+                if let Some(level) = default_task_permission {
+                    fields.push(("default_task_permission", level.as_str().to_owned()));
+                }
+                if let Some(limits) = worker_limits {
+                    fields.push((
+                        "max_concurrent_workers",
+                        limits.max_concurrent_workers.to_string(),
+                    ));
+                    fields.push((
+                        "max_workers_per_project",
+                        limits.max_workers_per_project.to_string(),
+                    ));
+                }
                 // The log names the change or byte length, never the raw user text.
                 if let Some(rules) = &orchestrator_rules {
                     let change = match rules {
@@ -556,6 +660,13 @@ impl DaemonApi {
         if load_changed {
             self.config.load.set_limits(saved.load);
         }
+        // The store holds the limits; the scheduler reads the copy here, so a write that failed
+        // above changes nothing (see `settings_set`).
+        let limits = saved
+            .worker_limits
+            .scheduler_limits()
+            .map_err(map_store_error)?;
+        self.config.limits.set(limits);
         self.log_change(fields);
         self.settings_body()
     }
@@ -601,6 +712,14 @@ impl DaemonApi {
             "autonomous_actions": settings.autonomous_actions,
             "orchestrator_rules": settings.orchestrator_rules,
             "retention": settings.retention,
+            "unattended_pr_tasks": settings.unattended_pr_tasks,
+            "unattended_full_permission": settings.unattended_full_permission,
+            "default_task_permission": settings.default_task_permission.as_str(),
+            "worker_limits": {
+                "max_concurrent_workers": settings.worker_limits.max_concurrent_workers,
+                "max_workers_per_project": settings.worker_limits.max_workers_per_project,
+            },
+            "auto_create_pull_requests": settings.auto_create_pull_requests,
         }))
     }
 }

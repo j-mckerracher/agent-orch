@@ -46,7 +46,7 @@ const HINT: Record<SupervisionField, string> = {
   wallMinutes: `Whole number from ${WALL_MINUTES_MIN} to ${WALL_MINUTES_MAX}.`,
 };
 
-function Field({
+export function Field({
   label,
   hint,
   extraHint,
@@ -101,14 +101,14 @@ function Field({
 }
 
 /** The reason Save is off for lack of a connection or approver, else null. */
-function useLockReason(model: SettingsModel): { locked: boolean; reason: string | null } {
+export function useLockReason(model: SettingsModel): { locked: boolean; reason: string | null } {
   const gate = useGate();
   const locked = model.live && !(gate.connected && gate.connection.approver);
   if (model.live && !gate.connected) return { locked, reason: NOT_CONNECTED_REASON };
   return { locked, reason: locked ? APPROVER_REQUIRED_NOTICE : null };
 }
 
-function Section({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
+export function Section({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className="settings-section">

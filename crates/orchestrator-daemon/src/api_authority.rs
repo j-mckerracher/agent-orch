@@ -28,7 +28,7 @@
 //! [`ActionAuthority::Autonomous`]: orchestrator_core::orchestrator_action::ActionAuthority
 
 use orchestrator_core::orchestrator_action::{
-    autonomy_check, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
+    autonomy_check_with, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger,
@@ -59,8 +59,8 @@ impl DaemonApi {
     /// Runs, for one completed turn, each of `proposals` the bounds allow, in block order, and
     /// returns how many it approved. A card it does not run stays pending for the user.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
-        match self.store.orchestrator_settings() {
-            Ok(settings) if settings.autonomous_actions => {}
+        let policy = match self.store.orchestrator_settings() {
+            Ok(settings) if settings.autonomous_actions => settings.unattended_task_policy(),
             Ok(_) => return 0,
             Err(_) => {
                 self.config
@@ -68,7 +68,7 @@ impl DaemonApi {
                     .warn(LOG, "autonomy_settings_unread", &[]);
                 return 0;
             }
-        }
+        };
         let from_user = match self.turn_authority(turn_id) {
             Ok(Some(from_user)) => from_user,
             Ok(None) => return 0,
@@ -109,7 +109,7 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
                 continue;
             };
-            if web_read || autonomy_check(&action, from_user, ran).is_err() {
+            if web_read || autonomy_check_with(&action, from_user, ran, policy).is_err() {
                 continue;
             }
             match self.inside_bounds(&action) {
@@ -251,7 +251,7 @@ impl DaemonApi {
     }
 
     /// The restart path's check of a proposal the orchestrator approved: the switch is still on,
-    /// the turn still has authority and the action still passes [`autonomy_check`]. The turn
+    /// the turn still has authority and the action still passes [`autonomy_check_with`]. The turn
     /// cap is not counted again here. `Some(code)` fails the proposal with that code.
     pub(super) fn autonomous_refusal(
         &self,
@@ -279,9 +279,11 @@ impl DaemonApi {
         if web_read && action.authority() != ActionAuthority::UserWord {
             return Ok(Some(AutonomyRefusal::WebContentRead.code()));
         }
-        Ok(autonomy_check(&action, from_user, 0)
-            .err()
-            .map(|refusal| refusal.code()))
+        Ok(
+            autonomy_check_with(&action, from_user, 0, settings.unattended_task_policy())
+                .err()
+                .map(|refusal| refusal.code()),
+        )
     }
 
     /// The message of the user turn `turn_id`, verbatim, when a user message opened it and it read

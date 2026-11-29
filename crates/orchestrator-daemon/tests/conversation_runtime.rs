@@ -3498,21 +3498,16 @@ fn a_scripted_task_propose_block_becomes_a_pending_card_with_project_name_and_fi
         .unwrap();
     assert!(!card.to_string().contains(root), "{card}");
 
-    // Only the agent's choices appear. The envelope and the daemon fix autonomy,
-    // verification, permission and the attempt limits.
+    // Only the agent's choices appear. The envelope and the daemon fix autonomy, verification and the limits.
     let params = &card["params"];
     assert_eq!(params["project"], code.as_str(), "{card}");
     assert_eq!(params["objective"], TASK_OBJECTIVE, "{card}");
     assert_eq!(params["agent"], "codex", "{card}");
     assert_eq!(params["task_kind"], "Implement", "{card}");
     assert_eq!(params["delivery"], "LocalReview", "{card}");
-    for fixed in [
-        "autonomy",
-        "verification",
-        "permission",
-        "max_retries",
-        "max_repairs",
-    ] {
+    // The saved default level is written in, so the card shows the level the task will run at.
+    assert_eq!(params["permission"], "auto", "{card}");
+    for fixed in ["autonomy", "verification", "max_retries", "max_repairs"] {
         assert!(params.get(fixed).is_none(), "{fixed} is in {card}");
     }
 

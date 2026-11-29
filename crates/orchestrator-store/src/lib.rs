@@ -140,7 +140,7 @@ pub use sqlite_review::{
 };
 pub use sqlite_settings::{
     AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings, OrchestratorSettings,
-    SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch,
+    SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch, WorkerLimits,
 };
 pub use sqlite_supervision::{RunningAttempt, ScopeLoad, TaskWakeFacts};
 pub use sqlite_turn_links::{PullRequestLink, MAX_TURN_LINKS};

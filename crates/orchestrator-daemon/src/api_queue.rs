@@ -149,7 +149,7 @@ impl DaemonApi {
         let mut snapshot = build_snapshot(
             &reading,
             self.store.store_epoch().map_err(map_store_error)?,
-            self.config.limits,
+            self.config.limits.get(),
             cursor.as_deref(),
             dispatch_blocked,
             self.config.load.start_gate(Instant::now()),
@@ -217,7 +217,7 @@ impl DaemonApi {
                 tasks: &snapshots,
                 last_started_project: cursor.as_deref(),
             },
-            self.config.limits,
+            self.config.limits.get(),
         )
         .map_err(|_| RpcError::Internal)?
         .with_open_questions(&reading.open_questions)

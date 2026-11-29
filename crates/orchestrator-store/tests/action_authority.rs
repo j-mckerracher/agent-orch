@@ -277,3 +277,25 @@ fn a_run_with_no_changes_or_delivered_work_does_not_block_the_archive() {
         3
     );
 }
+
+#[test]
+fn an_archived_task_leaves_the_local_pull_request_worker_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    sql(
+        &path,
+        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version) \
+         VALUES ('pr', 'p1', NULL, '\"Succeeded\"', '{\"delivery\":\"PullRequest\"}', 1)",
+        &[],
+    );
+    // Nothing was committed, so the archive is not blocked.
+    add_attempt(&path, "pr", "0");
+    assert_eq!(store.local_pull_request_task_page(0, 10).unwrap().len(), 1);
+
+    store.archive_tasks(&["pr".to_owned()]).unwrap();
+
+    assert!(store
+        .local_pull_request_task_page(0, 10)
+        .unwrap()
+        .is_empty());
+}

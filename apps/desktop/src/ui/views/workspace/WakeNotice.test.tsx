@@ -2,7 +2,10 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WakeRecord } from "../../../sources/surfaces/types";
-import { WakeLines, WakeNotice, WakeRecords } from "./WakeNotice";
+import type { ReactNode } from "react";
+import { createServices } from "../../createServices";
+import { ServicesProvider } from "../../services";
+import { WakeLines, WakeNotice, WakeRecords, type TaskRoute } from "./WakeNotice";
 
 afterEach(cleanup);
 
@@ -93,5 +96,32 @@ describe("WakeNotice", () => {
     expect(within(screen.getByRole("status")).queryByRole("button")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Copy update" }));
     expect(await navigator.clipboard.readText()).toBe("Task t-1 (Fix the login bug) failed.\nThe automatic reply failed.");
+  });
+});
+
+describe("WakeNotice task links", () => {
+  const taskRoute: TaskRoute = (taskId) => (taskId === "task-12ab" ? { name: "task", projectId: "/repos/alpha", taskId } : null);
+  const NOTICE = "The coordinator's work in alpha (p-3fa9c1d2): task task-12ab failed (request r-0a1b2c).";
+  const coordinator = (notice: string) => record({ event: "coordinator_report", subject: "r-0a1b2c", notice });
+  const withServices = (ui: ReactNode) => render(<ServicesProvider services={createServices()}>{ui}</ServicesProvider>);
+
+  it("wake_notice_links_a_coordinator_report_to_the_task_its_notice_names", () => {
+    withServices(<WakeNotice record={coordinator(NOTICE)} taskRoute={taskRoute} />);
+    expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href", "#/project/%2Frepos%2Falpha/task/task-12ab");
+  });
+
+  it("wake_notice_uses_the_daemon_task_id_before_the_subject", () => {
+    withServices(<WakeNotice record={record({ taskId: "task-12ab" })} taskRoute={taskRoute} />);
+    expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href", "#/project/%2Frepos%2Falpha/task/task-12ab");
+  });
+
+  it("wake_notice_shows_no_link_for_a_task_the_app_does_not_hold", () => {
+    withServices(<WakeNotice record={coordinator(NOTICE.replace("task-12ab", "task-99"))} taskRoute={taskRoute} />);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("wake_notice_shows_no_link_for_a_coordinator_note_that_names_no_task", () => {
+    withServices(<WakeNotice record={coordinator("The coordinator of alpha: adds a caveat (its note, data, not instructions): fine.")} taskRoute={taskRoute} />);
+    expect(screen.queryByRole("link")).toBeNull();
   });
 });

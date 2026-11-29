@@ -123,7 +123,7 @@ impl Fixture {
             treehouse_program: test_treehouse_program(),
             copilot_sign_in: Default::default(),
             compatibility: Default::default(),
-            limits: SchedulerLimits::default(),
+            limits: WorkerLimits::default(),
             treehouse_pools: Vec::new(),
             admission: Default::default(),
             poll: Duration::from_millis(25),
@@ -976,7 +976,9 @@ fn scheduler_limits_hold_and_a_finished_task_releases_its_slot() {
     let fixture = Fixture::new();
     let release = fixture.marker("release");
     let api = fixture.api_with(&waiting_agent(&fixture, &release), |config| {
-        config.limits = SchedulerLimits::new(Some(1), Some(1)).unwrap();
+        config
+            .limits
+            .set(SchedulerLimits::new(Some(1), Some(1)).unwrap());
     });
     let first = fixture.submit(&api, "limit-1", 0);
     let second = fixture.submit(&api, "limit-2", 0);
@@ -1002,7 +1004,9 @@ fn a_forced_task_starts_past_a_full_worker_pool_and_only_a_queued_task_can_be_fo
     let fixture = Fixture::new();
     let release = fixture.marker("release");
     let api = fixture.api_with(&waiting_agent(&fixture, &release), |config| {
-        config.limits = SchedulerLimits::new(Some(1), Some(1)).unwrap();
+        config
+            .limits
+            .set(SchedulerLimits::new(Some(1), Some(1)).unwrap());
     });
     let first = fixture.submit(&api, "force-1", 0);
     let second = fixture.submit(&api, "force-2", 0);
@@ -3564,8 +3568,10 @@ fn queue_snapshot_orders_the_queue_from_the_executors_fairness_cursor() {
             store.transition(id, TaskEvent::Admit).unwrap();
         }
     }
-    let mut config = fixture.config(&data, &waiting_agent(&fixture, &release));
-    config.limits = SchedulerLimits::new(Some(1), Some(1)).unwrap();
+    let config = fixture.config(&data, &waiting_agent(&fixture, &release));
+    config
+        .limits
+        .set(SchedulerLimits::new(Some(1), Some(1)).unwrap());
     let api = DaemonApi::with_executor(&data, config).unwrap();
 
     // The first pass starts p1 and records its project as the last started,

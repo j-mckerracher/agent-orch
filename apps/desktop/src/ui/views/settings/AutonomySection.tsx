@@ -1,13 +1,15 @@
 /**
- * Settings > Agent Permissions: three switches that save the moment they are clicked (`autonomous_actions`, `chat_pr_delivery`,
- * `mcp.enabled`). A switch the daemon does not send is left out.
+ * Settings > Agent Permissions: the switches and the default worker permission. Each saves the moment it changes
+ * (`autonomous_actions`, `chat_pr_delivery`, `mcp.enabled`, the unattended and pull-request switches, and
+ * `default_task_permission`). A setting the daemon does not send is left out.
  */
 import { useEffect, useId, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
-import type { GroupsPatch, SettingsSnapshot } from "../../../sources/surfaces/types";
+import type { DefaultTaskPermission, GroupsPatch, SettingsSnapshot } from "../../../sources/surfaces/types";
 import { ActionStatus, useAction } from "../../action";
 import { useGate, useServices } from "../../services";
 import { Disclosure } from "../../theme";
+import { permissionLabel } from "../workspace/permissionLevel";
 import { FIXTURE_SAVE_TEXT, NOT_CONNECTED_REASON, saveFailureText } from "./settingsModel";
 import type { SettingsModel } from "./useSettings";
 
@@ -23,41 +25,62 @@ export const MCP_CONSEQUENCE =
   "When on, the orchestrator chat can look up a task's state and its saved report while it answers. The tools only read; they cannot change anything. Applies from the next message.";
 export const MCP_SAVED_TEXT = "Saved. The next message in the orchestrator chat follows this setting.";
 
-type SwitchKey = "autonomousActions" | "chatPrDelivery" | "mcpEnabled";
+export const UNATTENDED_PR_LABEL = "Run pull-request tasks without asking";
+export const UNATTENDED_PR_CONSEQUENCE =
+  "When this is on, autonomous actions and standing approvals can start a task that ends in a pull request without an approval card. When this is off, each such task waits for your approval.";
+export const UNATTENDED_FULL_LABEL = "Run full-permission tasks without asking";
+export const UNATTENDED_FULL_CONSEQUENCE =
+  "When this is on, autonomous actions and standing approvals can start a task at the Full permission level without an approval card. Full lets the agent run any command and edit any file your account can. When this is off, each such task waits for your approval.";
+export const AUTO_PR_LABEL = "Automatically create GitHub pull requests when workers finish";
+export const AUTO_PR_CONSEQUENCE =
+  "When a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the project's base branch. Turning this on also publishes eligible completed local pull-request tasks already waiting in the backlog, in the same way.";
+export const AUTO_PR_SAVED_TEXT = "Saved. New local tasks follow this setting, and eligible completed local pull-request tasks already waiting in the backlog are published too.";
+export const DEFAULT_PERMISSION_LABEL = "Default worker permission";
+export const DEFAULT_PERMISSION_HINT = "The level a new task starts at when nobody chooses one.";
+export const DEFAULT_PERMISSION_CONSEQUENCE =
+  "Full lets the agent run any command and edit any file your account can, with no sandbox and no approval checks.";
+export const DEFAULT_PERMISSION_SAVED_TEXT = "Saved. New tasks that do not choose a level start at this one.";
+
+/** The settings that save the moment they change: each is a snapshot field with the same name in `GroupsPatch`. */
+type ImmediateKey = "autonomousActions" | "chatPrDelivery" | "mcpEnabled" | "unattendedPrTasks" | "unattendedFullPermission" | "autoCreatePullRequests" | "defaultTaskPermission";
+type ImmediateValue<K extends ImmediateKey> = NonNullable<SettingsSnapshot[K]>;
+type SwitchKey = Exclude<ImmediateKey, "defaultTaskPermission">;
 
 interface SwitchSpec {
   key: SwitchKey;
   label: string;
   hint: string;
   detail: string;
-  savedText: string;
+  savedText: string | ((on: boolean) => string);
 }
 
 const SWITCHES: readonly SwitchSpec[] = [
   { key: "autonomousActions", label: AUTONOMOUS_LABEL, hint: "Starts and retries tasks without asking.", detail: AUTONOMOUS_CONSEQUENCE, savedText: "Saved." },
   { key: "chatPrDelivery", label: CHAT_PR_LABEL, hint: "You still approve each one.", detail: CHAT_PR_CONSEQUENCE, savedText: CHAT_PR_SAVED_TEXT },
   { key: "mcpEnabled", label: MCP_LABEL, hint: "Lets chat look up a task's state and report. Read only.", detail: MCP_CONSEQUENCE, savedText: MCP_SAVED_TEXT },
+  { key: "unattendedPrTasks", label: UNATTENDED_PR_LABEL, hint: "Starts pull-request tasks without a card.", detail: UNATTENDED_PR_CONSEQUENCE, savedText: "Saved. New tasks follow this setting." },
+  { key: "unattendedFullPermission", label: UNATTENDED_FULL_LABEL, hint: "Starts Full tasks without a card.", detail: UNATTENDED_FULL_CONSEQUENCE, savedText: "Saved. New tasks follow this setting." },
+  { key: "autoCreatePullRequests", label: AUTO_PR_LABEL, hint: "Opens pull requests for new tasks and for completed tasks already waiting in the backlog.", detail: AUTO_PR_CONSEQUENCE, savedText: (on) => (on ? AUTO_PR_SAVED_TEXT : "Saved. New local tasks follow this setting.") },
 ];
 
-function SwitchRow({ model, snapshot, spec }: { model: SettingsModel; snapshot: SettingsSnapshot; spec: SwitchSpec }) {
+/**
+ * One setting that saves the moment it changes. The value being saved shows at once, and the daemon's answer shows until
+ * the page reads a newer snapshot. A change while one is saving is refused and says so.
+ */
+function useImmediateSave<K extends ImmediateKey>(model: SettingsModel, snapshot: SettingsSnapshot, key: K, savedText: string | ((next: ImmediateValue<K>) => string)) {
   const { surfaces } = useServices();
   const gate = useGate();
-  const id = useId();
-  const saved = snapshot[spec.key];
-  // The value being saved, shown at once; and what the daemon answered, until the page reads a newer snapshot.
-  const [pending, setPending] = useState<boolean | null>(null);
-  const [fresh, setFresh] = useState<boolean | null>(null);
+  const [pending, setPending] = useState<ImmediateValue<K> | null>(null);
+  const [fresh, setFresh] = useState<ImmediateValue<K> | null>(null);
   const [refused, setRefused] = useState(false);
   const action = useAction();
   useEffect(() => setFresh(null), [snapshot]);
-  if (saved === undefined) return null;
-
-  const checked = pending ?? fresh ?? saved;
+  const saved = snapshot[key];
   const locked = model.live && !(gate.connected && gate.connection.approver);
   const blocked = model.live && !gate.connected ? NOT_CONNECTED_REASON : locked ? APPROVER_REQUIRED_NOTICE : null;
 
-  // A flip while one is saving is refused and says so; the switch keeps its focus, so it is aria-disabled, not disabled.
-  const change = (next: boolean) => {
+  // A flip while one is saving is refused and says so; the control keeps its focus, so it is aria-disabled, not disabled.
+  const change = (next: ImmediateValue<K>) => {
     if (action.pending) {
       setRefused(true);
       return;
@@ -67,11 +90,11 @@ function SwitchRow({ model, snapshot, spec }: { model: SettingsModel; snapshot: 
     void action.run("Saving…", async () => {
       setPending(next);
       try {
-        const receipt = await surfaces.settings.setGroups({ [spec.key]: next } as GroupsPatch);
+        const receipt = await surfaces.settings.setGroups({ [key]: next } as GroupsPatch);
         if (receipt.simulated) return { kind: "fixture", text: FIXTURE_SAVE_TEXT };
-        setFresh(receipt.snapshot[spec.key] ?? next);
+        setFresh((receipt.snapshot[key] ?? next) as ImmediateValue<K>);
         model.reload();
-        return { kind: "saved", text: spec.savedText };
+        return { kind: "saved", text: typeof savedText === "function" ? savedText(next) : savedText };
       } catch (error) {
         throw new Error(saveFailureText(asDaemonError(error)));
       } finally {
@@ -80,6 +103,14 @@ function SwitchRow({ model, snapshot, spec }: { model: SettingsModel; snapshot: 
     });
   };
 
+  return { saved, shown: pending ?? fresh ?? saved, locked, blocked, action, refused, change };
+}
+
+function SwitchRow({ model, snapshot, spec }: { model: SettingsModel; snapshot: SettingsSnapshot; spec: SwitchSpec }) {
+  const id = useId();
+  const { saved, shown, locked, blocked, action, refused, change } = useImmediateSave(model, snapshot, spec.key, spec.savedText);
+  if (saved === undefined) return null;
+
   return (
     <div className="settings-switch">
       <div className="settings-field">
@@ -87,7 +118,7 @@ function SwitchRow({ model, snapshot, spec }: { model: SettingsModel; snapshot: 
           id={id}
           type="checkbox"
           role="switch"
-          checked={checked}
+          checked={shown}
           disabled={locked}
           aria-disabled={action.pending || undefined}
           aria-busy={action.pending || undefined}
@@ -109,14 +140,56 @@ function SwitchRow({ model, snapshot, spec }: { model: SettingsModel; snapshot: 
   );
 }
 
+const DEFAULT_PERMISSION_LEVELS: readonly DefaultTaskPermission[] = ["restricted", "auto", "full"];
+
+/** The default worker permission: a selector that saves when it changes. Shown only when the daemon sends the setting. */
+function DefaultPermissionRow({ model, snapshot }: { model: SettingsModel; snapshot: SettingsSnapshot }) {
+  const id = useId();
+  const { saved, shown, locked, blocked, action, refused, change } = useImmediateSave(model, snapshot, "defaultTaskPermission", DEFAULT_PERMISSION_SAVED_TEXT);
+  if (saved === undefined) return null;
+
+  return (
+    <div className="settings-row">
+      <label htmlFor={id}>{DEFAULT_PERMISSION_LABEL}</label>
+      <div className="settings-field">
+        <select
+          id={id}
+          value={shown}
+          disabled={locked}
+          aria-disabled={action.pending || undefined}
+          aria-busy={action.pending || undefined}
+          aria-describedby={`${id}-hint`}
+          onChange={(event) => change(event.target.value as DefaultTaskPermission)}
+        >
+          {DEFAULT_PERMISSION_LEVELS.map((level) => (
+            <option key={level} value={level}>
+              {permissionLabel(level)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p id={`${id}-hint`} className="settings-hint">
+        {DEFAULT_PERMISSION_HINT}
+      </p>
+      {blocked !== null && <p className="settings-reason">{blocked}</p>}
+      <Disclosure summary="Details">
+        <p className="settings-hint">{DEFAULT_PERMISSION_CONSEQUENCE}</p>
+      </Disclosure>
+      <ActionStatus action={action} />
+      {refused && action.pending && <p className="settings-hint">Still saving the last change. Change it again when this finishes.</p>}
+    </div>
+  );
+}
+
 export function AutonomySection({ model }: { model: SettingsModel }) {
   const snapshot = model.load.status === "ready" ? model.load.snapshot : null;
-  if (snapshot === null || SWITCHES.every((spec) => snapshot[spec.key] === undefined)) return null;
+  if (snapshot === null || (SWITCHES.every((spec) => snapshot[spec.key] === undefined) && snapshot.defaultTaskPermission === undefined)) return null;
   return (
     <section aria-label="Autonomy switches" className="settings-section">
       {SWITCHES.map((spec) => (
         <SwitchRow key={spec.key} model={model} snapshot={snapshot} spec={spec} />
       ))}
+      <DefaultPermissionRow model={model} snapshot={snapshot} />
     </section>
   );
 }

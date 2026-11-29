@@ -34,7 +34,7 @@ const BRANCH: &str = "moa/cloud-candidate";
 const JIRA: &str = "DPES-880";
 const CHECK_APPROVAL: &str = "candidate-check-1";
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/nonexistent-git-global")
@@ -51,7 +51,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-fn commit(dir: &Path, file: &str, contents: &str) -> String {
+pub(super) fn commit(dir: &Path, file: &str, contents: &str) -> String {
     fs::write(dir.join(file), contents).unwrap();
     git(dir, &["add", file]);
     git(dir, &["commit", "-q", "-m", file]);
