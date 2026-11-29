@@ -115,10 +115,12 @@ pub(crate) enum WakeRoute {
     OneShot,
 }
 
-/// The route of a wake of `kind`. A failure, a stall, a decision, a block, a routed request and a
-/// coordinator report join the session. A delivery, a scout report, a candidate and a routine
-/// check run one-shot at Restricted, as they always did. A notice-only kind never starts a turn,
-/// so its route is unused. The match has no wildcard arm: a new kind must choose its route here.
+/// The route of a wake of `kind`. A failure, a stall, a routed request and a coordinator report
+/// join the session. A worker wait, a delivery, a scout report, a candidate and a routine check
+/// run one-shot at Restricted. A worker wait is never in a session batch: its note is agent text,
+/// which a turn reads at Restricted only, so it would take the session from every other record in
+/// its batch. A notice-only kind never starts a turn, so its route is unused. The match has no
+/// wildcard arm: a new kind must choose its route here.
 pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
     match kind {
         WakeKind::TaskFailed
@@ -126,13 +128,13 @@ pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
         | WakeKind::ProposalWaiting
         | WakeKind::SignInNeeded
         | WakeKind::AgentFailing
-        | WakeKind::WorkerNeedsDecision
-        | WakeKind::WorkerBlocked
         | WakeKind::RoutedRequest
         | WakeKind::CoordinatorReport => WakeRoute::Session,
         WakeKind::DeliveryWaiting
         | WakeKind::ScoutReportReady
         | WakeKind::CandidateReady
+        | WakeKind::WorkerNeedsDecision
+        | WakeKind::WorkerBlocked
         | WakeKind::WorkCheck
         | WakeKind::DaemonStart => WakeRoute::OneShot,
     }

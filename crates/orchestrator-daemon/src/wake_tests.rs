@@ -3265,8 +3265,8 @@ fn every_wake_kind_has_a_route() {
         (WakeKind::ScoutReportReady, OneShot),
         (WakeKind::AgentFailing, Session),
         (WakeKind::CandidateReady, OneShot),
-        (WakeKind::WorkerNeedsDecision, Session),
-        (WakeKind::WorkerBlocked, Session),
+        (WakeKind::WorkerNeedsDecision, OneShot),
+        (WakeKind::WorkerBlocked, OneShot),
         (WakeKind::RoutedRequest, Session),
         (WakeKind::CoordinatorReport, Session),
     ];
@@ -3316,6 +3316,62 @@ fn a_mixed_window_runs_its_first_route_and_defers_the_other() {
         records_of(&f, WakeKind::TaskFailed)[0].state,
         WakeState::Running
     );
+}
+
+const FIRST_NOTE: &str = "Which store should hold the wake ledger, SQLite or Postgres?";
+const SECOND_NOTE: &str = "Which cache should the scout reuse, memory or disk?";
+
+/// A task that runs to a worker wait asking `note`. Its wake record comes with the next tick.
+fn worker_waits(f: &Fixture, id: &str, objective: &str, note: &str) {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    run_task(f, id, objective);
+    f.api
+        .store
+        .record_status_events(
+            id,
+            &format!("{id}-a1"),
+            &format!("{id}-s1"),
+            &[(
+                1,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("choice".into()),
+                    note: Some(note.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            id,
+            &format!("{id}-a1"),
+            &format!("{id}-s1"),
+            WaitReason::Decision,
+            &[],
+        )
+        .unwrap();
+}
+
+/// A worker wait never shares a turn with a session record: its note would take the session from
+/// the failure. The failure waits for a window of its own.
+#[test]
+fn a_worker_wait_never_shares_a_turn_with_a_session_failure() {
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    fail_task(&f, "t-failed", "Fix the signup bug");
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+    assert_eq!(records_of(&f, WakeKind::TaskFailed).len(), 1);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let wait = &records_of(&f, WakeKind::WorkerNeedsDecision)[0];
+    assert_eq!(wait.state, WakeState::Running);
+    let failure = &records_of(&f, WakeKind::TaskFailed)[0];
+    assert_eq!(failure.state, WakeState::Pending, "the other route waits");
+    assert_eq!(failure.batch_id, None);
 }
 
 #[test]
