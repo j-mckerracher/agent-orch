@@ -117,32 +117,39 @@ pub fn single_endpoint(repository: &Repository, remote: &str) -> Result<Option<S
         &["remote", "get-url", "--push", "--all", remote],
         READ_TIMEOUT,
     )?;
-    let rules = rewrite_rules(repository)?;
-    let pinned = fetch.lines().count() == 1 && push == fetch && !rewritten(&fetch, &rules);
+    let prefixes = rewrite_prefixes(repository)?;
+    let pinned = fetch.lines().count() == 1
+        && push == fetch
+        && !prefixes
+            .iter()
+            .any(|prefix| fetch.starts_with(prefix.as_str()));
     Ok(pinned.then_some(fetch))
 }
 
-/// The `insteadOf` and `pushInsteadOf` rules in the repository's configuration, one `key prefix` line each.
-fn rewrite_rules(repository: &Repository) -> Result<String, Error> {
-    match git_bounded(
+/// The prefixes of the `insteadOf` and `pushInsteadOf` rules in the repository's configuration. Git prints
+/// each rule as a NUL-terminated record, `key NEWLINE value`, so a subsection name with a space still parses.
+fn rewrite_prefixes(repository: &Repository) -> Result<Vec<String>, Error> {
+    let records = match git_bounded(
         "remote_rewrites",
         repository.path(),
-        &["config", "--get-regexp", r"^url\..*\.(push)?insteadof$"],
+        &[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^url\..*\.(push)?insteadof$",
+        ],
         READ_TIMEOUT,
     ) {
-        Ok(rules) => Ok(rules),
+        Ok(records) => records,
         // `git config` exits 1 when no key matches, which means there are no rules.
-        Err(Error::Git { status, .. }) if status.code() == Some(1) => Ok(String::new()),
-        Err(error) => Err(error),
-    }
-}
-
-/// Whether a rule rewrites `url`: its prefix is a prefix of the URL.
-fn rewritten(url: &str, rules: &str) -> bool {
-    rules.lines().any(|line| {
-        line.split_once(' ')
-            .is_some_and(|(_, prefix)| !prefix.is_empty() && url.starts_with(prefix))
-    })
+        Err(Error::Git { status, .. }) if status.code() == Some(1) => String::new(),
+        Err(error) => return Err(error),
+    };
+    Ok(records
+        .split('\0')
+        .filter_map(|record| record.split_once('\n').map(|(_, prefix)| prefix.to_owned()))
+        .filter(|prefix| !prefix.is_empty())
+        .collect())
 }
 
 /// The commit the work tree at `worktree` has checked out.
@@ -363,6 +370,26 @@ mod tests {
         set("remote.origin.url", "alias:origin");
         set(&format!("url.{origin}.insteadOf"), "alias:");
         set("url.file:///elsewhere/.pushInsteadOf", &origin);
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
+    }
+
+    #[test]
+    fn a_rewrite_rule_whose_name_has_a_space_still_pins_no_endpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
+        // A subsection name may hold a space. The rule sends pushes to the approved URL somewhere else.
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args([
+                "config",
+                "url.file:///elsewhere with space/.pushInsteadOf",
+                &origin
+            ])
+            .status()
+            .unwrap()
+            .success());
         assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
     }
 
