@@ -275,7 +275,7 @@ impl CopilotAdapter {
             PermissionLevel::Full => {
                 let mut flags = vec!["--allow-all".to_owned()];
                 for cli in &cli_guard.denied_clis {
-                    flags.extend(["--deny-tool".to_owned(), format!("shell({cli})")]);
+                    flags.extend(["--deny-tool".to_owned(), format!("shell({cli}:*)")]);
                 }
                 flags
             }
