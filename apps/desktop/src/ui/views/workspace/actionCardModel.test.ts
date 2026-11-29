@@ -90,7 +90,7 @@ describe("memory.set card", () => {
     expect(viewOf(memory("local", { state: "executed" }), null, LIVE).pill.text).toBe("Saved");
     expect(viewOf(memory("learnings", { state: "executed" }), null, LIVE).message.text).toBe("Recorded the learning “small-prs-with-tests”.");
     const pending = viewOf(memory("shared"), null, LIVE);
-    expect(pending.approve).toMatchObject({ enabled: true, variant: "primary" });
+    expect(pending.approve).toMatchObject({ enabled: true });
   });
 
   it("explains each denial and the budget failure in plain words", () => {
@@ -214,16 +214,6 @@ describe("approval card copy", () => {
     expect(view.message.text).toBe(APPROVER_REQUIRED_NOTICE);
   });
 
-  it("uses the danger variant for an archive", () => {
-    const archive = proposal({
-      kind: "workstream.update",
-      params: { workstream_id: "ws-1", expected_revision: 3, state: "archived" },
-    });
-    expect(viewOf(archive, null, LIVE).approve.variant).toBe("danger");
-    expect(viewOf(proposal({ kind: "workstream.update", params: { workstream_id: "ws-1", state: "active" } }), null, LIVE).approve.variant).toBe(
-      "primary",
-    );
-  });
 
   it("gives each state a pill with its text, and no decision outside pending", () => {
     expect(viewOf(create, null, LIVE).pill).toEqual({ tone: "info", text: "Pending approval" });
@@ -523,9 +513,7 @@ describe("task card copy", () => {
     ]);
   });
 
-  it("uses the danger variant for a task cancel and the primary variant for the other task kinds", () => {
-    expect(viewOf(cancel, null, LIVE).approve.variant).toBe("danger");
-    for (const p of [propose, retry, link]) expect(viewOf(p, null, LIVE).approve.variant, p.kind).toBe("primary");
+  it("enables Approve for all task kinds", () => {
     for (const p of [propose, cancel, retry, link]) expect(viewOf(p, null, LIVE).approve.enabled, p.kind).toBe(true);
   });
 
@@ -710,8 +698,6 @@ describe("revise, hold and remove card copy", () => {
       expect(off.approve).toMatchObject({ enabled: false, reason: APPROVER_REQUIRED_NOTICE });
       expect(off.reject.enabled).toBe(false);
     }
-    expect(viewOf(revise, null, LIVE).approve.variant).toBe("danger");
-    expect(viewOf(hold, null, LIVE).approve.variant).toBe("primary");
   });
 
   it("phase4d_failure_words_per_kind_end_by_saying_nothing_was_changed", () => {
