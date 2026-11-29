@@ -7,7 +7,9 @@
 //! any update to the binding.
 //!
 //! The state machine is `pending -> adopted -> pr_pending -> pr_opened`, and `failed` is reachable
-//! from every open state. The claim, issue and settle shape follows `pull_request_merges`
+//! from every open state. One edge goes back: `pr_pending -> adopted`, which the settle pass takes
+//! when the host shows no pull request and the remote branch is absent or at the candidate. See
+//! migration 0100. The claim, issue and settle shape follows `pull_request_merges`
 //! (`sqlite_pull_requests.rs`): [`SqliteStore::claim_handoff_receipt`] writes `pending`; only the
 //! caller of [`SqliteStore::issue_handoff_pr`] that gets `true` may push and create, and it commits
 //! `pr_pending` BEFORE the remote call; [`SqliteStore::advance_handoff_receipt`] settles. The
@@ -91,7 +93,10 @@ impl HandoffState {
             (self, next),
             (Self::Pending, Self::Adopted | Self::Failed)
                 | (Self::Adopted, Self::PrPending | Self::Failed)
-                | (Self::PrPending, Self::PrOpened | Self::Failed)
+                | (
+                    Self::PrPending,
+                    Self::PrOpened | Self::Failed | Self::Adopted
+                )
         )
     }
 }
