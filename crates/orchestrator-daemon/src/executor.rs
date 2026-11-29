@@ -95,6 +95,28 @@ const LOG: &str = "executor";
 /// Under the data directory, one private directory per Copilot run.
 pub(crate) const COPILOT_RUNS_DIR: &str = "copilot-runs";
 
+/// The scheduler's worker limits, shared by every copy of the launch settings so `settings.set` changes
+/// the limit the executor enforces at its next pass (DPES-1105). The saved pair is read at startup in
+/// `DaemonApi::with_config`.
+#[derive(Clone)]
+pub(crate) struct WorkerLimits(Arc<Mutex<SchedulerLimits>>);
+
+impl Default for WorkerLimits {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(SchedulerLimits::default())))
+    }
+}
+
+impl WorkerLimits {
+    pub(crate) fn get(&self) -> SchedulerLimits {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn set(&self, limits: SchedulerLimits) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = limits;
+    }
+}
+
 /// Launch settings. `*_program` overrides the executable resolved from PATH.
 #[derive(Clone)]
 pub(crate) struct ExecutorConfig {
@@ -118,7 +140,7 @@ pub(crate) struct ExecutorConfig {
     /// the explicit check, and every Copilot run.
     pub(crate) copilot_sign_in: Arc<CopilotSignIn>,
     pub(crate) compatibility: Arc<CompatibilityCache>,
-    pub(crate) limits: SchedulerLimits,
+    pub(crate) limits: WorkerLimits,
     /// Host-resource thresholds checked before each start; all off by default.
     pub(crate) admission: AdmissionConfig,
     pub(crate) poll: Duration,
@@ -496,7 +518,7 @@ impl ExecutorConfig {
             copilot_credit_cap: std::env::var("AGENT_ORCH_COPILOT_CREDIT_CAP").as_deref()
                 == Ok("1"),
             copilot_sign_in: Arc::default(),
-            limits: SchedulerLimits::default(),
+            limits: WorkerLimits::default(),
             // The daemon sets this from the validated environment at startup (main.rs).
             admission: AdmissionConfig::default(),
             poll: Duration::from_millis(500),
@@ -1271,7 +1293,7 @@ impl Inner {
                 tasks: &snapshots,
                 last_started_project: last_started_project.as_deref(),
             },
-            self.config.limits,
+            self.config.limits.get(),
         ) {
             Ok(scheduler) => scheduler,
             Err(error) => {

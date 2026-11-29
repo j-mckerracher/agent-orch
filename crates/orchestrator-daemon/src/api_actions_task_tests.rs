@@ -7,6 +7,7 @@
 //! a real repository belongs in `tests/conversation_runtime.rs`, which runs the fake agent.
 
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
 use orchestrator_core::task::{Attempt, AuditEvent};
 use orchestrator_store::{ConversationTarget, ProposalState};
 
@@ -336,6 +337,49 @@ fn a_submitted_task_takes_the_task_default_unless_the_request_names_a_level() {
     );
     assert_eq!(
         api.store.get(&restricted).unwrap().contract.permission,
+        PermissionLevel::Restricted
+    );
+}
+
+/// A task submitted with no level takes the saved default, which the user sets in settings.
+#[test]
+fn a_submitted_task_takes_the_saved_default_level_when_the_request_names_none() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            default_task_permission: Some(PermissionLevel::Restricted),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    let unnamed = submit_queued(&api, "s-saved", "Saved default.");
+    assert_eq!(
+        api.store.get(&unnamed).unwrap().contract.permission,
+        PermissionLevel::Restricted
+    );
+}
+
+/// A proposal that names no level takes the saved default when the user approves it.
+#[test]
+fn a_proposed_task_takes_the_saved_default_level_when_approved() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            default_task_permission: Some(PermissionLevel::Restricted),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    let ids = propose(
+        &api,
+        "t1",
+        &task_block(&project_code(ALPHA), "Proposed default.", ""),
+    );
+    let result = resolve(&api, &ids[0], "approve", "t1-approve").unwrap();
+    let id = proposed_task_id(&ids[0]);
+    assert_executed(&result, &id);
+    assert_eq!(
+        api.store.get(&id).unwrap().contract.permission,
         PermissionLevel::Restricted
     );
 }

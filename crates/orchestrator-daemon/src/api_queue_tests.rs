@@ -181,8 +181,10 @@ fn queue_snapshot_is_advertised_as_a_capability() {
 
 #[test]
 fn global_cap_blocks_queued_tasks_behind_a_full_worker_pool() {
-    let (_directory, mut api) = new_api();
-    api.config.limits = SchedulerLimits::new(Some(2), Some(5)).unwrap();
+    let (_directory, api) = new_api();
+    api.config
+        .limits
+        .set(SchedulerLimits::new(Some(2), Some(5)).unwrap());
     register(&api, "a");
     register(&api, "b");
     run(&api, "run-1", "a");
@@ -200,8 +202,10 @@ fn global_cap_blocks_queued_tasks_behind_a_full_worker_pool() {
 
 #[test]
 fn project_cap_blocks_only_the_full_project() {
-    let (_directory, mut api) = new_api();
-    api.config.limits = SchedulerLimits::new(Some(4), Some(1)).unwrap();
+    let (_directory, api) = new_api();
+    api.config
+        .limits
+        .set(SchedulerLimits::new(Some(4), Some(1)).unwrap());
     register(&api, "a");
     register(&api, "b");
     run(&api, "run-a", "a");
@@ -410,8 +414,10 @@ fn add_workspace(api: &DaemonApi, id: &str, task_id: &str, path: &str) {
 
 #[test]
 fn limits_are_reported_in_their_own_wire_fields() {
-    let (_directory, mut api) = new_api();
-    api.config.limits = SchedulerLimits::new(Some(3), Some(1)).unwrap();
+    let (_directory, api) = new_api();
+    api.config
+        .limits
+        .set(SchedulerLimits::new(Some(3), Some(1)).unwrap());
 
     let result = snapshot(&api);
 
@@ -480,8 +486,10 @@ fn a_retried_task_is_judged_by_its_newest_workspace() {
 
 #[test]
 fn verifying_tasks_are_in_neither_list_and_hold_no_capacity() {
-    let (_directory, mut api) = new_api();
-    api.config.limits = SchedulerLimits::new(Some(1), Some(1)).unwrap();
+    let (_directory, api) = new_api();
+    api.config
+        .limits
+        .set(SchedulerLimits::new(Some(1), Some(1)).unwrap());
     register(&api, "a");
     run(&api, "verifying-1", "a");
     api.store
@@ -575,8 +583,10 @@ fn consistent_reading_reads_once_when_the_journal_is_still() {
 
 #[test]
 fn a_running_cloud_task_takes_no_local_capacity() {
-    let (_directory, mut api) = new_api();
-    api.config.limits = SchedulerLimits::new(Some(2), Some(5)).unwrap();
+    let (_directory, api) = new_api();
+    api.config
+        .limits
+        .set(SchedulerLimits::new(Some(2), Some(5)).unwrap());
     register(&api, "a");
     run(&api, "local-run", "a");
     cloud_run(&api, "cloud-run", "a");

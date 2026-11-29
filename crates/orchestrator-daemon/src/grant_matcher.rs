@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Condvar, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 
-use orchestrator_core::orchestrator_action::Action;
+use orchestrator_core::orchestrator_action::{Action, UnattendedTaskPolicy};
 use orchestrator_core::standing_grant::{check_kind, GrantScope, StandingGrant};
 use orchestrator_store::{
     ActionProposal, GrantClaimError, ProposalState, ResolveError, WorkstreamStoreError,
@@ -294,7 +294,9 @@ impl DaemonApi {
         let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
             return Ok(false);
         };
-        if !delivery_stays_in_the_envelope(&action) || needs_the_user_card(&action) {
+        let policy = self.unattended_policy().map_err(|_| ())?;
+        if !delivery_stays_in_the_envelope(&action, policy) || needs_the_user_card(&action, policy)
+        {
             return Ok(false);
         }
         let Some(touched) = self.touched(&action)? else {
@@ -490,20 +492,23 @@ impl DaemonApi {
     }
 }
 
-/// A grant covers a task only when its delivery is report-only or a local review: a pull request
-/// widens what the task may do beyond the chat envelope.
-fn delivery_stays_in_the_envelope(action: &Action) -> bool {
+/// A grant covers a task only when its delivery stays in the chat envelope: a report, a local
+/// review, or a pull request the user let run unattended (migration 0101).
+fn delivery_stays_in_the_envelope(action: &Action, policy: UnattendedTaskPolicy) -> bool {
     match action {
-        Action::TaskPropose(propose) => matches!(
-            propose.delivery,
-            DeliveryPolicy::ReportOnly | DeliveryPolicy::LocalReview
-        ),
+        Action::TaskPropose(propose) => match propose.delivery {
+            DeliveryPolicy::ReportOnly | DeliveryPolicy::LocalReview => true,
+            DeliveryPolicy::PullRequest => policy.allow_pull_request,
+        },
         _ => true,
     }
 }
 
-/// A task that needs the user's click whatever grant covers it: a pull request, a level above
-/// Auto, or a work item. The autonomous pass refuses the same proposals.
-fn needs_the_user_card(action: &Action) -> bool {
-    matches!(action, Action::TaskPropose(propose) if propose.card_only_refusal().is_some())
+/// A task that needs the user's click whatever grant covers it: a pull request, a level above Auto,
+/// or a work item, each unless the user allowed it. The autonomous pass refuses the same proposals.
+fn needs_the_user_card(action: &Action, policy: UnattendedTaskPolicy) -> bool {
+    matches!(
+        action,
+        Action::TaskPropose(propose) if propose.card_only_refusal_with(policy).is_some()
+    )
 }

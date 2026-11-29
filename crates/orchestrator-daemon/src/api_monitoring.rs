@@ -198,6 +198,7 @@ pub(super) fn wake_record_wire(record: &WakeRecord) -> Value {
         "outcome": record.outcome.map(WakeOutcome::as_str),
         "skip_reason": record.skip_reason.map(|reason| reason.as_str()),
         "turn_id": record.turn_id,
+        "task_id": record.task_id,
         "anchor_sequence": record.anchor_sequence,
         "notify": notify,
         "seen": record.seen,

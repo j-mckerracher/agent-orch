@@ -5,7 +5,7 @@
 //! Updated: 2026-11-08T12:21:37-07:00.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
+use orchestrator_core::permission::PermissionLevel;
 
 use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
 use crate::executor::{
@@ -127,6 +127,9 @@ pub(crate) struct DaemonApi {
     /// The pull request worker's in-memory state: retry windows, repeated refusals and the default
     /// branch of each project. Never held across a remote call.
     pr_create: Mutex<pr_create::PrCreateState>,
+    /// The local pull request worker's in-memory state: when each task may be tried again, and the
+    /// refusal it last met. Never held across a remote call.
+    local_pr: Mutex<HashMap<String, local_pr_create::LocalAttempt>>,
     /// The pull request poller and merge worker: its thread, its signal and its in-memory
     /// schedule. Started by `main`; stopped by `shutdown`.
     landing: landing::LandingState,
@@ -176,7 +179,7 @@ struct TaskSubmission {
     max_repairs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_selection: Option<ModelSelection>,
-    /// The permission level (DPES-1105). Absent means [`TASK_DEFAULT_PERMISSION`], and an
+    /// The permission level (DPES-1105). Absent means the saved default level, and an
     /// absent field is omitted from the request, so its idempotency key is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission: Option<PermissionLevel>,
@@ -379,6 +382,11 @@ impl DaemonApi {
             .orchestrator_settings()
             .map_err(|_| "cannot read orchestrator settings".to_owned())?;
         config.load.set_limits(settings.load);
+        let limits = settings
+            .worker_limits
+            .scheduler_limits()
+            .map_err(|_| "cannot read the worker limits".to_owned())?;
+        config.limits.set(limits);
         let (approval_actor, approval_allowlist) = local_approval_policy()
             .map_err(|_| "cannot initialize local approval policy".to_owned())?;
         let catalog_cache = Arc::new(models::CatalogCache::for_data_dir(
@@ -421,6 +429,7 @@ impl DaemonApi {
             executor: None,
             idempotency_gate: Mutex::new(()),
             pr_create: Mutex::new(pr_create::PrCreateState::default()),
+            local_pr: Mutex::new(HashMap::new()),
             readiness_cache: Mutex::new(verification_readiness::ReadinessCache::default()),
             approval_actor,
             approval_allowlist,
@@ -1040,7 +1049,10 @@ impl DaemonApi {
         budget: Duration,
     ) -> Result<(), RpcError> {
         use orchestrator_agents::cli_compat::{CompatibilityError, Executable};
-        let permission = submission.permission.unwrap_or(TASK_DEFAULT_PERMISSION);
+        let permission = match submission.permission {
+            Some(level) => level,
+            None => self.default_task_permission()?,
+        };
         // An agent without a daemon launcher has no CLI to check, so it is accepted before its
         // executable is looked up or read.
         let status_dir = placeholder_status_dir(&self.config);
@@ -1230,10 +1242,10 @@ impl DaemonApi {
                 &request.contract.project_id,
             )?
             .map_or_else(String::new, |chosen| chosen.value);
-        let permission = request
-            .contract
-            .permission
-            .unwrap_or(TASK_DEFAULT_PERMISSION);
+        let permission = match request.contract.permission {
+            Some(level) => level,
+            None => self.default_task_permission()?,
+        };
         // A level the agent has no task mapping for is refused, so no task is
         // created for it. This includes the task default for an agent with no
         // mapping at any level, such as Pi. Restricted always takes the existing
@@ -2919,6 +2931,8 @@ mod landing_api;
 mod landing_feedback;
 #[path = "api_load.rs"]
 pub(crate) mod load;
+#[path = "local_pr_create.rs"]
+mod local_pr_create;
 #[path = "api_memory.rs"]
 mod memory;
 #[path = "api_models.rs"]
@@ -3032,6 +3046,9 @@ mod landing_merge_tests;
 #[cfg(test)]
 #[path = "api_landing_tests.rs"]
 mod landing_tests;
+#[cfg(test)]
+#[path = "api_local_pr_create_tests.rs"]
+mod local_pr_create_tests;
 #[cfg(test)]
 #[path = "api_memory_tests.rs"]
 mod memory_tests;

@@ -11,8 +11,9 @@ use std::sync::MutexGuard;
 use orchestrator_cloud::submit;
 use orchestrator_core::charter::ReportVerb;
 use orchestrator_core::memory::{self, MemoryKind, MemoryScope};
-use orchestrator_core::orchestrator_action::{Action, AutonomyRefusal, ProposeTask, ReviseTask};
-use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
+use orchestrator_core::orchestrator_action::{
+    Action, AutonomyRefusal, ProposeTask, ReviseTask, UnattendedTaskPolicy,
+};
 use orchestrator_core::task::AuditEvent;
 use orchestrator_core::task_envelope::{check_task, CHAT_TASK_MAX_REPAIRS, CHAT_TASK_MAX_RETRIES};
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
@@ -957,9 +958,11 @@ fn cloud_harness_refused(propose: &ProposeTask) -> bool {
 
 /// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task
 /// proposal can meet one. A grant never starts what the matcher would not have approved.
-fn card_only_code(proposal: &ActionProposal) -> Option<&'static str> {
+fn card_only_code(proposal: &ActionProposal, policy: UnattendedTaskPolicy) -> Option<&'static str> {
     match serde_json::from_str::<Action>(&proposal.params_json) {
-        Ok(Action::TaskPropose(propose)) => propose.card_only_refusal().map(AutonomyRefusal::code),
+        Ok(Action::TaskPropose(propose)) => propose
+            .card_only_refusal_with(policy)
+            .map(AutonomyRefusal::code),
         _ => None,
     }
 }
@@ -1443,7 +1446,7 @@ impl DaemonApi {
         let stop = match grant_id {
             Some(id) => match self.grant_stop_code(id, now_ms)? {
                 Some(code) => Some(code),
-                None => card_only_code(proposal),
+                None => card_only_code(proposal, self.unattended_policy()?),
             },
             None => None,
         };
@@ -2122,6 +2125,10 @@ impl DaemonApi {
             (None, None) => None,
             (None, Some(_)) => return Err(INVALID),
         };
+        let permission = match propose.permission {
+            Some(level) => level,
+            None => self.default_task_permission().map_err(|_| "internal")?,
+        };
         Ok(ProposeExec {
             apply_dispatch_defaults: true,
             submit: TaskSubmitParams {
@@ -2141,7 +2148,7 @@ impl DaemonApi {
                     max_retries: propose.max_retries.unwrap_or(CHAT_TASK_MAX_RETRIES),
                     max_repairs: propose.max_repairs.unwrap_or(CHAT_TASK_MAX_REPAIRS),
                     model_selection,
-                    permission: Some(propose.permission.unwrap_or(TASK_DEFAULT_PERMISSION)),
+                    permission: Some(permission),
                     work_item: propose.work_item.map(|item| item.confirmed()),
                     work_class: propose.work_class,
                     profile: Some(propose.profile.unwrap_or(AssignmentProfile::Standard)),

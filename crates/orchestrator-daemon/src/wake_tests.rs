@@ -3122,6 +3122,12 @@ fn a_coordinator_task_wakes_its_coordinator_and_reaches_global_only_as_a_report(
     let reports = records_of(&f, WakeKind::CoordinatorReport);
     assert_eq!(reports.len(), 1, "{:?}", global_records(&f));
     assert!(reports[0].needs_model);
+    // The record names the task it is about, and the wire the Global conversation reads carries it too.
+    assert_eq!(reports[0].task_id.as_deref(), Some("t-c"));
+    assert_eq!(
+        super::super::monitoring::wake_record_wire(&reports[0])["task_id"],
+        "t-c"
+    );
     assert!(
         reports[0].notice.contains("task t-c failed"),
         "{}",

@@ -384,6 +384,7 @@ impl WakeService {
                 notice: "The daemon restarted. Checking what changed.".to_owned(),
                 needs_model: true,
                 stalled_task_id: None,
+                task_id: None,
             };
             self.record(&settings, &[candidate], now)?;
         }
@@ -728,6 +729,7 @@ impl WakeService {
                 notice: candidate.notice,
                 needs_model: candidate.kind.needs_model(),
                 stalled_task_id: candidate.stalled_task_id,
+                task_id: Some(candidate.task_id),
             });
             return;
         }
@@ -740,6 +742,7 @@ impl WakeService {
             needs_model: candidate.kind.needs_model()
                 && (candidate.kind != WakeKind::ScoutReportReady || scope == GLOBAL_SCOPE),
             stalled_task_id: candidate.stalled_task_id,
+            task_id: Some(candidate.task_id.clone()),
         });
         if scope != GLOBAL_SCOPE {
             out.push(NewWakeRecord {
@@ -751,6 +754,7 @@ impl WakeService {
                 needs_model: candidate.kind == WakeKind::ScoutReportReady,
                 // The workstream record journals the stall; this copy is a notice only.
                 stalled_task_id: None,
+                task_id: Some(candidate.task_id),
             });
         }
     }
@@ -855,6 +859,7 @@ impl WakeService {
                 notice: routed_request_notice(&request.id),
                 needs_model: true,
                 stalled_task_id: None,
+                task_id: None,
             })
             .collect();
         records.extend(reports.iter().map(|report| NewWakeRecord {
@@ -868,6 +873,7 @@ impl WakeService {
             ),
             needs_model: report_needs_model(&report.author, &report.verb),
             stalled_task_id: None,
+            task_id: report.task_id.clone(),
         }));
         let recorded = self.record(settings, &records, now)?;
         let report_ids: Vec<String> = reports.into_iter().map(|report| report.id).collect();
@@ -941,6 +947,7 @@ impl WakeService {
                         notice: work_check_notice(load.work_units),
                         needs_model: true,
                         stalled_task_id: None,
+                        task_id: None,
                     });
                 }
             }
@@ -1068,6 +1075,7 @@ impl WakeService {
                 notice: proposal_notice(&proposal.kind),
                 needs_model: false,
                 stalled_task_id: None,
+                task_id: None,
             })
             .collect();
         self.record(settings, &records, now)
@@ -1348,6 +1356,7 @@ impl WakeService {
                 notice: pause_notice(pause),
                 needs_model: false,
                 stalled_task_id: None,
+                task_id: None,
             })
             .collect();
         self.record(&settings, &notices, now)?;
