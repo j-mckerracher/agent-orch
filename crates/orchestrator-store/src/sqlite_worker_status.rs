@@ -119,6 +119,8 @@ pub struct PendingReply {
     pub question: Option<String>,
     /// The user's words, the reconcile evidence or the message, exactly as stored.
     pub text: String,
+    /// Execution / idempotency key for queued messages, when present.
+    pub message_key: Option<String>,
 }
 
 /// Why the store refused a wait or reply write. Carried inside a `StoreError::Io` of kind
@@ -749,7 +751,7 @@ impl SqliteStore {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             let rows = sqlx::query(
-                "SELECT m.id, m.kind, m.author, m.text AS message, q.question, \
+                "SELECT m.id, m.kind, m.author, m.message_key, m.text AS message, q.question, \
                         (SELECT a.text FROM decision_answers a WHERE a.hold_id = m.question_id \
                           AND a.kind = m.kind ORDER BY a.id LIMIT 1) AS closing \
                  FROM task_messages m LEFT JOIN decision_holds q ON q.id = m.question_id \
@@ -784,6 +786,7 @@ impl SqliteStore {
                         kind,
                         question: row.try_get("question")?,
                         text,
+                        message_key: row.try_get("message_key")?,
                     })
                 })
                 .collect()

@@ -505,22 +505,22 @@ impl Execution {
                 // overwrite or race — pause behind an open decision question quoting both orders
                 // and interrupt a live worker so work stops until the user resolves it once.
                 let pending = api.store.pending_replies(&request.task_id)?;
-                if let Some(existing) = pending.iter().find(|reply| {
-                    matches!(
-                        reply.kind,
-                        orchestrator_store::ReplyKind::Message
-                            | orchestrator_store::ReplyKind::UserMessage
-                    )
-                }) {
-                    if task.state == TaskState::Running {
-                        if let Some(executor) = &api.executor {
-                            executor.interrupt_task(&request.task_id)?;
+                let already_queued = pending.iter().any(|reply| {
+                    reply.message_key.as_deref() == Some(request.idempotency_key.as_str())
+                });
+                if !already_queued {
+                    if let Some(existing) = pending.iter().find(|reply| {
+                        matches!(reply.kind, orchestrator_store::ReplyKind::UserMessage)
+                    }) {
+                        if task.state == TaskState::Running {
+                            if let Some(executor) = &api.executor {
+                                executor.interrupt_task(&request.task_id)?;
+                            }
                         }
-                    }
-                    let qid = question_id(&format!("conflict:{}", request.idempotency_key));
-                    let existing_excerpt: String = existing.text.chars().take(120).collect();
-                    let incoming_excerpt: String = request.text.chars().take(120).collect();
-                    let raised = api
+                        let qid = question_id(&format!("conflict:{}", request.idempotency_key));
+                        let existing_excerpt: String = existing.text.chars().take(120).collect();
+                        let incoming_excerpt: String = request.text.chars().take(120).collect();
+                        let raised = api
                         .ask_inner(
                             &qid,
                             &request.task_id,
@@ -532,7 +532,8 @@ impl Execution {
                             Some("order-conflict"),
                         )
                         .map_err(ActionError::from)?;
-                    return Ok(format!("question:{}", raised.id));
+                        return Ok(format!("question:{}", raised.id));
+                    }
                 }
                 match api.store.queue_task_message(
                     &request.task_id,

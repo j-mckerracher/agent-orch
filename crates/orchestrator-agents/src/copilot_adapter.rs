@@ -752,6 +752,8 @@ mod tests {
                 "mcao(workstreams_list)".to_owned(),
                 "--allow-tool".to_owned(),
                 "mcao(reports_list)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(conversation_messages)".to_owned(),
             ]
         );
     }
