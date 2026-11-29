@@ -528,7 +528,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "sessions.attach"
         | "sessions.detach"
         | "sessions.steer" => Some(Capability::Sessions),
-        "approvals.list" | "approvals.resolve" => Some(Capability::Approvals),
+        "approvals.list" | "approvals.for_task" | "approvals.resolve" => {
+            Some(Capability::Approvals)
+        }
         "workspaces.diff" => Some(Capability::Workspaces),
         "delivery.request" => Some(Capability::Delivery),
         "coordinator.send_message" | "coordinator.propose" | "coordinator.get" => {

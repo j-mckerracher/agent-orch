@@ -8,7 +8,8 @@
 use std::fmt;
 
 use orchestrator_core::approval::{
-    self, Actor, Approval, ApprovalError, ApprovalEvent, ApprovalState, ApproverAllowlist,
+    self, Actor, Approval, ApprovalError, ApprovalEvent, ApprovalState, ApprovalStateKind,
+    ApproverAllowlist,
 };
 use serde_json::Value;
 use sqlx::sqlite::SqliteRow;
@@ -50,6 +51,17 @@ pub struct ChangeRequest {
     pub feedback: String,
     pub requested_by: String,
     pub created_at: String,
+}
+
+/// One approval on a task, as a reviewer reads it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ApprovalDecisionView {
+    pub approval_id: String,
+    /// Journal label of the action kind, for example `delivery.pull_request_create`.
+    pub action_kind: &'static str,
+    pub state: ApprovalStateKind,
+    /// The non-agent identity that approved this action, if one did.
+    pub approved_by: Option<Actor>,
 }
 
 /// A review mutation failed.
@@ -218,6 +230,34 @@ impl SqliteStore {
             .map_err(persistence)?;
             rows.into_iter().map(decode_approval).collect()
         })
+    }
+
+    /// Every approval bound to a task, with the state and approver a reviewer reads.
+    /// A superseded grant keeps its approver, so a reviewer still sees who granted it.
+    pub fn approval_decisions_for_task(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<ApprovalDecisionView>, ApprovalError> {
+        if task_id.is_empty() {
+            return Err(ApprovalError::InvalidTaskId);
+        }
+        Ok(self
+            .approval_records_for_task(task_id)?
+            .into_iter()
+            .map(|approval| {
+                let approved_by = match &approval.state {
+                    ApprovalState::Approved { by } => Some(by.clone()),
+                    ApprovalState::Superseded { approved_by } => approved_by.clone(),
+                    ApprovalState::Requested | ApprovalState::Rejected => None,
+                };
+                ApprovalDecisionView {
+                    approval_id: approval.id,
+                    action_kind: approval.action.kind().label(),
+                    state: approval.state.kind(),
+                    approved_by,
+                }
+            })
+            .collect())
     }
 
     /// Approve a pending action unless the reviewer asked for changes.
