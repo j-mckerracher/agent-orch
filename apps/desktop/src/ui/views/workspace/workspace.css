@@ -546,3 +546,14 @@
 .ws-brief-detail[hidden] {
   display: none;
 }
+
+.ws-routed-in-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-routed-in-head h3 {
+  margin: 0;
+}
