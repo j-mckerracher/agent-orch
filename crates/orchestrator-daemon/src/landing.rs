@@ -154,6 +154,7 @@ impl DaemonApi {
                     let now_ms = crate::executor::unix_now_ms();
                     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         api.merge_pending(now_ms);
+                        api.pr_create_pending();
                         api.landing_tick(now_ms);
                         api.feedback_tick(now_ms);
                     }));

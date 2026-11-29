@@ -110,7 +110,8 @@ pub use sqlite_coordinators::{
 pub use sqlite_delivery::{DeliveryOutcome, DeliveryStepRecord};
 pub use sqlite_grants::{GrantClaimError, GrantError, GrantEvent, GrantEventKind, GrantOutcome};
 pub use sqlite_handoff::{
-    HandoffBinding, HandoffClaim, HandoffError, HandoffReceipt, HandoffState, HANDOFF_PAGE_SIZE,
+    HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState,
+    HANDOFF_PAGE_SIZE,
 };
 pub use sqlite_history::{AuditRecord, ClearOutcome, CoordinatorChange, CoordinatorScope};
 pub use sqlite_holds::{DecisionHold, HoldError, HoldState, HoldSubject};

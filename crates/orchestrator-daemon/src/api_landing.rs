@@ -103,7 +103,7 @@ struct ListParams {
 /// project that happens to hold another repository with that name is refused as well:
 /// refusing too much is the safe side here. A repository renamed on the host is caught by
 /// [`repo_is_tracked`], not here.
-fn is_own_upstream(repo: &RepoRef) -> bool {
+pub(super) fn is_own_upstream(repo: &RepoRef) -> bool {
     repo.name().eq_ignore_ascii_case(OWN_UPSTREAM_REPO_NAME)
         || (repo.owner().eq_ignore_ascii_case(OWN_UPSTREAM_OWNER)
             && repo.name().eq_ignore_ascii_case(OWN_UPSTREAM_REPO_NAME))

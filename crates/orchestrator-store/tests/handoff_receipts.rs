@@ -6,7 +6,11 @@
 
 use std::path::Path;
 
+use orchestrator_core::approval::{
+    Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
+};
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
     VerificationPolicy,
@@ -15,12 +19,12 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::Project;
 use orchestrator_core::task::TaskEvent;
 use orchestrator_store::{
-    HANDOFF_PAGE_SIZE, HandoffBinding, HandoffClaim, HandoffError, HandoffReceipt, HandoffState,
-    SqliteStore, Store, StoreError,
+    HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState,
+    SqliteStore, Store, StoreError, HANDOFF_PAGE_SIZE,
 };
 use serde_json::json;
-use sqlx::Connection;
 use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::Connection;
 
 const PROJECT: &str = "project-cloud";
 const RUN: &str = "run_0123456789abcdef0123456789abcdef";
@@ -197,18 +201,18 @@ fn every_legal_edge_moves_the_receipt_and_bumps_its_version() {
             .unwrap(),
     );
     // Nothing is adopted yet, so no caller may push.
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
+    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
     let adopted = store
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
         .unwrap();
     assert_eq!((adopted.state, adopted.version), (HandoffState::Adopted, 2));
     // Exactly one caller moves adopted to pr_pending and may push and create.
-    assert!(store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
+    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
     let intent = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((intent.state, intent.version), (HandoffState::PrPending, 3));
     let opened = store
-        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::PrOpened, None)
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
         .unwrap();
     assert_eq!((opened.state, opened.version), (HandoffState::PrOpened, 4));
     assert_eq!(opened.binding, binding("cloud-1", RUN, 1));
@@ -232,7 +236,7 @@ fn a_receipt_fails_with_a_reason_from_each_open_state_and_then_stays_failed() {
                 .unwrap();
         }
         if issue {
-            assert!(store.issue_handoff_pr(task, RUN, 1).unwrap());
+            assert!(store.issue_handoff_pr(task, RUN, 1, None).unwrap());
         }
         let failed = store
             .advance_handoff_receipt(
@@ -541,9 +545,9 @@ fn a_task_with_an_open_receipt_takes_no_second_one_and_the_database_refuses_one_
     store
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
         .unwrap();
-    assert!(store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
+    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
     store
-        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::PrOpened, None)
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
         .unwrap();
     let after_open = raw_exec(
         &path,
@@ -648,16 +652,219 @@ fn a_page_of_receipts_is_bounded_and_reads_in_rowid_order() {
         .unwrap();
     assert_eq!(second.len(), 1);
     assert!(second[0].0 > cursor);
-    assert!(
+    assert!(store
+        .handoff_receipt_page(HandoffState::Pending, second[0].0)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .handoff_receipt_page(HandoffState::Failed, 0)
+        .unwrap()
+        .is_empty());
+}
+
+fn pull_request(number: u32) -> HandoffPullRequest {
+    HandoffPullRequest {
+        number,
+        url: format!("https://github.com/acme/widgets/pull/{number}"),
+        repository: "acme/widgets".to_owned(),
+        base_branch: "main".to_owned(),
+        pushed_sha: CANDIDATE.to_owned(),
+    }
+}
+
+/// A cloud receipt in `pr_pending`, the one state that may open a pull request.
+fn pr_pending_receipt(store: &SqliteStore, task: &str) {
+    start_cloud_task(store, task, RUN);
+    claimed(store.claim_handoff_receipt(&binding(task, RUN, 1)).unwrap());
+    store
+        .advance_handoff_receipt(task, RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    assert!(store.issue_handoff_pr(task, RUN, 1, None).unwrap());
+}
+
+#[test]
+fn settling_a_pr_pending_receipt_records_the_pull_request_and_then_stays_settled() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    pr_pending_receipt(&store, "cloud-1");
+    let opened = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
+        .unwrap();
+    assert_eq!(opened.state, HandoffState::PrOpened);
+    assert_eq!(opened.version, 4);
+    assert_eq!(opened.pull_request, Some(pull_request(7)));
+    assert_eq!(
         store
-            .handoff_receipt_page(HandoffState::Pending, second[0].0)
-            .unwrap()
-            .is_empty()
+            .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
+            .unwrap(),
+        opened
     );
-    assert!(
+    let other = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(8))
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&other),
+        Some(HandoffError::IllegalTransition)
+    );
+    let failed = store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Failed, Some("late"))
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&failed),
+        Some(HandoffError::IllegalTransition)
+    );
+}
+
+#[test]
+fn settling_refuses_another_commit_a_forged_url_and_a_receipt_before_pr_pending() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    claimed(
         store
-            .handoff_receipt_page(HandoffState::Failed, 0)
-            .unwrap()
-            .is_empty()
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
     );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    let early = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&early),
+        Some(HandoffError::IllegalTransition)
+    );
+    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    let other_commit = HandoffPullRequest {
+        pushed_sha: OTHER_CANDIDATE.to_owned(),
+        ..pull_request(7)
+    };
+    let unrelated = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &other_commit)
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&unrelated),
+        Some(HandoffError::BadPullRequest)
+    );
+    let forged = HandoffPullRequest {
+        url: "https://github.com/acme/widgets/pull/8".to_owned(),
+        ..pull_request(7)
+    };
+    let refused = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &forged)
+        .unwrap_err();
+    assert_eq!(
+        HandoffError::of(&refused),
+        Some(HandoffError::BadPullRequest)
+    );
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrPending);
+    assert_eq!(receipt.pull_request, None);
+}
+
+#[test]
+fn the_table_refuses_a_pr_opened_row_without_its_pull_request_facts() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    pr_pending_receipt(&store, "cloud-1");
+    let bare = raw_exec(
+        &path,
+        "UPDATE handoff_receipts SET state = 'pr_opened', version = version + 1 \
+         WHERE task_id = 'cloud-1'",
+    )
+    .unwrap_err();
+    assert!(bare.contains("CHECK constraint failed"), "{bare}");
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrPending);
+}
+
+fn allowlist() -> ApproverAllowlist {
+    ApproverAllowlist::new("user-1", std::iter::empty::<String>()).expect("approval allowlist")
+}
+
+fn pull_request_grant(digest: u8) -> ApprovalAction {
+    ApprovalAction::new(
+        ApprovalActionKind::Delivery(ActionKind::PullRequestCreate),
+        ParameterDigest::from_sha256([digest; 32]),
+        CANDIDATE,
+        "cloud-1",
+    )
+    .expect("approval action")
+}
+
+#[test]
+fn an_issue_moves_only_for_a_grant_approved_for_exactly_this_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_project(&dir.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    let granted = pull_request_grant(7);
+    let other = pull_request_grant(8);
+    let agent = Actor::Agent("agent-1".into());
+    let user = Actor::User("user-1".into());
+    store
+        .request_approval("pending", &granted, &agent, &allowlist())
+        .unwrap();
+    store
+        .request_approval("granted", &granted, &agent, &allowlist())
+        .unwrap();
+    store
+        .approve_approval("granted", &user, &allowlist())
+        .unwrap();
+    // Unknown, not yet granted, and granted for another action: each refuses and writes nothing.
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("missing", &granted)))
+        .unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("pending", &granted)))
+        .unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &other)))
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
+    // The one grant approved for this action moves the receipt.
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &granted)))
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(
+        (receipt.state, receipt.version),
+        (HandoffState::PrPending, 3)
+    );
+}
+
+#[test]
+fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_project(&dir.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    store
+        .record_cloud_candidate("cloud-1", RUN, CANDIDATE)
+        .unwrap();
+    store
+        .transition("cloud-1", TaskEvent::VerificationOutcome { passed: true })
+        .unwrap();
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    store.discard_task_candidate("cloud-1").unwrap();
+    assert!(store.task_discarded("cloud-1").unwrap());
+    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
 }

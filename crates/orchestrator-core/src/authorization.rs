@@ -230,6 +230,35 @@ pub fn candidate_check(
     }
 }
 
+/// The action a pull request for a cloud candidate is approved for (DPES-880 S3): open `branch` from
+/// `candidate_commit` into `base_branch` on `remote`, with the run, the attempt and the pinned base
+/// bound too.
+pub fn pull_request_create(
+    task_id: &str,
+    run_id: &str,
+    attempt_id: &str,
+    base_sha: &str,
+    base_branch: &str,
+    branch: &str,
+    candidate_commit: &str,
+) -> Action {
+    Action {
+        kind: ActionKind::PullRequestCreate,
+        destination: Destination::PullRequest {
+            remote: "origin".to_owned(),
+            target_branch: base_branch.to_owned(),
+        },
+        parameters: BTreeMap::from([
+            ("attempt_id".to_owned(), attempt_id.to_owned()),
+            ("base_sha".to_owned(), base_sha.to_owned()),
+            ("branch".to_owned(), branch.to_owned()),
+            ("run_id".to_owned(), run_id.to_owned()),
+        ]),
+        candidate_commit: candidate_commit.to_owned(),
+        task_id: task_id.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

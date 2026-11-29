@@ -42,6 +42,7 @@ mod feedback;
 pub const GH_PROGRAM_VARIABLE: &str = "AGENT_ORCH_GH_PROGRAM";
 
 const VIEW_TIMEOUT: Duration = Duration::from_secs(20);
+/// Bounds the remote writes: merge and create.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest stdout read from `gh`, in bytes. More is a failure, not a truncation.
 const MAX_STDOUT_BYTES: usize = 1024 * 1024;
@@ -60,7 +61,7 @@ mod wire {
     /// `gh pr view --json` fields.
     pub const VIEW_FIELDS: &str =
         "number,state,headRefName,baseRefName,headRefOid,mergeable,title,mergeCommit,\
-         isCrossRepository,headRepositoryOwner";
+         isCrossRepository,headRepositoryOwner,url";
     /// `gh pr checks --required --json` fields. `bucket` is pass, fail, pending, skipping or cancel.
     pub const CHECK_FIELDS: &str = "name,bucket";
     /// `gh pr list --json` fields.
@@ -211,6 +212,8 @@ pub struct CheckRun {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequestView {
     pub number: u64,
+    /// The pull request's own page: `https://github.com/{owner}/{name}/pull/{number}`.
+    pub url: String,
     pub state: PrState,
     pub head_branch: String,
     pub base_branch: String,
@@ -229,6 +232,16 @@ pub struct PullRequestView {
     /// refuses the view (`cross_repo`), so a real view is always `true`; the merge grant
     /// checks it again for itself.
     pub same_repository: bool,
+}
+
+/// A pull request to open. `head` is a branch that already exists on the remote and `base` is
+/// the branch it merges into. `title` and `body` are text the caller built, never secrets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewPullRequest<'a> {
+    pub base: &'a str,
+    pub head: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
 }
 
 /// Why a GitHub call failed. Fixed text only: never the child's output.
@@ -283,6 +296,12 @@ pub trait GitHub: Send + Sync {
     /// The repository `origin` points at, when it is on github.com.
     fn repo_of(&self, repository: &Repository) -> Result<RepoRef, GitHubError>;
 
+    /// The repository a pinned push endpoint belongs to, when the forge can say. A GitHub URL names its
+    /// repository; any other endpoint names none, so a push to it is refused.
+    fn endpoint_repo(&self, endpoint: &str) -> Option<RepoRef> {
+        RepoRef::from_remote_url(endpoint)
+    }
+
     /// The open pull request whose head branch is `branch`, else the most recent one.
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError>;
 
@@ -302,6 +321,16 @@ pub trait GitHub: Send + Sync {
         number: u64,
         head_sha: &str,
         method: MergeMethod,
+    ) -> Result<(), GitHubError>;
+
+    /// Opens a pull request for `request`. The caller reads it back with
+    /// [`GitHub::find_by_branch`] and [`GitHub::view`]. A `Timeout` or `Failed` error may
+    /// follow a pull request that was opened (see [`GitHubError::may_have_reached_host`]), so
+    /// the branch is read back before any retry.
+    fn create_pull_request(
+        &self,
+        repo: &RepoRef,
+        request: &NewPullRequest<'_>,
     ) -> Result<(), GitHubError>;
 }
 
@@ -393,9 +422,60 @@ pub fn merge_args(
     ])
 }
 
+/// `gh pr create` for a branch that already exists on the remote. The title and body each travel
+/// as one argv value (`--title=`, `--body=`), never through a shell or a file. An unsafe branch,
+/// an empty or over-long title with a control character, or a body over the evidence cap or with
+/// a NUL is refused before anything runs.
+pub fn create_args(
+    repo: &RepoRef,
+    request: &NewPullRequest<'_>,
+) -> Result<Vec<String>, GitHubError> {
+    let title_ok = !request.title.is_empty()
+        && request.title.chars().count() <= MAX_TITLE_CHARS
+        && !request.title.chars().any(char::is_control);
+    let body_ok =
+        request.body.len() <= crate::pr_evidence::MAX_PR_BODY_BYTES && !request.body.contains('\0');
+    if !is_safe_branch_name(request.base)
+        || !is_safe_branch_name(request.head)
+        || !title_ok
+        || !body_ok
+    {
+        return Err(GitHubError::Failed("bad_argument"));
+    }
+    Ok(vec![
+        "pr".into(),
+        "create".into(),
+        "--repo".into(),
+        repo_arg(repo),
+        "--base".into(),
+        request.base.to_owned(),
+        "--head".into(),
+        request.head.to_owned(),
+        format!("--title={}", request.title),
+        format!("--body={}", request.body),
+    ])
+}
+
 /// Plain text from the remote: controls stripped, cut to `max` characters.
 fn plain(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// Whether `url` is a pull request page on github.com for `number`, under `repo`'s owner. The
+/// repository name is not compared: after a rename the host reports the canonical URL under the new
+/// name. A caller that settles a pull request it created compares the name itself.
+fn is_pull_request_url(url: &str, repo: &RepoRef, number: u64) -> bool {
+    let Some(path) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(owner), Some(name), Some("pull"), Some(found), None)
+            if owner.eq_ignore_ascii_case(repo.owner())
+                && !name.is_empty()
+                && found == number.to_string()
+    )
 }
 
 fn parse_json(stdout: &[u8]) -> Result<Value, GitHubError> {
@@ -470,8 +550,13 @@ pub fn parse_view(
         Some(Value::String(_)) => return Err(GitHubError::Failed("bad_head_sha")),
         _ => None,
     };
+    let url = text_field(&value, "url")?;
+    if !is_pull_request_url(url, repo, number) {
+        return Err(GitHubError::Failed("bad_url"));
+    }
     Ok(PullRequestView {
         number,
+        url: url.to_owned(),
         state,
         head_branch: ref_field(&value, "headRefName")?,
         base_branch: ref_field(&value, "baseRefName")?,
@@ -724,6 +809,19 @@ impl GitHub for GhCli {
             Err(wire::classify(&done.stderr))
         }
     }
+
+    fn create_pull_request(
+        &self,
+        repo: &RepoRef,
+        request: &NewPullRequest<'_>,
+    ) -> Result<(), GitHubError> {
+        let done = self.run_gh(&create_args(repo, request)?, self.merge_timeout)?;
+        if done.success {
+            Ok(())
+        } else {
+            Err(wire::classify(&done.stderr))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -741,7 +839,7 @@ mod tests {
     fn view_json(state: &str, mergeable: &str, merge_commit: &str) -> String {
         format!(
             r#"{{"number":7,"state":"{state}","headRefName":"moa/fix","baseRefName":"main",
-            "headRefOid":"{SHA}","mergeable":"{mergeable}","title":"Fix it",
+            "headRefOid":"{SHA}","mergeable":"{mergeable}","title":"Fix it","url":"https://github.com/octo/demo/pull/7",
             "mergeCommit":{merge_commit},
             "isCrossRepository":false,"headRepositoryOwner":{{"login":"octo"}}}}"#
         )
@@ -891,6 +989,7 @@ mod tests {
         assert!(view.last().unwrap().contains("headRefOid"));
         assert!(view.last().unwrap().contains("isCrossRepository"));
         assert!(view.last().unwrap().contains("headRepositoryOwner"));
+        assert!(view.last().unwrap().ends_with(",url"));
         let checks = checks_args(&repo(), 7);
         assert!(checks.contains(&"--required".to_owned()));
         assert_eq!(checks.last().unwrap(), "name,bucket");
@@ -915,6 +1014,117 @@ mod tests {
         assert_eq!(view.base_branch, "main");
         assert_eq!(view.merge_sha, None);
         assert!(view.checks.is_empty());
+    }
+
+    #[test]
+    fn github_create_argv_passes_each_value_as_one_argument() {
+        let request = NewPullRequest {
+            base: "main",
+            head: "cloud-review/run_1-a1",
+            title: "Add the export",
+            body: "- item\n\nsome body",
+        };
+        assert_eq!(
+            create_args(&repo(), &request).unwrap(),
+            [
+                "pr",
+                "create",
+                "--repo",
+                "github.com/octo/demo",
+                "--base",
+                "main",
+                "--head",
+                "cloud-review/run_1-a1",
+                "--title=Add the export",
+                "--body=- item\n\nsome body",
+            ]
+        );
+    }
+
+    #[test]
+    fn github_create_argv_refuses_an_option_like_branch_or_a_bad_title_or_body() {
+        let good = NewPullRequest {
+            base: "main",
+            head: "moa/x",
+            title: "Fix",
+            body: "ok",
+        };
+        let refused = |request: NewPullRequest<'_>| create_args(&repo(), &request);
+        let bad = || Err::<Vec<String>, _>(GitHubError::Failed("bad_argument"));
+        assert_eq!(
+            refused(NewPullRequest {
+                base: "-rf",
+                ..good
+            }),
+            bad()
+        );
+        assert_eq!(
+            refused(NewPullRequest {
+                head: "--admin",
+                ..good
+            }),
+            bad()
+        );
+        assert_eq!(refused(NewPullRequest { title: "", ..good }), bad());
+        assert_eq!(
+            refused(NewPullRequest {
+                title: "a\nb",
+                ..good
+            }),
+            bad()
+        );
+        assert_eq!(
+            refused(NewPullRequest {
+                body: "a\0b",
+                ..good
+            }),
+            bad()
+        );
+        let too_long = "x".repeat(crate::pr_evidence::MAX_PR_BODY_BYTES + 1);
+        assert_eq!(
+            refused(NewPullRequest {
+                body: &too_long,
+                ..good
+            }),
+            bad()
+        );
+    }
+
+    #[test]
+    fn github_create_argv_never_asks_for_a_draft_or_an_admin_or_auto_merge() {
+        let request = NewPullRequest {
+            base: "main",
+            head: "moa/x",
+            title: "Fix",
+            body: "ok",
+        };
+        let args = create_args(&repo(), &request).unwrap();
+        for forbidden in ["--draft", "--admin", "--auto"] {
+            assert!(!args.iter().any(|arg| arg == forbidden));
+        }
+    }
+
+    #[test]
+    fn github_parse_view_keeps_the_url_the_host_reports() {
+        let json = view_json("OPEN", "MERGEABLE", "null");
+        let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
+        assert_eq!(view.url, "https://github.com/octo/demo/pull/7");
+    }
+
+    #[test]
+    fn github_parse_view_accepts_the_canonical_url_after_a_rename() {
+        let json = view_json("OPEN", "MERGEABLE", "null").replace("octo/demo", "octo/renamed");
+        let view = parse_view(json.as_bytes(), 7, &repo()).unwrap();
+        assert_eq!(view.url, "https://github.com/octo/renamed/pull/7");
+    }
+
+    #[test]
+    fn github_parse_view_refuses_a_url_that_is_not_its_own_page() {
+        let json = view_json("OPEN", "MERGEABLE", "null").replace("/pull/7", "/pull/8");
+        assert_eq!(
+            parse_view(json.as_bytes(), 7, &repo()).err(),
+            Some(GitHubError::Failed("bad_url"))
+        );
     }
 
     #[test]

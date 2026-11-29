@@ -152,7 +152,7 @@ Phase 2 delivers proposals inside a workstream's scope. Phase 3 reports task eve
 
 - **Scout and ship.** Ship is `Implement` with local review or PR delivery. Scout is `Investigate` with `ReportOnly`. Phase 4 adds the report relay and promotion.
 - **Project modes.** Phase 4 adds a per-project default: `no-mistakes` maps to full verification and PR delivery, `direct-PR` to PR delivery with the project's checks, `local-only` to local review. A proposal that drops below the default shows the drop on the card.
-- **Landing.** Delivery writes a review ref. The user opens the pull request by hand: the code watches pull requests and never opens one. Phase 4 adds a PR state poller and a merge action bound to the head commit, per-action approval only.
+- **Landing.** Delivery writes a review ref. The user opens the pull request by hand, except for a cloud candidate: the user grants a `delivery.pull_request_create` approval bound to the candidate commit (`approvals.resolve`), and the landing thread pushes the candidate to a new branch create-only and opens the pull request. The code watches pull requests and never merges without per-action approval. Phase 4 adds a PR state poller and a merge action bound to the head commit, per-action approval only.
 - **Backlog and holds.** Tasks with dependencies are the queue. Phase 4 adds held decisions with an until date in Review and Decisions.
 - **Stuck recovery.** Phase 3 detects, phase 4 proposes.
 - **Bearings and captain holds.** Phase 1 answers status from the snapshot. Phase 3 adds the return catch-up.
@@ -264,10 +264,12 @@ Never grantable: grant creation or change (only the user, in the UI, never by pr
 
 ## Pull request watching and merge
 
-The poller reads pull requests and the merge action merges one. The code never opens, closes,
-comments on or edits a pull request. The user opens the pull request by hand. The poller finds it
-by its head branch name (`gh pr list --head`). A pull request from a fork is refused (`cross_repo`)
-and is never bound to a task.
+The poller reads pull requests and the merge action merges one. The code never closes, comments
+on or edits a pull request. It opens one only for a cloud candidate whose
+`delivery.pull_request_create` approval the user granted: once per candidate, and the handoff
+receipt holds the pull request, so a second grant finds it. The user opens every other pull request
+by hand. The poller finds it by its head branch name (`gh pr list --head`). A pull request from a
+fork is refused (`cross_repo`) and is never bound to a task.
 
 - **Reads.** The poller checks each bound task on an interval: 120 seconds while work is busy, 600
   seconds when idle, at most 20 calls per tick, and a backoff capped at 15 minutes. A rate-limit

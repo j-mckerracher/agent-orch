@@ -53,6 +53,19 @@ pub enum Error {
         stderr: String,
     },
 
+    /// A git call that talks to a remote did not finish in time and was stopped.
+    #[error("git {step} did not finish in time and was stopped")]
+    GitTimedOut { step: &'static str },
+
+    /// A git call could not be started at all, so nothing ran.
+    #[error("git {step} could not be started: {detail}")]
+    GitSpawn { step: &'static str, detail: String },
+
+    /// A git call that talks to a remote failed after it started, so its outcome was not read.
+    /// The write may or may not have landed.
+    #[error("git {step} was interrupted before its outcome was read")]
+    GitInterrupted { step: &'static str },
+
     #[error("treehouse could not be run ({detail}); the worktree pool needs the treehouse program bundled with the app")]
     TreehouseUnavailable { detail: String },
 

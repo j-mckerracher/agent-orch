@@ -510,6 +510,23 @@ fn is_command_word(word: &str) -> bool {
     }
 }
 
+/// The bare command word a verifier program renders as: its file name, with a Windows shim or an
+/// executable suffix dropped, lowercased, when that is a command word. The name is screened as written
+/// first, because a token prefix is case-sensitive and lowercasing would hide it. A path, flag or value
+/// has no word.
+pub fn program_word(program: &str) -> Option<String> {
+    let name = program.rsplit(['/', '\\']).next()?;
+    if starts_with_token_prefix(name) {
+        return None;
+    }
+    let lowered = name.to_ascii_lowercase();
+    let word = ["exe", "cmd", "bat"]
+        .iter()
+        .find_map(|suffix| lowered.strip_suffix(&format!(".{suffix}")))
+        .unwrap_or(&lowered);
+    (is_command_word(word) && !starts_with_token_prefix(word)).then(|| word.to_owned())
+}
+
 fn outcome_line(outcome: &ScreenedOutcome<'_>) -> String {
     let exit = match outcome.exit_status {
         Some(code) => format!("exit {code}"),
