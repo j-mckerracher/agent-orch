@@ -137,8 +137,7 @@ pub fn delivery_sink_ready(store: &SqliteStore, data_dir: &Path) -> Result<(), S
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(SinkUnavailable::ConfigUnknown),
     };
-    let Ok(serde_json::Value::Object(_)) = serde_json::from_str::<serde_json::Value>(&text)
-    else {
+    let Ok(serde_json::Value::Object(_)) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Err(SinkUnavailable::ConfigUnknown);
     };
     let switch: EnabledSwitch =
