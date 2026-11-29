@@ -1372,6 +1372,7 @@ dependencies = [
 name = "orchestrator-git"
 version = "0.1.63"
 dependencies = [
+ "libc",
  "orchestrator-core",
  "orchestrator-private-fs",
  "serde_json",
