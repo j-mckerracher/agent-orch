@@ -533,12 +533,12 @@ fn a_rate_limit_pauses_the_local_worker_and_every_other_github_caller() {
 fn a_credential_cut_by_the_body_bound_is_not_published() {
     // The bound falls after the password and before the `@` that makes the URL a credential: a body cut there
     // keeps the password and passes the URL screen, so the whole objective is screened first.
-    let password = "Sup3rS3cretPassw0rd";
-    let url = format!("https://user:{password}@github.com/acme/widgets");
+    let cred = "test-pass";
+    let url = format!("https://user:{cred}@github.com/acme/widgets");
     let filler: String = "lorem ipsum "
         .chars()
         .cycle()
-        .take(MAX_BODY_CHARS - "https://user:".len() - password.len())
+        .take(MAX_BODY_CHARS - "https://user:".len() - cred.len())
         .collect();
     assert_eq!(
         local_body(TASK, &format!("{filler}{url}")),
