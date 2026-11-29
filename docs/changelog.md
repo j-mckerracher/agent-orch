@@ -5,6 +5,60 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.65](https://github.com/mc-innersource/motif-mcao/compare/v0.1.64...v0.1.65) (2026-11-29)
+
+
+### Features
+
+* **core:** DPES-742 - Derive decision authority from the allowlist ([869c367](https://github.com/mc-innersource/motif-mcao/commit/869c367d104ffe1c457b4b924add207c1721a26c))
+* **daemon:** DPES-1105 - Add unattended worker settings, auto-PR, and wake task links ([a239386](https://github.com/mc-innersource/motif-mcao/commit/a239386023220ff1f56c831381b702ba17c364dc))
+* **daemon:** DPES-1105 - Wire unattended grants, limits, auto-PR and wake links ([eeca738](https://github.com/mc-innersource/motif-mcao/commit/eeca7389693f81cf474cfbf976242ec7fb6389cb))
+* **daemon:** DPES-742 - Expose approver identity per task approval ([50cbe43](https://github.com/mc-innersource/motif-mcao/commit/50cbe43adf7acef8b946213044d116dc7b091d6d))
+* **daemon:** DPES-742 - Expose approver identity per task approval ([5635f91](https://github.com/mc-innersource/motif-mcao/commit/5635f9159691157307f324c605497bbb3e0dc205))
+* **desktop:** DPES-1105 - Add unattended settings, worker limits and wake links ([cc07c9b](https://github.com/mc-innersource/motif-mcao/commit/cc07c9bff4a798175957d69d09681a97c0aa593e))
+* **pr:** DPES-741 - Name the task and approval in agent PR bodies ([1b16dc1](https://github.com/mc-innersource/motif-mcao/commit/1b16dc1334b3d46aeb9ee046b5d8b1393d22e454))
+* **pr:** DPES-741 - Name the task and approval in agent PR bodies ([ced008e](https://github.com/mc-innersource/motif-mcao/commit/ced008e2be1aa2d44b015ee11546016fb731a588))
+* **pr:** DPES-748 - Record merged and closed times for PR outcomes ([17ea1be](https://github.com/mc-innersource/motif-mcao/commit/17ea1bee6a31aa73489d470e345e811a18ffa0f4))
+* **pr:** DPES-748 - Record merged and closed times for PR outcomes ([8e8037a](https://github.com/mc-innersource/motif-mcao/commit/8e8037acdf91f4f3ed4e303536deeacb96ddeb65))
+* **store:** DPES-1105 - Persist unattended worker settings and wake task ids ([a9f50f2](https://github.com/mc-innersource/motif-mcao/commit/a9f50f2bf914ebc55386a244b0579293688341a8))
+* **store:** DPES-742 - Journal approval refusals with a closed reason ([20febfc](https://github.com/mc-innersource/motif-mcao/commit/20febfcc675e717e283e2b6af4d519c7c599e877))
+* **store:** DPES-742 - Journal approval refusals with a closed reason ([a5c1f2a](https://github.com/mc-innersource/motif-mcao/commit/a5c1f2ac27c1d1cfcc6cdb90d73b2d16eb3fb64a))
+* **store:** DPES-742 - Journal decision authority with approvals ([04448d8](https://github.com/mc-innersource/motif-mcao/commit/04448d80c98fb416991702636f8a1d61538c1f55))
+* **store:** DPES-742 - Journal decision authority with approvals ([38c15f8](https://github.com/mc-innersource/motif-mcao/commit/38c15f8f69ac7860a64691066b8a9221c4c24da9))
+* **store:** DPES-745 - Compute daily activity rollups per local day ([34979ec](https://github.com/mc-innersource/motif-mcao/commit/34979ec3230a0aa80d77e15ad8d2fd2ba881b509))
+* **store:** DPES-745 - Compute daily activity rollups per local day ([24c4e4a](https://github.com/mc-innersource/motif-mcao/commit/24c4e4a9d4671b9c5b2dcc87d8eb147b6113ad24))
+* **store:** DPES-749 - Project a metadata-only task timeline ([6c9114b](https://github.com/mc-innersource/motif-mcao/commit/6c9114b8774ae7d2d61812062d64596801607759))
+* **store:** DPES-749 - Project a metadata-only task timeline ([107cfae](https://github.com/mc-innersource/motif-mcao/commit/107cfaef0d4d87de1416138a4a8b025a5f88ae8c))
+
+
+### Bug Fixes
+
+* **core:** DPES-742 - Pin the policy digest encoding to a fixed order ([890217c](https://github.com/mc-innersource/motif-mcao/commit/890217cd8ea4f8330f5d78db9d244c9680d6b5ea))
+* **daemon:** DPES-1105 - Address PR [#1021](https://github.com/mc-innersource/motif-mcao/issues/1021) review findings and startup limits override ([87fdc6b](https://github.com/mc-innersource/motif-mcao/commit/87fdc6b25e320969c995312281efd9aa6dffaaf4))
+* **daemon:** DPES-1108 - Dedupe pending waits, run deferred ones at once ([6f33dec](https://github.com/mc-innersource/motif-mcao/commit/6f33decbf8004afad8eec48fe07a062d0acf1c16))
+* **daemon:** DPES-1108 - Deliver full worker wait notes as wake evidence ([d23754d](https://github.com/mc-innersource/motif-mcao/commit/d23754d027b6b0b206f586ae6decce49dccfc064))
+* **daemon:** DPES-1108 - Deliver full worker wait notes as wake evidence ([c80fe61](https://github.com/mc-innersource/motif-mcao/commit/c80fe61e7d5d37af91ae268ce3f4b19fbdd9784a))
+* **daemon:** DPES-1108 - Hand one worker note to each wake turn ([8b909c2](https://github.com/mc-innersource/motif-mcao/commit/8b909c22c093ca15937fb6d08968c8da00730fe9))
+* **daemon:** DPES-1108 - Keep the state words in a long wait notice ([25c61ea](https://github.com/mc-innersource/motif-mcao/commit/25c61ead19ef0f4bbc9b1e3123732e25d1a5833d))
+* **daemon:** DPES-1108 - Keep worker waits out of session turns ([c5a58a5](https://github.com/mc-innersource/motif-mcao/commit/c5a58a580e68cf4ee55f72236ce03b7787c65b08))
+* **daemon:** DPES-1108 - Pair wait notices with the note they quote ([ecb8766](https://github.com/mc-innersource/motif-mcao/commit/ecb876688c55ebc26cd6d0af9c2ed035a0530de5))
+* **daemon:** DPES-1108 - Read a turn's text evidence once ([ff6a857](https://github.com/mc-innersource/motif-mcao/commit/ff6a8575dbd0f8c8c5432b2de7afe13f1477fe60))
+* **daemon:** DPES-1108 - Record one wait per open note ([873b89f](https://github.com/mc-innersource/motif-mcao/commit/873b89f27b45ffe0e31d4fcd6463881445cb0927))
+* **daemon:** DPES-1108 - Scope wait notes to the session that waited ([242dd05](https://github.com/mc-innersource/motif-mcao/commit/242dd050776d588c9e006b4edec497ddc87b51bc))
+* **ipc:** DPES-742 - Map approvals.for_task to the approvals capability ([8c89705](https://github.com/mc-innersource/motif-mcao/commit/8c897054c8dfb597fbe7ad4fce2608818ad15385))
+* **store:** DPES-749 - Keep awaiting-settlement reason on transitions ([45dcf13](https://github.com/mc-innersource/motif-mcao/commit/45dcf13d66a1ea781b730fe3e6e86faa4645d194))
+* **store:** DPES-749 - Match only the exact approval and delivery kinds ([44326c1](https://github.com/mc-innersource/motif-mcao/commit/44326c14d5d02990140ba4c5a2b34884a6f22e72))
+* **store:** DPES-749 - Project reason only for refusal codes ([f735a12](https://github.com/mc-innersource/motif-mcao/commit/f735a12a6849fb4d1f1c615005b2156dcf9c1729))
+* **store:** DPES-749 - Read timelines in one snapshot and filter reasons ([5523972](https://github.com/mc-innersource/motif-mcao/commit/552397259e4c8184c25891ff77e3393122c8b539))
+
+
+### Tests
+
+* **daemon:** DPES-1105 - Pin the scan rule in both preambles ([7995583](https://github.com/mc-innersource/motif-mcao/commit/799558387da11ba4a75ed465c898ec6acd87adbc))
+* **daemon:** DPES-1105 - Pin the scan rule in both preambles ([6dbf4ff](https://github.com/mc-innersource/motif-mcao/commit/6dbf4ff6f0c63e3620a8fd9f87fc020ed4a71fc4))
+* **daemon:** DPES-1105 - Use low-entropy placeholder in body-screening test ([b881080](https://github.com/mc-innersource/motif-mcao/commit/b88108075bfbe14e4bdc862dd21f1a6a88beb0db))
+* **daemon:** DPES-1108 - Add failing repro for truncated worker wait notes ([020c9c2](https://github.com/mc-innersource/motif-mcao/commit/020c9c287f5caa17a3800cae48325b5e37aefa71))
+
 ## [0.1.64](https://github.com/mc-innersource/motif-mcao/compare/v0.1.63...v0.1.64) (2026-11-29)
 
 
