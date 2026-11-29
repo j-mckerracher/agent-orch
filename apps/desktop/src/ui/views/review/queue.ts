@@ -111,8 +111,11 @@ export function buildQueue(input: QueueInput): QueueItem[] {
       ...pendingApproval(approval),
     });
   }
+  // A requested approval still pending is listed above. One that is not is an unsettled decision: its row keeps the
+  // recovery reachable, and a receipt for the same approval replaces it.
+  const pendingIds = new Set(input.candidates.map((approval) => approval.id));
   for (const approval of newestFirst(input.resolved)) {
-    if (approval.state.state === "requested") continue;
+    if (approval.state.state === "requested" && pendingIds.has(approval.id)) continue;
     items.push({
       type: "candidate",
       key: `approval:${approval.id}`,

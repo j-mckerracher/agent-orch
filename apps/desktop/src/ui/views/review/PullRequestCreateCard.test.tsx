@@ -540,4 +540,18 @@ describe("pull request approval card (DPES-880 S6)", () => {
     expect(session.keys.size).toBe(0);
     expect(screen.queryByRole("button", { name: "Settle the earlier decision" })).toBeNull();
   });
+
+  it("a decision refused as forbidden before recording drops a fresh key, so nothing is shown as unknown", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    fake.failNext("approvals.resolve", { code: -32012, message: "approver required" });
+    const session = createReviewSession();
+    const { user } = await mount(fake, { session });
+
+    await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
+
+    expect(await screen.findByText(APPROVER_REQUIRED_NOTICE)).toBeTruthy();
+    expect(session.keys.size).toBe(0);
+    expect(screen.queryByText(/The outcome of an earlier decision is unknown/)).toBeNull();
+  });
 });

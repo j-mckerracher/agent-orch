@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Approval } from "../../../daemon/types";
 import { createReviewSession } from "../../../review/reviewSession";
 import { makeClient } from "../../../review/testing";
+import { decisionKey } from "./PullRequestCreateCard";
 import { useApprovalQueue } from "./useApprovalQueue";
 
 const approval: Approval = {
@@ -17,14 +18,25 @@ const approval: Approval = {
 };
 
 describe("useApprovalQueue", () => {
-  it("lists an unsettled approval beside the resolved ones, and reports when a read is done", async () => {
+  it("lists an unsettled approval whose decision still holds its key, and reports when a read is done", async () => {
     const session = createReviewSession();
     session.update((state) => ({ ...state, unsettled: { [approval.id]: approval } }));
+    session.keys.set(decisionKey(approval.id, "approve"), "saved-key");
     const client = makeClient({ "approvals.list": () => [] });
     const { result } = renderHook(() => useApprovalQueue(client, session, "key"));
 
     await waitFor(() => expect(result.current.queue.status).toBe("ready"));
     expect(result.current.reading).toBe(false);
     expect(result.current.resolved.map((item) => item.id)).toEqual([approval.id]);
+  });
+
+  it("leaves an observed decision with no key to its task route, and does not list it", async () => {
+    const session = createReviewSession();
+    session.update((state) => ({ ...state, unsettled: { [approval.id]: approval } }));
+    const client = makeClient({ "approvals.list": () => [] });
+    const { result } = renderHook(() => useApprovalQueue(client, session, "key"));
+
+    await waitFor(() => expect(result.current.queue.status).toBe("ready"));
+    expect(result.current.resolved).toEqual([]);
   });
 });

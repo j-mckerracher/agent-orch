@@ -5,6 +5,7 @@ import { asDaemonError, type DaemonError, type DaemonErrorKind } from "../../../
 import type { Approval } from "../../../daemon/types";
 import type { ReviewClient } from "../../../review/client";
 import type { ReviewSession } from "../../../review/reviewSession";
+import { holdsDecision } from "./PullRequestCreateCard";
 
 export type ApprovalQueue =
   | { status: "loading" }
@@ -50,6 +51,8 @@ export function useApprovalQueue(client: ReviewClient, session: ReviewSession, r
     read().catch(() => undefined);
   }, [read, refreshKey]);
 
-  // An unsettled approval stays listed beside the resolved ones, so its recovery is reachable; a receipt replaces it.
-  return { queue, resolved: Object.values({ ...unsettled, ...resolved }), reading, refresh: read };
+  // An unsettled approval whose decision still holds a key is listed as a recovery row beside the resolved ones; a
+  // receipt for the same approval replaces it. An observed decision with no key stays with its task route.
+  const recovering = Object.values(unsettled).filter((item) => holdsDecision(session, item.id) && resolved[item.id] === undefined);
+  return { queue, resolved: [...recovering, ...Object.values(resolved)], reading, refresh: read };
 }

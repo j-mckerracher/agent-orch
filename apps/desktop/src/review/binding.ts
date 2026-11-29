@@ -101,6 +101,9 @@ export function evidenceBlockers(ctx: ActionContext): string[] {
   return problems;
 }
 
+/** A pull request approval is decided in its own approval card, which shows its evidence and keeps its recovery. */
+const PR_IN_CARD = "A pull request approval is decided in its approval card.";
+
 export function acceptBlockers(ctx: ActionContext): string[] {
   const blockers = commonBlockers(ctx);
   if (ctx.connected && !ctx.approver) blockers.push(APPROVER_REQUIRED_NOTICE);
@@ -110,6 +113,7 @@ export function acceptBlockers(ctx: ActionContext): string[] {
   if (ctx.diff.status === "too_large") {
     blockers.push("The diff is too large to review as a whole; Accept needs the full candidate diff.");
   }
+  if (ctx.approval && deliveryKindOf(ctx.approval) === "PullRequestCreate") blockers.push(PR_IN_CARD);
   return [...blockers, ...evidenceBlockers(ctx)];
 }
 
@@ -120,6 +124,7 @@ export function rejectBlockers(ctx: ActionContext): string[] {
   if (ctx.approval && ctx.approval.state.state !== "requested") {
     blockers.push("This decision is no longer pending.");
   }
+  if (ctx.approval && deliveryKindOf(ctx.approval) === "PullRequestCreate") blockers.push(PR_IN_CARD);
   return blockers;
 }
 
