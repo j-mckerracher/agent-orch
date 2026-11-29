@@ -122,8 +122,8 @@ pub enum SinkUnavailable {
     NotArmed,
     /// The store refused the spool probe, so it cannot take records.
     NotWritable,
-    /// The file cannot be read or parsed, or its switches are not booleans while export may be on, so whether
-    /// the sink is required is unknown.
+    /// The file cannot be read or parsed, or a switch is not a boolean or is repeated while export may be on, so
+    /// whether the sink is required is unknown.
     ConfigUnknown,
 }
 

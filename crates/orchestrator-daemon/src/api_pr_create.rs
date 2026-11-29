@@ -133,7 +133,7 @@ impl DaemonApi {
     /// earlier attempt left in flight (`api_pr_settle.rs`), then requests the approval for each
     /// succeeded cloud candidate that lacks one, then runs each granted request. Never inside the
     /// idempotency gate: a push and a host call can take a while.
-    /// While a required audit sink is held, the pass settles and requests nothing; granted requests meet the gate.
+    /// While a required audit sink is held, the pass settles nothing and reads no host; each eligible candidate is refused before its remote read.
     pub(super) fn pr_create_pending(&self) {
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return;
@@ -143,9 +143,9 @@ impl DaemonApi {
             .unwrap_or_else(PoisonError::into_inner)
             .endpoints
             .clear();
-        // A held sink reads no host and changes no receipt, so nothing is settled while it is held.
-        let sink_ready = self.require_audit_sink().is_ok();
-        if sink_ready {
+        // A held sink reads no host and changes no receipt, so the pass settles nothing while it is held.
+        let sink = self.require_audit_sink();
+        if sink.is_ok() {
             self.settle_pull_request_receipts(crate::executor::unix_now_ms());
             self.settle_discarded_receipts();
         }
@@ -170,14 +170,9 @@ impl DaemonApi {
             if self.waiting(&task_id) {
                 continue;
             }
-            // A held sink requests nothing: the request reads the base branch from the remote. A granted request
-            // still reaches the gate in `create_pull_request`, after its store-only exits.
-            let requested = if sink_ready {
-                self.request_pull_request_approval(&task_id, &actor, &allowlist)
-            } else {
-                Ok(())
-            };
-            let outcome = requested.and_then(|()| self.run_granted_pull_requests(&task_id));
+            let outcome = self
+                .request_pull_request_approval(&task_id, &actor, &allowlist, sink)
+                .and_then(|()| self.run_granted_pull_requests(&task_id));
             self.note_outcome(&task_id, outcome);
         }
     }
@@ -280,11 +275,13 @@ impl DaemonApi {
     /// Requests the pull request approval of the task's candidate for its newest attempt, unless the
     /// exact action is already pending or granted, or the candidate's handoff has settled or is in
     /// flight. A requirement that fails here is refused before anything is asked of the user.
+    /// A held `sink` refuses a candidate before its remote default-branch read, after the store-only exits.
     fn request_pull_request_approval(
         &self,
         task_id: &str,
         actor: &Actor,
         allowlist: &ApproverAllowlist,
+        sink: Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         let task = self.store.get(task_id).map_err(|_| "internal")?;
         if !self.may_open_pull_request(&task)? {
@@ -315,6 +312,8 @@ impl DaemonApi {
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
         }
+        // Settled and ineligible candidates have returned above, so only a candidate that would read the remote waits here.
+        sink?;
         let (_, target) = self.base_target(&task.contract.project_id, true)?;
         let remote = self
             .repo_for_project(&task.contract.project_id)

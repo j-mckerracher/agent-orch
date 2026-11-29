@@ -1201,13 +1201,21 @@ fn a_returned_receipt_is_not_reconciled_while_a_required_sink_is_held() {
 
 #[test]
 fn a_held_sink_requests_no_approval_and_reads_no_base_branch() {
-    let pr = ready();
+    let mut pr = ready();
+    pr.api.config.diagnostics = orchestrator_diagnostics::Diagnostics::memory();
     set_base(&pr.api, pr.project.to_str().unwrap(), None);
     write_sink_config(&pr, true, true);
 
     pr.api.pr_create_pending();
 
     assert!(pr.requested_pull_request().is_none());
+    assert!(pr
+        .api
+        .config
+        .diagnostics
+        .lines()
+        .iter()
+        .any(|line| line.contains("audit_sink_unavailable")));
 }
 
 #[test]
@@ -1244,6 +1252,34 @@ fn a_held_sink_leaves_a_returned_receipt_to_the_landing_pass_until_it_is_release
     write_sink_config(&pr, true, false);
     pr.api.pr_create_pending();
     assert_eq!(pr.receipt().unwrap().state, HandoffState::PrOpened);
+}
+
+#[test]
+fn a_held_sink_leaves_a_discarded_receipt_to_the_landing_pass_until_it_is_released() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // The origin is unreadable, so the claim is written and the attempt stops before the push.
+    let parked = pr.origin.with_extension("parked");
+    fs::rename(&pr.origin, &parked).unwrap();
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("remote_unreachable")
+    );
+    fs::rename(&parked, &pr.origin).unwrap();
+    discard(&pr);
+    write_sink_config(&pr, true, true);
+
+    pr.api.pr_create_pending();
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Pending)
+    );
+
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("withdrawn"));
 }
 
 #[test]

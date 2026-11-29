@@ -62,9 +62,9 @@ Once export has started, audit rotation refuses to drop journal rows the spool h
 With `"enabled": true` and `"required": true`, MCAO refuses to open a pull request until the spool is armed and the store accepts a write. The refusal reason is `audit_sink_unavailable`, and MCAO tries again after 30 seconds. The check reads no remote, so a receiver outage never holds a pull request: records wait in the spool as they do now.
 
 - **Armed:** the exporter sets the flag when it starts. The daemon starts the exporter only at start-up, so turning export on in a running daemon holds pull requests (`NotArmed`) until the daemon restarts. Nothing clears the flag, so it shows that export has started on this home, not that the export thread is running now.
-- **Unknown configuration:** a file that cannot be read or parsed holds pull requests, whatever `required` says. So does an `enabled` that is not a boolean, or a `required` that is not a boolean while `enabled` is `true`. The daemon refuses to start on those files, so this applies only to an edit made while it runs.
+- **Unknown configuration:** a file that cannot be read or parsed holds pull requests, whatever `required` says. So does a file that repeats `enabled`, or has an `enabled` that is not a boolean, or, while `enabled` is `true`, a `required` that is repeated or not a boolean. The daemon refuses to start on those files, so this applies only to an edit made while it runs.
 - **Disabled file:** never holds a pull request. A disabled file with an invalid `required` still starts the daemon.
-- **Landing pass:** while a required sink is held, the pull request worker settles no receipt, reads no host and requests no new approval. A granted pull request is refused at the gate before any push.
+- **Landing pass:** while a required sink is held, the pull request worker settles no receipt, reads no host, and refuses each eligible candidate with `audit_sink_unavailable` before any remote read. A granted pull request is refused at the gate before any push.
 
 ## Delivery latency
 

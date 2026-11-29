@@ -426,6 +426,48 @@ fn a_disabled_file_with_an_invalid_required_value_starts_and_holds_nothing() {
 }
 
 #[test]
+fn a_repeated_enabled_key_holds_delivery_as_unknown() {
+    let dir = tempfile::tempdir().expect("temporary data directory");
+    std::fs::write(
+        dir.path().join(CONFIG_FILE),
+        r#"{"enabled": true, "enabled": false, "required": true}"#,
+    )
+    .expect("write siem-export.json");
+    assert_eq!(
+        siem_export::delivery_sink_ready(&open_store_in(dir.path()), dir.path()),
+        Err(SinkUnavailable::ConfigUnknown)
+    );
+}
+
+#[test]
+fn a_repeated_required_key_holds_delivery_as_unknown_while_export_is_on() {
+    let dir = tempfile::tempdir().expect("temporary data directory");
+    std::fs::write(
+        dir.path().join(CONFIG_FILE),
+        r#"{"enabled": true, "required": true, "required": false}"#,
+    )
+    .expect("write siem-export.json");
+    assert_eq!(
+        siem_export::delivery_sink_ready(&open_store_in(dir.path()), dir.path()),
+        Err(SinkUnavailable::ConfigUnknown)
+    );
+}
+
+#[test]
+fn a_repeated_required_key_is_ignored_while_export_is_off() {
+    let dir = tempfile::tempdir().expect("temporary data directory");
+    std::fs::write(
+        dir.path().join(CONFIG_FILE),
+        r#"{"enabled": false, "required": true, "required": false}"#,
+    )
+    .expect("write siem-export.json");
+    assert_eq!(
+        siem_export::delivery_sink_ready(&open_store_in(dir.path()), dir.path()),
+        Ok(())
+    );
+}
+
+#[test]
 fn required_is_read_from_the_config_file() {
     let site = Site::new();
     set_required(site.dir.path(), true);
