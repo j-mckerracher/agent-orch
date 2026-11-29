@@ -135,10 +135,12 @@ pub use sqlite_replace::{ReplaceError, ReplacementTask, TaskReplacement};
 pub use sqlite_reports::{
     ReportScope, TaskReport, TaskReportError, TaskReportSummary, MAX_REPORT_BYTES,
 };
-pub use sqlite_review::{ChangeRequest, CoordinatorEntry, ReviewError, MAX_FEEDBACK_BYTES};
+pub use sqlite_review::{
+    ApprovalDecisionView, ChangeRequest, CoordinatorEntry, ReviewError, MAX_FEEDBACK_BYTES,
+};
 pub use sqlite_settings::{
     AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings, OrchestratorSettings,
-    SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch,
+    SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch, WorkerLimits,
 };
 pub use sqlite_supervision::{RunningAttempt, ScopeLoad, TaskWakeFacts};
 pub use sqlite_turn_links::{PullRequestLink, MAX_TURN_LINKS};
@@ -160,10 +162,14 @@ pub use audit_chain::{AuditChainBreak, AuditChainReport};
 pub mod audit_envelope;
 pub mod audit_identity;
 mod audit_sanitize;
+mod daily_rollup;
+pub use daily_rollup::{daily_rollups, DailyRollup, JournalRow, RollupError};
 pub mod siem_export;
 mod siem_spool;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
+mod task_timeline;
+pub use task_timeline::{task_timeline, task_timeline_with_page_size, TimelineEntry};
 mod sqlite_reconcile;
 mod sqlite_record;
 mod sqlite_retention;

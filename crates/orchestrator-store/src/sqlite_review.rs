@@ -8,15 +8,17 @@
 use std::fmt;
 
 use orchestrator_core::approval::{
-    self, Actor, Approval, ApprovalError, ApprovalEvent, ApprovalState, ApproverAllowlist,
+    self, Actor, Approval, ApprovalError, ApprovalEvent, ApprovalState, ApprovalStateKind,
+    ApproverAllowlist,
 };
 use serde_json::Value;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
 use crate::sqlite_approvals::{
-    approval_call, authorize_decision, decode_approval, load_approval, persistence,
-    update_approval, validate_actor, validate_approval_id,
+    append_refusal_event, approval_call, authorize_decision, decode_approval,
+    journal_decision_refusal_for_id, load_approval, persistence, update_approval, validate_actor,
+    validate_approval_id, ApprovalRefusal,
 };
 use crate::sqlite_events::append_durable_event;
 use crate::{SqliteStore, StoreError};
@@ -50,6 +52,17 @@ pub struct ChangeRequest {
     pub feedback: String,
     pub requested_by: String,
     pub created_at: String,
+}
+
+/// One approval on a task, as a reviewer reads it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ApprovalDecisionView {
+    pub approval_id: String,
+    /// Journal label of the action kind, for example `delivery.pull_request_create`.
+    pub action_kind: &'static str,
+    pub state: ApprovalStateKind,
+    /// The non-agent identity that approved this action, if one did.
+    pub approved_by: Option<Actor>,
 }
 
 /// A review mutation failed.
@@ -220,6 +233,34 @@ impl SqliteStore {
         })
     }
 
+    /// Every approval bound to a task, with the state and approver a reviewer reads.
+    /// A superseded grant keeps its approver, so a reviewer still sees who granted it.
+    pub fn approval_decisions_for_task(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<ApprovalDecisionView>, ApprovalError> {
+        if task_id.is_empty() {
+            return Err(ApprovalError::InvalidTaskId);
+        }
+        Ok(self
+            .approval_records_for_task(task_id)?
+            .into_iter()
+            .map(|approval| {
+                let approved_by = match &approval.state {
+                    ApprovalState::Approved { by } => Some(by.clone()),
+                    ApprovalState::Superseded { approved_by } => approved_by.clone(),
+                    ApprovalState::Requested | ApprovalState::Rejected => None,
+                };
+                ApprovalDecisionView {
+                    approval_id: approval.id,
+                    action_kind: approval.action.kind().label(),
+                    state: approval.state.kind(),
+                    approved_by,
+                }
+            })
+            .collect())
+    }
+
     /// Approve a pending action unless the reviewer asked for changes.
     ///
     /// The change-request check and the approval commit in one immediate
@@ -232,7 +273,12 @@ impl SqliteStore {
     ) -> Result<Approval, ReviewError> {
         validate_approval_id(id)?;
         validate_actor(actor)?;
-        let authority = authorize_decision(actor, allowlist)?;
+        let authority = match authorize_decision(actor, allowlist) {
+            Ok(authority) => authority,
+            Err(error) => {
+                return Err(journal_decision_refusal_for_id(self, id, actor, error).into())
+            }
+        };
         let id = id.to_owned();
         let actor = actor.clone();
         approval_call_review(self, move |pool| async move {
@@ -250,11 +296,46 @@ impl SqliteStore {
             if open > 0 {
                 return Err(ReviewError::ChangesRequested { approval_id: id });
             }
-            let event = ApprovalEvent::Approved { by: actor };
-            let next = approval::transition(Some(&current.state), &event)?;
+            let event = ApprovalEvent::Approved { by: actor.clone() };
+            let next = match approval::transition(Some(&current.state), &event) {
+                Ok(next) => next,
+                Err(error) => {
+                    if let Some(refusal) = ApprovalRefusal::from_error(&error) {
+                        transaction.rollback().await.map_err(persistence)?;
+                        append_refusal_event(
+                            &pool,
+                            current.action.task_id(),
+                            &current.id,
+                            Some(current.action.kind()),
+                            actor.id(),
+                            refusal,
+                        )
+                        .await?;
+                    }
+                    return Err(error.into());
+                }
+            };
             let updated =
-                update_approval(&mut transaction, &current, &event, &next, Some(&authority))
-                    .await?;
+                match update_approval(&mut transaction, &current, &event, &next, Some(&authority))
+                    .await
+                {
+                    Ok(updated) => updated,
+                    Err(error) => {
+                        if let Some(refusal) = ApprovalRefusal::from_error(&error) {
+                            transaction.rollback().await.map_err(persistence)?;
+                            append_refusal_event(
+                                &pool,
+                                current.action.task_id(),
+                                &current.id,
+                                Some(current.action.kind()),
+                                actor.id(),
+                                refusal,
+                            )
+                            .await?;
+                        }
+                        return Err(error.into());
+                    }
+                };
             transaction.commit().await.map_err(persistence)?;
             Ok(updated)
         })
@@ -276,7 +357,9 @@ impl SqliteStore {
     ) -> Result<ChangeRequest, ReviewError> {
         validate_approval_id(approval_id)?;
         validate_actor(actor)?;
-        authorize_decision(actor, allowlist)?;
+        if let Err(error) = authorize_decision(actor, allowlist) {
+            return Err(journal_decision_refusal_for_id(self, approval_id, actor, error).into());
+        }
         if feedback.trim().is_empty() || feedback.len() > MAX_FEEDBACK_BYTES {
             return Err(ReviewError::InvalidFeedback);
         }
@@ -292,11 +375,21 @@ impl SqliteStore {
                 .map_err(persistence)?;
             let current = load_approval(&mut transaction, &approval_id).await?;
             if current.state != ApprovalState::Requested {
-                return Err(ApprovalError::IllegalTransition {
+                let error = ApprovalError::IllegalTransition {
                     from: Some(current.state.kind()),
                     event: approval::ApprovalEventKind::Requested,
-                }
-                .into());
+                };
+                transaction.rollback().await.map_err(persistence)?;
+                append_refusal_event(
+                    &pool,
+                    current.action.task_id(),
+                    &current.id,
+                    Some(current.action.kind()),
+                    &requested_by,
+                    ApprovalRefusal::IllegalTransition,
+                )
+                .await?;
+                return Err(error.into());
             }
             if current.action.candidate_commit().as_str() != candidate_commit {
                 return Err(ReviewError::CandidateMismatch);

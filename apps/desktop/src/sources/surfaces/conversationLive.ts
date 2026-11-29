@@ -190,6 +190,7 @@ export function mapWakeRecord(wire: WakeRecordWire): WakeRecord {
     id: wire.id,
     event: wire.event,
     subject: wire.subject,
+    taskId: wire.task_id ?? null,
     notice: wire.notice,
     state: wire.state,
     outcome: wire.outcome,

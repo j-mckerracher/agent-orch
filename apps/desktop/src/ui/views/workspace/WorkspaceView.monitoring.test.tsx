@@ -200,6 +200,22 @@ describe("Workspace monitoring", () => {
     expect(within(check).queryByRole("link")).toBeNull();
   });
 
+  it("wake_notice_links_a_coordinator_report_to_its_task", async () => {
+    const { fake } = daemon({
+      wake: [
+        wakeRecord("wake-coord", {
+          event: "coordinator_report",
+          subject: "r-0a1b2c",
+          task_id: "t-run",
+          notice: "The coordinator's work in alpha (p-3fa9c1d2): task t-run failed (request r-0a1b2c).",
+        }),
+      ],
+    });
+    await mount(fake);
+    const notice = (await screen.findByText(/The coordinator's work in alpha/)).closest(".ws-wake") as HTMLElement;
+    expect(await within(notice).findByRole("link", { name: "Open task" })).toHaveAttribute("href", "#/project/%2Frepos%2Falpha/task/t-run");
+  });
+
   it("workspace_monitoring_acks_once_when_the_conversation_is_visible_with_unseen_updates", async () => {
     const { fake } = daemon({ wake: [wakeRecord("wake-1")], monitoring: { ...MONITORING, unseen: [{ target: { kind: "global" }, count: 1 }] } });
     await mount(fake);

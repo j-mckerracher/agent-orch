@@ -34,7 +34,7 @@ const BRANCH: &str = "moa/cloud-candidate";
 const JIRA: &str = "DPES-880";
 const CHECK_APPROVAL: &str = "candidate-check-1";
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/nonexistent-git-global")
@@ -51,7 +51,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-fn commit(dir: &Path, file: &str, contents: &str) -> String {
+pub(super) fn commit(dir: &Path, file: &str, contents: &str) -> String {
     fs::write(dir.join(file), contents).unwrap();
     git(dir, &["add", file]);
     git(dir, &["commit", "-q", "-m", file]);
@@ -393,6 +393,19 @@ fn the_pull_request_body_names_the_jira_key_and_candidate_and_no_secret_or_signe
     ] {
         assert!(!body.contains(shaped), "body holds {shaped:?}: {body}");
     }
+}
+
+#[test]
+fn the_pull_request_body_names_the_task_and_the_approval() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let created = pr.created();
+    let body = &created[0].body;
+    assert!(body.contains(&format!("Task: `{TASK}`")), "{body}");
+    assert!(body.contains(&format!("Approval: `{approval}`")), "{body}");
+    assert!(body.contains(JIRA), "{body}");
 }
 
 #[test]

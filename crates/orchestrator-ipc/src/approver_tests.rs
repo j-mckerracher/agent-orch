@@ -469,6 +469,21 @@ fn a_method_outside_the_user_only_list_is_not_refused_to_a_token_only_session() 
 }
 
 #[test]
+fn approvals_for_task_reaches_the_handler_for_a_session_with_the_approvals_capability() {
+    let dir = TempDir::new().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let daemon = serve(dir.path(), &recorder, None);
+    let mut client = connect(dir.path(), &[Capability::Approvals], None);
+    let result = client
+        .call("approvals.for_task", json!({ "task_id": "task-1" }))
+        .unwrap();
+    assert_eq!(result["method"], "approvals.for_task");
+    assert_eq!(recorder.calls(), ["approvals.for_task"]);
+    drop(client);
+    stop(dir.path(), daemon);
+}
+
+#[test]
 fn a_session_with_a_wrong_approver_secret_connects_and_is_refused() {
     let dir = TempDir::new().unwrap();
     let recorder = Arc::new(Recorder::default());

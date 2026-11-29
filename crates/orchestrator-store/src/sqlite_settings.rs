@@ -18,10 +18,13 @@ use std::time::Duration;
 use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::interval::{IntervalPolicy, IntervalPolicyError};
 use orchestrator_core::load_gate::{LoadLimits, LoadMeter};
+use orchestrator_core::orchestrator_action::UnattendedTaskPolicy;
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::policy_layers::PolicyDefaults;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_core::rules::{validate_rules, RulesError};
+use orchestrator_core::scheduler::SchedulerLimits;
 use orchestrator_core::supervision::{MonitoringMode, WakeLimits};
 use sqlx::{Row, SqliteConnection};
 
@@ -55,6 +58,44 @@ pub struct OrchestratorSettings {
     pub orchestrator_rules: Option<String>,
     /// Migration 0087 (DPES-1220): how long each kind of record is kept. The defaults when unset.
     pub retention: RetentionSettings,
+    /// Migration 0101: a standing grant may run a pull-request task without a user click. Off by default.
+    pub unattended_pr_tasks: bool,
+    /// Migration 0101: a standing grant may run a Full-permission task without a user click. Off by default.
+    pub unattended_full_permission: bool,
+    /// Migration 0101: the level a task takes when its request names none. Never Extended.
+    pub default_task_permission: PermissionLevel,
+    /// Migration 0101: the most workers running at once, across all projects and per project.
+    pub worker_limits: WorkerLimits,
+    /// Migration 0101: a local task on a pull-request project opens its pull request when it succeeds.
+    pub auto_create_pull_requests: bool,
+}
+
+/// The most workers running at once, machine-wide and per project (migration 0101). Each is 1 to 64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkerLimits {
+    pub max_concurrent_workers: u32,
+    pub max_workers_per_project: u32,
+}
+
+impl Default for WorkerLimits {
+    fn default() -> Self {
+        Self {
+            max_concurrent_workers: 10,
+            max_workers_per_project: 10,
+        }
+    }
+}
+
+impl WorkerLimits {
+    /// The scheduler's limits for this pair. The store keeps each value from 1 to 64, so only a damaged
+    /// row fails here.
+    pub fn scheduler_limits(&self) -> Result<SchedulerLimits, StoreError> {
+        SchedulerLimits::new(
+            Some(self.max_concurrent_workers as usize),
+            Some(self.max_workers_per_project as usize),
+        )
+        .map_err(|_| damaged())
+    }
 }
 
 /// Defaults for new tasks only. Provider keys are canonical agent adapter ids.
@@ -113,6 +154,15 @@ impl OrchestratorSettings {
             Duration::from_secs(u64::from(self.supervision.min_interval_secs)),
         )
         .unwrap_or_default()
+    }
+
+    /// What the saved settings let an unattended run start without a click (migration 0101).
+    pub fn unattended_task_policy(&self) -> UnattendedTaskPolicy {
+        UnattendedTaskPolicy {
+            allow_pull_request: self.unattended_pr_tasks,
+            allow_full_permission: self.unattended_full_permission,
+            default_permission: self.default_task_permission,
+        }
     }
 }
 
@@ -178,6 +228,16 @@ pub struct SettingsPatch {
     pub orchestrator_rules: Option<Option<String>>,
     /// Replaces every retention setting; an absent group leaves them unchanged.
     pub retention: Option<RetentionSettings>,
+    /// Migration 0101: a standing grant may run pull-request tasks unattended.
+    pub unattended_pr_tasks: Option<bool>,
+    /// Migration 0101: a standing grant may run Full-permission tasks unattended.
+    pub unattended_full_permission: Option<bool>,
+    /// Migration 0101: the level a task takes when its request names none. Never Extended.
+    pub default_task_permission: Option<PermissionLevel>,
+    /// Migration 0101: replaces both worker limits as a group; an absent group leaves them unchanged.
+    pub worker_limits: Option<WorkerLimits>,
+    /// Migration 0101: a local task on a pull-request project opens its pull request when it succeeds.
+    pub auto_create_pull_requests: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -204,7 +264,9 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     monitoring_mode, base_interval_secs, min_interval_secs, wake_hourly_cap, wake_daily_cap, \
     wake_daily_token_budget, attempt_wall_minutes, chat_pr_delivery, mcp_server_enabled, \
     home_directory, dispatch_defaults, default_mode, default_checks_json, autonomous_actions, \
-    orchestrator_rules";
+    orchestrator_rules, unattended_pr_tasks, unattended_full_permission, \
+    default_task_permission, max_concurrent_workers, max_workers_per_project, \
+    auto_create_pull_requests";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -399,6 +461,44 @@ impl SqliteStore {
                     }
                 };
                 named.push(("orchestrator_rules", bound));
+            }
+            if let Some(value) = patch.unattended_pr_tasks {
+                named.push(("unattended_pr_tasks", Bound::Integer(i64::from(value))));
+            }
+            if let Some(value) = patch.unattended_full_permission {
+                named.push((
+                    "unattended_full_permission",
+                    Bound::Integer(i64::from(value)),
+                ));
+            }
+            if let Some(level) = patch.default_task_permission {
+                // Extended is never a default: no task starts at a level the user did not name.
+                if !matches!(
+                    level,
+                    PermissionLevel::Restricted | PermissionLevel::Auto | PermissionLevel::Full
+                ) {
+                    return Err(invalid_input(
+                        "the default task permission must be restricted, auto or full",
+                    ));
+                }
+                named.push(("default_task_permission", Bound::Text(level.as_str())));
+            }
+            if let Some(limits) = patch.worker_limits {
+                for (column, value) in [
+                    ("max_concurrent_workers", limits.max_concurrent_workers),
+                    ("max_workers_per_project", limits.max_workers_per_project),
+                ] {
+                    if !(1..=64).contains(&value) {
+                        return Err(invalid_input("a worker limit must be from 1 to 64"));
+                    }
+                    named.push((column, Bound::Integer(i64::from(value))));
+                }
+            }
+            if let Some(value) = patch.auto_create_pull_requests {
+                named.push((
+                    "auto_create_pull_requests",
+                    Bound::Integer(i64::from(value)),
+                ));
             }
 
             // Set only the columns the patch names. A write must never touch a column it was
@@ -607,11 +707,30 @@ pub(crate) async fn read_settings(
         autonomous_actions: row.try_get::<i64, _>("autonomous_actions")? != 0,
         orchestrator_rules: row.try_get("orchestrator_rules")?,
         retention,
+        unattended_pr_tasks: row.try_get::<i64, _>("unattended_pr_tasks")? != 0,
+        unattended_full_permission: row.try_get::<i64, _>("unattended_full_permission")? != 0,
+        default_task_permission: default_task_permission(&row)?,
+        worker_limits: WorkerLimits {
+            max_concurrent_workers: small("max_concurrent_workers")?,
+            max_workers_per_project: small("max_workers_per_project")?,
+        },
+        auto_create_pull_requests: row.try_get::<i64, _>("auto_create_pull_requests")? != 0,
     })
 }
 
 fn damaged() -> StoreError {
     corrupt("the stored orchestrator settings are not valid".to_owned())
+}
+
+/// The stored default task level. The table's CHECK keeps it to the three defaults; a stored Extended
+/// (which no setting may write) reads as damage, so it never becomes a task's level.
+fn default_task_permission(row: &sqlx::sqlite::SqliteRow) -> Result<PermissionLevel, StoreError> {
+    match PermissionLevel::parse(&row.try_get::<String, _>("default_task_permission")?) {
+        Some(
+            level @ (PermissionLevel::Restricted | PermissionLevel::Auto | PermissionLevel::Full),
+        ) => Ok(level),
+        _ => Err(damaged()),
+    }
 }
 
 fn invalid_input(message: &'static str) -> StoreError {
@@ -704,5 +823,90 @@ mod tests {
 
         let cleared = store.update_orchestrator_settings(&set(None)).unwrap();
         assert_eq!(cleared.orchestrator_rules, None);
+    }
+
+    #[test]
+    fn the_unattended_and_worker_settings_round_trip_and_refuse_bad_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let store = SqliteStore::new(&path).unwrap();
+        let defaults = store.orchestrator_settings().unwrap();
+        assert!(!defaults.unattended_pr_tasks && !defaults.unattended_full_permission);
+        assert!(!defaults.auto_create_pull_requests);
+        assert_eq!(defaults.default_task_permission, PermissionLevel::Auto);
+        assert_eq!(defaults.worker_limits, WorkerLimits::default());
+
+        let limits = WorkerLimits {
+            max_concurrent_workers: 3,
+            max_workers_per_project: 2,
+        };
+        store
+            .update_orchestrator_settings(&SettingsPatch {
+                unattended_pr_tasks: Some(true),
+                unattended_full_permission: Some(true),
+                default_task_permission: Some(PermissionLevel::Full),
+                worker_limits: Some(limits),
+                auto_create_pull_requests: Some(true),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        // A fresh connection reads what was written, so the saved values are what is checked.
+        let saved = SqliteStore::new(&path)
+            .unwrap()
+            .orchestrator_settings()
+            .unwrap();
+        assert!(saved.unattended_pr_tasks && saved.unattended_full_permission);
+        assert!(saved.auto_create_pull_requests);
+        assert_eq!(saved.default_task_permission, PermissionLevel::Full);
+        assert_eq!(saved.worker_limits, limits);
+        assert_eq!(
+            saved.unattended_task_policy(),
+            UnattendedTaskPolicy {
+                allow_pull_request: true,
+                allow_full_permission: true,
+                default_permission: PermissionLevel::Full,
+            }
+        );
+
+        // Extended is never a default, and a worker limit outside 1 to 64 is refused, not clipped.
+        let refused = |patch: SettingsPatch| store.update_orchestrator_settings(&patch).is_err();
+        assert!(refused(SettingsPatch {
+            default_task_permission: Some(PermissionLevel::Extended),
+            ..SettingsPatch::default()
+        }));
+        for value in [0, 65] {
+            assert!(refused(SettingsPatch {
+                worker_limits: Some(WorkerLimits {
+                    max_concurrent_workers: value,
+                    ..limits
+                }),
+                ..SettingsPatch::default()
+            }));
+            assert!(refused(SettingsPatch {
+                worker_limits: Some(WorkerLimits {
+                    max_workers_per_project: value,
+                    ..limits
+                }),
+                ..SettingsPatch::default()
+            }));
+        }
+        // The database refuses the same values when they are written past the store.
+        let direct_write = |sql: &'static str| {
+            store
+                .call(move |pool| async move {
+                    Ok(sqlx::query(sql).execute(&pool).await.map(|_| ()))
+                })
+                .unwrap()
+        };
+        assert!(direct_write(
+            "UPDATE orchestrator_settings SET default_task_permission = 'extended'"
+        )
+        .is_err());
+        assert!(
+            direct_write("UPDATE orchestrator_settings SET max_concurrent_workers = 0").is_err()
+        );
+        let after = store.orchestrator_settings().unwrap();
+        assert_eq!(after.default_task_permission, PermissionLevel::Full);
+        assert_eq!(after.worker_limits, limits);
     }
 }

@@ -7,14 +7,23 @@ import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
-import { AUTONOMOUS_LABEL, CHAT_PR_LABEL, MCP_LABEL } from "./AutonomySection";
+import { AUTO_PR_LABEL, AUTONOMOUS_LABEL, CHAT_PR_LABEL, DEFAULT_PERMISSION_LABEL, MCP_LABEL, UNATTENDED_FULL_LABEL, UNATTENDED_PR_LABEL } from "./AutonomySection";
 
 const BASE: SettingsWire = {
   load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
   gate: { state: "open", hold: null, meters: [] },
   feed: "sampler",
 };
-const ALL: SettingsWire = { ...BASE, autonomous_actions: true, chat_pr_delivery: false, mcp: { enabled: false } };
+const ALL: SettingsWire = {
+  ...BASE,
+  autonomous_actions: true,
+  chat_pr_delivery: false,
+  mcp: { enabled: false },
+  unattended_pr_tasks: false,
+  unattended_full_permission: false,
+  auto_create_pull_requests: false,
+  default_task_permission: "auto",
+};
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -30,6 +39,10 @@ async function connected(wire: SettingsWire, approver: boolean | null = true) {
   fake.stub("settings.set", (params: Record<string, unknown>) => {
     if (typeof params.autonomous_actions === "boolean") current = { ...current, autonomous_actions: params.autonomous_actions };
     if (typeof params.chat_pr_delivery === "boolean") current = { ...current, chat_pr_delivery: params.chat_pr_delivery };
+    if (typeof params.unattended_pr_tasks === "boolean") current = { ...current, unattended_pr_tasks: params.unattended_pr_tasks };
+    if (typeof params.unattended_full_permission === "boolean") current = { ...current, unattended_full_permission: params.unattended_full_permission };
+    if (typeof params.auto_create_pull_requests === "boolean") current = { ...current, auto_create_pull_requests: params.auto_create_pull_requests };
+    if (typeof params.default_task_permission === "string") current = { ...current, default_task_permission: params.default_task_permission as SettingsWire["default_task_permission"] };
     const mcp = params.mcp as { enabled?: unknown } | undefined;
     if (typeof mcp?.enabled === "boolean") current = { ...current, mcp: { enabled: mcp.enabled } };
     return current;
@@ -73,12 +86,17 @@ describe("Autonomy switches", () => {
     await toggle(AUTONOMOUS_LABEL);
     expect(screen.queryByRole("switch", { name: CHAT_PR_LABEL })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: MCP_LABEL })).not.toBeInTheDocument();
+    for (const label of [UNATTENDED_PR_LABEL, UNATTENDED_FULL_LABEL, AUTO_PR_LABEL]) expect(screen.queryByRole("switch", { name: label })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: DEFAULT_PERMISSION_LABEL })).not.toBeInTheDocument();
   });
 
   it.each([
     [AUTONOMOUS_LABEL, { autonomous_actions: false }],
     [CHAT_PR_LABEL, { chat_pr_delivery: true }],
     [MCP_LABEL, { mcp: { enabled: true } }],
+    [UNATTENDED_PR_LABEL, { unattended_pr_tasks: true }],
+    [UNATTENDED_FULL_LABEL, { unattended_full_permission: true }],
+    [AUTO_PR_LABEL, { auto_create_pull_requests: true }],
   ])("autonomy_saves_%s_the_moment_it_is_clicked, sending only that setting", async (label, sent) => {
     const user = userEvent.setup();
     const { fake, services } = await connected(ALL);
@@ -92,6 +110,20 @@ describe("Autonomy switches", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.params).toEqual({ idempotency_key: expect.any(String), ...sent });
     expect(screen.getByRole("switch", { name: label })).toHaveProperty("checked", !was);
+  });
+
+  it("autonomy_auto_pr_says_turning_it_on_also_publishes_the_backlog", async () => {
+    const user = userEvent.setup();
+    const { services } = await connected(ALL);
+    renderSettingsPage(services, "permissions");
+    const box = await toggle(AUTO_PR_LABEL);
+    const row = box.closest<HTMLElement>(".settings-switch")!;
+    expect(within(row).getByText("Opens pull requests for new tasks and for completed tasks already waiting in the backlog.")).toBeInTheDocument();
+    expect(within(row).getByText(/Turning this on also publishes eligible completed local pull-request tasks already waiting in the backlog/)).toBeInTheDocument();
+    await user.click(box);
+    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent("Saved. New local tasks follow this setting, and eligible completed local pull-request tasks already waiting in the backlog are published too."));
+    await user.click(box);
+    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent("Saved. New local tasks follow this setting."));
   });
 
   it("autonomy_puts_a_refused_switch_back_in_an_alert_and_retries", async () => {
@@ -131,7 +163,8 @@ describe("Autonomy switches", () => {
   it("autonomy_locks_the_switches_for_a_non_approver_and_says_why", async () => {
     const { services } = await connected(ALL, false);
     renderSettingsPage(services, "permissions");
-    for (const label of [AUTONOMOUS_LABEL, CHAT_PR_LABEL, MCP_LABEL]) expect(await toggle(label)).toBeDisabled();
+    for (const label of [AUTONOMOUS_LABEL, CHAT_PR_LABEL, MCP_LABEL, UNATTENDED_PR_LABEL, UNATTENDED_FULL_LABEL, AUTO_PR_LABEL]) expect(await toggle(label)).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: DEFAULT_PERMISSION_LABEL })).toBeDisabled();
     expect(screen.getAllByText(APPROVER_REQUIRED_NOTICE).length).toBeGreaterThan(0);
   });
 
@@ -144,5 +177,24 @@ describe("Autonomy switches", () => {
     const row = box.closest<HTMLElement>(".settings-switch")!;
     await waitFor(() => expect(within(row).getByText("Fixture data: nothing was saved.")).toBeInTheDocument());
     expect(screen.getByRole("switch", { name: AUTONOMOUS_LABEL })).toBeChecked();
+  });
+
+  it("autonomy_permission_selector_lists_the_three_levels_and_shows_the_saved_one", async () => {
+    const { services } = await connected(ALL);
+    renderSettingsPage(services, "permissions");
+    const select = await screen.findByRole("combobox", { name: DEFAULT_PERMISSION_LABEL });
+    expect(select).toHaveValue("auto");
+    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Restricted", "Auto", "Full"]);
+  });
+
+  it("autonomy_default_permission_saves_the_moment_it_is_chosen_and_sends_only_that_setting", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected(ALL);
+    renderSettingsPage(services, "permissions");
+    const select = await screen.findByRole("combobox", { name: DEFAULT_PERMISSION_LABEL });
+    await user.selectOptions(select, "full");
+    await waitFor(() => expect(within(select.closest<HTMLElement>(".settings-row")!).getByRole("status")).toHaveTextContent("Saved."));
+    expect(fake.callsTo("settings.set")).toEqual([{ method: "settings.set", params: { idempotency_key: expect.any(String), default_task_permission: "full" } }]);
+    expect(screen.getByRole("combobox", { name: DEFAULT_PERMISSION_LABEL })).toHaveValue("full");
   });
 });

@@ -88,7 +88,7 @@ const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
 
 /// A stable refusal code. Every value is one of the reason codes a receipt can carry, or a code that
 /// names a condition the daemon retries.
-type Refusal = &'static str;
+pub(super) type Refusal = &'static str;
 
 /// The pull request worker's in-memory state. It is read and written under a short lock, and no remote
 /// call runs while the lock is held.
@@ -413,7 +413,7 @@ impl DaemonApi {
     /// The configured base as it is read now, with the branch the pull request merges into. The commit point
     /// compares the configured base again, so a base set, changed or cleared since this read waits for a new
     /// grant. `pass` reuses the endpoint each project resolved earlier in the same landing pass.
-    fn base_target(
+    pub(super) fn base_target(
         &self,
         project_id: &str,
         pass: bool,
@@ -921,7 +921,7 @@ fn bind_repository(mut action: Action, repository: &str) -> Action {
 
 /// Whether a workspace branch can be a pull request head: a name the forge accepts within the length the
 /// lookup allows.
-fn head_branch_ok(branch: &str) -> bool {
+pub(super) fn head_branch_ok(branch: &str) -> bool {
     branch.len() <= MAX_BRANCH_NAME_LEN && is_safe_branch_name(branch)
 }
 
@@ -1071,6 +1071,8 @@ fn evidence(
 ) -> Result<Evidence, Refusal> {
     Ok(Evidence {
         jira: JiraKey::parse(jira).map_err(|_| "no_jira_key")?,
+        task_id: task.contract.id.clone(),
+        approval_id: candidate.approval_id.clone(),
         run: RunId::parse(&candidate.run_id).map_err(|_| "bad_run_id")?,
         attempt: NonZeroU32::new(candidate.attempt_number).ok_or("bad_attempt")?,
         base: CommitSha::parse(&candidate.base).map_err(|_| "bad_base")?,

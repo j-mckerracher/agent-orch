@@ -157,6 +157,8 @@ fn seeded(directory: &Path, tasks: &[Seed<'_>]) -> SqliteStore {
                             state: CheckState::Passed,
                         }],
                         title: "Fix it".to_owned(),
+                        merged_at: None,
+                        closed_at: None,
                     },
                     i64::try_from(NOW).unwrap(),
                 )
@@ -254,6 +256,7 @@ fn a_wake_turn_links_the_pull_requests_of_the_tasks_it_reports_and_keeps_at_most
             notice: "A task is ready.".to_owned(),
             needs_model: true,
             stalled_task_id: None,
+            task_id: None,
         })
         .collect();
     // A heartbeat's subject is not a task.
@@ -265,6 +268,7 @@ fn a_wake_turn_links_the_pull_requests_of_the_tasks_it_reports_and_keeps_at_most
         notice: "Work check.".to_owned(),
         needs_model: true,
         stalled_task_id: None,
+        task_id: None,
     });
     let stored = store
         .record_wake_events(&records, MonitoringMode::On, 0)
@@ -375,6 +379,7 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
                 notice: "A coordinator answered.".to_owned(),
                 needs_model: true,
                 stalled_task_id: None,
+                task_id: None,
             }],
             MonitoringMode::On,
             0,

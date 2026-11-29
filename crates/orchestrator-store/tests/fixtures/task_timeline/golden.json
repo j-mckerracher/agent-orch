@@ -1,0 +1,125 @@
+[
+  {
+    "at": "2026-01-03T04:05:01Z",
+    "detail": {
+      "state": "Created"
+    },
+    "kind": "task.created",
+    "sequence": 1,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:02Z",
+    "detail": {
+      "state": "Queued"
+    },
+    "kind": "task.transition",
+    "sequence": 2,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:03Z",
+    "detail": {
+      "state": "Pending"
+    },
+    "kind": "attempt.created",
+    "sequence": 3,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:04Z",
+    "detail": {
+      "state": "Running"
+    },
+    "kind": "task.transition",
+    "sequence": 4,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:05Z",
+    "detail": {
+      "state": "Running"
+    },
+    "kind": "attempt.state_changed",
+    "sequence": 5,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:06Z",
+    "detail": {
+      "state": "Spawning"
+    },
+    "kind": "session.created",
+    "sequence": 6,
+    "session_id": "session-1"
+  },
+  {
+    "at": "2026-01-03T04:05:07Z",
+    "detail": {
+      "state": "Running"
+    },
+    "kind": "session.state_changed",
+    "sequence": 7,
+    "session_id": "session-1"
+  },
+  {
+    "at": "2026-01-03T04:05:08Z",
+    "detail": {
+      "tool_id": "toolu_1",
+      "tool_name": "shell"
+    },
+    "kind": "tool.call_started",
+    "sequence": 8,
+    "session_id": "session-1"
+  },
+  {
+    "at": "2026-01-03T04:05:09Z",
+    "detail": {
+      "duration_ms": 420,
+      "success": true,
+      "tool_id": "toolu_1"
+    },
+    "kind": "tool.call_finished",
+    "sequence": 9,
+    "session_id": "session-1"
+  },
+  {
+    "at": "2026-01-03T04:05:10Z",
+    "detail": {
+      "action_kind": "delivery.local_review_merge",
+      "approval_id": "approval-1"
+    },
+    "kind": "approval.requested",
+    "sequence": 10,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:11Z",
+    "detail": {
+      "action_kind": "delivery.local_review_merge",
+      "approval_id": "approval-1"
+    },
+    "kind": "approval.approved",
+    "sequence": 11,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:12Z",
+    "detail": {
+      "approval_id": "approval-1",
+      "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "outcome": "review_ref_created",
+      "verification_run_id": "verification-1"
+    },
+    "kind": "delivery.review_ref_created",
+    "sequence": 12,
+    "session_id": null
+  },
+  {
+    "at": "2026-01-03T04:05:13Z",
+    "detail": {},
+    "kind": "pr.changed",
+    "sequence": 13,
+    "session_id": null
+  }
+]

@@ -20,12 +20,14 @@ use std::fmt;
 use std::io;
 
 use orchestrator_core::landing::{CheckState, MergeMethod, PrObservation, PrState};
+use orchestrator_core::task::TaskState;
 use serde_json::{json, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
 use crate::sqlite_events::append_durable_event;
+use crate::sqlite_ops::encode;
 use crate::{SqliteStore, StoreError};
 
 /// Most required checks one row keeps. More is refused, never cut: a cut could drop a red one.
@@ -39,7 +41,20 @@ const MAX_POLL_FAILURES: i64 = 1_000_000;
 
 const PULL_REQUEST_COLUMNS: &str = "task_id, project_id, number, branch, base_branch, state, \
      head_sha, mergeable, required_total, required_passed, required_failed, required_unknown, \
-     checks_json, title, observed_ms, changed_ms, poll_failures";
+     checks_json, title, merged_at, closed_at, observed_ms, changed_ms, poll_failures";
+
+/// Succeeded local tasks that deliver by pull request and have no pull request row, outside archived and discarded
+/// tasks and archived projects. The project's mode is checked by the caller: a project with no saved defaults
+/// takes the machine default, which the query cannot see.
+const LOCAL_PR_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
+     WHERE state = ? AND rowid > ? \
+       AND json_extract(contract_json, '$.delivery') = 'PullRequest' \
+       AND json_extract(contract_json, '$.execution_target') IS NOT 'cloud' \
+       AND archived_at IS NULL \
+       AND id NOT IN (SELECT task_id FROM pull_requests) \
+       AND id NOT IN (SELECT task_id FROM task_discards) \
+       AND project_id NOT IN (SELECT id FROM projects WHERE archived_at IS NOT NULL) \
+     ORDER BY rowid LIMIT ?";
 const MERGE_COLUMNS: &str = "proposal_id, task_id, number, head_sha, method, state, refusal, \
      merge_sha, created_at, updated_at";
 
@@ -80,6 +95,10 @@ pub struct PullRequestSeen {
     pub checks: Vec<StoredCheck>,
     /// Remote text; the store strips controls and caps it at 200 characters.
     pub title: String,
+    /// GitHub's merge time, RFC 3339 UTC. Set only when `state` is `Merged`.
+    pub merged_at: Option<String>,
+    /// GitHub's close time, RFC 3339 UTC. Set only when `state` is `Closed`.
+    pub closed_at: Option<String>,
 }
 
 /// One stored pull request.
@@ -99,6 +118,8 @@ pub struct PullRequestRow {
     pub required_unknown: u32,
     pub checks: Vec<StoredCheck>,
     pub title: String,
+    pub merged_at: Option<String>,
+    pub closed_at: Option<String>,
     pub observed_ms: i64,
     pub changed_ms: i64,
     pub poll_failures: u32,
@@ -418,8 +439,9 @@ impl SqliteStore {
                     "INSERT INTO pull_requests \
                      (task_id, project_id, number, branch, base_branch, state, head_sha, \
                       mergeable, required_total, required_passed, required_failed, \
-                      required_unknown, checks_json, title, observed_ms, changed_ms) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                      required_unknown, checks_json, title, merged_at, closed_at, observed_ms, \
+                      changed_ms) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                      ON CONFLICT DO NOTHING",
                 )
                 .bind(&seen.task_id)
@@ -436,6 +458,8 @@ impl SqliteStore {
                 .bind(unknown)
                 .bind(&checks_text)
                 .bind(&seen.title)
+                .bind(seen.merged_at.as_deref())
+                .bind(seen.closed_at.as_deref())
                 .bind(now_ms)
                 .bind(now_ms)
                 .execute(&mut *transaction)
@@ -449,6 +473,7 @@ impl SqliteStore {
                     "UPDATE pull_requests SET base_branch = ?, state = ?, head_sha = ?, \
                      mergeable = ?, required_total = ?, required_passed = ?, \
                      required_failed = ?, required_unknown = ?, checks_json = ?, title = ?, \
+                     merged_at = ?, closed_at = ?, \
                      observed_ms = ?, changed_ms = CASE WHEN ? THEN ? ELSE changed_ms END, \
                      poll_failures = 0 WHERE task_id = ?",
                 )
@@ -462,6 +487,8 @@ impl SqliteStore {
                 .bind(unknown)
                 .bind(&checks_text)
                 .bind(&seen.title)
+                .bind(seen.merged_at.as_deref())
+                .bind(seen.closed_at.as_deref())
                 .bind(now_ms)
                 .bind(changed)
                 .bind(now_ms)
@@ -553,6 +580,25 @@ impl SqliteStore {
             .fetch_all(&pool)
             .await?;
             rows.iter().map(pull_request_from_row).collect()
+        })
+    }
+
+    /// One page of the local tasks whose pull request may still need creating, in rowid order after
+    /// `after_rowid`. Writes nothing. The caller checks the project's mode, the workspace and the slot.
+    pub fn local_pull_request_task_page(
+        &self,
+        after_rowid: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        let state = encode(&TaskState::Succeeded)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            Ok(sqlx::query_as::<_, (i64, String)>(LOCAL_PR_TASK_PAGE_SQL)
+                .bind(state)
+                .bind(after_rowid)
+                .bind(limit)
+                .fetch_all(&pool)
+                .await?)
         })
     }
 
@@ -929,6 +975,8 @@ fn pull_request_from_row(row: &SqliteRow) -> Result<PullRequestRow, StoreError> 
         required_unknown: small(row, "required_unknown")?,
         checks: parse_checks(&checks_text)?,
         title: row.try_get("title")?,
+        merged_at: row.try_get("merged_at")?,
+        closed_at: row.try_get("closed_at")?,
         observed_ms: row.try_get("observed_ms")?,
         changed_ms: row.try_get("changed_ms")?,
         poll_failures: small(row, "poll_failures")?,

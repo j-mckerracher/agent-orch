@@ -628,6 +628,12 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     dispatchDefaults: { defaultAgent: null, providers: {} },
     orchestratorRules: null,
     retention: DEFAULT_RETENTION,
+    // The permission and worker settings are the daemon's defaults: no unattended switches, Auto, and 10 workers each.
+    unattendedPrTasks: false,
+    unattendedFullPermission: false,
+    defaultTaskPermission: "auto",
+    workerLimits: { maxConcurrentWorkers: 10, maxWorkersPerProject: 10 },
+    autoCreatePullRequests: false,
   });
   // DPES-677. Fixture mode has no saved work classes; the page says nothing was saved.
   const workClasses: WorkClassesSnapshot = { state: "off", classes: [], maxClasses: 16 };

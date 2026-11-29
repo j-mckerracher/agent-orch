@@ -15,6 +15,7 @@ import {
   skipText,
   targetNameWithBadge,
   unseenFor,
+  wakeTaskId,
 } from "./monitoringModel";
 import { formatAt } from "./time";
 
@@ -148,5 +149,14 @@ describe("monitoring model", () => {
   it("monitoring_model_agent_failing_skip_says_updates_are_paused_for_the_agent", () => {
     expect(skipText("agent_failing")).toBe("Automatic updates are paused while the agent is failing");
     expect(skipText("agent_failing")).not.toMatch(/does not know/);
+  });
+
+  it("monitoring_model_wake_task_id_takes_the_daemon_id_then_the_task_event_then_the_coordinator_notice", () => {
+    expect(wakeTaskId(record("a", 1, { taskId: "task-9", event: "coordinator_report", subject: "r-1", notice: "x" }))).toBe("task-9");
+    expect(wakeTaskId(record("b", 1, { taskId: "", event: "task_failed", subject: "t-1" }))).toBe("t-1");
+    expect(wakeTaskId(record("c", 1, { event: "coordinator_report", subject: "r-1", notice: "The coordinator's work in task-runner: task task-12ab failed (request r-0a1b2c)." }))).toBe("task-12ab");
+    expect(wakeTaskId(record("d", 1, { event: "coordinator_report", subject: "r-1", notice: "The coordinator's work in billing: a task failed." }))).toBeNull();
+    expect(wakeTaskId(record("e", 1, { event: "routed_request", subject: "r-1", notice: "Routed to task task-7." }))).toBeNull();
+    expect(wakeTaskId(record("f", 1, { event: "work_check", subject: "p-1", notice: "Checking on 1 active work units." }))).toBeNull();
   });
 });

@@ -3,7 +3,8 @@
 //! The body is generated from typed fields only, so no text returned by a cloud
 //! run reaches it. Identifiers parse into newtypes that accept one grammar each.
 //! The owner and the repository name also refuse a token prefix at their start,
-//! because their grammars admit lowercase letters, digits and hyphens.
+//! because their grammars admit lowercase letters, digits and hyphens. The task and
+//! approval ids are plain strings that the build checks, and they refuse a token prefix too.
 //!
 //! A verification command renders as its program name and nothing else. The name
 //! must match an allowlist: a lowercase `[a-z][a-z0-9-]*` word of at most
@@ -53,6 +54,9 @@ const SELF_REPORTED_LINE: &str = "Tests were self-reported by the cloud run. The
 /// Stated under the verification list. Each command is shown by its program name only,
 /// so a passing line does not show which checks ran.
 const COMMAND_PREFIX_NOTE: &str = "Each command is shown by its program name only. Arguments are omitted, so a line such as `cargo` does not show which checks ran.";
+
+/// Longest task or approval id the body shows, in bytes.
+const MAX_ID_BYTES: usize = 128;
 
 /// A Jira work-item key such as `DPES-880`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +210,10 @@ impl NoChecksReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evidence {
     pub jira: JiraKey,
+    /// The task the candidate belongs to, checked when the body is built.
+    pub task_id: String,
+    /// The approval that authorized the pull request, checked when the body is built.
+    pub approval_id: String,
     pub run: RunId,
     pub attempt: NonZeroU32,
     pub base: CommitSha,
@@ -241,6 +249,8 @@ pub enum EvidenceError {
 ///
 /// Pure and deterministic: identical input gives identical bytes.
 pub fn build_evidence_body(evidence: &Evidence) -> Result<String, EvidenceError> {
+    screen_id(&evidence.task_id, "task id")?;
+    screen_id(&evidence.approval_id, "approval id")?;
     let record = screen_record(evidence.verification.as_ref(), &evidence.candidate)?;
     let sections = [
         summary(evidence),
@@ -266,12 +276,14 @@ pub fn build_evidence_body(evidence: &Evidence) -> Result<String, EvidenceError>
 
 fn summary(evidence: &Evidence) -> String {
     format!(
-        "## Summary\n\nReview candidate `{}` for `{}`: cloud run `{}`, attempt {}, on base `{}`. This body is built from structured fields only, and no text returned by the cloud run is included.",
+        "## Summary\n\nReview candidate `{}` for `{}`: cloud run `{}`, attempt {}, on base `{}`. This body is built from structured fields only, and no text returned by the cloud run is included.\n\nTask: `{}`\n\nApproval: `{}`",
         evidence.candidate.as_str(),
         evidence.jira.as_str(),
         evidence.run.as_str(),
         evidence.attempt,
         evidence.base.as_str(),
+        evidence.task_id,
+        evidence.approval_id,
     )
 }
 
@@ -481,6 +493,24 @@ fn screen_record<'a>(
             })
         })
         .transpose()
+}
+
+/// Accepts a task or approval id in the form the task store accepts: 1 to `MAX_ID_BYTES` ASCII
+/// letters, digits, `-` or `_`. The body publishes both ids, so a provider token is refused too.
+fn screen_id(value: &str, kind: &'static str) -> Result<(), EvidenceError> {
+    let valid = (1..=MAX_ID_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    if !valid {
+        return Err(EvidenceError::InvalidIdentifier { kind });
+    }
+    if starts_with_token_prefix(value) {
+        return Err(EvidenceError::CredentialLike {
+            field: kind.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Returns `word` when it is a bare command word with no credential shape. The field name

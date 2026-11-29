@@ -229,6 +229,9 @@ pub struct NewWakeRecord {
     /// task ids have no length limit, and left unset on the Global notice copy so a stall journals
     /// once.
     pub stalled_task_id: Option<String>,
+    /// The task this record is about, when it is about one (migration 0101). Unlike
+    /// `stalled_task_id`, it journals nothing; the wake turn and UI read it to find the task.
+    pub task_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +254,8 @@ pub struct WakeRecord {
     pub seen: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// The task this record is about, when it is about one. `None` for a notice that names no task.
+    pub task_id: Option<String>,
 }
 
 /// How a running batch ends.
@@ -279,7 +284,7 @@ macro_rules! wake_columns {
     () => {
         "id, scope, event_kind, subject, dedupe_key, notice, needs_model, state, outcome, \
          skip_reason, batch_id, turn_id, attempts, anchor_sequence, notify_reply, seen, \
-         created_at, updated_at"
+         created_at, updated_at, task_id"
     };
 }
 
@@ -344,6 +349,7 @@ fn decode_wake(row: SqliteRow) -> Result<WakeRecord, StoreError> {
         seen: row.try_get("seen")?,
         created_at: crate::instant::instant(&row, "created_at")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
+        task_id: row.try_get("task_id")?,
     })
 }
 
@@ -464,8 +470,8 @@ impl SqliteStore {
                     // while the cursor moved past it.
                     "INSERT INTO wake_records \
                      (id, scope, event_kind, subject, dedupe_key, notice, needs_model, state, \
-                      skip_reason, anchor_sequence) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                      skip_reason, anchor_sequence, task_id) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                 )
                 .bind(&id)
                 .bind(&record.scope)
@@ -477,6 +483,7 @@ impl SqliteStore {
                 .bind(state.as_str())
                 .bind(skip_reason.map(SkipReason::as_str))
                 .bind(anchor)
+                .bind(record.task_id.as_deref())
                 .execute(&mut *transaction)
                 .await?;
                 if added.rows_affected() == 1 {
@@ -936,6 +943,7 @@ mod tests {
             notice: "Task task-1 failed.".to_owned(),
             needs_model: kind.needs_model(),
             stalled_task_id: None,
+            task_id: None,
         }
     }
 
@@ -1232,6 +1240,31 @@ mod tests {
             }
             pool.close().await;
         });
+    }
+
+    #[test]
+    fn a_wake_record_keeps_the_task_it_is_about() {
+        let (_directory, store) = open();
+        let about = NewWakeRecord {
+            task_id: Some("task-9".to_owned()),
+            ..new_record(GLOBAL, WakeKind::TaskFailed, "failed:task-9:1")
+        };
+        let plain = new_record(GLOBAL, WakeKind::TaskFailed, "failed:other:2");
+        store
+            .record_wake_events(&[about, plain], MonitoringMode::On, 2)
+            .unwrap();
+        // Read back from the table, not from the rows the insert returned.
+        let (records, _) = store.wake_records_page(GLOBAL, 10).unwrap();
+        let task_of = |key: &str| {
+            records
+                .iter()
+                .find(|record| record.id == wake_record_id(GLOBAL, key))
+                .unwrap()
+                .task_id
+                .clone()
+        };
+        assert_eq!(task_of("failed:task-9:1"), Some("task-9".to_owned()));
+        assert_eq!(task_of("failed:other:2"), None);
     }
 
     #[test]

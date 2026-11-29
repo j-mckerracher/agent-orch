@@ -7,10 +7,12 @@
 //! a real repository belongs in `tests/conversation_runtime.rs`, which runs the fake agent.
 
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+use orchestrator_core::orchestrator_action::{parse_block, Action, BlockScope};
+use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
 use orchestrator_core::task::{Attempt, AuditEvent};
-use orchestrator_store::{ConversationTarget, ProposalState};
+use orchestrator_store::{ConversationTarget, ProposalState, TurnBlock, TurnPermission};
 
-use super::actions::project_code;
+use super::actions::{project_code, task_denial, with_default_task_permission};
 use super::actions_tests::{
     call, create_workstream, new_api, proposal, propose, propose_in, resolve,
 };
@@ -337,6 +339,147 @@ fn a_submitted_task_takes_the_task_default_unless_the_request_names_a_level() {
     assert_eq!(
         api.store.get(&restricted).unwrap().contract.permission,
         PermissionLevel::Restricted
+    );
+}
+
+/// A task submitted with no level takes the saved default, which the user sets in settings.
+#[test]
+fn a_submitted_task_takes_the_saved_default_level_when_the_request_names_none() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            default_task_permission: Some(PermissionLevel::Restricted),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    let unnamed = submit_queued(&api, "s-saved", "Saved default.");
+    assert_eq!(
+        api.store.get(&unnamed).unwrap().contract.permission,
+        PermissionLevel::Restricted
+    );
+}
+
+/// A proposal that names no level takes the saved default when the user approves it.
+#[test]
+fn a_proposed_task_takes_the_saved_default_level_when_approved() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            default_task_permission: Some(PermissionLevel::Restricted),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    let ids = propose(
+        &api,
+        "t1",
+        &task_block(&project_code(ALPHA), "Proposed default.", ""),
+    );
+    let result = resolve(&api, &ids[0], "approve", "t1-approve").unwrap();
+    let id = proposed_task_id(&ids[0]);
+    assert_executed(&result, &id);
+    assert_eq!(
+        api.store.get(&id).unwrap().contract.permission,
+        PermissionLevel::Restricted
+    );
+}
+
+/// Stores one `task.propose` as a finished reply does: with its unnamed level written in at the saved default.
+fn propose_as_replied(api: &DaemonApi, turn: &str, action: &str) -> Vec<String> {
+    api.store
+        .begin_conversation_turn(
+            &ConversationTarget::Global,
+            turn,
+            "hi",
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            turn,
+            TurnPermission {
+                level: PermissionLevel::Restricted,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{action}]}}\n```");
+    let block =
+        with_default_task_permission(&api.store, parse_block(&held, BlockScope::Global).unwrap());
+    api.store
+        .complete_conversation_turn(turn, TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap()
+}
+
+/// The level a stored proposal names, as its card shows it.
+fn shown_level(api: &DaemonApi, proposal_id: &str) -> Value {
+    let params: Value = serde_json::from_str(&proposal(api, proposal_id).params_json).unwrap();
+    params["permission"].clone()
+}
+
+/// A card keeps the level it showed when it was stored: a change of the saved default before approval does not
+/// change the level the approved task runs at.
+#[test]
+fn a_card_runs_at_the_level_it_showed_when_the_saved_default_changes() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let set_default = |level: PermissionLevel| {
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                default_task_permission: Some(level),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+    };
+    set_default(PermissionLevel::Full);
+    let action = format!(
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{}", "objective": "{OBJECTIVE}", "agent": "codex"}}"#,
+        project_code(ALPHA)
+    );
+    let ids = propose_as_replied(&api, "t1", &action);
+    assert_eq!(shown_level(&api, &ids[0]), "full");
+
+    set_default(PermissionLevel::Restricted);
+    let result = resolve(&api, &ids[0], "approve", "t1-approve").unwrap();
+    let id = proposed_task_id(&ids[0]);
+    assert_executed(&result, &id);
+    assert_eq!(
+        api.store.get(&id).unwrap().contract.permission,
+        PermissionLevel::Full
+    );
+}
+
+/// A level on the settings agent is judged when the agent it resolves to is chosen, not when the card is stored:
+/// the proposal names no agent to check it against yet.
+#[test]
+fn a_level_on_the_settings_agent_is_not_refused_before_its_agent_is_chosen() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let propose_at = |agent: &str, level: &str| {
+        let action: Action = serde_json::from_value(json!({
+            "kind": "task.propose",
+            "execution_target": "local",
+            "project": project_code(ALPHA),
+            "objective": OBJECTIVE,
+            "agent": agent,
+            "permission": level,
+        }))
+        .unwrap();
+        match action {
+            Action::TaskPropose(propose) => propose,
+            _ => panic!("a task.propose"),
+        }
+    };
+    assert_eq!(
+        task_denial(&api.store, &propose_at("default", "full")),
+        None
+    );
+    assert_eq!(
+        task_denial(&api.store, &propose_at("codex", "extended")),
+        Some(orchestrator_core::task_envelope::Denial::Contract)
     );
 }
 

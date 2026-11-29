@@ -216,6 +216,8 @@ pub(super) fn store_pull_request(api: &DaemonApi, task: &str, project: &str, num
                     state: orchestrator_core::landing::CheckState::Passed,
                 }],
                 title: "Add tests".to_owned(),
+                merged_at: None,
+                closed_at: None,
             },
             i64::try_from(now()).unwrap(),
         )
@@ -244,6 +246,8 @@ pub(super) fn view(number: u64, branch: &str) -> PullRequestView {
             },
         ],
         merge_sha: None,
+        merged_at: None,
+        closed_at: None,
         same_repository: true,
     }
 }

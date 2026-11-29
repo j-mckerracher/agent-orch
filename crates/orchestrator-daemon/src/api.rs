@@ -5,7 +5,7 @@
 //! Updated: 2026-11-08T12:21:37-07:00.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
+use orchestrator_core::permission::PermissionLevel;
 
 use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
 use crate::executor::{
@@ -127,6 +127,9 @@ pub(crate) struct DaemonApi {
     /// The pull request worker's in-memory state: retry windows, repeated refusals and the default
     /// branch of each project. Never held across a remote call.
     pr_create: Mutex<pr_create::PrCreateState>,
+    /// The local pull request worker's in-memory state: when each task may be tried again, and the
+    /// refusal it last met. Never held across a remote call.
+    local_pr: Mutex<HashMap<String, local_pr_create::LocalAttempt>>,
     /// The pull request poller and merge worker: its thread, its signal and its in-memory
     /// schedule. Started by `main`; stopped by `shutdown`.
     landing: landing::LandingState,
@@ -176,7 +179,7 @@ struct TaskSubmission {
     max_repairs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_selection: Option<ModelSelection>,
-    /// The permission level (DPES-1105). Absent means [`TASK_DEFAULT_PERMISSION`], and an
+    /// The permission level (DPES-1105). Absent means the saved default level, and an
     /// absent field is omitted from the request, so its idempotency key is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission: Option<PermissionLevel>,
@@ -319,6 +322,12 @@ struct ResolveApprovalParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ApprovalsForTaskParams {
+    task_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DiffParams {
     task_id: String,
     workspace_id: Option<String>,
@@ -379,6 +388,13 @@ impl DaemonApi {
             .orchestrator_settings()
             .map_err(|_| "cannot read orchestrator settings".to_owned())?;
         config.load.set_limits(settings.load);
+        if config.limits.get() == SchedulerLimits::default() {
+            let limits = settings
+                .worker_limits
+                .scheduler_limits()
+                .map_err(|_| "cannot read the worker limits".to_owned())?;
+            config.limits.set(limits);
+        }
         let (approval_actor, approval_allowlist) = local_approval_policy()
             .map_err(|_| "cannot initialize local approval policy".to_owned())?;
         let catalog_cache = Arc::new(models::CatalogCache::for_data_dir(
@@ -421,6 +437,7 @@ impl DaemonApi {
             executor: None,
             idempotency_gate: Mutex::new(()),
             pr_create: Mutex::new(pr_create::PrCreateState::default()),
+            local_pr: Mutex::new(HashMap::new()),
             readiness_cache: Mutex::new(verification_readiness::ReadinessCache::default()),
             approval_actor,
             approval_allowlist,
@@ -617,6 +634,7 @@ impl RpcHandler for DaemonApi {
             "sessions.detach" => self.session_detach(params, context),
             "sessions.steer" => self.session_steer(params, context),
             "approvals.list" => self.list_approvals(params),
+            "approvals.for_task" => self.approvals_for_task(params),
             "approvals.resolve" => self.resolve_approval(params),
             "workspaces.diff" => self.workspace_diff(params),
             "delivery.request" => self.request_delivery(params),
@@ -1040,7 +1058,10 @@ impl DaemonApi {
         budget: Duration,
     ) -> Result<(), RpcError> {
         use orchestrator_agents::cli_compat::{CompatibilityError, Executable};
-        let permission = submission.permission.unwrap_or(TASK_DEFAULT_PERMISSION);
+        let permission = match submission.permission {
+            Some(level) => level,
+            None => self.default_task_permission()?,
+        };
         // An agent without a daemon launcher has no CLI to check, so it is accepted before its
         // executable is looked up or read.
         let status_dir = placeholder_status_dir(&self.config);
@@ -1199,7 +1220,7 @@ impl DaemonApi {
         key: &str,
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
     ) -> Result<CheckedTask, RpcError> {
-        let checked = self.checked_contract_without_catalog(request, key)?;
+        let checked = self.checked_contract_without_catalog(request, key, false)?;
         let local = checked.contract.execution_target == Some(ExecutionTarget::Local);
         if let Some(selection) = checked.contract.model_selection.as_ref().filter(|_| local) {
             let catalog = selection_catalog.ok_or(RpcError::Internal)?;
@@ -1208,10 +1229,13 @@ impl DaemonApi {
         Ok(checked)
     }
 
+    /// `unattended` is set when no user approved the run (an autonomous or grant approval). Its
+    /// commands' readiness is then enforced as for any unattended task (DPES-782).
     fn checked_contract_without_catalog(
         &self,
         request: &TaskSubmitParams,
         key: &str,
+        unattended: bool,
     ) -> Result<CheckedTask, RpcError> {
         // Every task write comes through here: an absent target is refused before anything is read or
         // written, so no path makes a task without naming where it runs (DPES-882).
@@ -1230,10 +1254,10 @@ impl DaemonApi {
                 &request.contract.project_id,
             )?
             .map_or_else(String::new, |chosen| chosen.value);
-        let permission = request
-            .contract
-            .permission
-            .unwrap_or(TASK_DEFAULT_PERMISSION);
+        let permission = match request.contract.permission {
+            Some(level) => level,
+            None => self.default_task_permission()?,
+        };
         // A level the agent has no task mapping for is refused, so no task is
         // created for it. This includes the task default for an agent with no
         // mapping at any level, such as Pi. Restricted always takes the existing
@@ -1324,7 +1348,12 @@ impl DaemonApi {
         self.validate_scheduler(&contract)?;
         let assignment =
             self.admitted_assignment(&contract, request.contract.profile, project.is_in_place())?;
-        self.check_verification_readiness(&contract, request.contract.profile, &project)?;
+        self.check_verification_readiness(
+            &contract,
+            request.contract.profile,
+            &project,
+            unattended,
+        )?;
         Ok(CheckedTask {
             contract,
             assignment,
@@ -1361,11 +1390,13 @@ impl DaemonApi {
     /// Refuses an unattended task whose selected verification commands cannot run (DPES-782).
     /// The check is a dry resolve and a `--version` probe, never a run of the project's checks.
     /// An attended task only logs the finding, so the operator can still start it.
+    /// `unattended` is the approval's authority: an autonomous or grant approval runs unattended at any level.
     fn check_verification_readiness(
         &self,
         contract: &TaskContract,
         profile: Option<AssignmentProfile>,
         project: &Project,
+        unattended: bool,
     ) -> Result<(), RpcError> {
         let VerificationPolicy::Commands { commands } = &contract.verification else {
             return Ok(());
@@ -1405,7 +1436,9 @@ impl DaemonApi {
         let Readiness::NotReady(failures) = readiness else {
             return Ok(());
         };
-        let unattended = conversation_runtime::level_may_act_unattended(contract.permission);
+        // No user watched an autonomous or grant approval, so its readiness is enforced at any level.
+        let unattended =
+            unattended || conversation_runtime::level_may_act_unattended(contract.permission);
         let detail = verification_readiness::describe(&failures);
         let unattended_flag = if unattended { "true" } else { "false" };
         self.config.diagnostics.warn(
@@ -2289,6 +2322,15 @@ impl DaemonApi {
             .map_err(|_| RpcError::Internal)
     }
 
+    fn approvals_for_task(&self, params: Value) -> Result<Value, RpcError> {
+        let request: ApprovalsForTaskParams = parse_params(params)?;
+        let decisions = self
+            .store
+            .approval_decisions_for_task(&request.task_id)
+            .map_err(map_approval_error)?;
+        serde_json::to_value(decisions).map_err(|_| RpcError::Internal)
+    }
+
     fn resolve_approval(&self, params: Value) -> Result<Value, RpcError> {
         let request: ResolveApprovalParams = parse_params(params)?;
         let key = request.idempotency_key.clone();
@@ -2919,6 +2961,8 @@ mod landing_api;
 mod landing_feedback;
 #[path = "api_load.rs"]
 pub(crate) mod load;
+#[path = "local_pr_create.rs"]
+mod local_pr_create;
 #[path = "api_memory.rs"]
 mod memory;
 #[path = "api_models.rs"]
@@ -3003,6 +3047,9 @@ mod actions_task_tests;
 #[path = "api_actions_tests.rs"]
 mod actions_tests;
 #[cfg(test)]
+#[path = "api_approvals_view_tests.rs"]
+mod approvals_view_tests;
+#[cfg(test)]
 #[path = "api_authority_tests.rs"]
 mod authority_tests;
 #[cfg(test)]
@@ -3032,6 +3079,9 @@ mod landing_merge_tests;
 #[cfg(test)]
 #[path = "api_landing_tests.rs"]
 mod landing_tests;
+#[cfg(test)]
+#[path = "api_local_pr_create_tests.rs"]
+mod local_pr_create_tests;
 #[cfg(test)]
 #[path = "api_memory_tests.rs"]
 mod memory_tests;

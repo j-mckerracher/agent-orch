@@ -11,8 +11,9 @@ use std::sync::MutexGuard;
 use orchestrator_cloud::submit;
 use orchestrator_core::charter::ReportVerb;
 use orchestrator_core::memory::{self, MemoryKind, MemoryScope};
-use orchestrator_core::orchestrator_action::{Action, AutonomyRefusal, ProposeTask, ReviseTask};
-use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
+use orchestrator_core::orchestrator_action::{
+    Action, ActionBlock, AutonomyRefusal, ProposeTask, ReviseTask, UnattendedTaskPolicy,
+};
 use orchestrator_core::task::AuditEvent;
 use orchestrator_core::task_envelope::{check_task, CHAT_TASK_MAX_REPAIRS, CHAT_TASK_MAX_RETRIES};
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
@@ -171,6 +172,9 @@ struct ProposeExec {
     /// The coordinator that owns the task (DPES-1108 phase 7): set for a task a coordinator
     /// proposes, and for a revise of a task one owns.
     owner: Option<Owner>,
+    /// Whether no user approved the run (an autonomous or grant approval). Its commands' readiness is then
+    /// enforced as for any unattended task (DPES-782).
+    unattended: bool,
 }
 
 /// The origin [`ProposeExec`] writes for the task it makes: the user turn, or the open routed
@@ -693,8 +697,11 @@ impl ProposeExec {
                 };
                 // Actions run under the mutation gate: do not probe a CLI here. These
                 // defaults were checked on save; the executor rechecks before launching.
-                let checked =
-                    api.checked_contract_without_catalog(&submit, &submit.idempotency_key)?;
+                let checked = api.checked_contract_without_catalog(
+                    &submit,
+                    &submit.idempotency_key,
+                    self.unattended,
+                )?;
                 Self::cloud_guard(api, &checked.contract)?;
                 api.store.create(&checked.contract, &checked.assignment)?;
                 (true, checked.contract.execution_target)
@@ -932,7 +939,11 @@ pub(super) fn task_denial(
     }
     // A level the agent has no task mapping for is refused now, so the orchestrator hears of it in
     // its next snapshot rather than when the user approves a card that cannot run.
-    if let Some(level) = propose.permission.filter(|_| !cloud) {
+    // The settings agent has no task mapping of its own: its agent is chosen when the task runs, and checked then.
+    if let Some(level) = propose
+        .permission
+        .filter(|_| !cloud && propose.agent != "default")
+    {
         if orchestrator_agents::permission::task_profile(&propose.agent, level).is_none() {
             return Some(orchestrator_core::task_envelope::Denial::Contract);
         }
@@ -949,6 +960,16 @@ pub(super) fn task_denial(
         .then_some(orchestrator_core::task_envelope::Denial::Contract)
 }
 
+/// The block with the saved default level written into each `task.propose` that names none. The card then
+/// shows, and its digest binds, the level the task will run at; a later change of the default leaves the card
+/// as it is. An unreadable setting leaves the block as it is.
+pub(super) fn with_default_task_permission(store: &SqliteStore, block: ActionBlock) -> ActionBlock {
+    match store.orchestrator_settings() {
+        Ok(settings) => block.with_task_permission(settings.default_task_permission),
+        Err(_) => block,
+    }
+}
+
 /// Whether the cloud protocol refuses a cloud proposal's harness, the list cloud admission checks at
 /// execution. The model and effort are not judged here: a dispatch default may still fill them (DPES-882).
 fn cloud_harness_refused(propose: &ProposeTask) -> bool {
@@ -957,9 +978,11 @@ fn cloud_harness_refused(propose: &ProposeTask) -> bool {
 
 /// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task
 /// proposal can meet one. A grant never starts what the matcher would not have approved.
-fn card_only_code(proposal: &ActionProposal) -> Option<&'static str> {
+fn card_only_code(proposal: &ActionProposal, policy: UnattendedTaskPolicy) -> Option<&'static str> {
     match serde_json::from_str::<Action>(&proposal.params_json) {
-        Ok(Action::TaskPropose(propose)) => propose.card_only_refusal().map(AutonomyRefusal::code),
+        Ok(Action::TaskPropose(propose)) => propose
+            .card_only_refusal_with(policy)
+            .map(AutonomyRefusal::code),
         _ => None,
     }
 }
@@ -1443,7 +1466,7 @@ impl DaemonApi {
         let stop = match grant_id {
             Some(id) => match self.grant_stop_code(id, now_ms)? {
                 Some(code) => Some(code),
-                None => card_only_code(proposal),
+                None => card_only_code(proposal, self.unattended_policy()?),
             },
             None => None,
         };
@@ -1460,6 +1483,8 @@ impl DaemonApi {
         // A proposal the orchestrator approved itself is checked again here, so a restart that
         // finishes it applies the same bounds as the live pass (DPES-1108 phase 5).
         let autonomous = approver == AUTONOMOUS_ACTOR;
+        // No user watched a grant's or the orchestrator's own approval: it runs unattended.
+        let unattended = autonomous || grant_id.is_some();
         if autonomous {
             if let Some(code) = self.autonomous_refusal(proposal)? {
                 return self.fail_autonomous(proposal, code);
@@ -1474,10 +1499,11 @@ impl DaemonApi {
         };
         let key = idempotency::stable_id("action", &proposal.id);
         let actor = format!("action:{}", proposal.id);
-        let stored = match self.checked_execution(proposal, parent.as_ref(), &key, autonomous) {
-            Ok(execution) => self.run_once(held, &execution, &key, &actor)?,
-            Err(code) => json!({"error_code": code}),
-        };
+        let stored =
+            match self.checked_execution(proposal, parent.as_ref(), &key, autonomous, unattended) {
+                Ok(execution) => self.run_once(held, &execution, &key, &actor)?,
+                Err(code) => json!({"error_code": code}),
+            };
         let outcome = match (stored["result_ref"].as_str(), stored["error_code"].as_str()) {
             (Some(result_ref), _) => ActionOutcome::Executed { result_ref },
             (None, Some(error_code)) => ActionOutcome::Failed { error_code },
@@ -1559,8 +1585,9 @@ impl DaemonApi {
         parent: Option<&ActionProposal>,
         key: &str,
         autonomous: bool,
+        unattended: bool,
     ) -> Result<Execution, &'static str> {
-        let execution = self.build_execution(proposal, parent, key, autonomous)?;
+        let execution = self.build_execution(proposal, parent, key, autonomous, unattended)?;
         match self.within_scope(proposal, &execution) {
             Ok(true) => Ok(execution),
             Ok(false) => Err(INVALID),
@@ -1756,6 +1783,7 @@ impl DaemonApi {
         parent: Option<&ActionProposal>,
         key: &str,
         autonomous: bool,
+        unattended: bool,
     ) -> Result<Execution, &'static str> {
         let action: Action = serde_json::from_str(&proposal.params_json).map_err(|_| INVALID)?;
         let key = key.to_owned();
@@ -1815,7 +1843,7 @@ impl DaemonApi {
                 if request_id.is_some() && coordinator.is_none() {
                     return Err(INVALID);
                 }
-                let mut exec = self.propose_execution(*propose, parent, key)?;
+                let mut exec = self.propose_execution(*propose, parent, key, unattended)?;
                 // A coordinator's task is its own, never a member of "Global tasks".
                 exec.default_link = exec.link.is_none()
                     && proposal.scope_workstream().is_none()
@@ -1863,7 +1891,7 @@ impl DaemonApi {
                 idempotency_key: key,
             }),
             Action::TaskRevise(revise) => {
-                Execution::ReviseTask(Box::new(self.revise_execution(revise, key)?))
+                Execution::ReviseTask(Box::new(self.revise_execution(revise, key, unattended)?))
             }
             // Never built here: a merge runs on the landing thread, outside the gate.
             Action::DeliveryMerge(_) => return Err(INVALID),
@@ -1964,6 +1992,7 @@ impl DaemonApi {
         &self,
         revise: ReviseTask,
         key: String,
+        unattended: bool,
     ) -> Result<ReviseTaskExec, &'static str> {
         let old = match self.store.get(&revise.task_id) {
             Ok(old) => old,
@@ -2037,6 +2066,7 @@ impl DaemonApi {
                 origin: None,
                 delivery_override: None,
                 owner,
+                unattended,
             },
         })
     }
@@ -2071,6 +2101,7 @@ impl DaemonApi {
         propose: ProposeTask,
         parent: Option<&ActionProposal>,
         key: String,
+        unattended: bool,
     ) -> Result<ProposeExec, &'static str> {
         let project = self.resolve_project(&propose.project);
         let envelope = envelope_for(&self.store, project.as_deref().ok(), propose.task_kind)
@@ -2122,6 +2153,10 @@ impl DaemonApi {
             (None, None) => None,
             (None, Some(_)) => return Err(INVALID),
         };
+        let permission = match propose.permission {
+            Some(level) => level,
+            None => self.default_task_permission().map_err(|_| "internal")?,
+        };
         Ok(ProposeExec {
             apply_dispatch_defaults: true,
             submit: TaskSubmitParams {
@@ -2141,7 +2176,7 @@ impl DaemonApi {
                     max_retries: propose.max_retries.unwrap_or(CHAT_TASK_MAX_RETRIES),
                     max_repairs: propose.max_repairs.unwrap_or(CHAT_TASK_MAX_REPAIRS),
                     model_selection,
-                    permission: Some(propose.permission.unwrap_or(TASK_DEFAULT_PERMISSION)),
+                    permission: Some(permission),
                     work_item: propose.work_item.map(|item| item.confirmed()),
                     work_class: propose.work_class,
                     profile: Some(propose.profile.unwrap_or(AssignmentProfile::Standard)),
@@ -2153,6 +2188,7 @@ impl DaemonApi {
             origin: None,
             delivery_override: None,
             owner: None,
+            unattended,
         })
     }
 

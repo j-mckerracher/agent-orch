@@ -12,7 +12,7 @@
 //!
 //! Nothing here logs a path, a token or an environment value: log fields are counts and words.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::supervision::{
     admit, admits_heartbeat, advance_worktree, stalled, Activity, Admission, Clock, Debounce,
-    MonitoringMode, PauseReason, Stall, WorktreeMark, HOUR_MS, STALL_QUIET_FLOOR,
+    MonitoringMode, PauseReason, Stall, WorktreeMark, DEBOUNCE_MS, HOUR_MS, STALL_QUIET_FLOOR,
 };
 use orchestrator_core::task::TaskState;
 use orchestrator_diagnostics::Diagnostics;
@@ -52,7 +52,7 @@ impl Clock for SystemClock {
 }
 use super::wake_events::{
     classify, coordinator_report_notice, proposal_notice, report_relay_failed_notice,
-    routed_request_notice, stall_candidate, Candidate,
+    routed_request_notice, stall_candidate, wait_digest_of, wait_note_digest, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -115,10 +115,12 @@ pub(crate) enum WakeRoute {
     OneShot,
 }
 
-/// The route of a wake of `kind`. A failure, a stall, a decision, a block, a routed request and a
-/// coordinator report join the session. A delivery, a scout report, a candidate and a routine
-/// check run one-shot at Restricted, as they always did. A notice-only kind never starts a turn,
-/// so its route is unused. The match has no wildcard arm: a new kind must choose its route here.
+/// The route of a wake of `kind`. A failure, a stall, a routed request and a coordinator report
+/// join the session. A worker wait, a delivery, a scout report, a candidate and a routine check
+/// run one-shot at Restricted. A worker wait is never in a session batch: its note is agent text,
+/// which a turn reads at Restricted only, so it would take the session from every other record in
+/// its batch. A notice-only kind never starts a turn, so its route is unused. The match has no
+/// wildcard arm: a new kind must choose its route here.
 pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
     match kind {
         WakeKind::TaskFailed
@@ -126,13 +128,13 @@ pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
         | WakeKind::ProposalWaiting
         | WakeKind::SignInNeeded
         | WakeKind::AgentFailing
-        | WakeKind::WorkerNeedsDecision
-        | WakeKind::WorkerBlocked
         | WakeKind::RoutedRequest
         | WakeKind::CoordinatorReport => WakeRoute::Session,
         WakeKind::DeliveryWaiting
         | WakeKind::ScoutReportReady
         | WakeKind::CandidateReady
+        | WakeKind::WorkerNeedsDecision
+        | WakeKind::WorkerBlocked
         | WakeKind::WorkCheck
         | WakeKind::DaemonStart => WakeRoute::OneShot,
     }
@@ -186,6 +188,26 @@ fn stable_id(prefix: &str, seed: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{prefix}-{hex}")
+}
+
+/// A wait's identity for the open-question check: its scope, task, kind and note digest.
+type OpenWait = (String, String, &'static str, String);
+
+/// The identity of a worker wait, or `None` for any other record and for a wait without a note.
+fn open_wait_key(scope: &str, subject: &str, kind: WakeKind, dedupe_key: &str) -> Option<OpenWait> {
+    if !matches!(
+        kind,
+        WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
+    ) {
+        return None;
+    }
+    let digest = wait_digest_of(dedupe_key)?;
+    Some((
+        scope.to_owned(),
+        subject.to_owned(),
+        kind.as_str(),
+        digest.to_owned(),
+    ))
 }
 
 fn skip_reason(reason: PauseReason) -> SkipReason {
@@ -384,6 +406,7 @@ impl WakeService {
                 notice: "The daemon restarted. Checking what changed.".to_owned(),
                 needs_model: true,
                 stalled_task_id: None,
+                task_id: None,
             };
             self.record(&settings, &[candidate], now)?;
         }
@@ -728,6 +751,7 @@ impl WakeService {
                 notice: candidate.notice,
                 needs_model: candidate.kind.needs_model(),
                 stalled_task_id: candidate.stalled_task_id,
+                task_id: candidate.raw_task_id,
             });
             return;
         }
@@ -740,6 +764,7 @@ impl WakeService {
             needs_model: candidate.kind.needs_model()
                 && (candidate.kind != WakeKind::ScoutReportReady || scope == GLOBAL_SCOPE),
             stalled_task_id: candidate.stalled_task_id,
+            task_id: candidate.raw_task_id.clone(),
         });
         if scope != GLOBAL_SCOPE {
             out.push(NewWakeRecord {
@@ -751,8 +776,41 @@ impl WakeService {
                 needs_model: candidate.kind == WakeKind::ScoutReportReady,
                 // The workstream record journals the stall; this copy is a notice only.
                 stalled_task_id: None,
+                task_id: candidate.raw_task_id,
             });
         }
+    }
+
+    /// Whether a wait opens a question that no pending record and no earlier wait of this pass
+    /// already asks. The observer classifies with the task's latest note, so a worker that waits
+    /// again on its note before the observer reads the first transition gives both transitions one
+    /// question. A running record is not open: its turn read an earlier snapshot, so a re-wait
+    /// after it is a new question.
+    fn opens_question(
+        &self,
+        open: &mut Option<HashSet<OpenWait>>,
+        key: OpenWait,
+    ) -> Result<bool, String> {
+        if open.is_none() {
+            let pending = self
+                .store
+                .pending_wake_records()
+                .map_err(|_| "cannot read wake records".to_owned())?;
+            *open = Some(
+                pending
+                    .iter()
+                    .filter_map(|record| {
+                        open_wait_key(
+                            &record.scope,
+                            &record.subject,
+                            record.kind,
+                            &record.dedupe_key,
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        Ok(open.as_mut().is_some_and(|keys| keys.insert(key)))
     }
 
     /// Step 2: classify the durable events after the wake cursor. The cursor moves in the same
@@ -771,6 +829,7 @@ impl WakeService {
         };
         let mut records = Vec::new();
         let mut coordinator_facts = Vec::new();
+        let mut open_waits = None;
         for event in &events {
             if event.kind == "task.report_ready"
                 && self
@@ -816,7 +875,18 @@ impl WakeService {
                 let scope = facts
                     .as_ref()
                     .map_or(GLOBAL_SCOPE, |facts| facts.scope.as_str());
-                Self::expand(candidate, scope, &mut records);
+                let fresh = match open_wait_key(
+                    scope,
+                    &candidate.subject,
+                    candidate.kind,
+                    &candidate.dedupe_key,
+                ) {
+                    Some(key) => self.opens_question(&mut open_waits, key)?,
+                    None => true,
+                };
+                if fresh {
+                    Self::expand(candidate, scope, &mut records);
+                }
             }
         }
         // Facts first: the cursor moves with the wake records, so a crash before that replays
@@ -855,6 +925,7 @@ impl WakeService {
                 notice: routed_request_notice(&request.id),
                 needs_model: true,
                 stalled_task_id: None,
+                task_id: None,
             })
             .collect();
         records.extend(reports.iter().map(|report| NewWakeRecord {
@@ -868,6 +939,7 @@ impl WakeService {
             ),
             needs_model: report_needs_model(&report.author, &report.verb),
             stalled_task_id: None,
+            task_id: report.task_id.clone(),
         }));
         let recorded = self.record(settings, &records, now)?;
         let report_ids: Vec<String> = reports.into_iter().map(|report| report.id).collect();
@@ -941,6 +1013,7 @@ impl WakeService {
                         notice: work_check_notice(load.work_units),
                         needs_model: true,
                         stalled_task_id: None,
+                        task_id: None,
                     });
                 }
             }
@@ -1068,29 +1141,15 @@ impl WakeService {
                 notice: proposal_notice(&proposal.kind),
                 needs_model: false,
                 stalled_task_id: None,
+                task_id: None,
             })
             .collect();
         self.record(settings, &records, now)
     }
 
-    /// The one block of agent text a wake turn is handed: the first scout report's relay, else the
-    /// first candidate's summary and file count. A report wins, since its findings are what the
-    /// user waits for. A candidate that gets no block still has its notice.
-    fn evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
-        if let Some(record) = records
-            .iter()
-            .find(|record| record.kind == WakeKind::ScoutReportReady)
-        {
-            let report = self
-                .store
-                .task_report(&record.subject)
-                .map_err(|_| "cannot read task report".to_owned())?
-                .ok_or_else(|| "wake report is missing".to_owned())?;
-            return Ok(Some(Evidence {
-                block: super::report::relay_block(&report.task_id, &report.body, report.truncated),
-                is_report: true,
-            }));
-        }
+    /// The summary block of the batch's first candidate, when no record holds the text slot. A
+    /// candidate's notice always goes in; its summary is the turn's text only when nothing else is.
+    fn candidate_evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
         let Some(record) = records
             .iter()
             .find(|record| record.kind == WakeKind::CandidateReady)
@@ -1109,6 +1168,62 @@ impl WakeService {
             ),
             is_report: false,
         }))
+    }
+
+    /// The relay block of a task's report, for the turn's one text slot.
+    fn report_evidence(&self, task_id: &str) -> Result<Evidence, String> {
+        let report = self
+            .store
+            .task_report(task_id)
+            .map_err(|_| "cannot read task report".to_owned())?
+            .ok_or_else(|| "wake report is missing".to_owned())?;
+        Ok(Evidence {
+            block: super::report::relay_block(&report.task_id, &report.body, report.truncated),
+            is_report: true,
+        })
+    }
+
+    /// The full note of a waiting worker, when the task still quotes the note its notice was
+    /// written from. A newer note is a newer question with its own wait, so this record gets no
+    /// evidence rather than that note.
+    fn wait_evidence_of(&self, record: &WakeRecord) -> Result<Option<Evidence>, String> {
+        let facts = self
+            .store
+            .task_wake_facts(&record.subject)
+            .map_err(|_| "cannot read task facts".to_owned())?;
+        let Some(note) = facts
+            .as_ref()
+            .and_then(|facts| facts.wait_note.as_deref())
+            .filter(|note| !note.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        if wait_digest_of(&record.dedupe_key) != Some(wait_note_digest(note).as_str()) {
+            return Ok(None);
+        }
+        Ok(Some(Evidence {
+            block: super::report::wait_note_block(&record.subject, note),
+            is_report: false,
+        }))
+    }
+
+    /// The evidence of each queued worker wait whose note the task still quotes, by record id.
+    fn usable_wait_evidence(
+        &self,
+        queued: &[&WakeRecord],
+    ) -> Result<HashMap<String, Evidence>, String> {
+        let mut usable = HashMap::new();
+        for record in queued.iter().copied().filter(|record| {
+            matches!(
+                record.kind,
+                WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
+            )
+        }) {
+            if let Some(evidence) = self.wait_evidence_of(record)? {
+                usable.insert(record.id.clone(), evidence);
+            }
+        }
+        Ok(usable)
     }
 
     /// Start the batches whose window is due. The settings are read again for each
@@ -1167,10 +1282,21 @@ impl WakeService {
             let Some(route) = queued.first().map(|record| wake_route(record.kind)) else {
                 continue;
             };
-            // One report per turn keeps the relay prompt bound. Other reports stay pending rather
-            // than being marked handled without their text reaching the model. Candidates are not
-            // deferred: their notices always go in the batch.
-            let mut has_report = false;
+            // One block of agent text per turn keeps the prompt bound: a scout report's relay, or a
+            // worker's note that the task still quotes. The first queued record of the route that
+            // has text holds the slot, and its evidence is read now, once, so the block the turn
+            // gets is the one that reserved the slot. Other such records stay pending rather than
+            // being marked handled without their text reaching the model. A wait without such a
+            // note stays in the batch as its notice. Candidates are not deferred.
+            let mut texts = self.or_offer(self.usable_wait_evidence(&queued), &scope, &ids, now)?;
+            let holder = queued
+                .iter()
+                .find(|record| {
+                    wake_route(record.kind) == route
+                        && (record.kind == WakeKind::ScoutReportReady
+                            || texts.contains_key(&record.id))
+                })
+                .map(|record| (record.id.clone(), record.subject.clone(), record.kind));
             let mut deferred = Vec::new();
             let records: Vec<&WakeRecord> = queued
                 .into_iter()
@@ -1179,17 +1305,16 @@ impl WakeService {
                         deferred.push(record.id.clone());
                         return false;
                     }
-                    if record.kind == WakeKind::ScoutReportReady {
-                        if has_report {
-                            deferred.push(record.id.clone());
-                            return false;
-                        }
-                        has_report = true;
+                    let gives_text =
+                        record.kind == WakeKind::ScoutReportReady || texts.contains_key(&record.id);
+                    if gives_text && holder.as_ref().map(|(id, _, _)| id) != Some(&record.id) {
+                        deferred.push(record.id.clone());
+                        return false;
                     }
                     true
                 })
                 .collect();
-            self.offer_again(&scope, &deferred, now);
+            self.offer_due(&scope, &deferred, now);
             let Some(first) = records.first() else {
                 continue;
             };
@@ -1214,7 +1339,15 @@ impl WakeService {
                     self.or_offer(self.skip(&ids, skip_reason(reason)), &scope, &ids, now)?;
                 continue;
             }
-            let evidence = self.or_offer(self.evidence(&records), &scope, &ids, now)?;
+            // The turn's evidence is the slot holder's: its report or its note, read when it took
+            // the slot. A batch without a holder gets its first candidate's summary, if any.
+            let evidence = match holder {
+                Some((_, subject, WakeKind::ScoutReportReady)) => {
+                    Some(self.or_offer(self.report_evidence(&subject), &scope, &ids, now)?)
+                }
+                Some((id, _, _)) => texts.remove(&id),
+                None => self.or_offer(self.candidate_evidence(&records), &scope, &ids, now)?,
+            };
             // The turn count in the ledger joins the seed, so a batch that a user message
             // cancelled and that is requeued unchanged still gets a new turn id. A replayed
             // claim sees the same count, so a restart never makes a second turn for a record.
@@ -1348,6 +1481,7 @@ impl WakeService {
                 notice: pause_notice(pause),
                 needs_model: false,
                 stalled_task_id: None,
+                task_id: None,
             })
             .collect();
         self.record(&settings, &notices, now)?;
@@ -1380,6 +1514,17 @@ impl WakeService {
         let mut state = self.state();
         for id in ids {
             state.debounce.offer(scope, id, now);
+        }
+    }
+
+    /// Offers deferred records again as already due. Each was debounced when it arrived, so it runs
+    /// as soon as the turn before it ends instead of after another window.
+    fn offer_due(&self, scope: &str, ids: &[String], now: u64) {
+        let mut state = self.state();
+        for id in ids {
+            state
+                .debounce
+                .offer(scope, id, now.saturating_sub(DEBOUNCE_MS));
         }
     }
 

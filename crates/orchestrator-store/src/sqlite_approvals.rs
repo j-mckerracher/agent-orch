@@ -21,6 +21,52 @@ use sqlx::{Row, Transaction};
 use crate::sqlite_events::append_durable_event;
 use crate::SqliteStore;
 
+const APPROVAL_REFUSED_KIND: &str = "approval.refused";
+
+/// Closed set of auditable refusal reasons for approval operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalRefusal {
+    UnauthorizedActor,
+    UnauthorizedPolicyChange,
+    AgentCannotDecide,
+    IllegalTransition,
+}
+
+impl ApprovalRefusal {
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::UnauthorizedActor => "unauthorized_actor",
+            Self::UnauthorizedPolicyChange => "unauthorized_policy_change",
+            Self::AgentCannotDecide => "agent_cannot_decide",
+            Self::IllegalTransition => "illegal_transition",
+        }
+    }
+
+    /// Map an `ApprovalError` to its closed refusal reason, if it is a refusal.
+    /// Validation, persistence, and not-found errors are not mapped.
+    pub(crate) fn from_error(error: &ApprovalError) -> Option<Self> {
+        match error {
+            ApprovalError::UnauthorizedActor { .. } => Some(Self::UnauthorizedActor),
+            ApprovalError::UnauthorizedPolicyChange { .. } => Some(Self::UnauthorizedPolicyChange),
+            ApprovalError::AgentCannotDecide { .. } => Some(Self::AgentCannotDecide),
+            ApprovalError::IllegalTransition { .. } => Some(Self::IllegalTransition),
+            _ => None,
+        }
+    }
+
+    /// Classify an allowlist-gate refusal: an agent trying to decide gets
+    /// `AgentCannotDecide`; any other un-allowlisted actor gets `UnauthorizedActor`.
+    pub(crate) fn for_decision_actor(actor: &Actor, error: &ApprovalError) -> Option<Self> {
+        if matches!(actor, Actor::Agent(_))
+            && matches!(error, ApprovalError::UnauthorizedActor { .. })
+        {
+            Some(Self::AgentCannotDecide)
+        } else {
+            Self::from_error(error)
+        }
+    }
+}
+
 impl SqliteStore {
     /// Create a pending approval and supersede changed active actions for its task.
     ///
@@ -64,6 +110,21 @@ impl SqliteStore {
         validate_approval_id(id)?;
         validate_actor(requested_by)?;
         if action.kind() == ApprovalActionKind::PolicyChange && !allowlist.allows(requested_by) {
+            let approval_id = id.to_owned();
+            let task_id = action.task_id().to_owned();
+            let action_kind = action.kind();
+            let actor_id = requested_by.id().to_owned();
+            approval_call(self, move |pool| async move {
+                append_refusal_event(
+                    &pool,
+                    &task_id,
+                    &approval_id,
+                    Some(action_kind),
+                    &actor_id,
+                    ApprovalRefusal::UnauthorizedPolicyChange,
+                )
+                .await
+            })?;
             return Err(ApprovalError::UnauthorizedPolicyChange {
                 actor_id: requested_by.id().to_owned(),
             });
@@ -166,7 +227,10 @@ impl SqliteStore {
     ) -> Result<Approval, ApprovalError> {
         validate_approval_id(id)?;
         validate_actor(actor)?;
-        let authority = authorize_decision(actor, allowlist)?;
+        let authority = match authorize_decision(actor, allowlist) {
+            Ok(authority) => authority,
+            Err(error) => return Err(journal_decision_refusal_for_id(self, id, actor, error)),
+        };
         let id = id.to_owned();
         let actor = actor.clone();
         approval_call(self, move |pool| async move {
@@ -175,11 +239,46 @@ impl SqliteStore {
                 .await
                 .map_err(persistence)?;
             let current = load_approval(&mut transaction, &id).await?;
-            let event = ApprovalEvent::Rejected { by: actor };
-            let next = approval::transition(Some(&current.state), &event)?;
+            let event = ApprovalEvent::Rejected { by: actor.clone() };
+            let next = match approval::transition(Some(&current.state), &event) {
+                Ok(next) => next,
+                Err(error) => {
+                    if let Some(refusal) = ApprovalRefusal::from_error(&error) {
+                        transaction.rollback().await.map_err(persistence)?;
+                        append_refusal_event(
+                            &pool,
+                            current.action.task_id(),
+                            &current.id,
+                            Some(current.action.kind()),
+                            actor.id(),
+                            refusal,
+                        )
+                        .await?;
+                    }
+                    return Err(error);
+                }
+            };
             let updated =
-                update_approval(&mut transaction, &current, &event, &next, Some(&authority))
-                    .await?;
+                match update_approval(&mut transaction, &current, &event, &next, Some(&authority))
+                    .await
+                {
+                    Ok(updated) => updated,
+                    Err(error) => {
+                        if let Some(refusal) = ApprovalRefusal::from_error(&error) {
+                            transaction.rollback().await.map_err(persistence)?;
+                            append_refusal_event(
+                                &pool,
+                                current.action.task_id(),
+                                &current.id,
+                                Some(current.action.kind()),
+                                actor.id(),
+                                refusal,
+                            )
+                            .await?;
+                        }
+                        return Err(error);
+                    }
+                };
             transaction.commit().await.map_err(persistence)?;
             Ok(updated)
         })
@@ -303,6 +402,97 @@ pub(crate) fn authorize_decision(
         .ok_or_else(|| ApprovalError::UnauthorizedActor {
             actor_id: actor.id().to_owned(),
         })
+}
+
+fn refusal_payload(
+    approval_id: &str,
+    action_kind: Option<ApprovalActionKind>,
+    actor_id: &str,
+    refusal: ApprovalRefusal,
+) -> serde_json::Value {
+    serde_json::json!({
+        "approval_id": approval_id,
+        "action_kind": action_kind.map(ApprovalActionKind::label),
+        "by": actor_id,
+        "reason": refusal.code(),
+    })
+}
+
+pub(crate) async fn append_refusal_event(
+    pool: &SqlitePool,
+    task_id: &str,
+    approval_id: &str,
+    action_kind: Option<ApprovalActionKind>,
+    actor_id: &str,
+    refusal: ApprovalRefusal,
+) -> Result<(), ApprovalError> {
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(persistence)?;
+    let payload = refusal_payload(approval_id, action_kind, actor_id, refusal);
+    append_durable_event(
+        &mut transaction,
+        task_id,
+        None,
+        APPROVAL_REFUSED_KIND,
+        &payload,
+    )
+    .await
+    .map_err(persistence)?;
+    transaction.commit().await.map_err(persistence)?;
+    Ok(())
+}
+
+pub(crate) fn journal_decision_refusal_for_id(
+    store: &SqliteStore,
+    approval_id: &str,
+    actor: &Actor,
+    error: ApprovalError,
+) -> ApprovalError {
+    let Some(refusal) = ApprovalRefusal::for_decision_actor(actor, &error) else {
+        return error;
+    };
+    let approval_id = approval_id.to_owned();
+    let actor_id = actor.id().to_owned();
+    match approval_call(store, move |pool| async move {
+        let mut transaction = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(persistence)?;
+        let row = sqlx::query(
+            "SELECT id, task_id, action, status, granted_by FROM approvals WHERE id = ?",
+        )
+        .bind(&approval_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(persistence)?;
+        let Some(row) = row else {
+            // If the approval id does not exist, write nothing: there is no task to attach the event to.
+            return Ok(());
+        };
+        let current = decode_approval(row)?;
+        let payload = refusal_payload(
+            &approval_id,
+            Some(current.action.kind()),
+            &actor_id,
+            refusal,
+        );
+        append_durable_event(
+            &mut transaction,
+            current.action.task_id(),
+            None,
+            APPROVAL_REFUSED_KIND,
+            &payload,
+        )
+        .await
+        .map_err(persistence)?;
+        transaction.commit().await.map_err(persistence)?;
+        Ok(())
+    }) {
+        Ok(()) => error,
+        Err(persistence_error) => persistence_error,
+    }
 }
 
 pub(crate) async fn load_approval(
