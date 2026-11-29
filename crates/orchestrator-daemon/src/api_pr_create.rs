@@ -145,16 +145,17 @@ impl DaemonApi {
             .unwrap_or_else(PoisonError::into_inner)
             .endpoints
             .clear();
-        // Probe the audit sink lazily on this pass: an idle home runs no SQLite write probe, while
-        // any receipt settle or eligible candidate checks once and caches the result for the pass.
-        let mut sink_checked: Option<Result<(), Refusal>> = None;
+        // Probe the audit sink lazily on this pass: an idle home runs no SQLite write probe. A refusal is reused
+        // for the rest of the pass. A success is not, because the sink can be held during a remote lookup, so each
+        // candidate that would read the remote checks again.
+        let mut sink_refusal: Option<Refusal> = None;
         let mut check_sink = || -> Result<(), Refusal> {
-            if let Some(cached) = sink_checked {
-                return cached;
+            if let Some(refusal) = sink_refusal {
+                return Err(refusal);
             }
             let result = self.require_audit_sink();
             self.note_sink(result);
-            sink_checked = Some(result);
+            sink_refusal = result.err();
             result
         };
         let has_settle_work = self
