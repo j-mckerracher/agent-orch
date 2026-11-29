@@ -145,9 +145,8 @@ impl DaemonApi {
             .unwrap_or_else(PoisonError::into_inner)
             .endpoints
             .clear();
-        // Probe the audit sink lazily on this pass: an idle home runs no SQLite write probe. A refusal is reused
-        // for the rest of the pass. A success is not, because the sink can be held during a remote lookup, so each
-        // candidate that would read the remote checks again.
+        // The sink is checked before each remote read, and the check writes nothing. A refusal is reused for the
+        // rest of the pass. A success is not, because the sink can be held during a remote lookup.
         let mut sink_refusal: Option<Refusal> = None;
         let mut check_sink = || -> Result<(), Refusal> {
             if let Some(refusal) = sink_refusal {
@@ -558,10 +557,17 @@ impl DaemonApi {
         Ok(endpoint)
     }
 
-    /// Holds a delivery while a required audit sink is not armed and writable. A held delivery reaches no
-    /// remote and changes no receipt.
+    /// Holds a delivery while a required audit sink is not armed. Reads only: a held delivery reaches no remote and
+    /// changes no receipt. The writable probe is `require_audit_sink_commit`.
     pub(super) fn require_audit_sink(&self) -> Result<(), Refusal> {
         siem_export::delivery_sink_ready(&self.store, &self.config.data_dir)
+            .map_err(|_| "audit_sink_unavailable")
+    }
+
+    /// Holds a publication while a required audit sink is not armed and writable: a receipt issue, a branch push,
+    /// or a pull request write. The writable probe runs here, and only here.
+    pub(super) fn require_audit_sink_commit(&self) -> Result<(), Refusal> {
+        siem_export::delivery_sink_commit_ready(&self.store, &self.config.data_dir)
             .map_err(|_| "audit_sink_unavailable")
     }
 
@@ -704,6 +710,7 @@ impl DaemonApi {
                     .map_err(|_| "lookup_failed")?;
                 let facts = opened_facts(&view, &remote, binding, &target)
                     .map_err(|_| fail("pr_exists"))?;
+                self.require_audit_sink_commit()?;
                 let granted = Some((approval_id, &approval));
                 if !self
                     .store
@@ -877,7 +884,7 @@ impl DaemonApi {
         }
         // Revalidate the audit sink immediately before issuing the receipt, in case `required` was
         // enabled or the spool lost capacity while remote preflight was running.
-        self.require_audit_sink()?;
+        self.require_audit_sink_commit()?;
         // Known limitation: the receipt does not record the approval that authorized this push. After a
         // destination drift and a replacement grant, a lost create reply leaves two granted approvals for the
         // binding, and the reconcile fails the receipt as `approval_ambiguous`. That outcome is safe: no second

@@ -265,7 +265,7 @@ impl DaemonApi {
             return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
         self.still_wanted(task_id, project)?;
-        self.require_audit_sink()?;
+        self.require_audit_sink_commit()?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
             Ok(()) => {}
             Err(PushError::BranchExists) => {
@@ -292,7 +292,7 @@ impl DaemonApi {
             body: &body,
         };
         self.still_wanted(task_id, project)?;
-        self.require_audit_sink()?;
+        self.require_audit_sink_commit()?;
         match self.github.create_pull_request(&remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),

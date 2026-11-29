@@ -405,6 +405,10 @@ impl DaemonApi {
         clock: &PassClock,
     ) -> Visit {
         let binding = &receipt.binding;
+        if self.require_audit_sink_commit().is_err() {
+            self.set_returned_due(receipt, clock.now() + FIRST_WAIT_MS);
+            return Visit::Done;
+        }
         match self.store.issue_handoff_pr(
             &binding.task_id,
             &binding.run_id,
