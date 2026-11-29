@@ -52,7 +52,7 @@ impl Clock for SystemClock {
 }
 use super::wake_events::{
     classify, coordinator_report_notice, proposal_notice, report_relay_failed_notice,
-    routed_request_notice, stall_candidate, wait_note_digest, Candidate,
+    routed_request_notice, stall_candidate, wait_digest_of, wait_note_digest, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -766,6 +766,59 @@ impl WakeService {
         }
     }
 
+    /// Whether a wait is the same open question as a record already in this pass, or as one still
+    /// pending or running: the same task, kind and note digest. The observer classifies with the
+    /// task's latest note, so a worker that waits again on its note before the observer reads the
+    /// first transition gives both transitions one question, and that question gets one record.
+    fn repeats_open_wait(
+        &self,
+        candidate: &Candidate,
+        scope: &str,
+        pass: &[NewWakeRecord],
+    ) -> Result<bool, String> {
+        if !matches!(
+            candidate.kind,
+            WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
+        ) {
+            return Ok(false);
+        }
+        let Some(digest) = wait_digest_of(&candidate.dedupe_key) else {
+            return Ok(false);
+        };
+        let repeats = |record_scope: &str, subject: &str, kind: WakeKind, key: &str| {
+            record_scope == scope
+                && subject == candidate.subject.as_str()
+                && kind == candidate.kind
+                && wait_digest_of(key) == Some(digest)
+        };
+        if pass.iter().any(|record| {
+            repeats(
+                record.scope.as_str(),
+                record.subject.as_str(),
+                record.kind,
+                record.dedupe_key.as_str(),
+            )
+        }) {
+            return Ok(true);
+        }
+        let pending = self
+            .store
+            .pending_wake_records()
+            .map_err(|_| "cannot read wake records".to_owned())?;
+        let running = self
+            .store
+            .running_wake_records()
+            .map_err(|_| "cannot read wake records".to_owned())?;
+        Ok(pending.iter().chain(&running).any(|record| {
+            repeats(
+                record.scope.as_str(),
+                record.subject.as_str(),
+                record.kind,
+                record.dedupe_key.as_str(),
+            )
+        }))
+    }
+
     /// Step 2: classify the durable events after the wake cursor. The cursor moves in the same
     /// transaction as the records, so a crash between them replays the events and loses none.
     fn observe(&self, settings: &OrchestratorSettings, now: u64) -> Result<usize, String> {
@@ -827,6 +880,9 @@ impl WakeService {
                 let scope = facts
                     .as_ref()
                     .map_or(GLOBAL_SCOPE, |facts| facts.scope.as_str());
+                if self.repeats_open_wait(&candidate, scope, &records)? {
+                    continue;
+                }
                 Self::expand(candidate, scope, &mut records);
             }
         }
@@ -1147,8 +1203,7 @@ impl WakeService {
             };
             // The notice quotes the note the wait had when it was recorded. A newer note is a newer
             // question with its own wait, so this record gets no evidence rather than that note.
-            let quoted = record.dedupe_key.rsplit_once(':').map(|(_, digest)| digest);
-            if quoted != Some(wait_note_digest(note).as_str()) {
+            if wait_digest_of(&record.dedupe_key) != Some(wait_note_digest(note).as_str()) {
                 continue;
             }
             return Ok(Some(Evidence {

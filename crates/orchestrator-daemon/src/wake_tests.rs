@@ -3447,6 +3447,68 @@ fn a_queued_wait_notice_never_gets_a_newer_wait_note_as_evidence() {
     assert!(!turn.contains("BEGIN REPORT"), "{turn}");
 }
 
+/// The observer classifies with a task's latest note. A worker that waits, resumes and waits again
+/// on a new note before the observer reads the first transition gives both transitions that note,
+/// and that is one open question: one record, one turn.
+#[test]
+fn two_waits_on_one_open_note_observed_together_are_one_record() {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    f.api
+        .store
+        .transition("t-wait", TaskEvent::ResumeStarted)
+        .unwrap();
+    f.api
+        .store
+        .update_attempt_state("t-wait", "t-wait-a1", AttemptState::Running)
+        .unwrap();
+    f.api
+        .store
+        .add_session(
+            "t-wait",
+            &Session {
+                id: "t-wait-s2".into(),
+                attempt_id: "t-wait-a1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("cache".into()),
+                    note: Some(SECOND_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            WaitReason::Decision,
+            &[],
+        )
+        .unwrap();
+
+    tick(&f);
+
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+}
+
 #[test]
 fn a_workstream_stall_journals_from_its_own_record_and_not_from_the_global_copy() {
     let stall = stall_candidate("t-12ab", "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);

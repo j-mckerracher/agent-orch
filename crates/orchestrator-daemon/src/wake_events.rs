@@ -224,6 +224,14 @@ pub(crate) fn wait_note_digest(note: &str) -> String {
         .collect()
 }
 
+/// The note digest a wait's dedupe key ends with, or `None` for a key without one.
+pub(crate) fn wait_digest_of(dedupe_key: &str) -> Option<&str> {
+    dedupe_key
+        .rsplit_once(':')
+        .map(|(_, digest)| digest)
+        .filter(|digest| !digest.is_empty())
+}
+
 /// A task whose worker waits. The worker's own note (its question or what blocks it) is named
 /// in the notice as data, redacted and on one line, as a failure reason is. The subject is the
 /// raw id, so the turn can read the task's facts.
