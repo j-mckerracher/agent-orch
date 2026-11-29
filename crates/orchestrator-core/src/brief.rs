@@ -656,6 +656,33 @@ mod tests {
     }
 
     #[test]
+    fn the_brief_names_the_workflow_router_skill_and_forbids_broad_filesystem_scans() {
+        let env = Environment {
+            level: PermissionLevel::Auto,
+            shell: ShellAccess::Checked,
+            worktree: Some(Path::new("/wt/slot-1")),
+            plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
+            inputs: &[],
+            denied_clis: &[],
+            cli_guard_enforced: false,
+        };
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+            &env,
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
+        assert!(
+            brief.contains("/data/task-status/t-1/1/plugin/workflow-router/SKILL.md"),
+            "brief must name the staged workflow-router SKILL.md directly so the agent does not run `find /`:\n{brief}"
+        );
+        assert!(
+            brief.contains("Never search `/` or the user's home directory"),
+            "brief must forbid broad scans of `/` or home directory that trigger macOS TCC popups:\n{brief}"
+        );
+    }
+
+    #[test]
     fn a_checked_shell_probes_the_working_copy_and_runs_the_tests() {
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
