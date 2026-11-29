@@ -515,7 +515,7 @@ fn is_command_word(word: &str) -> bool {
 pub fn program_word(program: &str) -> Option<String> {
     let name = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
     let word = name.strip_suffix(".exe").unwrap_or(&name);
-    is_command_word(word).then(|| word.to_owned())
+    (is_command_word(word) && !starts_with_token_prefix(word)).then(|| word.to_owned())
 }
 
 fn outcome_line(outcome: &ScreenedOutcome<'_>) -> String {

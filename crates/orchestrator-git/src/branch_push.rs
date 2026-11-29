@@ -65,10 +65,8 @@ fn git_bounded(
             step,
             detail: error.to_string(),
         }),
-        Err(RunError::Failed(code)) => Err(Error::GitSpawn {
-            step,
-            detail: code.to_owned(),
-        }),
+        // The child ran, and reading its outcome failed: whether it wrote anything is not known.
+        Err(RunError::Failed(_)) => Err(Error::GitInterrupted { step }),
     }
 }
 
@@ -105,9 +103,11 @@ pub fn default_branch(repository: &Repository, remote: &str) -> Result<Option<St
     }))
 }
 
-/// Whether every push to `remote` goes where its fetches come from, and there is only one such
-/// place. Git pushes to every push URL, so a second URL would send the candidate elsewhere.
-pub fn push_url_is_fetch_url(repository: &Repository, remote: &str) -> Result<bool, Error> {
+/// The one URL `remote` fetches from and pushes to, when there is exactly one of each and they are
+/// the same. Git pushes to every push URL, so any other shape is refused (`None`). The URL is then
+/// pinned for the run: the reads and the push use it, not the remote's name, whose configuration may
+/// change while the run waits on the host.
+pub fn single_endpoint(repository: &Repository, remote: &str) -> Result<Option<String>, Error> {
     let fetch = git_bounded(
         "remote_fetch_url",
         repository.path(),
@@ -120,7 +120,7 @@ pub fn push_url_is_fetch_url(repository: &Repository, remote: &str) -> Result<bo
         &["remote", "get-url", "--push", "--all", remote],
         READ_TIMEOUT,
     )?;
-    Ok(fetch.lines().count() == 1 && push == fetch)
+    Ok((fetch.lines().count() == 1 && push == fetch).then_some(fetch))
 }
 
 /// The commit the work tree at `worktree` has checked out.
@@ -145,7 +145,10 @@ pub fn push_new_branch(
         (_, Ok(Some(head))) if head == sha => Ok(()),
         (_, Ok(Some(_))) => Err(PushError::BranchExists),
         (Ok(()), Ok(None)) => Err(PushError::Unknown),
-        (Err(Error::GitTimedOut { .. }), Ok(None)) => Err(PushError::Unknown),
+        // The push timed out or its outcome was not read: it may have landed.
+        (Err(Error::GitTimedOut { .. } | Error::GitInterrupted { .. }), Ok(None)) => {
+            Err(PushError::Unknown)
+        }
         (Err(error), Ok(None)) => Err(PushError::Git(error)),
     }
 }
@@ -304,25 +307,26 @@ mod tests {
     }
 
     #[test]
-    fn push_url_matches_the_fetch_url_only_when_no_separate_push_url_is_set() {
+    fn single_endpoint_is_the_fetch_url_only_when_no_separate_push_url_is_set() {
         let root = tempfile::tempdir().unwrap();
         let repo = clone_of_origin(root.path());
-        assert!(push_url_is_fetch_url(&repo, "origin").unwrap());
+        let origin = root.path().join("origin.git").display().to_string();
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), Some(origin));
         run_git(
             repo.path(),
             &["remote", "set-url", "--push", "origin", "/elsewhere.git"],
         );
-        assert!(!push_url_is_fetch_url(&repo, "origin").unwrap());
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
     }
 
     #[test]
-    fn push_url_check_refuses_a_second_url_that_git_would_also_push_to() {
+    fn single_endpoint_refuses_a_second_url_that_git_would_also_push_to() {
         let root = tempfile::tempdir().unwrap();
         let repo = clone_of_origin(root.path());
         run_git(
             repo.path(),
             &["config", "--add", "remote.origin.url", "/elsewhere.git"],
         );
-        assert!(!push_url_is_fetch_url(&repo, "origin").unwrap());
+        assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
     }
 }

@@ -312,19 +312,44 @@ impl SqliteStore {
     /// Moves a receipt from `adopted` to `pr_pending`, a compare-and-set: `true` for the ONE call
     /// that moved it. Only that caller may push and create the pull request, and it commits this
     /// move before the remote call. Any other call gets `false`, because the receipt is in another
-    /// state. An unknown receipt fails with `RecordNotFound`.
+    /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
+    /// approval that is no longer granted, so a withdrawal committed first is never published over.
+    /// An unknown receipt fails with `RecordNotFound`.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
         run_id: &str,
         attempt: u32,
+        grant: Option<&str>,
     ) -> Result<bool, StoreError> {
         let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
+        let grant = grant.map(str::to_owned);
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             read_receipt(&mut transaction, &task_id, &run_id, attempt)
                 .await?
                 .ok_or_else(|| missing(&task_id, &run_id, attempt))?;
+            let discarded =
+                sqlx::query_scalar::<_, i64>("SELECT 1 FROM task_discards WHERE task_id = ?")
+                    .bind(task_id.as_str())
+                    .fetch_optional(&mut *transaction)
+                    .await?
+                    .is_some();
+            let granted = match grant.as_deref() {
+                None => true,
+                Some(approval_id) => sqlx::query_scalar::<_, i64>(
+                    "SELECT 1 FROM approvals WHERE id = ? AND task_id = ? AND status = 'approved'",
+                )
+                .bind(approval_id)
+                .bind(task_id.as_str())
+                .fetch_optional(&mut *transaction)
+                .await?
+                .is_some(),
+            };
+            if discarded || !granted {
+                transaction.rollback().await?;
+                return Ok(false);
+            }
             let moved = sqlx::query(
                 "UPDATE handoff_receipts SET state = 'pr_pending', version = version + 1, \
                  updated_at = CURRENT_TIMESTAMP \
