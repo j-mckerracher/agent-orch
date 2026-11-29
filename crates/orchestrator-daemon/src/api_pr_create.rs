@@ -147,8 +147,8 @@ impl DaemonApi {
         let sink_ready = self.require_audit_sink().is_ok();
         if sink_ready {
             self.settle_pull_request_receipts(crate::executor::unix_now_ms());
+            self.settle_discarded_receipts();
         }
-        self.settle_discarded_receipts();
         // A rate limit the settle pass just hit pauses creation as well: the pause is shared with the pollers.
         if crate::executor::unix_now_ms() < lock(&self.landing.schedule).paused_until_ms {
             return;
