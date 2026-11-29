@@ -7,7 +7,7 @@ import { DaemonSession } from "../../../daemon/session";
 import { ALL_CAPABILITIES, type Approval } from "../../../daemon/types";
 import { createReviewSession, type ReviewSession } from "../../../review/reviewSession";
 import { FakeDaemon } from "../../../test/fakeDaemon";
-import { PullRequestCreateCard } from "./PullRequestCreateCard";
+import { decisionKey, PullRequestCreateCard } from "./PullRequestCreateCard";
 
 const TASK = "task-1";
 const APPROVAL = "approval-1";
@@ -72,10 +72,11 @@ interface MountOptions {
   record?: Approval;
   approver?: boolean;
   newKey?: () => string;
+  session?: ReviewSession;
 }
 
 async function mount(fake: FakeDaemon, options: MountOptions = {}) {
-  const session: ReviewSession = createReviewSession();
+  const session = options.session ?? createReviewSession();
   const api = new DaemonApi(new DaemonSession(await fake.open(ALL_CAPABILITIES), { requestTimeoutMs: 1000 }));
   render(
     <PullRequestCreateCard
@@ -96,6 +97,7 @@ describe("pull request approval card (DPES-880 S6)", () => {
     await mount(fake);
 
     expect(await screen.findByText(BRANCH)).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Create pull request" })).toBeTruthy();
     expect(screen.getByText(SHA)).toBeTruthy();
     expect(screen.getByText("run-1: passed")).toBeTruthy();
     expect(screen.getByText("2 of 2 passed")).toBeTruthy();
@@ -147,7 +149,7 @@ describe("pull request approval card (DPES-880 S6)", () => {
     expect(fake.callsTo("approvals.resolve")).toEqual([]);
   });
 
-  it("a superseded approval shows as voided", async () => {
+  it("a superseded approval is reported as changed, without claiming nothing was opened", async () => {
     const fake = new FakeDaemon();
     fake.stub(
       "review.evidence",
@@ -155,18 +157,33 @@ describe("pull request approval card (DPES-880 S6)", () => {
     );
     await mount(fake);
 
-    expect(await screen.findByText(/^Voided\./)).toBeTruthy();
+    expect(await screen.findByText(/^Changed\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Approve pull request" })).toBeNull();
     expect(fake.callsTo("approvals.resolve")).toEqual([]);
   });
 
-  it("a worktree whose HEAD moved away from the commit voids the approval", async () => {
+  it("a worktree whose HEAD moved away from the commit voids a pending approval", async () => {
     const fake = new FakeDaemon();
     fake.stub("review.evidence", evidence(SHA, { candidate: { commit: SHA, source: "approval", workspace_head: OTHER } }));
     await mount(fake);
 
     expect(await screen.findByText(/^Voided\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Approve pull request" })).toBeNull();
+    expect(fake.callsTo("approvals.resolve")).toEqual([]);
+  });
+
+  it("an approval moved after it was granted is reported as changed, not voided", async () => {
+    const fake = new FakeDaemon();
+    fake.stub(
+      "review.evidence",
+      evidence(SHA, {
+        approval: { id: APPROVAL, state: "approved", kind: "delivery", task_id: TASK, candidate_commit: SHA },
+        candidate: { commit: SHA, source: "approval", workspace_head: OTHER },
+      }),
+    );
+    await mount(fake);
+
+    expect(await screen.findByText(/^Changed\./)).toBeTruthy();
     expect(fake.callsTo("approvals.resolve")).toEqual([]);
   });
 
@@ -200,6 +217,31 @@ describe("pull request approval card (DPES-880 S6)", () => {
     expect(screen.getByText("No evidence record for the newest candidate run.")).toBeTruthy();
   });
 
+  it("shows a daemon-shaped verification id by name, not as an unnamed run", async () => {
+    const longId = `verification-${"a".repeat(90)}`;
+    const fake = new FakeDaemon();
+    fake.stub(
+      "review.evidence",
+      evidence(SHA, {
+        verification: [run(longId, "passed")],
+        test_evidence: {
+          run_id: longId,
+          status: "passed",
+          required: null,
+          ran: ["Passed"],
+          reason: null,
+          decision: null,
+          admitted: true,
+          markdown: "",
+        },
+      }),
+    );
+    await mount(fake);
+
+    expect(await screen.findByText(`${longId}: passed`)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`Run ${longId}, admitted`))).toBeTruthy();
+  });
+
   it("a failed evidence read says so and can be tried again", async () => {
     const fake = new FakeDaemon();
     fake.failNext("review.evidence", { code: -32000, message: "evidence unavailable" });
@@ -220,7 +262,8 @@ describe("pull request approval card (DPES-880 S6)", () => {
     const { user } = await mount(fake, { newKey: () => `key-${++issued}` });
 
     await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
-    expect(await screen.findByText(/The outcome is unknown/)).toBeTruthy();
+    // The held request only times out after the 1s request timeout, so this wait is longer than the default.
+    expect(await screen.findByText(/The outcome is unknown/, undefined, { timeout: 3000 })).toBeTruthy();
 
     await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
     expect(await screen.findByText(/^Approved\./)).toBeTruthy();
@@ -228,6 +271,36 @@ describe("pull request approval card (DPES-880 S6)", () => {
       .callsTo("approvals.resolve")
       .map((call) => (typeof call.params === "object" && call.params !== null && "idempotency_key" in call.params ? call.params.idempotency_key : null));
     expect(keys).toEqual(["key-1", "key-1"]);
+  });
+
+  it("a decision left unknown is settled by replaying its saved key, and the receipt is kept", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { approval: { id: APPROVAL, state: "approved", kind: "delivery", task_id: TASK, candidate_commit: SHA } }));
+    const receipt = decided({ state: "approved", by: { kind: "user", id: "u1" } });
+    fake.stub("approvals.resolve", receipt);
+    const session = createReviewSession();
+    session.keys.set(decisionKey(APPROVAL, "approve"), "saved-key");
+    await mount(fake, { session });
+
+    expect(await screen.findByText(/^Approved\./)).toBeTruthy();
+    expect(fake.callsTo("approvals.resolve")).toEqual([
+      { method: "approvals.resolve", params: { approval_id: APPROVAL, decision: "approve", idempotency_key: "saved-key" } },
+    ]);
+    expect(session.state().resolved[APPROVAL]).toEqual(receipt);
+    expect(session.keys.has(decisionKey(APPROVAL, "approve"))).toBe(false);
+  });
+
+  it("an unknown outcome blocks the opposite decision until it is settled", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    const session = createReviewSession();
+    session.keys.set(decisionKey(APPROVAL, "approve"), "saved-key");
+    const { user } = await mount(fake, { session });
+
+    await user.click(await screen.findByRole("button", { name: "Deny" }));
+
+    expect(await screen.findByText(/The other decision's outcome is unknown/)).toBeTruthy();
+    expect(fake.callsTo("approvals.resolve")).toEqual([]);
   });
 
   it("renders no signed URL or secret-shaped text from the evidence", async () => {

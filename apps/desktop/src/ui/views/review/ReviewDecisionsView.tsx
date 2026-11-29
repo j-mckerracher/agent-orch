@@ -22,6 +22,7 @@ import type { ReviewState } from "../../../review/useReview";
 import { useWorkstreamOf } from "../../../review/workstreamOf";
 import { ActionStatus } from "../../action";
 import { useServices, useStore } from "../../services";
+import { Button } from "../../theme/primitives";
 import type { AttemptsLoader } from "./Attempts";
 import { HoldControl } from "./HoldControl";
 import { PullRequestCreateCard } from "./PullRequestCreateCard";
@@ -161,14 +162,19 @@ function TaskDecision({
   // The queue reads again when the shell's pending approvals or the connection change, as ReviewQueue's list does.
   const approvalIds = shell.approvals.data?.map((item) => item.id).join(",") ?? "";
   const { queue, resolved } = useApprovalQueue(client, session, `${snapshot.status}:${snapshot.generation}:${approvalIds}`);
-  const pending = queue.status === "ready" ? queue.candidates : [];
-  const approval = [...pending, ...resolved].find((item) => item.action.task_id === taskId && isPullRequestCreate(item));
+  const pending = (queue.status === "ready" ? queue.candidates : []).filter((item) => item.action.task_id === taskId);
+  // A pending approval of the task decides what it shows. A decided pull request approval stands in only when nothing
+  // is pending, and then the newest decision is the one shown.
+  const approval =
+    pending.length > 0
+      ? pending.find(isPullRequestCreate)
+      : resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)).at(-1);
   if (approval === undefined || snapshot.status !== "connected") return children;
   return (
     <>
-      <button type="button" onClick={onBack}>
+      <Button variant="quiet" onClick={onBack}>
         ← Review
-      </button>
+      </Button>
       <PullRequestCreateCard
         key={approval.id}
         api={connection.api()}

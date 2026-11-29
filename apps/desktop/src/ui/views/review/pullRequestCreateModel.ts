@@ -4,12 +4,17 @@
 import type { Approval, ReviewEvidenceWire } from "../../../daemon/types";
 
 export const FULL_SHA = /^[0-9a-f]{40}$/;
-const RUN_ID = /^[A-Za-z0-9_-]{1,80}$/;
+// A daemon verification id carries a task digest, a cloud-attempt suffix and a timestamp, so it can run past 100 bytes.
+const RUN_ID = /^[A-Za-z0-9_-]{1,256}$/;
 const WORD = /^[a-z_]{1,32}$/;
 // A plain git branch name. A value with a scheme, credentials, a query string or a space is never shown.
 const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
 
-export type CardPhase = "pending" | "approved" | "denied" | "voided";
+/**
+ * `voided`: the approval no longer applies and nothing was approved. `changed`: it was approved, or the daemon
+ * superseded it, so a pull request may already exist; the card does not show that.
+ */
+export type CardPhase = "pending" | "approved" | "denied" | "voided" | "changed";
 
 /** The approval as the daemon reports it now: its state and the commit it is bound to. */
 export interface LiveApproval {
@@ -34,16 +39,15 @@ export function isPullRequestCreate(approval: Approval): boolean {
 }
 
 /**
- * The card's phase for the commit it was opened on. A changed commit or a superseded approval voids it. So does a
- * worktree whose HEAD moved away from the commit while the approval is open: S3 refuses to create the pull request.
+ * The card's phase for the commit it was opened on. A moved candidate or a worktree whose HEAD left the bound commit
+ * no longer matches the approval; a superseded approval is reported as changed, since its earlier state is not shown.
  */
 export function phaseOf(boundCommit: string, live: LiveApproval, workspaceHead: string | null): CardPhase {
-  if (live.candidateCommit !== boundCommit || live.state === "superseded") return "voided";
-  const open = live.state === "requested" || live.state === "approved";
-  if (open && workspaceHead !== null && workspaceHead !== boundCommit) return "voided";
-  if (live.state === "requested") return "pending";
-  if (live.state === "approved") return "approved";
   if (live.state === "rejected") return "denied";
+  const moved = live.candidateCommit !== boundCommit || (workspaceHead !== null && workspaceHead !== boundCommit);
+  if (live.state === "approved") return moved ? "changed" : "approved";
+  if (live.state === "superseded") return "changed";
+  if (live.state === "requested") return moved ? "voided" : "pending";
   return "voided";
 }
 
