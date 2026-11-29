@@ -140,6 +140,15 @@ pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
     }
 }
 
+/// Whether a record hands agent text to a turn: a scout report's relay or a worker's full note. A
+/// turn takes one such text, so the others wait for a turn of their own.
+fn carries_text(kind: WakeKind) -> bool {
+    matches!(
+        kind,
+        WakeKind::ScoutReportReady | WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
+    )
+}
+
 /// The durable fact a coordinator's parent channel gets for one event of a task it owns
 /// (DPES-1108 phase 7), from the same classification that drives the wake. A task that
 /// succeeded has no wake of its own, so its transition is read here. `None` for an event that
@@ -1075,10 +1084,10 @@ impl WakeService {
         self.record(settings, &records, now)
     }
 
-    /// The one block of agent text a wake turn is handed: the first scout report's relay, else
-    /// the first candidate's summary and file count, else the first waiting worker's full note.
-    /// A report wins, since its findings are what the user waits for. Any other record still has
-    /// its notice.
+    /// The one block of agent text a wake turn is handed: the first scout report's relay, else the
+    /// first waiting worker's full note, else the first candidate's summary and file count. A
+    /// report wins, since its findings are what the user waits for; a worker's question outranks
+    /// a summary. Any other record still has its notice.
     fn evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
         if let Some(record) = records
             .iter()
@@ -1093,6 +1102,9 @@ impl WakeService {
                 block: super::report::relay_block(&report.task_id, &report.body, report.truncated),
                 is_report: true,
             }));
+        }
+        if let Some(evidence) = self.wait_evidence(records)? {
+            return Ok(Some(evidence));
         }
         if let Some(record) = records
             .iter()
@@ -1111,25 +1123,34 @@ impl WakeService {
                 is_report: false,
             }));
         }
-        let Some(record) = records.iter().find(|record| {
+        Ok(None)
+    }
+
+    /// The full note of the first waiting worker that has one.
+    fn wait_evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
+        for record in records.iter().filter(|record| {
             matches!(
                 record.kind,
                 WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
             )
-        }) else {
-            return Ok(None);
-        };
-        let facts = self
-            .store
-            .task_wake_facts(&record.subject)
-            .map_err(|_| "cannot read task facts".to_owned())?;
-        Ok(facts.and_then(|facts| {
-            let note = facts.wait_note.as_deref().filter(|n| !n.trim().is_empty())?;
-            Some(Evidence {
+        }) {
+            let facts = self
+                .store
+                .task_wake_facts(&record.subject)
+                .map_err(|_| "cannot read task facts".to_owned())?;
+            let Some(note) = facts
+                .as_ref()
+                .and_then(|facts| facts.wait_note.as_deref())
+                .filter(|note| !note.trim().is_empty())
+            else {
+                continue;
+            };
+            return Ok(Some(Evidence {
                 block: super::report::wait_note_block(&record.subject, note),
                 is_report: false,
-            })
-        }))
+            }));
+        }
+        Ok(None)
     }
 
     /// Start the batches whose window is due. The settings are read again for each
@@ -1188,10 +1209,11 @@ impl WakeService {
             let Some(route) = queued.first().map(|record| wake_route(record.kind)) else {
                 continue;
             };
-            // One report per turn keeps the relay prompt bound. Other reports stay pending rather
-            // than being marked handled without their text reaching the model. Candidates are not
-            // deferred: their notices always go in the batch.
-            let mut has_report = false;
+            // One block of agent text per turn keeps the prompt bound: a scout report's relay or a
+            // worker's full note. Other such records stay pending rather than being marked handled
+            // without their text reaching the model. Candidates are not deferred: their notices
+            // always go in the batch.
+            let mut has_text = false;
             let mut deferred = Vec::new();
             let records: Vec<&WakeRecord> = queued
                 .into_iter()
@@ -1200,12 +1222,12 @@ impl WakeService {
                         deferred.push(record.id.clone());
                         return false;
                     }
-                    if record.kind == WakeKind::ScoutReportReady {
-                        if has_report {
+                    if carries_text(record.kind) {
+                        if has_text {
                             deferred.push(record.id.clone());
                             return false;
                         }
-                        has_report = true;
+                        has_text = true;
                     }
                     true
                 })

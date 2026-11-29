@@ -1187,7 +1187,13 @@ fn a_worker_wait_wakes_with_its_full_note_as_evidence() {
         .unwrap();
     f.api
         .store
-        .enter_waiting("t-wait", "t-wait-a1", "t-wait-s1", WaitReason::Decision, &[])
+        .enter_waiting(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            WaitReason::Decision,
+            &[],
+        )
         .unwrap();
 
     tick(&f);
@@ -3372,6 +3378,39 @@ fn a_worker_wait_never_shares_a_turn_with_a_session_failure() {
     let failure = &records_of(&f, WakeKind::TaskFailed)[0];
     assert_eq!(failure.state, WakeState::Pending, "the other route waits");
     assert_eq!(failure.batch_id, None);
+}
+
+/// Two workers wait in one window. A turn hands over one worker's note, and the other worker's
+/// record waits for a turn of its own instead of being marked handled unread.
+#[test]
+fn two_worker_waits_in_one_window_hand_over_one_note_per_turn() {
+    let f = fixture();
+    worker_waits(&f, "t-a", "Pick the store", FIRST_NOTE);
+    worker_waits(&f, "t-b", "Pick the cache", SECOND_NOTE);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 2);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let first = f.probe.last().context;
+    let (waiting, waiting_task) = if first.contains(FIRST_NOTE) {
+        (SECOND_NOTE, "t-b")
+    } else {
+        (FIRST_NOTE, "t-a")
+    };
+    assert!(!first.contains(waiting), "{first}");
+    assert_eq!(first.matches("BEGIN REPORT").count(), 1, "{first}");
+    let held = records_of(&f, WakeKind::WorkerNeedsDecision)
+        .into_iter()
+        .find(|record| record.subject == waiting_task)
+        .unwrap();
+    assert_eq!(held.state, WakeState::Pending);
+    assert_eq!(held.batch_id, None);
+
+    f.probe.finish(0, "Which store should I use?");
+    assert_eq!(start_batch(&f).started, 1);
+    let second = f.probe.last().context;
+    assert!(second.contains(waiting), "{second}");
+    assert_eq!(second.matches("BEGIN REPORT").count(), 1, "{second}");
 }
 
 #[test]
