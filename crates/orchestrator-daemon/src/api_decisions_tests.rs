@@ -327,6 +327,115 @@ fn cutover_03_deliver_orders_pause_on_conflicts_and_resolve_in_both_scopes() {
 }
 
 #[test]
+fn replaying_an_already_delivered_message_key_does_not_raise_a_conflict_question() {
+    use orchestrator_core::task::{
+        Attempt, AttemptState, Session, SessionState, TaskEvent, WaitReason,
+    };
+    use orchestrator_store::{MessageAuthor, ProposalState};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (task, proposal_id) = {
+        let api = DaemonApi::new(directory.path()).unwrap();
+        register_project(&api, ALPHA);
+        let task = super::actions_task_tests::submit_queued_at(
+            &api,
+            "s-replay-msg",
+            "Build feature",
+            Some("restricted"),
+        );
+        api.store
+            .add_attempt(
+                &task,
+                &Attempt {
+                    id: "a-replay".into(),
+                    task_id: task.clone(),
+                    attempt_number: 1,
+                    state: AttemptState::Pending,
+                    failure_reason: None,
+                    summary: None,
+                    changed_files: None,
+                },
+            )
+            .unwrap();
+        api.store
+            .update_attempt_state(&task, "a-replay", AttemptState::Running)
+            .unwrap();
+        api.store
+            .update_attempt_state(&task, "a-replay", AttemptState::Waiting)
+            .unwrap();
+        api.store
+            .transition(&task, TaskEvent::ExecutionStarted)
+            .unwrap();
+        api.store
+            .transition(
+                &task,
+                TaskEvent::WorkerWaiting {
+                    reason: WaitReason::Blocker,
+                },
+            )
+            .unwrap();
+
+        // Propose and approve a task.message, simulating crash after queuing + delivery
+        // before the proposal itself was marked Executed.
+        let ids = propose(
+            &api,
+            "replay-turn-1",
+            &format!(r#"{{"kind":"task.message","task_id":"{task}","text":"First order."}}"#),
+        );
+        let proposal_id = ids[0].clone();
+        api.store
+            .approve_action_proposal(&proposal_id, "user")
+            .unwrap();
+        let exec_key = idempotency::stable_id("action", &proposal_id);
+        api.store
+            .queue_task_message(
+                &task,
+                &exec_key,
+                "First order.",
+                MessageAuthor::Orchestrator,
+            )
+            .unwrap();
+        let reply_id = api.store.pending_replies(&task).unwrap()[0].id;
+        let session = Session {
+            id: "s-replay-1".into(),
+            attempt_id: "a-replay".into(),
+            adapter: "codex".into(),
+            state: SessionState::Spawning,
+        };
+        api.store
+            .begin_resume(&task, &session, "agent-sess-1", &[reply_id])
+            .unwrap();
+
+        // Now a user order is queued on the running task before restart replays the approved action.
+        call(
+            &api,
+            "tasks.message",
+            json!({
+                "task_id": task,
+                "text": "User follow-up.",
+                "idempotency_key": "u-replay-1"
+            }),
+        )
+        .unwrap();
+        (task, proposal_id)
+    };
+
+    // Restart replays the approved proposal: because its message_key was already delivered,
+    // it must finish as Executed without raising a spurious conflict question.
+    let api = DaemonApi::new(directory.path()).unwrap();
+    let settled = super::actions_tests::proposal(&api, &proposal_id);
+    assert_eq!(settled.state, ProposalState::Executed, "{settled:?}");
+    assert_eq!(
+        settled.result_ref.as_deref(),
+        Some(format!("message:{task}").as_str())
+    );
+    assert!(
+        listed(&api).is_empty(),
+        "replay must not raise a conflict question"
+    );
+}
+
+#[test]
 fn cutover_09_close_auxiliary_firstmate_delivery_and_decision_gaps() {
     use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
 

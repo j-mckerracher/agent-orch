@@ -500,15 +500,12 @@ impl Execution {
                 {
                     return Err(RpcError::Conflict.into());
                 }
-                // Firstmate cutover step 3: if any undelivered order is already queued on this
-                // task from a different source (user or another supervisor), do not silently
+                // Firstmate cutover step 3: if an undelivered user order is already queued on this
+                // task (and this execution key was not already queued/delivered), do not silently
                 // overwrite or race — pause behind an open decision question quoting both orders
                 // and interrupt a live worker so work stops until the user resolves it once.
-                let pending = api.store.pending_replies(&request.task_id)?;
-                let already_queued = pending.iter().any(|reply| {
-                    reply.message_key.as_deref() == Some(request.idempotency_key.as_str())
-                });
-                if !already_queued {
+                if !api.store.task_message_queued(&request.idempotency_key)? {
+                    let pending = api.store.pending_replies(&request.task_id)?;
                     if let Some(existing) = pending.iter().find(|reply| {
                         matches!(reply.kind, orchestrator_store::ReplyKind::UserMessage)
                     }) {
