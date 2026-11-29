@@ -160,6 +160,8 @@ pub use audit_chain::{AuditChainBreak, AuditChainReport};
 pub mod audit_envelope;
 pub mod audit_identity;
 mod audit_sanitize;
+mod daily_rollup;
+pub use daily_rollup::{daily_rollups, DailyRollup, JournalRow, RollupError};
 pub mod siem_export;
 mod siem_spool;
 mod sqlite_events;
