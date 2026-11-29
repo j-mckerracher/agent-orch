@@ -331,6 +331,7 @@ impl DaemonApi {
         if !names_candidate(&view, remote, &watched.branch, target, head) {
             return Err("pull_request_mismatch");
         }
+        self.require_audit_sink_commit()?;
         self.store_one(watched, remote, number, &view, now_ms)
             .map(|_| ())
             .map_err(|_| "record_failed")

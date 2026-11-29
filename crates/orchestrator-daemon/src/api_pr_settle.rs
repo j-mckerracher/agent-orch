@@ -519,6 +519,11 @@ impl DaemonApi {
     /// above its cap; that fails this receipt alone, so the pass goes on. Any other store failure stops it.
     fn record_opened(&self, receipt: &HandoffReceipt, facts: &HandoffPullRequest) -> Visit {
         let binding = &receipt.binding;
+        // The pull request exists, but its record waits while the sink cannot take the evidence. The receipt stays
+        // pending, and a later pass records it.
+        if self.require_audit_sink_commit().is_err() {
+            return Visit::Done;
+        }
         match self.store.settle_handoff_pr_opened(
             &binding.task_id,
             &binding.run_id,

@@ -105,8 +105,11 @@ pub(super) struct PrCreateState {
     default_branches: HashMap<(String, String), (Instant, String)>,
     /// The origin endpoint of each project, read once per landing pass.
     endpoints: HashMap<String, String>,
-    /// Whether the held-sink diagnostic is logged for the current hold, so a hold logs once and a recovery clears it.
+    /// Whether the held-sink diagnostic is logged for the current read-only hold, so a hold logs once and a clear read
+    /// clears it.
     sink_held_logged: bool,
+    /// Whether the held-sink diagnostic is logged for the current commit-point hold. Only a passing commit clears it.
+    sink_commit_held_logged: bool,
 }
 
 /// The candidate check an approval was requested for: the commit it names, the base it was checked
@@ -153,7 +156,6 @@ impl DaemonApi {
                 return Err(refusal);
             }
             let result = self.require_audit_sink();
-            self.note_sink(result);
             sink_refusal = result.err();
             result
         };
@@ -202,21 +204,27 @@ impl DaemonApi {
     }
 
     /// Logs one `audit_sink_unavailable` diagnostic when a required sink starts holding the pass, and clears the mark
-    /// when the sink recovers, so the next hold logs again.
-    fn note_sink(&self, sink: Result<(), Refusal>) {
+    /// when that check passes, so the next hold logs again. The read-only check and the commit-point check keep
+    /// separate marks: a read-only pass cannot clear a writability hold it cannot see.
+    fn note_sink(&self, sink: Result<(), Refusal>, commit: bool) {
         let report = {
             let mut state = self
                 .pr_create
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            let logged = if commit {
+                &mut state.sink_commit_held_logged
+            } else {
+                &mut state.sink_held_logged
+            };
             match sink {
-                Err(reason) if !state.sink_held_logged => {
-                    state.sink_held_logged = true;
+                Err(reason) if !*logged => {
+                    *logged = true;
                     Some(reason)
                 }
                 Err(_) => None,
                 Ok(()) => {
-                    state.sink_held_logged = false;
+                    *logged = false;
                     None
                 }
             }
@@ -560,15 +568,19 @@ impl DaemonApi {
     /// Holds a delivery while a required audit sink is not armed. Reads only: a held delivery reaches no remote and
     /// changes no receipt. The writable probe is `require_audit_sink_commit`.
     pub(super) fn require_audit_sink(&self) -> Result<(), Refusal> {
-        siem_export::delivery_sink_ready(&self.store, &self.config.data_dir)
-            .map_err(|_| "audit_sink_unavailable")
+        let result = siem_export::delivery_sink_ready(&self.store, &self.config.data_dir)
+            .map_err(|_| "audit_sink_unavailable");
+        self.note_sink(result, false);
+        result
     }
 
     /// Holds a publication while a required audit sink is not armed and writable: a receipt issue, a branch push,
     /// or a pull request write. The writable probe runs here, and only here.
     pub(super) fn require_audit_sink_commit(&self) -> Result<(), Refusal> {
-        siem_export::delivery_sink_commit_ready(&self.store, &self.config.data_dir)
-            .map_err(|_| "audit_sink_unavailable")
+        let result = siem_export::delivery_sink_commit_ready(&self.store, &self.config.data_dir)
+            .map_err(|_| "audit_sink_unavailable");
+        self.note_sink(result, true);
+        result
     }
 
     /// Opens the pull request a granted approval names, once. See the module documentation.
