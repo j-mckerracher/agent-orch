@@ -4618,6 +4618,8 @@ fn seed_merge_target(layout: &Layout) {
                     state: orchestrator_core::landing::CheckState::Passed,
                 }],
                 title: "Seeded".to_owned(),
+                merged_at: None,
+                closed_at: None,
             },
             i64::try_from(now).unwrap(),
         )

@@ -1,0 +1,15 @@
+{
+  "number": 7,
+  "state": "MERGED",
+  "headRefName": "moa/fix",
+  "baseRefName": "main",
+  "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+  "mergeable": "UNKNOWN",
+  "title": "Fix it",
+  "mergeCommit": {"oid": "89abcdef0123456789abcdef0123456789abcdef"},
+  "isCrossRepository": false,
+  "headRepositoryOwner": {"login": "octo"},
+  "url": "https://github.com/octo/demo/pull/7",
+  "mergedAt": "2026-11-28T10:00:00Z",
+  "closedAt": "2026-11-28T10:00:00Z"
+}

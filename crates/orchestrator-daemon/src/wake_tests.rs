@@ -1706,6 +1706,8 @@ fn a_wake_turn_entry_carries_the_recorded_pull_request_link_of_its_task() {
                     state: CheckState::Failed,
                 }],
                 title: "Fix it".to_owned(),
+                merged_at: None,
+                closed_at: None,
             },
             1,
         )
