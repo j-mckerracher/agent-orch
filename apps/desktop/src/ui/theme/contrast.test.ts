@@ -87,6 +87,7 @@ function pairs(): Array<[string, string, number, string]> {
     out.push(["focus", tint, 3, "focus ring on tint"]);
     out.push(["control-border", tint, 3, "control boundary on tint"]);
   }
+  out.push(["amber", "amber-pulse", 4.5, "amber pill text at the pulse peak"]);
   out.push(["on-accent", "accent", 4.5, "primary button label"]);
   for (const surface of SURFACES) out.push(["accent", surface, 3, "primary button boundary"]);
   out.push(["meter-marker", "meter-marker-ring", 3, "meter marker vs ring"]);
