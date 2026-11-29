@@ -240,7 +240,7 @@ export interface CardView {
   state: CardState;
   pill: { tone: Tone; text: string };
   message: { tone: Tone; text: string };
-  approve: Control & { variant: "primary" | "danger" };
+  approve: Control;
   reject: Control;
 }
 
@@ -768,16 +768,6 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
           : waiting
             ? waitingText
             : mergeNotReady(p);
-  // Archiving, stopping a task and removing a project are hard to undo.
-  const variant: "primary" | "danger" =
-    (p.kind === "workstream.update" && p.params.state === "archived") ||
-    p.kind === "task.cancel" ||
-    p.kind === "task.revise" ||
-    p.kind === "project.remove" ||
-    p.kind === "task.discard" ||
-    p.kind === "delivery.merge"
-      ? "danger"
-      : "primary";
   const rejectEnabled = ctx.canDecide && ctx.approver && !ctx.deciding;
   // A card from a turn that fetched web content waits for the user, and the card says why (DPES-1105 part 3b).
   const webNote = p.afterWeb === true ? " This came from a turn that fetched web content, so the orchestrator did not run it on its own." : "";
@@ -785,14 +775,14 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
     state: "pending",
     pill: { tone: "info", text: "Pending approval" },
     message: { tone: approveBlock === null ? "info" : "warn", text: (approveBlock ?? "Nothing runs until you approve.") + webNote },
-    approve: { enabled: approveBlock === null, reason: approveBlock, variant },
+    approve: { enabled: approveBlock === null, reason: approveBlock },
     reject: { enabled: rejectEnabled, reason: rejectEnabled ? null : approveBlock },
   };
 }
 
 function closedView(state: CardState, pill: CardView["pill"], message: CardView["message"]): CardView {
   const off: Control = { enabled: false, reason: null };
-  return { state, pill, message, approve: { ...off, variant: "primary" }, reject: off };
+  return { state, pill, message, approve: off, reject: off };
 }
 
 /** What the card shows for a proposal: the pill, the message, and whether each decision is on. */

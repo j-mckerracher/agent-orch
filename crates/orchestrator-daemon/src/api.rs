@@ -2929,6 +2929,8 @@ mod monitoring;
 mod output;
 #[path = "api_pr_create.rs"]
 mod pr_create;
+#[path = "api_pr_settle.rs"]
+mod pr_settle;
 #[path = "api_projects_defaults.rs"]
 mod projects_defaults;
 #[path = "api_queue.rs"]

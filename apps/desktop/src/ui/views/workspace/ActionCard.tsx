@@ -137,7 +137,7 @@ export function ActionCard({
       {view.state === "pending" && (
         <div className="ws-action-buttons">
           <Button
-            variant={view.approve.variant}
+            variant="approve"
             aria-label={`Approve: ${phrase}`}
             aria-describedby={view.approve.enabled ? undefined : messageId}
             pending={approving}
@@ -147,7 +147,7 @@ export function ActionCard({
             Approve
           </Button>
           <Button
-            variant="secondary"
+            variant="danger"
             aria-label={`Reject: ${phrase}`}
             aria-describedby={view.reject.enabled ? undefined : messageId}
             pending={rejecting}
