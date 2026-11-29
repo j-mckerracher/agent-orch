@@ -98,6 +98,7 @@ struct FakeState {
     failures: Vec<(Method, VecDeque<GitHubError>)>,
     after_next_view: Vec<AfterView>,
     lose_next_merge_reply: bool,
+    lose_next_create_reply: bool,
     /// What each pull request's feedback read answers. Unset, a read is `Forbidden`, as the
     /// host answers for a pull request it does not show.
     feedback: BTreeMap<(RepoRef, u64), Result<Feedback, FeedbackFault>>,
@@ -213,6 +214,12 @@ impl FakeGitHub {
     /// the double-merge scenario. The pull request reads as merged afterwards.
     pub fn lose_next_merge_reply(&self) {
         self.lock().lose_next_merge_reply = true;
+    }
+
+    /// The next `create_pull_request` that passes the host's rules lands, and then returns
+    /// `Timeout`: the reply is lost after the pull request exists.
+    pub fn lose_next_create_reply(&self) {
+        self.lock().lose_next_create_reply = true;
     }
 
     /// Every call so far, in order.
@@ -436,6 +443,9 @@ impl GitHub for FakeGitHub {
             title: request.title.to_owned(),
             body: request.body.to_owned(),
         });
+        if std::mem::take(&mut state.lose_next_create_reply) {
+            return Err(GitHubError::Timeout);
+        }
         Ok(())
     }
 }

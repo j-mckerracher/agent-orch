@@ -510,6 +510,14 @@ fn is_command_word(word: &str) -> bool {
     }
 }
 
+/// The bare command word a verifier program renders as: its file name, lowercased, with an `.exe`
+/// suffix dropped, when that is a command word. A path, flag or value has none.
+pub fn program_word(program: &str) -> Option<String> {
+    let name = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let word = name.strip_suffix(".exe").unwrap_or(&name);
+    is_command_word(word).then(|| word.to_owned())
+}
+
 fn outcome_line(outcome: &ScreenedOutcome<'_>) -> String {
     let exit = match outcome.exit_status {
         Some(code) => format!("exit {code}"),
