@@ -11,7 +11,7 @@ use std::future::Future;
 
 use orchestrator_core::approval::{
     self, Actor, Approval, ApprovalAction, ApprovalActionKind, ApprovalError, ApprovalEvent,
-    ApprovalEventKind, ApprovalState, ApprovalStateKind, ApproverAllowlist,
+    ApprovalEventKind, ApprovalState, ApprovalStateKind, ApproverAllowlist, DecisionAuthority,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -93,7 +93,7 @@ impl SqliteStore {
                         by: requested_by.clone(),
                     };
                     let next = approval::transition(Some(&existing.state), &event)?;
-                    update_approval(&mut transaction, &existing, &event, &next).await?;
+                    update_approval(&mut transaction, &existing, &event, &next, None).await?;
                 }
             }
 
@@ -126,6 +126,7 @@ impl SqliteStore {
                 action.task_id(),
                 action.kind(),
                 &event,
+                None,
             )
             .await?;
             transaction.commit().await.map_err(persistence)?;
@@ -165,7 +166,7 @@ impl SqliteStore {
     ) -> Result<Approval, ApprovalError> {
         validate_approval_id(id)?;
         validate_actor(actor)?;
-        authorize_decision(actor, allowlist)?;
+        let authority = authorize_decision(actor, allowlist)?;
         let id = id.to_owned();
         let actor = actor.clone();
         approval_call(self, move |pool| async move {
@@ -176,7 +177,9 @@ impl SqliteStore {
             let current = load_approval(&mut transaction, &id).await?;
             let event = ApprovalEvent::Rejected { by: actor };
             let next = approval::transition(Some(&current.state), &event)?;
-            let updated = update_approval(&mut transaction, &current, &event, &next).await?;
+            let updated =
+                update_approval(&mut transaction, &current, &event, &next, Some(&authority))
+                    .await?;
             transaction.commit().await.map_err(persistence)?;
             Ok(updated)
         })
@@ -290,16 +293,16 @@ pub(crate) fn validate_actor(actor: &Actor) -> Result<(), ApprovalError> {
     }
 }
 
+/// The authority an allowlisted actor decides under; any other actor is refused.
 pub(crate) fn authorize_decision(
     actor: &Actor,
     allowlist: &ApproverAllowlist,
-) -> Result<(), ApprovalError> {
-    if !allowlist.allows(actor) {
-        return Err(ApprovalError::UnauthorizedActor {
+) -> Result<DecisionAuthority, ApprovalError> {
+    allowlist
+        .authority_for(actor)
+        .ok_or_else(|| ApprovalError::UnauthorizedActor {
             actor_id: actor.id().to_owned(),
-        });
-    }
-    Ok(())
+        })
 }
 
 pub(crate) async fn load_approval(
@@ -359,6 +362,7 @@ pub(crate) async fn update_approval(
     current: &Approval,
     event: &ApprovalEvent,
     next: &ApprovalState,
+    authority: Option<&DecisionAuthority>,
 ) -> Result<Approval, ApprovalError> {
     let updated =
         sqlx::query("UPDATE approvals SET status = ?, granted_by = ? WHERE id = ? AND status = ?")
@@ -381,6 +385,7 @@ pub(crate) async fn update_approval(
         current.action.task_id(),
         current.action.kind(),
         event,
+        authority,
     )
     .await?;
     Ok(Approval {
@@ -396,6 +401,7 @@ async fn insert_event(
     task_id: &str,
     action_kind: ApprovalActionKind,
     event: &ApprovalEvent,
+    authority: Option<&DecisionAuthority>,
 ) -> Result<(), ApprovalError> {
     sqlx::query(
         "INSERT INTO approval_events (approval_id, task_id, kind, payload) VALUES (?, ?, ?, ?)",
@@ -408,11 +414,15 @@ async fn insert_event(
     .await
     .map_err(persistence)?;
     let kind = format!("approval.{}", event.kind());
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "approval_id": approval_id,
         "action_kind": action_kind.label(),
         "event": event,
     });
+    if let Some(authority) = authority {
+        payload["allowlist_entry"] = serde_json::json!(authority.allowlist_entry);
+        payload["policy_digest"] = serde_json::json!(authority.policy_digest);
+    }
     append_durable_event(transaction, task_id, None, &kind, &payload)
         .await
         .map_err(persistence)?;

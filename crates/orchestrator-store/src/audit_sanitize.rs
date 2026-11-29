@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 /// [`REDACTED_TEXT_KEYS`], kept with credentials masked.
 const KEPT_KEYS: &[&str] = &[
     "action_kind",
+    "allowlist_entry",
     "approval_id",
     "attempt_id",
     "attempt_number",
@@ -32,6 +33,7 @@ const KEPT_KEYS: &[&str] = &[
     "id",
     "kind",
     "outcome",
+    "policy_digest",
     "process_exit_confirmed_by_operator",
     "reason",
     "replacement_task_id",
@@ -136,6 +138,13 @@ mod tests {
                 "{leaked} survived the write: {text}"
             );
         }
+    }
+
+    #[test]
+    fn approval_authority_keys_are_stored_verbatim() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let payload = json!({"allowlist_entry": "approved:reviewer-1", "policy_digest": digest});
+        assert_eq!(durable_payload(&payload), payload);
     }
 
     #[test]

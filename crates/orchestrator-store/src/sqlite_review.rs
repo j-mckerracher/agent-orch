@@ -232,7 +232,7 @@ impl SqliteStore {
     ) -> Result<Approval, ReviewError> {
         validate_approval_id(id)?;
         validate_actor(actor)?;
-        authorize_decision(actor, allowlist)?;
+        let authority = authorize_decision(actor, allowlist)?;
         let id = id.to_owned();
         let actor = actor.clone();
         approval_call_review(self, move |pool| async move {
@@ -252,7 +252,9 @@ impl SqliteStore {
             }
             let event = ApprovalEvent::Approved { by: actor };
             let next = approval::transition(Some(&current.state), &event)?;
-            let updated = update_approval(&mut transaction, &current, &event, &next).await?;
+            let updated =
+                update_approval(&mut transaction, &current, &event, &next, Some(&authority))
+                    .await?;
             transaction.commit().await.map_err(persistence)?;
             Ok(updated)
         })
