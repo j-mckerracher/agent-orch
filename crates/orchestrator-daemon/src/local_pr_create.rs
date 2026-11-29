@@ -5,12 +5,15 @@
 //! pushed and opened here under the user's `gh` login, with no card. The remote rules are the cloud
 //! path's (`api_pr_create.rs`), without its grant and receipts:
 //!
-//! 1. The branch is the workspace's. It is pushed create-only from the worktree's HEAD to the one
-//!    origin endpoint, and only when the forge says that endpoint is the project's repository. A
-//!    remote branch that holds another commit is refused, never overwritten.
-//! 2. The worktree must be clean, and HEAD must differ from the commit the task started from, so no
-//!    empty branch is pushed.
-//! 3. A pull request that already names the branch is recorded, never opened a second time.
+//! 1. The branch is the workspace's, the newest attempt's. It is pushed create-only from the worktree's HEAD to
+//!    the one origin endpoint, and only when the forge says that endpoint is the project's repository. A remote
+//!    branch that holds another commit is refused, never overwritten.
+//! 2. The worktree must be clean, and HEAD must differ from the commit the task started from, so no empty branch
+//!    is pushed. A passed run that the delivery rule admits must have checked HEAD.
+//! 3. A pull request that already names the branch is recorded, never opened a second time, and only when it is
+//!    the open pull request of this branch, base and HEAD.
+//! 4. The switch, the task and the project are read again at each remote write, so a withdrawal made during a
+//!    read stops it. A rate limit pauses every GitHub caller, as the landing poller's does.
 //!
 //! A refusal that will not change without the user parks the task for [`PERMANENT_RETRY_MS`]. A
 //! refusal the host or the network may clear backs off, doubling up to the landing cap. Nothing
@@ -20,13 +23,17 @@
 use std::path::Path;
 
 use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget};
+use orchestrator_core::landing::PrState;
 use orchestrator_core::memory::looks_sensitive;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
+use orchestrator_core::verification_selection::run_admits_delivery;
 use orchestrator_git::branch_push::{self, PushError};
-use orchestrator_git::github::{GitHubError, NewPullRequest, RepoRef, MAX_TITLE_CHARS};
+use orchestrator_git::github::{
+    GitHubError, NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS,
+};
 use orchestrator_git::Repository;
-use orchestrator_store::{Store, TaskRecord};
+use orchestrator_store::{Store, StoreError, TaskRecord};
 
 use super::landing::{lock, Watched, BACKOFF_CAP_MS};
 use super::landing_api::is_own_upstream;
@@ -43,20 +50,21 @@ pub(super) const PERMANENT_RETRY_MS: u64 = 10 * 60 * 1000;
 /// The first wait after a refusal that may clear. Each further refusal doubles it.
 const TRANSIENT_BASE_MS: u64 = 30_000;
 /// The refusals a later pass may clear. Every other refusal is permanent.
-const TRANSIENT: [&str; 4] = [
+const TRANSIENT: [&str; 5] = [
     "host_unavailable",
     "unknown",
     "remote_unreachable",
     "internal",
+    "rate_limited",
 ];
 /// The most characters of the objective a pull request body carries.
-const MAX_BODY_CHARS: usize = 4_000;
+pub(super) const MAX_BODY_CHARS: usize = 4_000;
 
-/// When a local task may be tried again, and the refusal it last met.
+/// When a local task may be tried again, and the refusal it last met (`None` once it is parked as not eligible).
 pub(super) struct LocalAttempt {
     pub(super) retry_at_ms: u64,
     pub(super) failures: u32,
-    pub(super) reason: Refusal,
+    pub(super) reason: Option<Refusal>,
 }
 
 impl DaemonApi {
@@ -99,12 +107,21 @@ impl DaemonApi {
                     return;
                 }
                 let outcome = match self.local_pr_task(task_id, now_ms) {
-                    Ok(None) => continue,
+                    // Not this worker's, or LocalOnly: nothing was read on the host. The task waits out the long
+                    // window, so a backlog of them is not read on every pass.
+                    Ok(None) => {
+                        self.park(task_id, now_ms);
+                        continue;
+                    }
                     Ok(Some(())) => Ok(()),
                     Err(reason) => Err(reason),
                 };
                 attempts += 1;
                 self.note_local_outcome(task_id, outcome, now_ms);
+                // A rate limit paused every GitHub caller: this pass stops here, and the next one waits for the pause.
+                if now_ms < lock(&self.landing.schedule).paused_until_ms {
+                    return;
+                }
             }
             if page.len() < PAGE {
                 return;
@@ -144,10 +161,10 @@ impl DaemonApi {
                 LocalAttempt {
                     retry_at_ms: now_ms.saturating_add(wait),
                     failures,
-                    reason,
+                    reason: Some(reason),
                 },
             );
-            previous.map(|(_, last)| last) != Some(reason)
+            previous.and_then(|(_, last)| last) != Some(reason)
         };
         if changed {
             self.config.diagnostics.warn(
@@ -189,11 +206,11 @@ impl DaemonApi {
     fn publish_local_pr(&self, task: &TaskRecord, now_ms: u64) -> Result<(), Refusal> {
         let task_id = task.contract.id.as_str();
         let project = task.contract.project_id.as_str();
+        // The newest attempt's workspace: each attempt adds one, and the identifiers do not sort by attempt.
         let workspace = self
             .store
-            .workspaces_for_task(task_id)
+            .latest_workspace_for_task(task_id)
             .map_err(|_| "internal")?
-            .pop()
             .ok_or("no_workspace")?;
         if workspace.is_in_place() {
             return Err("no_workspace");
@@ -202,7 +219,11 @@ impl DaemonApi {
             return Err("unsafe_branch");
         }
         let (_, target) = self.base_target(project, true)?;
-        let remote = self.repo_for_project(project).map_err(repo_refusal)?;
+        let remote = match self.repo_for_project(project) {
+            Ok(remote) => remote,
+            Err(GitHubError::NotFound) => return Err("no_remote"),
+            Err(error) => return Err(self.host_refusal(error, now_ms)),
+        };
         if is_own_upstream(&remote) {
             return Err("own_upstream");
         }
@@ -226,6 +247,7 @@ impl DaemonApi {
         if head == workspace.base_commit {
             return Err("no_changes");
         }
+        self.verified(task, &head)?;
 
         let watched = Watched {
             task_id: task_id.to_owned(),
@@ -236,19 +258,22 @@ impl DaemonApi {
         let existing = self
             .github
             .find_by_branch(&remote, &workspace.branch)
-            .map_err(|_| "host_unavailable")?;
+            .map_err(|error| self.host_refusal(error, now_ms))?;
         if let Some(number) = existing {
-            return self.record_local(&watched, &remote, number, now_ms);
+            return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
+        self.still_wanted(task_id, project)?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
             Ok(()) => {}
             Err(PushError::BranchExists) => {
                 // The branch holds another commit, so a pull request for this one is never opened. A pull
                 // request that already names the branch is recorded; anything else is refused.
                 return match self.github.find_by_branch(&remote, &workspace.branch) {
-                    Ok(Some(number)) => self.record_local(&watched, &remote, number, now_ms),
+                    Ok(Some(number)) => {
+                        self.record_local(&watched, &remote, number, &target, &head, now_ms)
+                    }
                     Ok(None) => Err("branch_exists"),
-                    Err(_) => Err("host_unavailable"),
+                    Err(error) => Err(self.host_refusal(error, now_ms)),
                 };
             }
             Err(PushError::Unknown) => return Err("unknown"),
@@ -256,55 +281,148 @@ impl DaemonApi {
         }
 
         let title = local_title(&task);
-        let body = local_body(&task);
+        let body = local_body(task_id, &task.contract.objective);
         let request = NewPullRequest {
             base: &target,
             head: &workspace.branch,
             title: &title,
             body: &body,
         };
+        self.still_wanted(task_id, project)?;
         match self.github.create_pull_request(&remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),
-            Err(
-                GitHubError::NotAvailable | GitHubError::NotSignedIn | GitHubError::RateLimited,
-            ) => return Err("host_unavailable"),
+            Err(error @ GitHubError::RateLimited) => return Err(self.host_refusal(error, now_ms)),
+            Err(GitHubError::NotAvailable | GitHubError::NotSignedIn) => {
+                return Err("host_unavailable")
+            }
             Err(_) => return Err("create_failed"),
         }
         // Read back by branch. A host that does not list the new pull request yet is tried again, and the
         // next pass finds it here instead of opening a second one.
         match self.github.find_by_branch(&remote, &workspace.branch) {
-            Ok(Some(number)) => self.record_local(&watched, &remote, number, now_ms),
+            Ok(Some(number)) => {
+                self.record_local(&watched, &remote, number, &target, &head, now_ms)
+            }
             Ok(None) => Err("unknown"),
-            Err(_) => Err("host_unavailable"),
+            Err(error) => Err(self.host_refusal(error, now_ms)),
         }
     }
 
-    /// Reads one pull request by number and stores what the host says of it.
+    /// Reads one pull request by number and stores what the host says of it, when it is the pull request this
+    /// candidate publishes: open, for `branch` into `target` at `head`, in `remote`.
     fn record_local(
         &self,
         watched: &Watched,
         remote: &RepoRef,
         number: u64,
+        target: &str,
+        head: &str,
         now_ms: u64,
     ) -> Result<(), Refusal> {
         let view = self
             .github
             .view(remote, number)
-            .map_err(|_| "host_unavailable")?;
+            .map_err(|error| self.host_refusal(error, now_ms))?;
+        if !names_candidate(&view, remote, &watched.branch, target, head) {
+            return Err("pull_request_mismatch");
+        }
         self.store_one(watched, remote, number, &view, now_ms)
             .map(|_| ())
             .map_err(|_| "record_failed")
     }
+
+    /// The refusal unless a passed run that the delivery rule admits checked `head`. Delivery cites such a run as
+    /// its evidence: a run with commands proves its result, and a run with none stands only as a docs-only one.
+    fn verified(&self, task: &TaskRecord, head: &str) -> Result<(), Refusal> {
+        let task_id = task.contract.id.as_str();
+        let runs = self
+            .store
+            .verification_results_for_task(task_id)
+            .map_err(|_| "internal")?;
+        let on_head: Vec<_> = runs.iter().filter(|(run, _)| run.commit == head).collect();
+        if on_head.is_empty() {
+            return Err("no_verification");
+        }
+        let admitted = on_head.iter().any(|(run, envelope)| {
+            run.status == "passed"
+                && run_admits_delivery(task_id, task.assignment.as_ref(), &envelope["details"])
+        });
+        if admitted {
+            Ok(())
+        } else {
+            Err("not_verified")
+        }
+    }
+
+    /// Whether the user still wants this task published: the switch is on, and the task and its project are
+    /// neither discarded nor archived. Read again before each remote write, so a withdrawal made during a read
+    /// stops the write.
+    fn still_wanted(&self, task_id: &str, project: &str) -> Result<(), Refusal> {
+        let on = self
+            .store
+            .orchestrator_settings()
+            .map_err(|_| "internal")?
+            .auto_create_pull_requests;
+        let withdrawn = self.store.task_discarded(task_id).map_err(|_| "internal")?
+            || self
+                .store
+                .project_is_archived(project)
+                .map_err(|_| "internal")?
+            || self.slot_returned(task_id).map_err(|_| "internal")?;
+        let state = match self.store.get(task_id) {
+            Ok(task) => task.state,
+            Err(StoreError::NotFound(_)) => return Err("withdrawn"),
+            Err(_) => return Err("internal"),
+        };
+        if on && !withdrawn && state == TaskState::Succeeded {
+            Ok(())
+        } else {
+            Err("withdrawn")
+        }
+    }
+
+    /// Maps a failed host call to its refusal. A rate limit also pauses the landing poller, so every GitHub
+    /// caller waits out the same window.
+    fn host_refusal(&self, error: GitHubError, now_ms: u64) -> Refusal {
+        match error {
+            GitHubError::RateLimited => {
+                self.pause(now_ms);
+                "rate_limited"
+            }
+            _ => "host_unavailable",
+        }
+    }
+
+    /// Parks a task this worker does not publish (discarded, archived or returned, or in a local-only project)
+    /// for the long retry window, so a backlog of them is not read on every pass.
+    fn park(&self, task_id: &str, now_ms: u64) {
+        lock(&self.local_pr).insert(
+            task_id.to_owned(),
+            LocalAttempt {
+                retry_at_ms: now_ms.saturating_add(PERMANENT_RETRY_MS),
+                failures: 0,
+                reason: None,
+            },
+        );
+    }
 }
 
-/// The refusal for a project whose repository cannot be read. A project that is not on GitHub is permanent;
-/// a host or network failure may clear.
-fn repo_refusal(error: GitHubError) -> Refusal {
-    match error {
-        GitHubError::NotFound => "no_remote",
-        _ => "host_unavailable",
-    }
+/// Whether `view` is the open pull request of `branch` into `target` at `head`, in `remote`. One that names
+/// another branch, base, commit or repository is not the candidate's, so it is never recorded as its.
+fn names_candidate(
+    view: &PullRequestView,
+    remote: &RepoRef,
+    branch: &str,
+    target: &str,
+    head: &str,
+) -> bool {
+    let canonical = format!("https://github.com/{remote}/pull/{}", view.number);
+    view.state == PrState::Open
+        && view.head_branch == branch
+        && view.base_branch == target
+        && view.head_sha == head
+        && view.url.eq_ignore_ascii_case(&canonical)
 }
 
 /// The pull request title: the task's title as plain text, or a fixed phrase when that text is empty or looks
@@ -341,19 +459,18 @@ fn local_title(task: &TaskRecord) -> String {
         .to_owned()
 }
 
-/// The pull request body: the task's objective as plain text unless it looks sensitive, then a line naming the
-/// task. The report is left out: it is untrusted agent output.
-fn local_body(task: &TaskRecord) -> String {
-    let footer = format!("Opened by MCAO for task {}.", task.contract.id);
-    let objective: String = task
-        .contract
-        .objective
+/// The pull request body: the objective as plain text unless it looks sensitive, then a line naming the task.
+/// The report is left out: it is untrusted agent output. The complete objective and its plain text are both
+/// screened before the length bound applies, so a credential cut at the bound cannot pass.
+pub(super) fn local_body(task_id: &str, objective: &str) -> String {
+    let footer = format!("Opened by MCAO for task {task_id}.");
+    let plain: String = objective
         .chars()
         .filter(|character| *character == '\n' || !character.is_control())
-        .take(MAX_BODY_CHARS)
         .collect();
-    if objective.trim().is_empty() || looks_sensitive(&objective) {
+    if plain.trim().is_empty() || looks_sensitive(objective) || looks_sensitive(&plain) {
         return footer;
     }
-    format!("{}\n\n{footer}", objective.trim_end())
+    let kept: String = plain.chars().take(MAX_BODY_CHARS).collect();
+    format!("{}\n\n{footer}", kept.trim_end())
 }

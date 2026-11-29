@@ -33,7 +33,8 @@ export const UNATTENDED_FULL_CONSEQUENCE =
   "When this is on, autonomous actions and standing approvals can start a task at the Full permission level without an approval card. Full lets the agent run any command and edit any file your account can. When this is off, each such task waits for your approval.";
 export const AUTO_PR_LABEL = "Automatically create GitHub pull requests when workers finish";
 export const AUTO_PR_CONSEQUENCE =
-  "When a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the project's base branch.";
+  "When a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the project's base branch. Turning this on also publishes eligible completed local pull-request tasks already waiting in the backlog, in the same way.";
+export const AUTO_PR_SAVED_TEXT = "Saved. New local tasks follow this setting, and eligible completed local pull-request tasks already waiting in the backlog are published too.";
 export const DEFAULT_PERMISSION_LABEL = "Default worker permission";
 export const DEFAULT_PERMISSION_HINT = "The level a new task starts at when nobody chooses one.";
 export const DEFAULT_PERMISSION_CONSEQUENCE =
@@ -50,7 +51,7 @@ interface SwitchSpec {
   label: string;
   hint: string;
   detail: string;
-  savedText: string;
+  savedText: string | ((on: boolean) => string);
 }
 
 const SWITCHES: readonly SwitchSpec[] = [
@@ -59,14 +60,14 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: "mcpEnabled", label: MCP_LABEL, hint: "Lets chat look up a task's state and report. Read only.", detail: MCP_CONSEQUENCE, savedText: MCP_SAVED_TEXT },
   { key: "unattendedPrTasks", label: UNATTENDED_PR_LABEL, hint: "Starts pull-request tasks without a card.", detail: UNATTENDED_PR_CONSEQUENCE, savedText: "Saved. New tasks follow this setting." },
   { key: "unattendedFullPermission", label: UNATTENDED_FULL_LABEL, hint: "Starts Full tasks without a card.", detail: UNATTENDED_FULL_CONSEQUENCE, savedText: "Saved. New tasks follow this setting." },
-  { key: "autoCreatePullRequests", label: AUTO_PR_LABEL, hint: "Opens a pull request when a local task succeeds.", detail: AUTO_PR_CONSEQUENCE, savedText: "Saved. New local tasks follow this setting." },
+  { key: "autoCreatePullRequests", label: AUTO_PR_LABEL, hint: "Opens pull requests for new tasks and for completed tasks already waiting in the backlog.", detail: AUTO_PR_CONSEQUENCE, savedText: (on) => (on ? AUTO_PR_SAVED_TEXT : "Saved. New local tasks follow this setting.") },
 ];
 
 /**
  * One setting that saves the moment it changes. The value being saved shows at once, and the daemon's answer shows until
  * the page reads a newer snapshot. A change while one is saving is refused and says so.
  */
-function useImmediateSave<K extends ImmediateKey>(model: SettingsModel, snapshot: SettingsSnapshot, key: K, savedText: string) {
+function useImmediateSave<K extends ImmediateKey>(model: SettingsModel, snapshot: SettingsSnapshot, key: K, savedText: string | ((next: ImmediateValue<K>) => string)) {
   const { surfaces } = useServices();
   const gate = useGate();
   const [pending, setPending] = useState<ImmediateValue<K> | null>(null);
@@ -93,7 +94,7 @@ function useImmediateSave<K extends ImmediateKey>(model: SettingsModel, snapshot
         if (receipt.simulated) return { kind: "fixture", text: FIXTURE_SAVE_TEXT };
         setFresh((receipt.snapshot[key] ?? next) as ImmediateValue<K>);
         model.reload();
-        return { kind: "saved", text: savedText };
+        return { kind: "saved", text: typeof savedText === "function" ? savedText(next) : savedText };
       } catch (error) {
         throw new Error(saveFailureText(asDaemonError(error)));
       } finally {

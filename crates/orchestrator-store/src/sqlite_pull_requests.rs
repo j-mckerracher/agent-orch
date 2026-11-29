@@ -43,13 +43,14 @@ const PULL_REQUEST_COLUMNS: &str = "task_id, project_id, number, branch, base_br
      head_sha, mergeable, required_total, required_passed, required_failed, required_unknown, \
      checks_json, title, observed_ms, changed_ms, poll_failures";
 
-/// Succeeded local tasks that deliver by pull request and have no pull request row, outside discarded tasks and
-/// archived projects. The project's mode is checked by the caller: a project with no saved defaults takes the
-/// machine default, which the query cannot see.
+/// Succeeded local tasks that deliver by pull request and have no pull request row, outside archived and discarded
+/// tasks and archived projects. The project's mode is checked by the caller: a project with no saved defaults
+/// takes the machine default, which the query cannot see.
 const LOCAL_PR_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
      WHERE state = ? AND rowid > ? \
        AND json_extract(contract_json, '$.delivery') = 'PullRequest' \
        AND json_extract(contract_json, '$.execution_target') IS NOT 'cloud' \
+       AND archived_at IS NULL \
        AND id NOT IN (SELECT task_id FROM pull_requests) \
        AND id NOT IN (SELECT task_id FROM task_discards) \
        AND project_id NOT IN (SELECT id FROM projects WHERE archived_at IS NOT NULL) \

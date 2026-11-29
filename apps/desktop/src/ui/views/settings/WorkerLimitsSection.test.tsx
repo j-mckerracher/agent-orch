@@ -106,4 +106,24 @@ describe("Worker limits section", () => {
     expect(await screen.findByRole("spinbutton", { name: CONCURRENT })).toHaveAttribute("readonly");
     expect(screen.getByRole("button", { name: SAVE })).toHaveAccessibleDescription(APPROVER_REQUIRED_NOTICE);
   });
+
+  it("worker_limits_keeps_an_edit_typed_while_a_save_is_pending", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected();
+    // The page saves its sections one after another, so the load limits go first. Hold both replies briefly.
+    fake.delayNext("settings.set", 150, 2);
+    limitsPage(services);
+    const perProject = await screen.findByRole("spinbutton", { name: PER_PROJECT });
+    await user.clear(perProject);
+    await user.type(perProject, "4");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    // Type once the worker-limits save is on the wire, so the edit lands while that save is pending.
+    await waitFor(() => expect(fake.callsTo("settings.set")).toHaveLength(2));
+    await user.clear(perProject);
+    await user.type(perProject, "6");
+    const result = await screen.findByRole("status", { name: "Save result" });
+    await waitFor(() => expect(result).toHaveTextContent("Saved. New limits apply to tasks that start after this."));
+    expect(fake.callsTo("settings.set").find((call) => "worker_limits" in (call.params as Record<string, unknown>))?.params).toMatchObject({ worker_limits: { max_workers_per_project: 4 } });
+    expect(perProject).toHaveValue(6);
+  });
 });

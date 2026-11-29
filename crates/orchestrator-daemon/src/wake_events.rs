@@ -24,7 +24,8 @@ pub(crate) const SIGN_IN_FAILURE_CODE: &str = "sign_in_required";
 /// One event worth a notice. The scope comes from the task's facts, so it is not stored here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Candidate {
-    pub task_id: String,
+    /// The task's full id as the store holds it. A record names its task by it, so it is never shortened.
+    pub raw_task_id: Option<String>,
     pub kind: WakeKind,
     pub subject: String,
     pub dedupe_key: String,
@@ -47,6 +48,11 @@ fn safe_id(id: &str) -> String {
         .collect();
     safe.truncate(ID_BYTES);
     safe
+}
+
+/// The event's full task id, or `None` for an event that names no task.
+fn raw_id(event: &StreamEvent) -> Option<String> {
+    (!event.task_id.is_empty()).then(|| event.task_id.clone())
 }
 
 /// Replaces every word that looks like a path, a URL or a token with a fixed marker. Runs on
@@ -146,7 +152,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
             subject: event.task_id.clone(),
             dedupe_key: format!("report:{}", event.task_id),
             notice: format!("{task} has a report ready. Relay its findings and any decisions."),
-            task_id,
+            raw_task_id: raw_id(event),
             kind: WakeKind::ScoutReportReady,
             stalled_task_id: None,
         }),
@@ -170,7 +176,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
                 subject: event.task_id.clone(),
                 dedupe_key: format!("candidate:{task_id}:{}", event.sequence),
                 notice: candidate_notice(&task, facts),
-                task_id,
+                raw_task_id: raw_id(event),
                 kind: WakeKind::CandidateReady,
                 stalled_task_id: None,
             }),
@@ -185,7 +191,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
                 subject: task_id.clone(),
                 dedupe_key: format!("approval:{approval}"),
                 notice: format!("{task} is ready for your approval."),
-                task_id,
+                raw_task_id: raw_id(event),
                 kind: WakeKind::DeliveryWaiting,
                 stalled_task_id: None,
             })
@@ -204,7 +210,7 @@ pub(crate) fn classify(event: &StreamEvent, facts: Option<&TaskWakeFacts>) -> Op
                 subject: task_id.clone(),
                 dedupe_key: format!("signin:{task_id}:{}", event.sequence),
                 notice: format!("{task} needs you to sign in to its agent."),
-                task_id,
+                raw_task_id: raw_id(event),
                 kind: WakeKind::SignInNeeded,
                 stalled_task_id: None,
             })
@@ -245,7 +251,7 @@ fn wait(
         subject: event.task_id.clone(),
         dedupe_key: format!("wait:{task_id}:{}", event.sequence),
         notice,
-        task_id,
+        raw_task_id: raw_id(event),
         kind,
         stalled_task_id: None,
     })
@@ -271,7 +277,7 @@ fn failure(
         subject: task_id.clone(),
         dedupe_key: format!("failed:{task_id}:{}", event.sequence),
         notice,
-        task_id,
+        raw_task_id: raw_id(event),
         kind: WakeKind::TaskFailed,
         stalled_task_id: None,
     }
@@ -399,7 +405,7 @@ pub(crate) fn stall_candidate(
         ),
     };
     Candidate {
-        task_id: safe_id(task_id),
+        raw_task_id: Some(task_id.to_owned()),
         kind: WakeKind::TaskStalled,
         // The whole id when it fits, because wake notices and the brief look the task up by
         // subject. The wake table caps `subject` at 128 characters and task ids have no length

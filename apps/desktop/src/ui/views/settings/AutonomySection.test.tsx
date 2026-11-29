@@ -112,6 +112,20 @@ describe("Autonomy switches", () => {
     expect(screen.getByRole("switch", { name: label })).toHaveProperty("checked", !was);
   });
 
+  it("autonomy_auto_pr_says_turning_it_on_also_publishes_the_backlog", async () => {
+    const user = userEvent.setup();
+    const { services } = await connected(ALL);
+    renderSettingsPage(services, "permissions");
+    const box = await toggle(AUTO_PR_LABEL);
+    const row = box.closest<HTMLElement>(".settings-switch")!;
+    expect(within(row).getByText("Opens pull requests for new tasks and for completed tasks already waiting in the backlog.")).toBeInTheDocument();
+    expect(within(row).getByText(/Turning this on also publishes eligible completed local pull-request tasks already waiting in the backlog/)).toBeInTheDocument();
+    await user.click(box);
+    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent("Saved. New local tasks follow this setting, and eligible completed local pull-request tasks already waiting in the backlog are published too."));
+    await user.click(box);
+    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent("Saved. New local tasks follow this setting."));
+  });
+
   it("autonomy_puts_a_refused_switch_back_in_an_alert_and_retries", async () => {
     const user = userEvent.setup();
     const { fake, services } = await connected(ALL);

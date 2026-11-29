@@ -382,11 +382,13 @@ impl DaemonApi {
             .orchestrator_settings()
             .map_err(|_| "cannot read orchestrator settings".to_owned())?;
         config.load.set_limits(settings.load);
-        let limits = settings
-            .worker_limits
-            .scheduler_limits()
-            .map_err(|_| "cannot read the worker limits".to_owned())?;
-        config.limits.set(limits);
+        if config.limits.get() == SchedulerLimits::default() {
+            let limits = settings
+                .worker_limits
+                .scheduler_limits()
+                .map_err(|_| "cannot read the worker limits".to_owned())?;
+            config.limits.set(limits);
+        }
         let (approval_actor, approval_allowlist) = local_approval_policy()
             .map_err(|_| "cannot initialize local approval policy".to_owned())?;
         let catalog_cache = Arc::new(models::CatalogCache::for_data_dir(
@@ -1211,7 +1213,7 @@ impl DaemonApi {
         key: &str,
         selection_catalog: Option<&orchestrator_agents::AgentCatalog>,
     ) -> Result<CheckedTask, RpcError> {
-        let checked = self.checked_contract_without_catalog(request, key)?;
+        let checked = self.checked_contract_without_catalog(request, key, false)?;
         let local = checked.contract.execution_target == Some(ExecutionTarget::Local);
         if let Some(selection) = checked.contract.model_selection.as_ref().filter(|_| local) {
             let catalog = selection_catalog.ok_or(RpcError::Internal)?;
@@ -1220,10 +1222,13 @@ impl DaemonApi {
         Ok(checked)
     }
 
+    /// `unattended` is set when no user approved the run (an autonomous or grant approval). Its
+    /// commands' readiness is then enforced as for any unattended task (DPES-782).
     fn checked_contract_without_catalog(
         &self,
         request: &TaskSubmitParams,
         key: &str,
+        unattended: bool,
     ) -> Result<CheckedTask, RpcError> {
         // Every task write comes through here: an absent target is refused before anything is read or
         // written, so no path makes a task without naming where it runs (DPES-882).
@@ -1336,7 +1341,12 @@ impl DaemonApi {
         self.validate_scheduler(&contract)?;
         let assignment =
             self.admitted_assignment(&contract, request.contract.profile, project.is_in_place())?;
-        self.check_verification_readiness(&contract, request.contract.profile, &project)?;
+        self.check_verification_readiness(
+            &contract,
+            request.contract.profile,
+            &project,
+            unattended,
+        )?;
         Ok(CheckedTask {
             contract,
             assignment,
@@ -1373,11 +1383,13 @@ impl DaemonApi {
     /// Refuses an unattended task whose selected verification commands cannot run (DPES-782).
     /// The check is a dry resolve and a `--version` probe, never a run of the project's checks.
     /// An attended task only logs the finding, so the operator can still start it.
+    /// `unattended` is the approval's authority: an autonomous or grant approval runs unattended at any level.
     fn check_verification_readiness(
         &self,
         contract: &TaskContract,
         profile: Option<AssignmentProfile>,
         project: &Project,
+        unattended: bool,
     ) -> Result<(), RpcError> {
         let VerificationPolicy::Commands { commands } = &contract.verification else {
             return Ok(());
@@ -1417,7 +1429,9 @@ impl DaemonApi {
         let Readiness::NotReady(failures) = readiness else {
             return Ok(());
         };
-        let unattended = conversation_runtime::level_may_act_unattended(contract.permission);
+        // No user watched an autonomous or grant approval, so its readiness is enforced at any level.
+        let unattended =
+            unattended || conversation_runtime::level_may_act_unattended(contract.permission);
         let detail = verification_readiness::describe(&failures);
         let unattended_flag = if unattended { "true" } else { "false" };
         self.config.diagnostics.warn(

@@ -960,6 +960,19 @@ impl ActionBlock {
         self
     }
 
+    /// The block with the level of each `task.propose` that names none set to `level`. The daemon calls it
+    /// before the block is stored, so the card shows, and its digest binds, the level the task runs at.
+    pub fn with_task_permission(mut self, level: PermissionLevel) -> Self {
+        for action in &mut self.actions {
+            if let Action::TaskPropose(propose) = action {
+                if propose.permission.is_none() {
+                    propose.permission = Some(level);
+                }
+            }
+        }
+        self
+    }
+
     /// The envelope's refusal of action `index`, if any. Always `None` for the other kinds.
     pub fn denial(&self, index: usize) -> Option<Denial> {
         self.denials.get(index).copied().flatten()
@@ -2420,6 +2433,38 @@ mod tests {
         assert_eq!(unnamed.card_only_refusal_with(allowed), None);
         // The default Auto keeps an unnamed task unattended, as before.
         assert_eq!(unnamed.card_only_refusal(), None);
+    }
+
+    #[test]
+    fn with_task_permission_names_only_the_unnamed_level() {
+        let actions = format!(
+            "{},{}",
+            propose(&[]),
+            propose(&[("permission", json!("restricted"))])
+        );
+        let checked = parse(&block(&actions))
+            .expect("valid block")
+            .with_task_permission(PermissionLevel::Full);
+        let levels: Vec<_> = checked
+            .actions()
+            .iter()
+            .map(|action| match action {
+                Action::TaskPropose(propose) => propose.permission,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                Some(PermissionLevel::Full),
+                Some(PermissionLevel::Restricted)
+            ]
+        );
+        // The canonical form names the level, so the digest a card is approved under binds it.
+        assert!(checked.actions()[0]
+            .canonical(None)
+            .json
+            .contains(r#""permission":"full""#));
     }
 
     #[test]

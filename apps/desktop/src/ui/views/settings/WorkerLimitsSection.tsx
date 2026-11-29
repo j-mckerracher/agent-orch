@@ -51,14 +51,24 @@ function WorkerLimitFields({ model, groups, saved, onSaved }: { model: SettingsM
   const invalid = FIELDS.some((field) => limitOf(shown[field]) === null);
   const reason = lockReason ?? (invalid ? INVALID_REASON : null);
   usePageSave(reason, async () => {
+    // The values this save sends; on success only the drafts still equal to them are cleared.
+    const submitted = { ...shown };
     const result = await groups.save({
       workerLimits: {
-        maxConcurrentWorkers: limitOf(shown.maxConcurrentWorkers) ?? saved.maxConcurrentWorkers,
-        maxWorkersPerProject: limitOf(shown.maxWorkersPerProject) ?? saved.maxWorkersPerProject,
+        maxConcurrentWorkers: limitOf(submitted.maxConcurrentWorkers) ?? saved.maxConcurrentWorkers,
+        maxWorkersPerProject: limitOf(submitted.maxWorkersPerProject) ?? saved.maxWorkersPerProject,
       },
     });
     if (result.kind === "saved") {
-      setTyped({});
+      // Clears only drafts still equal to what was sent, so an edit typed while the save was pending is kept.
+      setTyped((current) => {
+        const newer: Partial<Record<WorkerField, string>> = {};
+        for (const field of FIELDS) {
+          const text = current[field];
+          if (text !== undefined && text !== submitted[field]) newer[field] = text;
+        }
+        return newer;
+      });
       onSaved();
     }
     return outcomeOf(result, SAVED_TEXT);

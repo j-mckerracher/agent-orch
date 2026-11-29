@@ -709,6 +709,21 @@ fn a_failed_task_writes_a_notice_before_any_wake_turn() {
 }
 
 #[test]
+fn a_wake_record_keeps_the_full_id_of_a_task_longer_than_a_notice_id() {
+    let f = fixture();
+    // A daemon task id is 69 characters: past the 64 a notice keeps, so the record must not cut it.
+    let id = format!("task-{}", "a1".repeat(32));
+    assert_eq!(id.len(), 69);
+    fail_task(&f, &id, "Fix the login bug");
+
+    tick(&f);
+
+    let records = records_of(&f, WakeKind::TaskFailed);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].task_id.as_deref(), Some(id.as_str()));
+}
+
+#[test]
 fn events_inside_sixty_seconds_share_one_wake_turn() {
     let f = fixture();
     fail_task(&f, "t-1", "one");

@@ -729,7 +729,7 @@ impl WakeService {
                 notice: candidate.notice,
                 needs_model: candidate.kind.needs_model(),
                 stalled_task_id: candidate.stalled_task_id,
-                task_id: Some(candidate.task_id),
+                task_id: candidate.raw_task_id,
             });
             return;
         }
@@ -742,7 +742,7 @@ impl WakeService {
             needs_model: candidate.kind.needs_model()
                 && (candidate.kind != WakeKind::ScoutReportReady || scope == GLOBAL_SCOPE),
             stalled_task_id: candidate.stalled_task_id,
-            task_id: Some(candidate.task_id.clone()),
+            task_id: candidate.raw_task_id.clone(),
         });
         if scope != GLOBAL_SCOPE {
             out.push(NewWakeRecord {
@@ -754,7 +754,7 @@ impl WakeService {
                 needs_model: candidate.kind == WakeKind::ScoutReportReady,
                 // The workstream record journals the stall; this copy is a notice only.
                 stalled_task_id: None,
-                task_id: Some(candidate.task_id),
+                task_id: candidate.raw_task_id,
             });
         }
     }

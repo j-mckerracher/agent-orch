@@ -39,7 +39,7 @@ use orchestrator_store::{
     TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
 };
 
-use super::actions::task_denial;
+use super::actions::{task_denial, with_default_task_permission};
 use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
@@ -819,7 +819,7 @@ impl ReplySink {
                 let block = with_project_merge_methods(store, block);
                 // A task for the home directory can only end in a report.
                 let block = with_in_place_delivery(store, block);
-                TurnBlock::Accepted(block.checked_with(|action| {
+                let block = block.checked_with(|action| {
                     match action {
                         Action::TaskPropose(propose) => {
                             denial_of(store, propose).or_else(|| task_denial(store, propose))
@@ -845,7 +845,9 @@ impl ReplySink {
                         .map(orchestrator_core::task_envelope::Denial::Memory),
                         _ => None,
                     }
-                }))
+                });
+                // Written last: each card shows, and binds, the level its task runs at.
+                TurnBlock::Accepted(with_default_task_permission(store, block))
             }
             _ => TurnBlock::Rejected,
         }

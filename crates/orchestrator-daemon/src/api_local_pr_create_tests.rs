@@ -12,14 +12,15 @@ use orchestrator_core::contract::{
 };
 use orchestrator_core::landing::PrState;
 use orchestrator_core::permission::PermissionLevel;
-use orchestrator_core::records::{Project, Workspace};
+use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
 use orchestrator_git::github::{GitHub, GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::github_fake::{FakeGitHub, Method};
 use orchestrator_store::{ProjectDefaultsRow, SettingsPatch, Store};
 use serde_json::json;
 
-use super::local_pr_create::PERMANENT_RETRY_MS;
+use super::landing::BACKOFF_CAP_MS;
+use super::local_pr_create::{local_body, MAX_BODY_CHARS, PERMANENT_RETRY_MS};
 use super::pr_create_tests::{commit, git};
 use super::DaemonApi;
 
@@ -88,7 +89,7 @@ fn local() -> Local {
         })
         .unwrap();
     set_mode(&api, &project_id, "direct-pr");
-    succeeded_local_task(&api, &project_id, &workspace, &base_commit);
+    succeeded_local_task(&api, &project_id, &workspace, &base_commit, &head);
     Local {
         _data: data,
         _root: root,
@@ -121,8 +122,15 @@ fn set_mode(api: &DaemonApi, project: &str, mode: &str) {
         .unwrap();
 }
 
-/// A succeeded local task that delivers by pull request, with its worktree recorded on `BRANCH`.
-fn succeeded_local_task(api: &DaemonApi, project: &str, workspace: &Path, base_commit: &str) {
+/// A succeeded local task that delivers by pull request, with its worktree recorded on `BRANCH`. The verifier
+/// passed `head`, the commit the task left.
+fn succeeded_local_task(
+    api: &DaemonApi,
+    project: &str,
+    workspace: &Path,
+    base_commit: &str,
+    head: &str,
+) {
     let contract = TaskContract {
         id: TASK.to_owned(),
         project_id: project.to_owned(),
@@ -175,14 +183,40 @@ fn succeeded_local_task(api: &DaemonApi, project: &str, workspace: &Path, base_c
     api.store
         .transition(TASK, TaskEvent::VerificationOutcome { passed: true })
         .unwrap();
+    // Each attempt adds its workspace as it starts. Attempt 9 failed and attempt 10 succeeded, the one inserted
+    // last. Identifiers sort 9 after 10, so only insertion order names the newest.
     api.store
         .add_workspace(&Workspace {
-            id: format!("workspace-{TASK}"),
+            id: format!("{TASK}-workspace-9"),
+            task_id: TASK.to_owned(),
+            path: workspace.with_file_name("attempt-9").display().to_string(),
+            branch: "moa/attempt-9".to_owned(),
+            base_commit: base_commit.to_owned(),
+        })
+        .unwrap();
+    api.store
+        .add_workspace(&Workspace {
+            id: format!("{TASK}-workspace-10"),
             task_id: TASK.to_owned(),
             path: workspace.display().to_string(),
             branch: BRANCH.to_owned(),
             base_commit: base_commit.to_owned(),
         })
+        .unwrap();
+    // The verifier's pass on the candidate. Delivery admits a run that executed commands.
+    api.store
+        .record_verification_result(
+            &VerificationRun {
+                id: format!("{TASK}-verification"),
+                task_id: TASK.to_owned(),
+                commit: head.to_owned(),
+                status: "passed".to_owned(),
+                log_path: None,
+            },
+            1,
+            2,
+            &json!({"commands": [{"argv": ["true"], "status": "passed"}]}),
+        )
         .unwrap();
 }
 
@@ -215,7 +249,7 @@ fn refusal(api: &DaemonApi) -> Option<&'static str> {
         .lock()
         .unwrap()
         .get(TASK)
-        .map(|attempt| attempt.reason)
+        .and_then(|attempt| attempt.reason)
 }
 
 #[test]
@@ -377,6 +411,17 @@ fn a_project_that_is_local_only_is_never_offered_a_pull_request() {
 
     assert!(local.github.calls().is_empty());
     assert_eq!(origin_head(&local.origin), None);
+    // Parked for the long window, so the next pass does not read it again.
+    assert_eq!(
+        local
+            .api
+            .local_pr
+            .lock()
+            .unwrap()
+            .get(TASK)
+            .map(|attempt| attempt.retry_at_ms),
+        Some(NOW + PERMANENT_RETRY_MS)
+    );
 }
 
 #[test]
@@ -392,4 +437,111 @@ fn the_pull_request_never_targets_motif_mcao_itself() {
     assert_eq!(refusal(&local.api), Some("own_upstream"));
     assert_eq!(origin_head(&local.origin), None);
     assert!(local.github.created_pull_requests().is_empty());
+}
+
+#[test]
+fn the_branch_published_is_the_newest_attempts_workspace_not_an_earlier_one() {
+    let local = local();
+    switch_on(&local.api);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(
+        origin_head(&local.origin).as_deref(),
+        Some(local.head.as_str())
+    );
+    let earlier = Command::new("git")
+        .current_dir(&local.origin)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/heads/moa/attempt-9",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !earlier.status.success(),
+        "the earlier attempt was published"
+    );
+}
+
+#[test]
+fn a_candidate_whose_head_was_not_verified_is_never_published() {
+    let local = local();
+    switch_on(&local.api);
+    // A commit made after the verifier passed the candidate is not what it checked.
+    commit(&local.workspace, "later.txt", "later");
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("no_verification"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(local.github.created_pull_requests().is_empty());
+}
+
+#[test]
+fn a_pull_request_for_another_head_is_not_recorded_as_this_candidate() {
+    let local = local();
+    local.github.set_pull_request(
+        &local.repo,
+        PullRequestView {
+            number: 9,
+            url: "https://github.com/acme/widgets/pull/9".to_owned(),
+            state: PrState::Open,
+            head_branch: BRANCH.to_owned(),
+            base_branch: BASE.to_owned(),
+            head_sha: "0".repeat(40),
+            mergeable: Some(true),
+            title: "Add the export".to_owned(),
+            checks: Vec::new(),
+            merge_sha: None,
+            same_repository: true,
+        },
+    );
+    switch_on(&local.api);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("pull_request_mismatch"));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+    assert!(local.github.created_pull_requests().is_empty());
+}
+
+#[test]
+fn a_rate_limit_pauses_the_local_worker_and_every_other_github_caller() {
+    let local = local();
+    switch_on(&local.api);
+    local
+        .github
+        .fail_next(Method::RepoOf, GitHubError::RateLimited);
+
+    local.api.local_pr_create_pending(NOW);
+    assert_eq!(refusal(&local.api), Some("rate_limited"));
+    let first = local.github.calls().len();
+
+    // Inside the pause nothing is sent, by this worker or by the landing poller.
+    local.api.local_pr_create_pending(NOW + 60_000);
+    assert_eq!(local.github.calls().len(), first);
+
+    // After it, the task is tried again.
+    local.api.local_pr_create_pending(NOW + BACKOFF_CAP_MS);
+    assert_eq!(local.github.created_pull_requests().len(), 1);
+}
+
+#[test]
+fn a_credential_cut_by_the_body_bound_is_not_published() {
+    // The bound falls after the password and before the `@` that makes the URL a credential: a body cut there
+    // keeps the password and passes the URL screen, so the whole objective is screened first.
+    let password = "Sup3rS3cretPassw0rd";
+    let url = format!("https://user:{password}@github.com/acme/widgets");
+    let filler: String = "lorem ipsum "
+        .chars()
+        .cycle()
+        .take(MAX_BODY_CHARS - "https://user:".len() - password.len())
+        .collect();
+    assert_eq!(
+        local_body(TASK, &format!("{filler}{url}")),
+        format!("Opened by MCAO for task {TASK}.")
+    );
 }
