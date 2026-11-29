@@ -5,12 +5,13 @@
 // already provides one. Proposed actions and questions are decided in the queue's rows. The session is shared per
 // daemon connection so an approved-but-undelivered candidate survives leaving and re-entering the view.
 import { useMemo } from "react";
+import type { ConnectionManager } from "../../../daemon/connection";
 import type { ReviewClient } from "../../../review/client";
 import { createReviewClient } from "../../../review/client";
 import { createDaemonChangeRequestSource, createDaemonReviewEvidenceSource } from "../../../review/daemonSources";
 import { createFixtureDaemonClient } from "../../../review/fixtureDaemon";
 import { ReviewScreen } from "../../../review/ReviewScreen";
-import { createReviewSession, sessionFor } from "../../../review/reviewSession";
+import { createReviewSession, sessionFor, type ReviewSession } from "../../../review/reviewSession";
 import {
   createFixtureChangeRequestSource,
   createFixtureReviewEvidenceSource,
@@ -23,8 +24,11 @@ import { ActionStatus } from "../../action";
 import { useServices, useStore } from "../../services";
 import type { AttemptsLoader } from "./Attempts";
 import { HoldControl } from "./HoldControl";
+import { PullRequestCreateCard } from "./PullRequestCreateCard";
+import { isPullRequestCreate } from "./pullRequestCreateModel";
 import { ReviewQueue } from "./ReviewQueue";
 import { SixFactsRecord } from "./ReviewRecord";
+import { useApprovalQueue } from "./useApprovalQueue";
 import { useHolds } from "./useHolds";
 import "./review-decisions.css";
 
@@ -89,6 +93,9 @@ export function ReviewDecisionsView({
 
   return (
     <div className="review-decisions" data-testid="review-decisions">
+      {taskId !== undefined && !fixtureMode && (
+        <PullRequestApproval client={client} session={session} connection={connection} taskId={taskId} />
+      )}
       {taskId === undefined ? (
         <ReviewQueue client={client} session={session} projectId={projectId} />
       ) : (
@@ -118,4 +125,27 @@ export function ReviewDecisionsView({
       )}
     </div>
   );
+}
+
+/** The pull request approval the daemon holds for the task under review, shown above its review. */
+function PullRequestApproval({
+  client,
+  session,
+  connection,
+  taskId,
+}: {
+  client: ReviewClient;
+  session: ReviewSession;
+  connection: ConnectionManager;
+  taskId: string;
+}) {
+  const { queue } = useApprovalQueue(client, session, taskId);
+  if (queue.status !== "ready") return null;
+  const approval = queue.candidates.find(
+    (candidate) => candidate.action.task_id === taskId && isPullRequestCreate(candidate),
+  );
+  if (approval === undefined) return null;
+  // Disconnected since the list was read: the card waits for the next read instead of throwing from render.
+  if (connection.getSnapshot().status !== "connected") return null;
+  return <PullRequestCreateCard api={connection.api()} approval={approval} />;
 }
