@@ -82,14 +82,14 @@ describe("pull request approval on the review route (DPES-880 S6)", () => {
     expect(await screen.findByRole("region", { name: "Pull request approval" })).toBeTruthy();
   });
 
-  it("a failed approval list shows a retry, and no review screen in its place", async () => {
+  it("a failed approval list says so and offers a check again, and no card", async () => {
     const { openTask } = setup(() => {
       throw new Error("list unavailable");
     });
     await openTask();
 
-    expect(await screen.findByText(/The approvals could not be read/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(await screen.findByText(/could not be checked/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Pull request approval" })).toBeNull();
   });
 });

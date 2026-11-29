@@ -157,8 +157,9 @@ function pullRequestFor(
 
 /**
  * A task with a pull request approval shows that approval's card in place of the review screen. The review screen's
- * accept and delivery steps do not apply to this approval kind, so until the approval list is read nothing else is
- * shown; a failed read offers a retry and no review screen.
+ * accept step needs evidence the daemon never reports for this approval kind, so the review screen stays up while the
+ * list is read. A failed read, when connected, says so and offers a check again; the card replaces the screen once the
+ * list shows the approval.
  */
 function TaskDecision({
   client,
@@ -186,12 +187,16 @@ function TaskDecision({
     session,
     `${snapshot.status}:${snapshot.generation}:${approvalIds}`,
   );
-  if (queue.status === "loading") return <p role="status">Loading this task&rsquo;s approvals.</p>;
-  if (queue.status === "error") {
+  if (queue.status !== "ready") {
     return (
       <>
-        <p role="alert">The approvals could not be read: {queue.message}</p>
-        <Button onClick={() => void refresh().catch(() => undefined)}>Try again</Button>
+        {queue.status === "error" && snapshot.status === "connected" && (
+          <p aria-live="polite">
+            The pull request approvals for this task could not be checked: {queue.message}{" "}
+            <Button onClick={() => void refresh().catch(() => undefined)}>Check again</Button>
+          </p>
+        )}
+        {children}
       </>
     );
   }
