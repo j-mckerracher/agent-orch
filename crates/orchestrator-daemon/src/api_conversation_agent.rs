@@ -3674,6 +3674,26 @@ except the user's preferences listed there",
         assert!(!INSTRUCTIONS.contains("mcao-actions"));
     }
 
+    /// Asserts that `preamble` forbids scanning `/` or the home directory and keeps search
+    /// inside the working directory or the exact paths app state names (DPES-1105).
+    fn assert_forbids_root_and_home_scans(preamble: &str) {
+        assert!(preamble.contains("Never search `/` or the user's home directory"));
+        assert!(preamble
+            .contains("stay inside the working directory or exact paths named in app state"));
+    }
+
+    /// The scan rule lives in the `instructions!` macro that both preambles expand from, so
+    /// each constant gets its own test (DPES-1105).
+    #[test]
+    fn the_instructions_forbid_scanning_root_and_home() {
+        assert_forbids_root_and_home_scans(INSTRUCTIONS);
+    }
+
+    #[test]
+    fn the_actions_instructions_forbid_scanning_root_and_home() {
+        assert_forbids_root_and_home_scans(INSTRUCTIONS_WITH_ACTIONS);
+    }
+
     /// A prompt that would not fit a Windows command line drops the oldest
     /// exchanges first and keeps the current message.
     #[test]
