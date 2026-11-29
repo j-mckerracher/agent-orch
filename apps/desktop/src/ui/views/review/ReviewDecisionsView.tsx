@@ -4,7 +4,7 @@
 // delivery.request, idempotency keys, stale handling), embedded without its own <main> because the app shell
 // already provides one. Proposed actions and questions are decided in the queue's rows. The session is shared per
 // daemon connection so an approved-but-undelivered candidate survives leaving and re-entering the view.
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { ConnectionManager } from "../../../daemon/connection";
 import type { ReviewClient } from "../../../review/client";
 import { createReviewClient } from "../../../review/client";
@@ -91,61 +91,91 @@ export function ReviewDecisionsView({
   const taskId = route.name === "global" && route.view === "review" ? route.taskId : undefined;
   const projectId = route.name === "global" && route.view === "review" ? route.projectId : undefined;
 
+  const back = () => router.navigate({ name: "global", view: "review" });
+
   return (
     <div className="review-decisions" data-testid="review-decisions">
-      {taskId !== undefined && !fixtureMode && (
-        <PullRequestApproval client={client} session={session} connection={connection} taskId={taskId} />
-      )}
       {taskId === undefined ? (
         <ReviewQueue client={client} session={session} projectId={projectId} />
       ) : (
-        <ReviewScreen
+        <TaskDecision
           key={taskId}
           client={client}
-          evidenceSource={evidenceSource}
-          changeRequestSource={changeRequestSource}
-          scope={{ taskId }}
-          onBack={() => router.navigate({ name: "global", view: "review" })}
-          newKey={newKey}
           session={session}
-          workstreamOf={workstreamOf}
-          hold={(state: ReviewState) =>
-            holds.supported ? (
-              <>
-                {state.approval?.state.state === "requested" && (
-                  <HoldControl taskId={state.approval.action.task_id} holds={holds} onStart={() => undefined} />
-                )}
-                {/* Outside the condition above: the result of a hold stays beside the control, whatever the approval does next. */}
-                <ActionStatus action={holds.action} />
-              </>
-            ) : null
-          }
-          record={(state: ReviewState) => <SixFactsRecord state={state} loadAttempts={loadAttempts} />}
-        />
+          connection={connection}
+          taskId={taskId}
+          onBack={back}
+        >
+          <ReviewScreen
+            key={taskId}
+            client={client}
+            evidenceSource={evidenceSource}
+            changeRequestSource={changeRequestSource}
+            scope={{ taskId }}
+            onBack={back}
+            newKey={newKey}
+            session={session}
+            workstreamOf={workstreamOf}
+            hold={(state: ReviewState) =>
+              holds.supported ? (
+                <>
+                  {state.approval?.state.state === "requested" && (
+                    <HoldControl taskId={state.approval.action.task_id} holds={holds} onStart={() => undefined} />
+                  )}
+                  {/* Outside the condition above: the result of a hold stays beside the control, whatever the approval does next. */}
+                  <ActionStatus action={holds.action} />
+                </>
+              ) : null
+            }
+            record={(state: ReviewState) => <SixFactsRecord state={state} loadAttempts={loadAttempts} />}
+          />
+        </TaskDecision>
       )}
     </div>
   );
 }
 
-/** The pull request approval the daemon holds for the task under review, shown above its review. */
-function PullRequestApproval({
+/**
+ * A task whose pull request approval is pending, or was decided in this session, shows that approval's card in place
+ * of the review screen: the review screen's accept and delivery steps do not apply to this approval kind. Any other
+ * task, and a task while the daemon is not connected, shows the review screen.
+ */
+function TaskDecision({
   client,
   session,
   connection,
   taskId,
+  onBack,
+  children,
 }: {
   client: ReviewClient;
   session: ReviewSession;
   connection: ConnectionManager;
   taskId: string;
+  onBack: () => void;
+  children: ReactNode;
 }) {
-  const { queue } = useApprovalQueue(client, session, taskId);
-  if (queue.status !== "ready") return null;
-  const approval = queue.candidates.find(
-    (candidate) => candidate.action.task_id === taskId && isPullRequestCreate(candidate),
+  const { data } = useServices();
+  const snapshot = useStore(connection);
+  const shell = useStore(data);
+  // The queue reads again when the shell's pending approvals or the connection change, as ReviewQueue's list does.
+  const approvalIds = shell.approvals.data?.map((item) => item.id).join(",") ?? "";
+  const { queue, resolved } = useApprovalQueue(client, session, `${snapshot.status}:${snapshot.generation}:${approvalIds}`);
+  const pending = queue.status === "ready" ? queue.candidates : [];
+  const approval = [...pending, ...resolved].find((item) => item.action.task_id === taskId && isPullRequestCreate(item));
+  if (approval === undefined || snapshot.status !== "connected") return children;
+  return (
+    <>
+      <button type="button" onClick={onBack}>
+        ← Review
+      </button>
+      <PullRequestCreateCard
+        key={approval.id}
+        api={connection.api()}
+        approval={approval}
+        session={session}
+        approver={snapshot.approver}
+      />
+    </>
   );
-  if (approval === undefined) return null;
-  // Disconnected since the list was read: the card waits for the next read instead of throwing from render.
-  if (connection.getSnapshot().status !== "connected") return null;
-  return <PullRequestCreateCard api={connection.api()} approval={approval} />;
 }

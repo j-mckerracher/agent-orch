@@ -2,8 +2,10 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { DaemonApi } from "../../../daemon/api";
+import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import { DaemonSession } from "../../../daemon/session";
 import { ALL_CAPABILITIES, type Approval } from "../../../daemon/types";
+import { createReviewSession, type ReviewSession } from "../../../review/reviewSession";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { PullRequestCreateCard } from "./PullRequestCreateCard";
 
@@ -27,8 +29,14 @@ function pullRequestApproval(commit = SHA): Approval {
   };
 }
 
-// A `review.evidence` answer for the approval. The daemon computes `state` and `action` for review actions, so a pull
-// request approval reads `stale` with a null action; the card does not use either.
+const decided = (state: Approval["state"], commit = SHA): Approval => ({ ...pullRequestApproval(commit), state });
+
+function run(id: string, status: string) {
+  return { id, status, commit: SHA, started_at_ms: 1, finished_at_ms: 2, matches_candidate: true, details: null };
+}
+
+// A `review.evidence` answer for the approval. The daemon computes `state`, `reasons` and `action` for review actions,
+// so for a pull request approval they read `stale` and null. The card uses none of them.
 function evidence(commit = SHA, overrides: Record<string, unknown> = {}) {
   return {
     task_id: TASK,
@@ -42,9 +50,7 @@ function evidence(commit = SHA, overrides: Record<string, unknown> = {}) {
     digest_relationship: "mismatch",
     candidate: { commit, source: "approval", workspace_head: commit },
     workspace: { id: "workspace-1", branch: BRANCH, base_commit: BASE },
-    verification: [
-      { id: "run-1", status: "passed", commit, started_at_ms: 1, finished_at_ms: 2, matches_candidate: true, details: null, details_truncated: false },
-    ],
+    verification: [run("run-1", "passed")],
     artifacts: [{ id: "artifact-1", kind: "log", checksum: "sha256:0123" }],
     snapshot: null,
     change_request: null,
@@ -52,7 +58,7 @@ function evidence(commit = SHA, overrides: Record<string, unknown> = {}) {
       run_id: "run-1",
       status: "passed",
       required: [["cargo", "test"]],
-      ran: ["passed", "passed"],
+      ran: ["Passed", "Passed"],
       reason: null,
       decision: null,
       admitted: true,
@@ -62,13 +68,26 @@ function evidence(commit = SHA, overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function mount(fake: FakeDaemon, record: Approval = pullRequestApproval()) {
-  const api = new DaemonApi(new DaemonSession(await fake.open(ALL_CAPABILITIES), { requestTimeoutMs: 1000 }));
-  render(<PullRequestCreateCard api={api} approval={record} newKey={() => "key-1"} />);
-  return userEvent.setup();
+interface MountOptions {
+  record?: Approval;
+  approver?: boolean;
+  newKey?: () => string;
 }
 
-const decided = (state: Approval["state"], commit = SHA): Approval => ({ ...pullRequestApproval(commit), state });
+async function mount(fake: FakeDaemon, options: MountOptions = {}) {
+  const session: ReviewSession = createReviewSession();
+  const api = new DaemonApi(new DaemonSession(await fake.open(ALL_CAPABILITIES), { requestTimeoutMs: 1000 }));
+  render(
+    <PullRequestCreateCard
+      api={api}
+      session={session}
+      approval={options.record ?? pullRequestApproval()}
+      approver={options.approver ?? true}
+      newKey={options.newKey ?? (() => "key-1")}
+    />,
+  );
+  return { user: userEvent.setup(), session };
+}
 
 describe("pull request approval card (DPES-880 S6)", () => {
   it("renders the candidate, branch, checks and evidence of a pending approval", async () => {
@@ -88,29 +107,26 @@ describe("pull request approval card (DPES-880 S6)", () => {
     ]);
   });
 
-  it("approve sends the approval bound to the candidate commit and shows it approved", async () => {
+  it("approve sends the approval bound to the candidate commit and records the decision in the session", async () => {
     const fake = new FakeDaemon();
     fake.stub("review.evidence", evidence());
     fake.stub("approvals.resolve", decided({ state: "approved", by: { kind: "user", id: "u1" } }));
-    const user = await mount(fake);
+    const { user, session } = await mount(fake);
 
     await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
 
     expect(await screen.findByText(/^Approved\./)).toBeTruthy();
     expect(fake.callsTo("approvals.resolve")).toEqual([
-      {
-        method: "approvals.resolve",
-        params: { approval_id: APPROVAL, decision: "approve", idempotency_key: "key-1" },
-      },
+      { method: "approvals.resolve", params: { approval_id: APPROVAL, decision: "approve", idempotency_key: "key-1" } },
     ]);
-    expect(screen.queryByRole("button", { name: "Approve pull request" })).toBeNull();
+    expect(session.state().resolved[APPROVAL]?.state).toEqual({ state: "approved", by: { kind: "user", id: "u1" } });
   });
 
   it("deny sends a reject decision and shows it denied", async () => {
     const fake = new FakeDaemon();
     fake.stub("review.evidence", evidence());
     fake.stub("approvals.resolve", decided({ state: "rejected" }));
-    const user = await mount(fake);
+    const { user } = await mount(fake);
 
     await user.click(await screen.findByRole("button", { name: "Deny" }));
 
@@ -135,15 +151,83 @@ describe("pull request approval card (DPES-880 S6)", () => {
     const fake = new FakeDaemon();
     fake.stub(
       "review.evidence",
-      evidence(SHA, {
-        approval: { id: APPROVAL, state: "superseded", kind: "delivery", task_id: TASK, candidate_commit: SHA },
-      }),
+      evidence(SHA, { approval: { id: APPROVAL, state: "superseded", kind: "delivery", task_id: TASK, candidate_commit: SHA } }),
     );
     await mount(fake);
 
     expect(await screen.findByText(/^Voided\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Approve pull request" })).toBeNull();
     expect(fake.callsTo("approvals.resolve")).toEqual([]);
+  });
+
+  it("a worktree whose HEAD moved away from the commit voids the approval", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { candidate: { commit: SHA, source: "approval", workspace_head: OTHER } }));
+    await mount(fake);
+
+    expect(await screen.findByText(/^Voided\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve pull request" })).toBeNull();
+    expect(fake.callsTo("approvals.resolve")).toEqual([]);
+  });
+
+  it("changes requested disables approve and keeps deny", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { review_state: "changes_requested" }));
+    await mount(fake);
+
+    expect(await screen.findByText(/Changes were requested on this approval/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve pull request" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Deny" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("a session that is not the approver cannot decide", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    await mount(fake, { approver: false });
+
+    expect(await screen.findByText(APPROVER_REQUIRED_NOTICE)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve pull request" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Deny" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("commands and evidence come only from the newest candidate run, and only when that run is the one cited", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { verification: [run("run-1", "passed"), run("run-2", "passed")] }));
+    await mount(fake);
+
+    expect(await screen.findByText("run-1: passed")).toBeTruthy();
+    expect(screen.getByText("No test record for the newest candidate run.")).toBeTruthy();
+    expect(screen.getByText("No evidence record for the newest candidate run.")).toBeTruthy();
+  });
+
+  it("a failed evidence read says so and can be tried again", async () => {
+    const fake = new FakeDaemon();
+    fake.failNext("review.evidence", { code: -32000, message: "evidence unavailable" });
+    fake.stub("review.evidence", evidence());
+    const { user } = await mount(fake);
+
+    expect(await screen.findByText(/The evidence could not be read: evidence unavailable/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Approve pull request" })).toBeTruthy();
+  });
+
+  it("an unknown outcome keeps its key, reads the approval again, and retries with the same key", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    fake.failNext("approvals.resolve", "hang");
+    fake.stub("approvals.resolve", decided({ state: "approved", by: { kind: "user", id: "u1" } }));
+    let issued = 0;
+    const { user } = await mount(fake, { newKey: () => `key-${++issued}` });
+
+    await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
+    expect(await screen.findByText(/The outcome is unknown/)).toBeTruthy();
+
+    await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
+    expect(await screen.findByText(/^Approved\./)).toBeTruthy();
+    const keys = fake
+      .callsTo("approvals.resolve")
+      .map((call) => (typeof call.params === "object" && call.params !== null && "idempotency_key" in call.params ? call.params.idempotency_key : null));
+    expect(keys).toEqual(["key-1", "key-1"]);
   });
 
   it("renders no signed URL or secret-shaped text from the evidence", async () => {
@@ -154,22 +238,13 @@ describe("pull request approval card (DPES-880 S6)", () => {
       evidence(SHA, {
         workspace: { id: "workspace-1", branch: "not a branch: SENTINEL-SECRET", base_commit: BASE },
         verification: [
-          {
-            id: "run-1",
-            status: signed,
-            commit: SHA,
-            started_at_ms: 1,
-            finished_at_ms: 2,
-            matches_candidate: true,
-            details: { url: signed, token: "SENTINEL-SECRET" },
-            details_truncated: false,
-          },
+          { ...run("run-1", signed), details: { url: signed, token: "SENTINEL-SECRET" }, details_truncated: false },
         ],
         test_evidence: {
           run_id: "run-1",
           status: "passed",
           required: null,
-          ran: ["passed"],
+          ran: ["Passed"],
           reason: `fetch ${signed}`,
           decision: null,
           admitted: true,
