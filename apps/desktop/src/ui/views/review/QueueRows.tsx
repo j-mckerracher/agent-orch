@@ -289,11 +289,13 @@ function CandidateRow({ item, env }: { item: Extract<QueueItem, { type: "candida
   const { approval } = item;
   const taskId = approval.action.task_id;
   const pending = approval.state.state === "requested";
+  // A requested approval listed as Resolved is a decision whose outcome is unknown: its card settles it.
+  const recovery = item.tab === "resolved" && pending;
   const title = `Review changes: ${env.taskTitle(taskId) ?? `task ${taskId}`}`;
   const sub = [
     projectName(item.projectId),
     `commit ${approval.action.candidate_commit.slice(0, 7)}`,
-    pending ? null : STATE_LABEL[approval.state.state],
+    recovery ? "Decision outcome unknown" : pending ? null : STATE_LABEL[approval.state.state],
   ]
     .filter(Boolean)
     .join(" · ");
@@ -308,7 +310,7 @@ function CandidateRow({ item, env }: { item: Extract<QueueItem, { type: "candida
           <Button aria-label={`Review: ${title}`} onClick={() => env.open(taskId)}>
             {pending ? "Review" : "Open"}
           </Button>
-          {pending && item.hold === null && env.holds.supported && (
+          {pending && !recovery && item.hold === null && env.holds.supported && (
             <HoldControl taskId={taskId} holds={env.holds} onStart={() => env.start(item.key)} />
           )}
           <Release item={item} env={env} label={`task ${taskId}`} />

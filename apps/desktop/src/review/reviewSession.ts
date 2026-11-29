@@ -19,6 +19,8 @@ export interface Mutations {
 export interface SessionState {
   /** Approvals this client resolved; the daemon no longer lists them. */
   resolved: Readonly<Record<string, Approval>>;
+  /** Approvals with a decision whose outcome is not settled, by approval id, so a lost reply cannot hide them. */
+  unsettled: Readonly<Record<string, Approval>>;
   mutations: Readonly<Record<string, Mutations>>;
 }
 
@@ -33,7 +35,7 @@ export interface ReviewSession {
 }
 
 export function createReviewSession(): ReviewSession {
-  let state: SessionState = { resolved: {}, mutations: {} };
+  let state: SessionState = { resolved: {}, unsettled: {}, mutations: {} };
   const listeners = new Set<() => void>();
   const session: ReviewSession = {
     state: () => state,

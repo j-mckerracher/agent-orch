@@ -1,8 +1,8 @@
 // The approval card for a `delivery.pull_request_create` approval (DPES-880 S6). It shows the candidate commit, branch,
 // checks and evidence from `review.evidence`, and approves or denies through `approvals.resolve`. The approval record
-// binds the commit. A decision reads the evidence again first and goes to that approval id only. The card shows the
-// approval as voided or changed when the daemon reports another commit, a moved worktree or a superseded state.
-import { useEffect, useId, useState } from "react";
+// binds the commit. A decision reads the evidence first and goes to that approval id only. A decision whose outcome is
+// unknown keeps its idempotency key, and the card stays unknown until the daemon settles that key.
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { DaemonApi } from "../../../daemon/api";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { Approval, ReviewEvidenceWire } from "../../../daemon/types";
@@ -12,8 +12,10 @@ import {
   factsOf,
   FULL_SHA,
   GONE,
+  movedOf,
   phaseOf,
   type CardPhase,
+  type Citation,
   type LiveApproval,
   type PullRequestFacts,
 } from "./pullRequestCreateModel";
@@ -22,30 +24,144 @@ import {
 export type PullRequestCardApi = Pick<DaemonApi, "reviewEvidence" | "approvalsResolve">;
 
 type Decision = "approve" | "reject";
+const DECISIONS: readonly Decision[] = ["approve", "reject"];
+
+/** Refusals that prove the daemon did not record the decision. Any other error leaves its outcome unknown. */
+const REFUSED: Readonly<Record<string, true>> = {
+  conflict: true,
+  "not-found": true,
+  "invalid-params": true,
+  "idempotency-conflict": true,
+};
+
+/** The decisions a saved key of a decided approval may replay: the one that decided it, or both when superseded. */
+const REPLAYS: Readonly<Record<string, readonly Decision[]>> = {
+  approved: ["approve"],
+  rejected: ["reject"],
+  superseded: DECISIONS,
+};
 
 const PHASE_TEXT: Record<CardPhase, string> = {
   pending: "Waiting for your decision. Nothing is pushed or opened until you approve.",
-  approved: "Approved. The app opens the pull request for this commit. It does not merge.",
+  approved:
+    "Approved. This grants an attempt to open a pull request for this commit. Whether the attempt succeeds is not shown here. It never merges.",
   denied: "Denied. Nothing is pushed or opened.",
   voided: "Voided. This approval no longer applies to the current state. Nothing is pushed or opened by it.",
   changed: "Changed. Whether a pull request was already opened is not shown here.",
+  unknown:
+    "The outcome of an earlier decision is unknown. Check again to read the approval, or choose again to settle it.",
 };
+
+const SENDING = "Sending your decision. The outcome is shown when the daemon answers.";
+const MOVED = "The worktree moved, so this approval cannot be approved for this commit. Deny it, or check again.";
+const MOVED_VOIDED = "The worktree moved, so this approval can no longer be approved for this commit.";
+const CHANGES = "Changes were requested on this approval, so it cannot be approved. Deny it instead.";
+const UNKNOWN_OUTCOME =
+  "The outcome is unknown: the decision may have been recorded. Choosing again retries the same decision.";
 
 const defaultNewKey = () => crypto.randomUUID();
 
-/**
- * The shared-session key of one decision on one approval. It holds the idempotency key from the moment a decision is
- * in flight until the decision settles, so a retry after a timeout or a remount replays the same request.
- */
+/** The idempotency key of one decision on one approval. A retry after a timeout or a remount reuses it. */
 export function decisionKey(approvalId: string, decision: Decision): string {
   return `pr-resolve|${approvalId}|${decision}`;
+}
+
+/** Whether any decision on the approval still holds its idempotency key. */
+export function holdsDecision(session: ReviewSession, approvalId: string): boolean {
+  return DECISIONS.some((decision) => session.keys.has(decisionKey(approvalId, decision)));
+}
+
+/** Holds a decision's key and its approval, so a remounted card, or a lost reply, still finds the decision. */
+function hold(session: ReviewSession, approval: Approval, decision: Decision, key: string): void {
+  session.keys.set(decisionKey(approval.id, decision), key);
+  session.update((state) => ({ ...state, unsettled: { ...state.unsettled, [approval.id]: approval } }));
+}
+
+/** Keeps an approval the daemon shows decided, with no key left, until its receipt is stored or it is gone. */
+function remember(session: ReviewSession, approval: Approval): void {
+  const known = session.state();
+  if (known.unsettled[approval.id] !== undefined || known.resolved[approval.id] !== undefined) return;
+  session.update((state) => ({ ...state, unsettled: { ...state.unsettled, [approval.id]: approval } }));
+}
+
+/**
+ * Drops one decision's key and notifies the card. The approval stays unsettled, so its decided state stays listed, until
+ * its receipt is stored or the daemon no longer holds it.
+ */
+function release(session: ReviewSession, approvalId: string, decision: Decision): void {
+  session.keys.delete(decisionKey(approvalId, decision));
+  session.update((state) => ({ ...state }));
+}
+
+/** Drops both keys and the unsettled record of an approval the daemon no longer holds. */
+function forget(session: ReviewSession, approvalId: string): void {
+  for (const decision of DECISIONS) session.keys.delete(decisionKey(approvalId, decision));
+  session.update((state) => ({
+    ...state,
+    unsettled: Object.fromEntries(Object.entries(state.unsettled).filter(([id]) => id !== approvalId)),
+  }));
+}
+
+/** Records the daemon's answer: both keys of the approval settle, and the answer is kept for Back and refreshes. */
+function record(session: ReviewSession, answer: Approval): void {
+  for (const decision of DECISIONS) session.keys.delete(decisionKey(answer.id, decision));
+  session.update((state) => ({
+    ...state,
+    unsettled: Object.fromEntries(Object.entries(state.unsettled).filter(([id]) => id !== answer.id)),
+    resolved: { ...state.resolved, [answer.id]: answer },
+  }));
+}
+
+/** Decisions being sent, by session. A card mounted again while a send is in flight waits for it instead of sending. */
+const decisionsInFlight = new WeakMap<ReviewSession, Set<string>>();
+
+function flightsOf(session: ReviewSession): Set<string> {
+  const existing = decisionsInFlight.get(session);
+  if (existing !== undefined) return existing;
+  const created = new Set<string>();
+  decisionsInFlight.set(session, created);
+  return created;
+}
+
+/** Replays in progress, by session: a saved key replays once, however many mounts of the card ask for it. */
+const replaysInFlight = new WeakMap<ReviewSession, Map<string, Promise<boolean>>>();
+
+/**
+ * Replays a saved key once. The result is true when the daemon recorded the decision. A definitive refusal releases the
+ * key here, since the daemon recorded nothing; any other failure keeps it.
+ */
+function replayOnce(
+  session: ReviewSession,
+  api: PullRequestCardApi,
+  approval: Approval,
+  decision: Decision,
+  key: string,
+): Promise<boolean> {
+  const flights = replaysInFlight.get(session) ?? new Map<string, Promise<boolean>>();
+  replaysInFlight.set(session, flights);
+  const flight = `${approval.id}|${decision}|${key}`;
+  const running = flights.get(flight);
+  if (running !== undefined) return running;
+  const replay = (async (): Promise<boolean> => {
+    try {
+      record(session, await api.approvalsResolve(approval.id, decision, key));
+      return true;
+    } catch (error) {
+      if (REFUSED[asDaemonError(error).kind] === true) release(session, approval.id, decision);
+      return false;
+    } finally {
+      flights.delete(flight);
+    }
+  })();
+  flights.set(flight, replay);
+  return replay;
 }
 
 export interface PullRequestCreateCardProps {
   api: PullRequestCardApi;
   session: ReviewSession;
   approval: Approval;
-  /** False for a session that is not the approver. Both decisions need it. */
+  /** False for a session that is not the approver. Every decision and every replay needs it. */
   approver: boolean;
   /** Test seam: the idempotency key source. */
   newKey?: () => string;
@@ -61,6 +177,9 @@ export function PullRequestCreateCard({
   const bound = approval.action.candidate_commit;
   const task = approval.action.task_id;
   const reasonId = useId();
+  // Subscribed, so a key the card holds or releases shows at once.
+  useSyncExternalStore(session.subscribe, session.state);
+  const outcomeUnknown = holdsDecision(session, approval.id);
   const [live, setLive] = useState<LiveApproval>({ state: approval.state.state, candidateCommit: bound });
   const [facts, setFacts] = useState<PullRequestFacts | null>(null);
   const [workspaceHead, setWorkspaceHead] = useState<string | null>(null);
@@ -68,78 +187,72 @@ export function PullRequestCreateCard({
   const [loadFailure, setLoadFailure] = useState<string | null>(null);
   const [actionFailure, setActionFailure] = useState<string | null>(null);
   const [sending, setSending] = useState<Decision | null>(null);
-  const [recovering, setRecovering] = useState(false);
-  // Counts the evidence reads the card asks for: a retry, or an unknown outcome, reads the approval again.
+  // Each evidence read bumps this: a retry, a check again and an unknown outcome read the approval again.
   const [reads, setReads] = useState(0);
+  const again = () => setReads((n) => n + 1);
 
-  // Takes the evidence the daemon reports now, and returns the phase it implies.
-  function apply(wire: ReviewEvidenceWire): CardPhase {
+  // Takes the evidence the daemon reports now, and settles the keys it rules out.
+  function apply(wire: ReviewEvidenceWire): LiveApproval {
     const now: LiveApproval = wire.approval
       ? { state: wire.approval.state, candidateCommit: wire.approval.candidate_commit }
       : GONE;
+    const changes = wire.review_state === "changes_requested";
     setLive(now);
     setFacts(factsOf(wire));
     setWorkspaceHead(wire.candidate.workspace_head);
-    setChangesRequested(wire.review_state === "changes_requested");
-    const phase = phaseOf(bound, now, wire.candidate.workspace_head);
-    // A voided approval cannot have recorded a decision, so an unknown outcome on it is settled as not recorded.
-    if (phase === "voided") forgetDecisions();
-    return phase;
+    setChangesRequested(changes);
+    settleKeys(now, changes);
+    return now;
   }
 
-  // Drops the saved keys of both decisions: nothing on this approval is unknown any more.
-  function forgetDecisions() {
-    session.keys.delete(decisionKey(approval.id, "approve"));
-    session.keys.delete(decisionKey(approval.id, "reject"));
+  // A decided approval cannot record the other decision, and a removed one cannot be decided. While changes are
+  // requested the store refuses every approval, so a saved approve key can never succeed; the reject key stays.
+  function settleKeys(now: LiveApproval, changes: boolean): void {
+    if (now.state === "gone") forget(session, approval.id);
+    if (now.state === "approved") {
+      release(session, approval.id, "reject");
+      remember(session, approval);
+    }
+    if (now.state === "rejected") {
+      release(session, approval.id, "approve");
+      remember(session, approval);
+    }
+    if (now.state === "superseded") remember(session, approval);
+    if (now.state === "requested" && changes) release(session, approval.id, "approve");
   }
 
-  // Keeps what the daemon returned for a decision in the shared session, so Back and a refreshed list keep it.
-  function keep(answer: Approval) {
-    forgetDecisions();
-    session.update((state) => ({ ...state, resolved: { ...state.resolved, [approval.id]: answer } }));
-  }
-
-  // Settles an earlier decision whose outcome is unknown by replaying its saved key. A replay of a recorded decision
-  // returns its receipt, which is kept. The state shown stays the one the evidence reports: a superseded approval's old
-  // approved receipt does not change the card.
-  async function settle() {
-    for (const decision of ["approve", "reject"] as const) {
+  // Replays the saved keys of a decided approval, so their receipts are kept. Only the approver's session replays: the
+  // daemon refuses any other session before it reads a key, so those keys stay.
+  async function settleDecided(now: LiveApproval): Promise<void> {
+    if (!approver) return;
+    for (const decision of REPLAYS[now.state] ?? []) {
       const fingerprint = decisionKey(approval.id, decision);
       const key = session.keys.get(fingerprint);
       if (key === undefined) continue;
-      try {
-        keep(await api.approvalsResolve(approval.id, decision, key));
-        setActionFailure(null);
-        return;
-      } catch (error) {
-        const reason = asDaemonError(error);
-        if (reason.indeterminate) {
-          // A late timeout must not raise an alert once the receipt has been stored.
-          if (session.keys.has(fingerprint)) {
-            setActionFailure("The earlier decision is not confirmed yet. Settle it again to keep its receipt.");
-          }
-          return;
-        }
-        session.keys.delete(fingerprint);
+      const recorded = await replayOnce(session, api, approval, decision, key);
+      if (recorded) setActionFailure(null);
+      // A key settled or replaced while the replay ran has nothing left to report.
+      else if (session.keys.get(fingerprint) === key) {
+        setActionFailure("The earlier decision is not confirmed yet. Settle it again to keep its receipt.");
       }
     }
   }
 
   useEffect(() => {
     let current = true;
+    // A receipt stored while this read is in flight means the reply describes a state that has since changed.
+    const receiptAtStart = session.state().resolved[approval.id];
     setLoadFailure(null);
     api
       .reviewEvidence(task, approval.id)
       .then((wire) => {
-        if (!current) return;
-        apply(wire);
-        // Only a decided approval can have an earlier decision recorded. A requested one has none, so nothing is replayed.
-        if (wire.approval?.state !== "requested") void settle();
+        if (current && session.state().resolved[approval.id] === receiptAtStart) void settleDecided(apply(wire));
       })
       .catch((error: unknown) => {
-        if (!current) return;
+        if (!current || session.state().resolved[approval.id] !== receiptAtStart) return;
         const reason = asDaemonError(error);
         if (reason.kind === "not-found") {
+          forget(session, approval.id);
           setLive(GONE);
           setLoadFailure("This approval is no longer on the task.");
         } else {
@@ -149,119 +262,114 @@ export function PullRequestCreateCard({
     return () => {
       current = false;
     };
-    // One read per approval, and one per retry. A new `api` object from a parent render does not read again.
+    // One read per approval and per `again`. A new `api` object from a parent render does not read again.
   }, [approval.id, task, reads]);
 
-  async function decide(decision: Decision) {
-    if (!approver || sending !== null) return;
-    const other = decision === "approve" ? "reject" : "approve";
-    if (session.keys.has(decisionKey(approval.id, other))) {
-      setActionFailure("The other decision's outcome is unknown. Retry it to settle it, before choosing this one.");
-      return;
-    }
-    const fingerprint = decisionKey(approval.id, decision);
-    const prior = session.keys.get(fingerprint);
-    const key = prior ?? newKey();
-    // Reserved before the first await: a remount during the reads sees this decision in flight.
-    session.keys.set(fingerprint, key);
+  async function decide(decision: Decision): Promise<void> {
+    if (!approver || sending !== null || flightsOf(session).has(approval.id)) return;
+    const flights = flightsOf(session);
+    flights.add(approval.id);
+    session.update((state) => ({ ...state }));
     setSending(decision);
     setActionFailure(null);
     let sent = false;
+    let reused = false;
     try {
-      // Read the evidence again first, so a moved commit, a moved worktree or a superseded approval voids before any
+      // The evidence is read first, so a moved worktree, a changes request or a settled approval is answered before any
       // decision goes out.
+      const receiptAtStart = session.state().resolved[approval.id];
       const wire = await api.reviewEvidence(task, approval.id);
-      if (apply(wire) !== "pending") {
-        // Nothing is sent. A decided approval settles an earlier unknown outcome; a moved one replays nothing.
-        if (prior === undefined) session.keys.delete(fingerprint);
-        if (wire.approval?.state !== "requested") await settle();
+      // A receipt stored during the read makes this reply stale: the card follows the receipt instead.
+      if (session.state().resolved[approval.id] !== receiptAtStart) return;
+      const now = apply(wire);
+      if (now.state !== "requested") {
+        await settleDecided(now);
+        return;
+      }
+      if (decision === "approve" && movedOf(bound, now, wire.candidate.workspace_head)) {
+        setActionFailure(holdsDecision(session, approval.id) ? MOVED : MOVED_VOIDED);
         return;
       }
       if (decision === "approve" && wire.review_state === "changes_requested") {
-        if (prior === undefined) session.keys.delete(fingerprint);
-        setActionFailure("Changes were requested on this approval, so it cannot be approved. Deny it instead.");
+        setActionFailure(CHANGES);
         return;
       }
+      reused = session.keys.has(decisionKey(approval.id, decision));
+      const key = session.keys.get(decisionKey(approval.id, decision)) ?? newKey();
+      hold(session, approval, decision, key);
       sent = true;
       const answer = await api.approvalsResolve(approval.id, decision, key);
-      keep(answer);
+      record(session, answer);
       setLive({ state: answer.state.state, candidateCommit: answer.action.candidate_commit });
     } catch (error) {
       const reason = asDaemonError(error);
       if (!sent) {
-        if (prior === undefined) session.keys.delete(fingerprint);
         setActionFailure(
-          prior === undefined
-            ? `The approval could not be read, so nothing was decided: ${reason.message}`
-            : `The approval could not be read. The earlier decision is still unknown: ${reason.message}`,
+          holdsDecision(session, approval.id)
+            ? "The approval could not be read. An earlier decision is still unknown."
+            : `The approval could not be read, so nothing was decided: ${reason.message}`,
         );
-      } else if (reason.indeterminate) {
-        setActionFailure(
-          "The outcome is unknown: the decision may have been recorded. Retry the same decision to settle it. The other one stays blocked until then.",
-        );
-        setReads((n) => n + 1);
-      } else {
-        session.keys.delete(fingerprint);
+      } else if (REFUSED[reason.kind] === true) {
+        release(session, approval.id, decision);
         setActionFailure(`The decision was not recorded: ${reason.message}`);
+        again();
+      } else if (reason.kind === "forbidden") {
+        // Refused before the daemon looks up a key, so nothing was recorded: a fresh key is dropped, an earlier one stays.
+        if (!reused) release(session, approval.id, decision);
+        setActionFailure(APPROVER_REQUIRED_NOTICE);
+      } else {
+        // The daemon may have recorded the decision, or may still be deciding it. The key stays, and the approval is read again.
+        setActionFailure(UNKNOWN_OUTCOME);
+        again();
       }
     } finally {
+      flights.delete(approval.id);
+      session.update((state) => ({ ...state }));
       setSending(null);
     }
   }
 
-  // Re-reads the approval and settles an earlier decision with its saved key, so its receipt is kept.
-  async function recover() {
-    setRecovering(true);
-    try {
-      const wire = await api.reviewEvidence(task, approval.id);
-      apply(wire);
-      if (wire.approval?.state !== "requested") await settle();
-    } catch (error) {
-      setActionFailure(`The earlier decision could not be checked: ${asDaemonError(error).message}`);
-    } finally {
-      setRecovering(false);
-    }
-  }
+  // A stored receipt shows a decision made elsewhere before this card reads the evidence again. Evidence the card has read
+  // wins over a receipt, such as the old one a replay returns for a superseded approval.
+  const receipt = session.state().resolved[approval.id];
+  const view: LiveApproval =
+    live.state === "requested" && receipt !== undefined
+      ? { state: receipt.state.state, candidateCommit: receipt.action.candidate_commit }
+      : live;
+  const phase = phaseOf(bound, view, workspaceHead, outcomeUnknown);
+  const moved = movedOf(bound, view, workspaceHead);
+  const decided = view.state === "approved" || view.state === "rejected" || view.state === "superseded";
+  const busy = sending !== null || flightsOf(session).has(approval.id);
+  const open = facts !== null && (phase === "pending" || phase === "unknown");
+  const settleable = facts !== null && outcomeUnknown && decided;
+  const approveBlocked = !approver || moved || changesRequested;
+  const reason = !approver ? APPROVER_REQUIRED_NOTICE : moved ? MOVED : changesRequested ? CHANGES : null;
 
-  const phase = phaseOf(bound, live, workspaceHead);
-  const unknownOutcome =
-    session.keys.has(decisionKey(approval.id, "approve")) || session.keys.has(decisionKey(approval.id, "reject"));
-  const recoverable = unknownOutcome && phase !== "pending" && phase !== "voided";
-  const approveBlocked = !approver || changesRequested;
-  const reason = !approver
-    ? APPROVER_REQUIRED_NOTICE
-    : changesRequested
-      ? "Changes were requested on this approval. Deny it instead."
-      : null;
   return (
     <section aria-label="Pull request approval">
       <h1>Create pull request</h1>
-      <p>Approving pushes this commit to a new branch and opens a pull request for it. It never merges.</p>
+      <p>
+        Approving grants an attempt to push this commit to a new branch and open a pull request for it. This card does not
+        show whether the attempt succeeds. It never merges.
+      </p>
       <p>Candidate {FULL_SHA.test(bound) ? <code>{bound}</code> : "Not shown: not a full commit id."}</p>
       {facts !== null && <Evidence facts={facts} />}
       {facts === null && loadFailure === null && <p>Loading the evidence.</p>}
       {loadFailure !== null && (
         <p role="alert">
-          {loadFailure} <Button onClick={() => setReads((n) => n + 1)}>Try again</Button>
+          {loadFailure} <Button onClick={again}>Try again</Button>
         </p>
       )}
-      <p role="status">{PHASE_TEXT[phase]}</p>
+      {facts !== null && <p role="status">{busy ? SENDING : PHASE_TEXT[phase]}</p>}
       {actionFailure !== null && <p role="alert">{actionFailure}</p>}
-      {recoverable && (
-        <p>
-          <Button pending={recovering} onClick={() => void recover()}>
-            Settle the earlier decision
-          </Button>
-        </p>
-      )}
-      {phase === "pending" && facts !== null && (
+      {open && (
         <>
           {reason !== null && <p id={reasonId}>{reason}</p>}
           <div>
             <Button
               variant="primary"
               pending={sending === "approve"}
-              disabled={approveBlocked || (sending !== null && sending !== "approve")}
+              disabled={approveBlocked || busy}
               aria-describedby={approveBlocked ? reasonId : undefined}
               onClick={() => void decide("approve")}
             >
@@ -270,15 +378,25 @@ export function PullRequestCreateCard({
             <Button
               variant="quiet"
               pending={sending === "reject"}
-              disabled={!approver || (sending !== null && sending !== "reject")}
+              disabled={!approver || busy}
               aria-describedby={!approver ? reasonId : undefined}
               onClick={() => void decide("reject")}
             >
               Deny
             </Button>
+            {phase === "unknown" && !busy && <Button onClick={again}>Check again</Button>}
           </div>
         </>
       )}
+      {settleable &&
+        !busy &&
+        (approver ? (
+          <p>
+            <Button onClick={again}>Settle the earlier decision</Button>
+          </p>
+        ) : (
+          <p>{APPROVER_REQUIRED_NOTICE}</p>
+        ))}
     </section>
   );
 }
@@ -301,17 +419,31 @@ function Evidence({ facts }: { facts: PullRequestFacts }) {
         )}
       </dd>
       <dt>Commands</dt>
-      <dd>
-        {facts.commands === null
-          ? "No test record for the newest candidate run."
-          : `${facts.commands.passed} of ${facts.commands.ran} passed`}
-      </dd>
+      <dd>{commandsText(facts.citation)}</dd>
       <dt>Evidence</dt>
-      <dd>
-        {facts.evidence === null
-          ? "No evidence record for the newest candidate run."
-          : `Run ${facts.evidence.run ?? "not shown"}, ${facts.evidence.admitted ? "admitted" : "not admitted"}, ${facts.evidence.artifacts} artifact(s) recorded for this task.`}
-      </dd>
+      <dd>{evidenceText(facts)}</dd>
     </dl>
   );
+}
+
+function commandsText(citation: Citation): string {
+  switch (citation.kind) {
+    case "none":
+      return "No verification run for this candidate.";
+    case "not_passed":
+      return "The newest candidate run did not pass, so its test record is not shown.";
+    case "unavailable":
+      return "The test record for the newest candidate run is not available here.";
+    case "cited":
+      if (citation.ran > 0) return `${citation.passed} of ${citation.ran} passed`;
+      return citation.admitted
+        ? "No tests ran: tests are not required for this docs-only task."
+        : "No tests ran, and no admitted decision allows delivery without them.";
+  }
+}
+
+function evidenceText({ citation, artifacts }: PullRequestFacts): string {
+  if (citation.kind === "none") return "No evidence record for this candidate.";
+  if (citation.kind !== "cited") return "No evidence record is shown for the newest candidate run.";
+  return `Run ${citation.run ?? "not shown"}, ${citation.admitted ? "admitted" : "not admitted"}, ${artifacts} artifact(s) recorded for this task.`;
 }

@@ -88,4 +88,12 @@ describe("review queue model", () => {
     expect(filterQueue(items, { tab: "needs", project: null, type: "candidate" }).map((item) => item.key)).toEqual(["approval:a"]);
     expect(filterQueue(items, { tab: "held", project: null, type: null })).toEqual([]);
   });
+
+  it("lists an unsettled requested approval as a Resolved recovery row, and never repeats a pending one", () => {
+    const pending = approval({ id: "p1", taskId: "t1" });
+    const unsettled = approval({ id: "u1", taskId: "t1" });
+    const items = buildQueue(input({ candidates: [pending], resolved: [pending, unsettled] }));
+    expect(items.filter((item) => item.key === "approval:p1")).toHaveLength(1);
+    expect(items.find((item) => item.key === "approval:u1")?.tab).toBe("resolved");
+  });
 });

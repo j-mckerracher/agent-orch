@@ -4,8 +4,9 @@
 // delivery.request, idempotency keys, stale handling), embedded without its own <main> because the app shell
 // already provides one. Proposed actions and questions are decided in the queue's rows. The session is shared per
 // daemon connection so an approved-but-undelivered candidate survives leaving and re-entering the view.
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ConnectionManager } from "../../../daemon/connection";
+import type { Approval } from "../../../daemon/types";
 import type { ReviewClient } from "../../../review/client";
 import { createReviewClient } from "../../../review/client";
 import { createDaemonChangeRequestSource, createDaemonReviewEvidenceSource } from "../../../review/daemonSources";
@@ -137,9 +138,49 @@ export function ReviewDecisionsView({
 }
 
 /**
- * A task whose pull request approval is pending, or was decided in this session, shows that approval's card in place
- * of the review screen: the review screen's accept and delivery steps do not apply to this approval kind. Any other
- * task, and a task while the daemon is not connected, shows the review screen.
+ * The pull request approval a task shows by default: a pending one first, so a replacement is never hidden behind an old
+ * decision; then an unsettled one, whose decision must still settle; then, once the list is read and nothing is pending
+ * for the task, the newest decision. `listing` is null while the list is not trusted.
+ */
+function pullRequestFor(
+  taskId: string,
+  unsettled: Readonly<Record<string, Approval>>,
+  listing: { pending: readonly Approval[]; resolved: readonly Approval[] } | null,
+): Approval | undefined {
+  const pending = listing?.pending.find((item) => item.action.task_id === taskId && isPullRequestCreate(item));
+  if (pending !== undefined) return pending;
+  const stuck = Object.values(unsettled).find((item) => item.action.task_id === taskId && isPullRequestCreate(item));
+  if (stuck !== undefined) return stuck;
+  if (listing === null || listing.pending.some((item) => item.action.task_id === taskId)) return undefined;
+  return listing.resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)).at(-1);
+}
+
+/**
+ * Every pull request approval of the task: pending first, then unsettled, then receipts, each approval once. A task with
+ * more than one can be opened from the selector, so none is out of reach.
+ */
+function pullRequestsOf(
+  taskId: string,
+  unsettled: Readonly<Record<string, Approval>>,
+  listing: { pending: readonly Approval[]; resolved: readonly Approval[] } | null,
+): Approval[] {
+  const pending = listing?.pending.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)) ?? [];
+  const stuck = Object.values(unsettled).filter((item) => item.action.task_id === taskId && isPullRequestCreate(item));
+  const receipts = listing?.resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)) ?? [];
+  const seen = new Set<string>();
+  return [...pending, ...stuck, ...receipts].filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
+/**
+ * A task with a pull request approval shows that approval's card in place of the review screen. The review screen's
+ * accept step needs evidence the daemon never reports for this approval kind. The review screen keeps its place in the
+ * tree while the list is read, fails, or the connection drops, so a draft in it survives. A failed read, when connected,
+ * says so and offers a check again. The card stays mounted while the list is read again, so an in-flight decision keeps
+ * its state.
  */
 function TaskDecision({
   client,
@@ -159,26 +200,76 @@ function TaskDecision({
   const { data } = useServices();
   const snapshot = useStore(connection);
   const shell = useStore(data);
+  const { unsettled } = useSyncExternalStore(session.subscribe, session.state);
   // The queue reads again when the shell's pending approvals or the connection change, as ReviewQueue's list does.
   const approvalIds = shell.approvals.data?.map((item) => item.id).join(",") ?? "";
-  const { queue, resolved } = useApprovalQueue(client, session, `${snapshot.status}:${snapshot.generation}:${approvalIds}`);
-  const pending = (queue.status === "ready" ? queue.candidates : []).filter((item) => item.action.task_id === taskId);
-  // A pending approval of the task decides what it shows. A decided pull request approval stands in only when nothing
-  // is pending, and then the newest decision is the one shown.
-  const approval =
-    pending.length > 0
-      ? pending.find(isPullRequestCreate)
-      : resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)).at(-1);
-  if (approval === undefined || snapshot.status !== "connected") return children;
+  const { queue, resolved, reading, refresh } = useApprovalQueue(
+    client,
+    session,
+    `${snapshot.status}:${snapshot.generation}:${approvalIds}`,
+  );
+  // A list being read again is not trusted yet: meanwhile only this task's recovery records can show.
+  const listing = queue.status === "ready" && !reading ? { pending: queue.candidates, resolved } : null;
+  const trusted = listing !== null;
+  const chosen = pullRequestFor(taskId, unsettled, listing);
+  const options = pullRequestsOf(taskId, unsettled, listing);
+  const [picked, setPicked] = useState<string | null>(null);
+  const current = options.find((item) => item.id === picked) ?? chosen;
+  // The card last shown. While the list is untrusted it stays on screen, so a refresh never swaps it mid-decision; a
+  // trusted list that selects no approval for the task clears it.
+  const [shown, setShown] = useState<Approval | undefined>(undefined);
+  useEffect(() => {
+    if (!trusted) return;
+    if (current === undefined) {
+      if (shown !== undefined) setShown(undefined);
+    } else if (current.id !== shown?.id) {
+      setShown(current);
+    }
+  }, [current, trusted, shown]);
+  const displayed = !trusted && shown?.action.task_id === taskId ? shown : current;
+  // A failed list read, while connected, is said here whether or not a card is shown, and offers a check again.
+  const notice =
+    queue.status === "error" && snapshot.status === "connected" ? (
+      <p aria-live="polite">
+        The pull request approvals for this task could not be checked: {queue.message}{" "}
+        <Button onClick={() => void refresh().catch(() => undefined)}>Check again</Button>
+      </p>
+    ) : null;
+  if (displayed === undefined) {
+    return (
+      <>
+        {notice}
+        {children}
+      </>
+    );
+  }
+  if (snapshot.status !== "connected") {
+    return <p role="status">Not connected to the daemon. The approval is shown again when it reconnects.</p>;
+  }
   return (
     <>
+      {notice}
       <Button variant="quiet" onClick={onBack}>
         ← Review
       </Button>
+      {options.length > 1 && (
+        <div role="group" aria-label="Pull request approvals for this task">
+          {options.map((item, index) => (
+            <Button
+              key={item.id}
+              variant={item.id === displayed.id ? "primary" : "quiet"}
+              aria-pressed={item.id === displayed.id}
+              onClick={() => setPicked(item.id)}
+            >
+              {`Approval ${index + 1} (${item.action.candidate_commit.slice(0, 12)})`}
+            </Button>
+          ))}
+        </div>
+      )}
       <PullRequestCreateCard
-        key={approval.id}
+        key={displayed.id}
         api={connection.api()}
-        approval={approval}
+        approval={displayed}
         session={session}
         approver={snapshot.approver}
       />

@@ -172,3 +172,12 @@ describe("A1b bound candidate policy", () => {
     expect(deliveryPlan(context).request).toBeNull();
   });
 });
+
+describe("pull request approvals are decided in their card", () => {
+  it("the generic screen can neither accept nor reject one", () => {
+    const base = approval({ id: "pr-1", taskId: "t1" });
+    const pr = { ...base, action: { ...base.action, kind: { type: "delivery" as const, kind: "PullRequestCreate" as const } } };
+    expect(rejectBlockers(ctx({ approval: pr })).join(" ")).toMatch(/approval card/);
+    expect(acceptBlockers(ctx({ approval: pr })).join(" ")).toMatch(/approval card/);
+  });
+});
