@@ -661,7 +661,10 @@ fn a_receipt_issued_before_any_push_returns_to_adopted_after_its_wait_and_nothin
     pr.store()
         .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
         .unwrap();
-    assert!(pr.store().issue_handoff_pr(TASK, RUN, 1, None).unwrap());
+    assert!(pr
+        .store()
+        .issue_handoff_pr(TASK, RUN, 1, None, None)
+        .unwrap());
     let pushes = push_marker(&pr);
 
     settle_until_returned(&pr);
@@ -823,7 +826,10 @@ fn a_crash_after_the_issue_and_before_the_push_retries_into_exactly_one_pull_req
         .advance_handoff_receipt(TASK, RUN, 1, HandoffState::Adopted, None)
         .unwrap();
     // The crash: the receipt is pr_pending, and nothing was pushed.
-    assert!(pr.store().issue_handoff_pr(TASK, RUN, 1, None).unwrap());
+    assert!(pr
+        .store()
+        .issue_handoff_pr(TASK, RUN, 1, None, None)
+        .unwrap());
     assert_eq!(pr.remote_head(BRANCH), None);
     settle_until_returned(&pr);
 
@@ -1293,7 +1299,7 @@ fn a_discarded_adopted_receipt_fails_on_the_landing_pass_while_its_replacement_i
 }
 
 #[test]
-fn a_discarded_pr_pending_receipt_is_left_for_reconciliation() {
+fn a_discard_is_refused_while_a_pr_pending_create_is_unresolved() {
     let pr = ready();
     let approval = pr.request_and_grant();
     pr.github
@@ -1304,8 +1310,15 @@ fn a_discarded_pr_pending_receipt_is_left_for_reconciliation() {
         Some(HandoffState::PrPending)
     );
 
-    pr.api.pr_create_pending();
+    let refused = pr.store().discard_task_candidate(TASK);
 
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_discarded(TASK).unwrap());
     assert_eq!(
         pr.receipt().map(|receipt| receipt.state),
         Some(HandoffState::PrPending)
@@ -1313,7 +1326,7 @@ fn a_discarded_pr_pending_receipt_is_left_for_reconciliation() {
 }
 
 #[test]
-fn a_discarded_returned_receipt_is_left_adopted_for_reconciliation() {
+fn a_discard_is_refused_while_a_returned_create_is_unresolved() {
     let pr = ready();
     let approval = pr.request_and_grant();
     pr.github
@@ -1321,8 +1334,15 @@ fn a_discarded_returned_receipt_is_left_adopted_for_reconciliation() {
     assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
     settle_until_returned(&pr);
 
-    pr.api.pr_create_pending();
+    let refused = pr.store().discard_task_candidate(TASK);
 
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_discarded(TASK).unwrap());
     assert_eq!(
         pr.receipt().map(|receipt| receipt.state),
         Some(HandoffState::Adopted)

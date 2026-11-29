@@ -34,6 +34,9 @@ pub enum ArchiveError {
     /// A task named for archiving has a committed candidate that is not merged, not delivered
     /// as a pull request or a local review ref, and not discarded by the user (DPES-1108).
     UnlandedWork,
+    /// A pull request create for the task may have pushed and has not settled, so the candidate cannot be
+    /// discarded yet.
+    CreateUnresolved,
 }
 
 impl fmt::Display for ArchiveError {
@@ -45,6 +48,7 @@ impl fmt::Display for ArchiveError {
             Self::UnlandedWork => {
                 "a task has committed work that is not delivered and was not discarded"
             }
+            Self::CreateUnresolved => "a pull request create for the task is still unresolved",
         })
     }
 }
