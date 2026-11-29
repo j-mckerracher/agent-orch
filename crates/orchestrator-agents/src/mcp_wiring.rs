@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 pub const MCP_SERVER_NAME: &str = "mcao";
 
 /// The three read-only tools the server offers.
-pub const MCP_TOOLS: [&str; 7] = [
+pub const MCP_TOOLS: [&str; 8] = [
     "task_detail",
     "session_events",
     "task_report",
@@ -20,6 +20,7 @@ pub const MCP_TOOLS: [&str; 7] = [
     "projects_list",
     "workstreams_list",
     "reports_list",
+    "conversation_messages",
 ];
 
 /// What a CLI needs to start the relay. Debug redacts the environment values.
@@ -168,7 +169,8 @@ mod tests {
                 "mcp__mcao__tasks_list",
                 "mcp__mcao__projects_list",
                 "mcp__mcao__workstreams_list",
-                "mcp__mcao__reports_list"
+                "mcp__mcao__reports_list",
+                "mcp__mcao__conversation_messages"
             ]
         );
     }
@@ -184,7 +186,8 @@ mod tests {
                 "mcao(tasks_list)",
                 "mcao(projects_list)",
                 "mcao(workstreams_list)",
-                "mcao(reports_list)"
+                "mcao(reports_list)",
+                "mcao(conversation_messages)"
             ]
         );
     }

@@ -692,7 +692,9 @@ fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
 
     // Global turn gets global rules + global user directive, NOT workstream-local directive.
     let global_rules =
-        super::conversation_runtime::turn_rules(&api.store, &ConversationTarget::Global).unwrap();
+        super::conversation_runtime::turn_rules(&api.store, &ConversationTarget::Global)
+            .unwrap()
+            .unwrap();
     assert!(global_rules.contains("Always keep PRs under 300 lines."));
     assert!(global_rules.contains("[no-force-push] Never force-push main."));
     assert!(!global_rules.contains("Prefer boring synchronous code."));
@@ -702,6 +704,7 @@ fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
         &api.store,
         &ConversationTarget::Workstream(ws.clone()),
     )
+    .unwrap()
     .unwrap();
     assert!(ws_rules.contains("Always keep PRs under 300 lines."));
     assert!(ws_rules.contains("Run cargo clippy before finishing."));
@@ -723,6 +726,7 @@ fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
     .unwrap();
     let ws_rules_after =
         super::conversation_runtime::turn_rules(&api.store, &ConversationTarget::Workstream(ws))
+            .unwrap()
             .unwrap();
     assert!(!ws_rules_after.contains("Prefer boring synchronous code."));
 }

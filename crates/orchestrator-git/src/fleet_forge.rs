@@ -7,8 +7,8 @@
 //!    pin normalized `{provider, host, repository, number}` and refuse malformed/mismatched heads.
 
 use std::path::Path;
-use std::process::Command;
 
+use crate::git::git_bytes;
 /// Outcome of attempting to fast-forward a project's managed clone after a verified merge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManagedRefreshOutcome {
@@ -21,22 +21,9 @@ pub enum ManagedRefreshOutcome {
 }
 
 fn run_git(repo: &Path, args: &[&str]) -> Result<String, &'static str> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .map_err(|_| "git_exec_failed")?;
-    if !output.status.success() {
-        return Err("git_command_failed");
-    }
-    String::from_utf8(output.stdout)
-        .map(|s| s.trim().to_owned())
-        .map_err(|_| "git_output_non_utf8")
+    let out = git_bytes("fleet_forge", repo, args).map_err(|_| "git_failed")?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
-
-/// Refreshes an enrolled managed clone by fetching `origin` and fast-forwarding `default_branch`
-/// strictly when clean, checked out on `default_branch`, and ancestor of `origin/<default_branch>`.
 pub fn fast_forward_managed_checkout(
     repo: &Path,
     managed_checkout: bool,
@@ -81,18 +68,16 @@ pub fn fast_forward_managed_checkout(
     }
     let remote_ref = format!("refs/remotes/origin/{default_branch}");
     // 4. Verify current HEAD is an ancestor of remote_ref (never reset or diverge).
-    let ancestor = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["merge-base", "--is-ancestor", "HEAD", &remote_ref])
-        .status();
-    match ancestor {
-        Ok(s) if s.success() => {}
-        _ => {
-            return ManagedRefreshOutcome::Blocked {
-                reason: "diverged_checkout",
-            };
-        }
+    if git_bytes(
+        "fleet_forge_merge_base",
+        repo,
+        ["merge-base", "--is-ancestor", "HEAD", &remote_ref],
+    )
+    .is_err()
+    {
+        return ManagedRefreshOutcome::Blocked {
+            reason: "diverged_checkout",
+        };
     }
     // 5. Fast-forward only.
     if run_git(repo, &["merge", "--ff-only", &remote_ref]).is_err() {

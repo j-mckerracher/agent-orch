@@ -12,7 +12,7 @@ CREATE TABLE routed_requests_new (
     target_id TEXT NOT NULL CHECK (length(target_id) > 0),
     project_id TEXT REFERENCES projects(id),
     work TEXT NOT NULL CHECK (length(trim(work)) > 0 AND length(work) <= 4096),
-    origin_proposal_id TEXT NOT NULL CHECK (length(origin_proposal_id) BETWEEN 1 AND 128),
+    origin_proposal_id TEXT NOT NULL UNIQUE CHECK (length(origin_proposal_id) BETWEEN 1 AND 128),
     woken INTEGER NOT NULL DEFAULT 0 CHECK (woken IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK ((target_kind = 'project') = (project_id IS NOT NULL)),
@@ -34,9 +34,10 @@ CREATE TABLE coordinator_reports_new (
          'question_raised', 'question_answered', 'merged', 'answer', 'caveat', 'blocked')),
     request_id TEXT REFERENCES routed_requests_new(id),
     task_id TEXT REFERENCES tasks(id),
-    report_key TEXT CHECK (report_key IS NULL OR length(report_key) BETWEEN 1 AND 128),
+    report_key TEXT CHECK (report_key IS NULL OR (length(report_key) BETWEEN 1 AND 64
+        AND report_key NOT GLOB '*[^a-z0-9-]*')),
     note TEXT CHECK (note IS NULL OR (length(trim(note)) > 0 AND length(note) <= 1024)),
-    origin_proposal_id TEXT CHECK (origin_proposal_id IS NULL
+    origin_proposal_id TEXT UNIQUE CHECK (origin_proposal_id IS NULL
         OR length(origin_proposal_id) BETWEEN 1 AND 128),
     woken INTEGER NOT NULL DEFAULT 0 CHECK (woken IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -175,7 +176,9 @@ BEFORE UPDATE OF state ON workstreams
 WHEN NEW.state = 'archived' AND OLD.state <> 'archived' AND (
     EXISTS (SELECT 1 FROM workstream_tasks wt
         JOIN tasks t ON t.id = wt.task_id
+        JOIN routed_requests r ON r.id = t.routed_request_id
         WHERE wt.workstream_id = NEW.id
+          AND r.target_kind = 'workstream' AND r.target_id = NEW.id
           AND t.state IN ('"Created"', '"Queued"', '"Running"', '"Waiting"', '"Verifying"'))
     OR EXISTS (SELECT 1 FROM routed_requests r
         WHERE r.target_kind = 'workstream' AND r.target_id = NEW.id

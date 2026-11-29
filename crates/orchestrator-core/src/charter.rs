@@ -48,11 +48,11 @@ with its id (r-...). Put that id in the request field of every task.propose made
 the request is done, or cannot be done, send coordinator.report with verb answer, that request \
 id and a short answer. A request stays open until you answer it.";
 
-const PARENT_CHANNEL: &str = "Parent channel: the global orchestrator never reads this \
-conversation. The app itself tells it when your tasks are ready, finish, fail or wait, when a \
-question is raised or answered, and when work merges. Add only judgment, with \
-coordinator.report: answer (needs request), caveat, or blocked (a blocker of your own). Keep \
-the note short and factual.";
+const PARENT_CHANNEL: &str = "Parent channel: the global orchestrator tracks your work \
+through durable facts and reports, not by polling your chat. The app itself tells it when your \
+tasks are ready, finish, fail or wait, when a question is raised or answered, and when work \
+merges. Add only judgment, with coordinator.report: answer (needs request), caveat, or blocked \
+(a blocker of your own). Keep the note short and factual.";
 
 const USER: &str = "The user: a message from the user in this conversation is authoritative. \
 Answer it here.";
@@ -216,6 +216,7 @@ fn is_text(text: &str, max_bytes: usize) -> bool {
 fn one_line(text: &str, max: usize) -> String {
     let flat = text
         .chars()
+        .filter(|&c| !is_disallowed_objective_char(c) || c.is_control())
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
@@ -257,7 +258,7 @@ mod tests {
         }
         assert!(charter.contains("Never start a survey, an audit or a cleanup on your own."));
         assert!(charter.contains("An empty queue is a resting state"));
-        assert!(charter.contains("never reads this conversation"));
+        assert!(charter.contains("tracks your work through durable facts and reports"));
         assert!(charter.contains("A request stays open until you answer it."));
         assert!(charter.contains("persistent and have no final state"));
         assert!(!charter.to_lowercase().contains("captain"));

@@ -559,7 +559,10 @@ pub(crate) fn full_turn_working_dir(
 
 /// Resolves and renders user-defined rules (global + relevant project rules + user-written
 /// standing directives) for one turn (firstmate cutover step 4).
-pub(crate) fn turn_rules(store: &SqliteStore, target: &ConversationTarget) -> Option<String> {
+pub(crate) fn turn_rules(
+    store: &SqliteStore,
+    target: &ConversationTarget,
+) -> Result<Option<String>, orchestrator_store::StoreError> {
     let global = store
         .orchestrator_settings()
         .ok()
@@ -603,19 +606,16 @@ pub(crate) fn turn_rules(store: &SqliteStore, target: &ConversationTarget) -> Op
     };
     // Include user-written standing preferences (shared + local scope) so explicit user
     // directives are always enforced outside APP STATE on every relevant turn, while
-    // orchestrator-written preferences remain data in APP STATE.
-    let directives: Vec<(String, String)> = store
-        .conversation_memory(target)
-        .ok()
-        .map(|mem| {
-            mem.shared
-                .into_iter()
-                .chain(mem.local)
-                .filter(|entry| entry.written_by == orchestrator_store::MemoryWriter::User)
-                .map(|entry| (entry.key, entry.text))
-                .collect()
-        })
-        .unwrap_or_default();
+    // orchestrator-written preferences remain data in APP STATE. Propagate read errors
+    // so a turn never launches silently without standing constraints.
+    let mem = store.conversation_memory(target)?;
+    let directives: Vec<(String, String)> = mem
+        .shared
+        .into_iter()
+        .chain(mem.local)
+        .filter(|entry| entry.written_by == orchestrator_store::MemoryWriter::User)
+        .map(|entry| (entry.key, entry.text))
+        .collect();
     let project_refs: Vec<(&str, &str)> = projects
         .iter()
         .map(|(label, rules)| (label.as_str(), rules.as_str()))
@@ -624,7 +624,11 @@ pub(crate) fn turn_rules(store: &SqliteStore, target: &ConversationTarget) -> Op
         .iter()
         .map(|(key, text)| (key.as_str(), text.as_str()))
         .collect();
-    orchestrator_core::rules::render_all(global.as_deref(), &project_refs, &directive_refs)
+    Ok(orchestrator_core::rules::render_all(
+        global.as_deref(),
+        &project_refs,
+        &directive_refs,
+    ))
 }
 
 /// The reply channel for one turn. Cloneable and safe to use from any thread.
@@ -1521,6 +1525,9 @@ impl ConversationService {
         let tier = mode
             .as_ref()
             .map_or(PermissionLevel::Restricted, |mode| mode.tier);
+        let Ok(rules) = turn_rules(&self.shared.store, target) else {
+            return Some(RuntimeFailure::Failed);
+        };
         let request = TurnRequest {
             target: target.clone(),
             text: text.to_owned(),
@@ -1563,7 +1570,7 @@ impl ConversationService {
                 }
                 ConversationTarget::Global => None,
             },
-            rules: turn_rules(&self.shared.store, target),
+            rules,
             working_dir: (tier == PermissionLevel::Full)
                 .then(|| full_turn_working_dir(&self.shared.store, target))
                 .flatten(),

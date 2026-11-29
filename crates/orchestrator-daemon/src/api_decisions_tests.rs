@@ -212,7 +212,12 @@ fn cutover_03_deliver_orders_pause_on_conflicts_and_resolve_in_both_scopes() {
 
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
-    let task = submit_queued(&api, "s-cutover-03", "Build feature");
+    let task = super::actions_task_tests::submit_queued_at(
+        &api,
+        "s-cutover-03",
+        "Build feature",
+        Some("restricted"),
+    );
     api.store
         .create_workstream(&Workstream::new("ws-03", "WS 03", "").unwrap(), "user")
         .unwrap();

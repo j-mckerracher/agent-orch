@@ -2020,8 +2020,10 @@ impl DaemonApi {
     }
 
     /// Recovers a live or stalled worker without discarding its worktree or uncommitted
-    /// changes (firstmate cutover step 5): parks the running attempt into `Waiting` (preserving
-    /// worktree + session) and queues a recovery instruction if provided, waking resume.
+    /// changes (firstmate cutover step 5): rejects agents that cannot resume at their current
+    /// permission level before touching process/task state, queues the recovery instruction, and
+    /// requests an interrupt through the executor when live (or parks directly when no executor
+    /// owns the task in store-only mode).
     fn recover_task(&self, params: Value) -> Result<Value, RpcError> {
         let request: UserMessageParams = parse_params(params)?;
         let key = request.idempotency_key.clone();
@@ -2036,10 +2038,39 @@ impl DaemonApi {
                 if task.state != TaskState::Running && task.state != TaskState::Waiting {
                     return Err(RpcError::Conflict);
                 }
+                if orchestrator_agents::resume_refusal(
+                    &task.contract.agent,
+                    task.contract.permission,
+                )
+                .is_some()
+                {
+                    return Err(RpcError::Conflict);
+                }
                 let mut parked = false;
                 if task.state == TaskState::Running {
                     if let Some(executor) = &self.executor {
-                        let _ = executor.interrupt_task(&request.task_id);
+                        self.store
+                            .queue_message(
+                                &request.task_id,
+                                &request.idempotency_key,
+                                &request.text,
+                                MessageAuthor::User,
+                                false,
+                            )
+                            .map_err(map_wait_error)?;
+                        executor.interrupt_task(&request.task_id)?;
+                        self.wake_resumes();
+                        let workspaces = self
+                            .store
+                            .workspaces_for_task(&request.task_id)
+                            .map_err(map_store_error)?;
+                        return Ok(json!({
+                            "task_id": request.task_id,
+                            "recovered": true,
+                            "parked_from_running": false,
+                            "interrupt_requested": true,
+                            "preserved_workspaces": workspaces.len(),
+                        }));
                     }
                     let attempt_id = task
                         .attempts

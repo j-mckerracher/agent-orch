@@ -359,7 +359,10 @@ impl DaemonApi {
                     .map(|(_, count)| *count)
                     .sum()
             });
-        let open_requests = requests.iter().filter(|request| !request.answered).count();
+        let open_requests = self
+            .store
+            .open_routed_request_count(&target)
+            .map_err(map_store_error)?;
         Ok(json!({
             "scope_sentence": (!ws.summary.trim().is_empty()).then_some(ws.summary),
             "open_tasks": open_tasks,

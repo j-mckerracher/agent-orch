@@ -872,8 +872,7 @@ impl Turn<'_> {
         let mut entries = page.entries;
         let more = entries.len() > limit;
         entries.truncate(limit);
-        let next = entries.last().map_or(after, |entry| entry.sequence);
-        let rows: Vec<Value> = entries
+        let mut rows: Vec<Value> = entries
             .into_iter()
             .filter(|entry| {
                 matches!(
@@ -901,7 +900,21 @@ impl Turn<'_> {
                 })
             })
             .collect();
-        let mut body = cut_list("messages", rows);
+        let last_fetched_seq = rows
+            .last()
+            .and_then(|row| row["sequence"].as_i64())
+            .unwrap_or(after);
+        let mut body = cut_list("messages", std::mem::take(&mut rows));
+        let byte_truncated = body["truncated"].as_bool().unwrap_or(false);
+        let next = if byte_truncated {
+            body["messages"]
+                .as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|row| row["sequence"].as_i64())
+                .unwrap_or(after)
+        } else {
+            last_fetched_seq
+        };
         if let Some(obj) = body.as_object_mut() {
             obj.insert(
                 "target_kind".to_owned(),
@@ -910,7 +923,7 @@ impl Turn<'_> {
             if let Some(id) = target_id {
                 obj.insert("target_id".to_owned(), Value::String(id.to_owned()));
             }
-            obj.insert("more".to_owned(), Value::Bool(more));
+            obj.insert("more".to_owned(), Value::Bool(more || byte_truncated));
             obj.insert("next_after_sequence".to_owned(), Value::Number(next.into()));
             obj.insert(
                 "latest_sequence".to_owned(),

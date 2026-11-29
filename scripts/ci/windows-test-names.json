@@ -1922,7 +1922,7 @@
    "a_wait_parks_session_attempt_and_task_together_and_raises_the_workers_questions",
    "a_waiting_task_cancels_without_an_owner_and_is_not_archived_while_it_waits",
    "a_reconcile_is_a_reply_and_a_question_on_a_running_task_queues_none",
-   "a_message_is_taken_only_by_a_waiting_task_and_only_up_to_the_queue",
+   "a_message_is_taken_by_a_waiting_or_running_task_and_only_up_to_the_queue",
    "the_users_messages_are_their_own_and_queue_apart_from_the_orchestrators",
    "a_waiting_task_is_neither_running_work_nor_a_stall_and_its_note_reaches_the_wake_facts",
    "a_waiting_task_that_cannot_resume_fails_with_its_reason",

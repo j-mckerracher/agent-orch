@@ -141,28 +141,41 @@ impl SqliteStore {
         })
     }
 
-    /// True if the task has a stored report whose inventory is missing or invalidated by a newer
-    /// report digest or a newer linked question.
+    /// True if an `Investigate` (scout) task has a stored report with open (active) linked
+    /// questions or an existing inventory that was invalidated by a newer report digest or
+    /// newer linked question. Non-scout tasks and scouts whose questions are all answered/reconciled
+    /// with no invalidated inventory are not blocked from archiving.
     pub fn report_needs_current_inventory(&self, task_id: &str) -> Result<bool, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
-            let body: Option<String> =
-                sqlx::query_scalar("SELECT body FROM task_reports WHERE task_id = ?")
-                    .bind(&task_id)
-                    .fetch_optional(&pool)
-                    .await?;
-            let Some(body) = body else {
+            let row: Option<(String, String)> = sqlx::query_as(
+                "SELECT r.body, t.contract_json \
+                 FROM task_reports r JOIN tasks t ON t.id = r.task_id \
+                 WHERE r.task_id = ?",
+            )
+            .bind(&task_id)
+            .fetch_optional(&pool)
+            .await?;
+            let Some((body, contract_json)) = row else {
                 return Ok(false);
             };
+            let is_scout = serde_json::from_str::<orchestrator_core::contract::TaskContract>(
+                &contract_json,
+            )
+            .is_ok_and(|c| c.kind == orchestrator_core::contract::TaskKind::Investigate);
+            if !is_scout {
+                return Ok(false);
+            }
             let current_digest = sha256_hex(&body);
-            let linked_rows: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT id, rowid FROM decision_holds WHERE subject_kind = 'question' AND subject_id = ?",
+            let linked_rows: Vec<(String, i64, String)> = sqlx::query_as(
+                "SELECT id, rowid, state FROM decision_holds WHERE subject_kind = 'question' AND subject_id = ?",
             )
             .bind(&task_id)
             .fetch_all(&pool)
             .await?;
-            let expected: BTreeSet<String> = linked_rows.iter().map(|(id, _)| id.clone()).collect();
-            let max_gen = linked_rows.iter().map(|(_, rowid)| *rowid).max().unwrap_or(0);
+            let expected: BTreeSet<String> = linked_rows.iter().map(|(id, _, _)| id.clone()).collect();
+            let max_gen = linked_rows.iter().map(|(_, rowid, _)| *rowid).max().unwrap_or(0);
+            let has_open_question = linked_rows.iter().any(|(_, _, state)| state == "active");
             let inv: Option<(String, String, i64)> = sqlx::query_as(
                 "SELECT report_digest, decision_ids_json, question_generation FROM report_inventories WHERE task_id = ?",
             )
@@ -170,8 +183,9 @@ impl SqliteStore {
             .fetch_optional(&pool)
             .await?;
             let Some((stored_digest, ids_json, stored_gen)) = inv else {
-                // Only block when there are linked decisions or an unattested scout report with decisions.
-                return Ok(!expected.is_empty());
+                // Only require explicit attestation when the scout still has active open questions;
+                // answered/reconciled scouts without an inventory are not permanently blocked.
+                return Ok(has_open_question);
             };
             let stored_ids: BTreeSet<String> = serde_json::from_str::<Vec<String>>(&ids_json)
                 .unwrap_or_default()

@@ -1192,22 +1192,31 @@ impl ClaudeCodeAdapter {
                 }
                 args
             }
-            PermissionLevel::Full => [
-                "-p",
-                objective,
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--permission-mode",
-                "bypassPermissions",
-                "--permission-prompts",
-                "none",
-                "--allow-dangerously-skip-permissions",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            PermissionLevel::Full => {
+                let mut args: Vec<String> = [
+                    "-p",
+                    objective,
+                    "--verbose",
+                    "--output-format",
+                    "stream-json",
+                    "--include-partial-messages",
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--permission-prompts",
+                    "none",
+                    "--allow-dangerously-skip-permissions",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+                if !cli_guard.denied_clis.is_empty() {
+                    args.push("--disallowedTools".into());
+                    for cli in &cli_guard.denied_clis {
+                        args.push(format!("Bash({cli} *)"));
+                    }
+                }
+                args
+            }
         };
         if let Some(agent) = agent {
             args.push("--plugin-dir".into());
@@ -1264,15 +1273,7 @@ impl ClaudeCodeAdapter {
         effort: Option<&str>,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(
-            mode,
-            prompt,
-            instructions,
-            model,
-            effort,
-            None,
-            cli_guard,
-        )
+        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, cli_guard)
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -2393,7 +2394,13 @@ mod tests {
             flags: Vec::new(),
         };
         assert_eq!(
-            ClaudeCodeAdapter::args_for_session(&extended, None, None, None, &CliGuardProjection::default()),
+            ClaudeCodeAdapter::args_for_session(
+                &extended,
+                None,
+                None,
+                None,
+                &CliGuardProjection::default()
+            ),
             None
         );
     }

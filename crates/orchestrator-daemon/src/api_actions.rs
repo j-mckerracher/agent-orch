@@ -288,6 +288,7 @@ struct AskParams {
 struct MessageParams {
     task_id: String,
     text: String,
+    scope: String,
     idempotency_key: String,
 }
 
@@ -490,26 +491,44 @@ impl Execution {
                 .map_err(ActionError::from),
             Self::MessageTask(request) => {
                 let task = api.store.get(&request.task_id)?;
-                // Firstmate cutover step 3: if a different author already has an undelivered
-                // order on this task, do not silently overwrite or race — pause behind an open
-                // decision question so the user resolves the conflict once.
-                if api.store.has_conflicting_undelivered_order(
-                    &request.task_id,
-                    MessageAuthor::Orchestrator,
-                )? {
+                if task.state == TaskState::Running
+                    && orchestrator_agents::resume_refusal(
+                        &task.contract.agent,
+                        task.contract.permission,
+                    )
+                    .is_some()
+                {
+                    return Err(RpcError::Conflict.into());
+                }
+                // Firstmate cutover step 3: if any undelivered order is already queued on this
+                // task from a different source (user or another supervisor), do not silently
+                // overwrite or race — pause behind an open decision question quoting both orders
+                // and interrupt a live worker so work stops until the user resolves it once.
+                let pending = api.store.pending_replies(&request.task_id)?;
+                if let Some(existing) = pending.iter().find(|reply| {
+                    matches!(
+                        reply.kind,
+                        orchestrator_store::ReplyKind::Message
+                            | orchestrator_store::ReplyKind::UserMessage
+                    )
+                }) {
+                    if task.state == TaskState::Running {
+                        if let Some(executor) = &api.executor {
+                            executor.interrupt_task(&request.task_id)?;
+                        }
+                    }
                     let qid = question_id(&format!("conflict:{}", request.idempotency_key));
+                    let existing_excerpt: String = existing.text.chars().take(120).collect();
+                    let incoming_excerpt: String = request.text.chars().take(120).collect();
                     let raised = api
                         .ask_inner(
                             &qid,
                             &request.task_id,
                             &format!(
-                                "Conflicting order for task {}: another pending order is already queued. Which instruction should apply?",
-                                request.task_id
+                                "Conflicting orders for task {} (from {}): existing \"{}\" vs incoming \"{}\". Reply with the instruction to apply.",
+                                request.task_id, request.scope, existing_excerpt, incoming_excerpt
                             ),
-                            &[
-                                "Keep existing pending order".to_owned(),
-                                "Apply new coordinator order".to_owned(),
-                            ],
+                            &[existing.text.clone(), request.text.clone()],
                             Some("order-conflict"),
                         )
                         .map_err(ActionError::from)?;
@@ -2017,6 +2036,7 @@ impl DaemonApi {
             Action::TaskMessage(message) => Execution::MessageTask(MessageParams {
                 task_id: message.task_id,
                 text: message.text,
+                scope: proposal.scope.clone(),
                 idempotency_key: key,
             }),
             Action::MemorySet(set) => {

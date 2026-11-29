@@ -1575,17 +1575,7 @@ impl Inner {
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
         let early: Vec<_> = early.iter().map(reply_for_worker).collect();
-        let cli_role = if task.contract.kind == TaskKind::Investigate {
-            CliRole::Reviewer
-        } else {
-            CliRole::Worker
-        };
-        let cli_guard = cli_guard_for_launch(
-            store,
-            cli_role,
-            job.permission,
-            Some(&crate::api::project_code(&job.project_id)),
-        );
+        let cli_guard = cli_guard_for_task_launch(store, &job);
         // The agent launches with the brief, never the bare objective (DPES-1108).
         job.objective = orchestrator_core::brief::render(
             &task.contract,
@@ -2198,6 +2188,17 @@ pub(crate) fn cli_guard_for_launch(
     CliGuardPolicy::default().project_for_role(role, &grants, effective_project, now)
 }
 
+/// Task launches (both `Implement` and `Investigate`/scout) run as `CliRole::Worker` so explicit
+/// user grants reach scouts; `CliRole::Reviewer` is reserved for independent verification reviews.
+fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjection {
+    cli_guard_for_launch(
+        store,
+        CliRole::Worker,
+        job.permission,
+        Some(&crate::api::project_code(&job.project_id)),
+    )
+}
+
 /// The program and argument vector the daemon launches for `agent`, or `None`
 /// when the agent has no daemon launcher, or cannot resume `channel`'s session at
 /// `permission`. Shared by the launch and by the submit-time command-line check so the two
@@ -2600,20 +2601,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
         return Ok(());
     };
-    let cli_role = if store
-        .get(&job.task_id)
-        .is_ok_and(|task| task.contract.kind == TaskKind::Investigate)
-    {
-        CliRole::Reviewer
-    } else {
-        CliRole::Worker
-    };
-    let cli_guard = cli_guard_for_launch(
-        store,
-        cli_role,
-        job.permission,
-        Some(&crate::api::project_code(&job.project_id)),
-    );
+    let cli_guard = cli_guard_for_task_launch(store, job);
     let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow), &cli_guard)
         .await
     {

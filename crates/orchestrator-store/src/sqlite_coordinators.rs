@@ -359,7 +359,10 @@ pub(crate) async fn workstream_has_open_work(
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM workstream_tasks wt \
                           JOIN tasks t ON t.id = wt.task_id \
-                          WHERE wt.workstream_id = ?1 AND t.state IN {OPEN_TASK_STATES}) \
+                          JOIN routed_requests r ON r.id = t.routed_request_id \
+                          WHERE wt.workstream_id = ?1 \
+                            AND r.target_kind = 'workstream' AND r.target_id = ?1 \
+                            AND t.state IN {OPEN_TASK_STATES}) \
              OR EXISTS (SELECT 1 FROM routed_requests r \
                           WHERE r.target_kind = 'workstream' AND r.target_id = ?1 \
                           AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
@@ -649,22 +652,46 @@ impl SqliteStore {
     ) -> Result<Option<(CoordinatorTarget, Option<String>)>, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
-            let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            let row: Option<(
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            )> = sqlx::query_as(
                 "SELECT ws.workstream_id, \
                         (SELECT cs.project_id FROM coordinator_scopes cs \
                           WHERE cs.project_id = t.coordinator_project_id AND cs.removed = 0), \
-                        t.routed_request_id \
-                 FROM tasks t LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
+                        t.routed_request_id, \
+                        r.target_kind, \
+                        r.target_id \
+                 FROM tasks t \
+                 LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
+                 LEFT JOIN routed_requests r ON r.id = t.routed_request_id \
                  WHERE t.id = ?",
             )
             .bind(&task_id)
             .fetch_optional(&pool)
             .await?;
-            Ok(row.and_then(|(ws, proj, req)| match (ws, proj) {
-                (Some(ws_id), _) => Some((CoordinatorTarget::Workstream(ws_id), req)),
-                (None, Some(proj_id)) => Some((CoordinatorTarget::Project(proj_id), req)),
-                (None, None) => None,
-            }))
+            Ok(
+                row.and_then(|(ws, proj, req, req_kind, req_target)| match (ws, proj) {
+                    (Some(ws_id), _) => {
+                        let matching_req = (req_kind.as_deref() == Some("workstream")
+                            && req_target.as_deref() == Some(ws_id.as_str()))
+                        .then_some(req)
+                        .flatten();
+                        Some((CoordinatorTarget::Workstream(ws_id), matching_req))
+                    }
+                    (None, Some(proj_id)) => {
+                        let matching_req = (req_kind.as_deref() == Some("project")
+                            && req_target.as_deref() == Some(proj_id.as_str()))
+                        .then_some(req)
+                        .flatten();
+                        Some((CoordinatorTarget::Project(proj_id), matching_req))
+                    }
+                    (None, None) => None,
+                }),
+            )
         })
     }
 
@@ -703,7 +730,10 @@ impl SqliteStore {
                     CoordinatorTarget::Project(project_id) => sqlx::query(
                         "INSERT INTO coordinator_reports \
                          (id, target_kind, target_id, project_id, author, verb, request_id, task_id, report_key) \
-                         SELECT ?, 'project', t.coordinator_project_id, t.coordinator_project_id, 'daemon', ?, t.routed_request_id, t.id, ? \
+                         SELECT ?, 'project', t.coordinator_project_id, t.coordinator_project_id, 'daemon', ?, \
+                                (SELECT r.id FROM routed_requests r WHERE r.id = t.routed_request_id \
+                                   AND r.target_kind = 'project' AND r.target_id = t.coordinator_project_id), \
+                                t.id, ? \
                          FROM tasks t WHERE t.id = ? AND t.coordinator_project_id = ? \
                            AND NOT EXISTS (SELECT 1 FROM workstream_tasks wt WHERE wt.task_id = t.id) \
                          ON CONFLICT DO NOTHING",
@@ -718,7 +748,10 @@ impl SqliteStore {
                     CoordinatorTarget::Workstream(workstream_id) => sqlx::query(
                         "INSERT INTO coordinator_reports \
                          (id, target_kind, target_id, project_id, author, verb, request_id, task_id, report_key) \
-                         SELECT ?, 'workstream', wt.workstream_id, NULL, 'daemon', ?, t.routed_request_id, t.id, ? \
+                         SELECT ?, 'workstream', wt.workstream_id, NULL, 'daemon', ?, \
+                                (SELECT r.id FROM routed_requests r WHERE r.id = t.routed_request_id \
+                                   AND r.target_kind = 'workstream' AND r.target_id = wt.workstream_id), \
+                                t.id, ? \
                          FROM tasks t JOIN workstream_tasks wt ON wt.task_id = t.id \
                          WHERE t.id = ? AND wt.workstream_id = ? \
                          ON CONFLICT DO NOTHING",
@@ -1001,6 +1034,50 @@ impl SqliteStore {
                         open_requests: count("open_requests")?,
                     })
                 })
+                .collect()
+        })
+    }
+
+    /// Total unanswered routed requests for `target` across all rows (not bounded by display limit).
+    pub fn open_routed_request_count(
+        &self,
+        target: &CoordinatorTarget,
+    ) -> Result<usize, StoreError> {
+        let kind = target.kind().to_owned();
+        let id = target.id().to_owned();
+        self.call(move |pool| async move {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM routed_requests r \
+                 WHERE r.target_kind = ? AND r.target_id = ? \
+                   AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
+                                   WHERE c.request_id = r.id AND c.verb = 'answer')",
+            )
+            .bind(&kind)
+            .bind(&id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(usize::try_from(count).unwrap_or(0))
+        })
+    }
+
+    /// Newest coordinator reports across all workstream coordinators, newest first, up to `limit`.
+    pub fn workstream_coordinator_reports(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<CoordinatorReport>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let sql = format!(
+                "SELECT {REPORT_COLUMNS} FROM coordinator_reports \
+                 WHERE target_kind = 'workstream' \
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?"
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(limit)
+                .fetch_all(&pool)
+                .await?
+                .iter()
+                .map(decode_report)
                 .collect()
         })
     }

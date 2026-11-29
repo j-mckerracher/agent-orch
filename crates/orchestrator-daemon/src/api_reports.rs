@@ -154,7 +154,7 @@ impl DaemonApi {
             || {
                 let inv = self
                     .store
-                    .record_report_inventory(&request.task_id, &request.decision_ids, "global")
+                    .record_report_inventory(&request.task_id, &request.decision_ids, "user")
                     .map_err(
                         |error| match orchestrator_store::InventoryError::of(&error) {
                             Some(orchestrator_store::InventoryError::NoReport) => {

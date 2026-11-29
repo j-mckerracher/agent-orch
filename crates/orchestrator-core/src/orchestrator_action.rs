@@ -1864,11 +1864,11 @@ impl Action {
             // The same work routed to the same project again is the same card.
             Self::CoordinatorRoute(route) => {
                 let digest = Sha256::digest(normalize(&route.work).as_bytes());
-                let target = route
-                    .project
-                    .as_deref()
-                    .or(route.workstream_id.as_deref())
-                    .unwrap_or_default();
+                let target = match (route.project.as_deref(), route.workstream_id.as_deref()) {
+                    (Some(project), None) => project.to_owned(),
+                    (None, Some(workstream)) => format!("workstream:{workstream}"),
+                    _ => String::new(),
+                };
                 format!("coordinator.route:{target}:{}", hex(&digest))
             }
             // A request has one answer, so a newer answer replaces a pending one. Other reports
@@ -4790,12 +4790,13 @@ mod coordinator_tests {
             sole_refusal(&block(ROUTE), BlockScope::Workstream("ws-1")),
             Err(BlockError::OutOfScope)
         );
+        assert_eq!(
+            sole_refusal(&block(ANSWER), BlockScope::Global),
+            Err(BlockError::OutOfScope)
+        );
+        assert!(parse_block(&block(ANSWER), BlockScope::Workstream("ws-1")).is_ok());
         for scope in [BlockScope::Global, BlockScope::Workstream("ws-1")] {
-            assert_eq!(
-                sole_refusal(&block(ANSWER), scope),
-                Err(BlockError::OutOfScope)
-            );
-            // Only a coordinator's task serves a routed request.
+            // Only a coordinator's task serves a routed request (workstream tasks must carry workstream_id).
             assert_eq!(
                 sole_refusal(&block(OWN_TASK), scope),
                 Err(BlockError::OutOfScope)
@@ -4880,6 +4881,17 @@ mod coordinator_tests {
             .canonical(None);
         assert!(route.subject.starts_with("coordinator.route:p-3fa9c1d2:"));
         assert!(route.json.contains(r#""work":"Fix the nightly export.""#));
+        let ws_route = parse_block(
+            &block(r#"{"kind":"coordinator.route","workstream_id":"p-3fa9c1d2","work":"Fix the nightly export."}"#),
+            BlockScope::Global,
+        )
+        .unwrap()
+        .actions()[0]
+            .canonical(None);
+        assert!(ws_route
+            .subject
+            .starts_with("coordinator.route:workstream:p-3fa9c1d2:"));
+        assert_ne!(route.subject, ws_route.subject);
     }
 
     #[test]
