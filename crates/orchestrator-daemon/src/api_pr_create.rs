@@ -105,6 +105,8 @@ pub(super) struct PrCreateState {
     default_branches: HashMap<(String, String), (Instant, String)>,
     /// The origin endpoint of each project, read once per landing pass.
     endpoints: HashMap<String, String>,
+    /// Whether the held-sink diagnostic is logged for the current hold, so a hold logs once and a recovery clears it.
+    sink_held_logged: bool,
 }
 
 /// The candidate check an approval was requested for: the commit it names, the base it was checked
@@ -145,6 +147,7 @@ impl DaemonApi {
             .clear();
         // A held sink reads no host and changes no receipt, so the pass settles nothing while it is held.
         let sink = self.require_audit_sink();
+        self.note_sink(sink);
         if sink.is_ok() {
             self.settle_pull_request_receipts(crate::executor::unix_now_ms());
             self.settle_discarded_receipts();
@@ -174,6 +177,33 @@ impl DaemonApi {
                 .request_pull_request_approval(&task_id, &actor, &allowlist, sink)
                 .and_then(|()| self.run_granted_pull_requests(&task_id));
             self.note_outcome(&task_id, outcome);
+        }
+    }
+
+    /// Logs one `audit_sink_unavailable` diagnostic when a required sink starts holding the pass, and clears the mark
+    /// when the sink recovers, so the next hold logs again.
+    fn note_sink(&self, sink: Result<(), Refusal>) {
+        let report = {
+            let mut state = self
+                .pr_create
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match sink {
+                Err(reason) if !state.sink_held_logged => {
+                    state.sink_held_logged = true;
+                    Some(reason)
+                }
+                Err(_) => None,
+                Ok(()) => {
+                    state.sink_held_logged = false;
+                    None
+                }
+            }
+        };
+        if let Some(reason) = report {
+            self.config
+                .diagnostics
+                .warn(LOG, "audit_sink_unavailable", &[("reason", reason)]);
         }
     }
 

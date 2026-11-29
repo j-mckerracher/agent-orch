@@ -1219,6 +1219,31 @@ fn a_held_sink_requests_no_approval_and_reads_no_base_branch() {
 }
 
 #[test]
+fn a_held_sink_logs_once_per_hold_and_again_after_it_recovers() {
+    let mut pr = ready();
+    pr.api.config.diagnostics = orchestrator_diagnostics::Diagnostics::memory();
+    let logged = |p: &Pr| {
+        p.api
+            .config
+            .diagnostics
+            .lines()
+            .iter()
+            .filter(|line| line.contains("\"event\":\"audit_sink_unavailable\""))
+            .count()
+    };
+    write_sink_config(&pr, true, true);
+    pr.api.pr_create_pending();
+    pr.api.pr_create_pending();
+    assert_eq!(logged(&pr), 1);
+
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    write_sink_config(&pr, true, true);
+    pr.api.pr_create_pending();
+    assert_eq!(logged(&pr), 2);
+}
+
+#[test]
 fn an_unheld_sink_requests_the_approval_against_the_remote_default_branch() {
     let pr = ready();
     set_base(&pr.api, pr.project.to_str().unwrap(), None);
