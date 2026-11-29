@@ -361,7 +361,7 @@ fn timeline_excludes_command_summary_and_arbitrary_payload_keys() {
         None,
         "task.note",
         &json!({
-            "reason": "operator note",
+            "reason": "operator_note",
             "prompt": SECRET_MARKER,
             "arbitrary_extra_key": SECRET_MARKER,
         }),
@@ -391,7 +391,7 @@ fn timeline_excludes_command_summary_and_arbitrary_payload_keys() {
         .expect("task.note timeline entry");
     assert_eq!(
         note_entry.detail.get("reason"),
-        Some(&json!("operator note"))
+        Some(&json!("operator_note"))
     );
     assert!(!note_entry.detail.contains_key("prompt"));
     assert!(!note_entry.detail.contains_key("arbitrary_extra_key"));
@@ -530,4 +530,101 @@ fn timeline_keeps_unknown_kinds_with_empty_detail() {
             unknown.detail
         );
     }
+}
+
+#[test]
+fn timeline_keeps_closed_reason_codes_and_drops_free_text() {
+    const FREE_TEXT: &str = "cloud run run-7 ended Failed: quota UNIQUE_FREE_TEXT_MARKER";
+    let (_dir, db_path, store) = new_store();
+    let contract = task_contract(TASK);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
+    for reason in ["unauthorized_actor", FREE_TEXT] {
+        insert_raw_event(
+            &db_path,
+            TASK,
+            None,
+            "task.note",
+            &json!({ "reason": reason }),
+        );
+    }
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let notes: Vec<_> = timeline
+        .iter()
+        .filter(|entry| entry.kind == "task.note")
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes[0].detail.get("reason"),
+        Some(&json!("unauthorized_actor"))
+    );
+    assert!(!notes[1].detail.contains_key("reason"));
+    let serialized = serde_json::to_string(&timeline).expect("serialize timeline");
+    assert!(
+        !serialized.contains("UNIQUE_FREE_TEXT_MARKER"),
+        "free text reason must not appear: {serialized}"
+    );
+}
+
+#[test]
+fn timeline_keeps_only_scalar_metadata_values() {
+    const MARKER: &str = "UNIQUE_NESTED_MARKER_5d1e9a03";
+    let (_dir, db_path, store) = new_store();
+    let contract = task_contract(TASK);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
+    insert_raw_event(
+        &db_path,
+        TASK,
+        None,
+        "task.note",
+        &json!({
+            "reason": {"command_summary": MARKER},
+            "state": ["Running", MARKER],
+            "outcome": "review_ref_created",
+        }),
+    );
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let serialized = serde_json::to_string(&timeline).expect("serialize timeline");
+    assert!(
+        !serialized.contains(MARKER),
+        "nested value must not appear: {serialized}"
+    );
+    let note = timeline
+        .iter()
+        .find(|entry| entry.kind == "task.note")
+        .expect("task.note timeline entry");
+    assert!(!note.detail.contains_key("reason"));
+    assert!(!note.detail.contains_key("state"));
+    assert_eq!(
+        note.detail.get("outcome"),
+        Some(&json!("review_ref_created"))
+    );
+}
+
+#[test]
+fn migrated_session_snapshot_projects_its_state() {
+    let (_dir, db_path, store) = new_store();
+    let contract = task_contract(TASK);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
+    insert_raw_event(
+        &db_path,
+        TASK,
+        None,
+        "session.snapshot",
+        &json!({"state": "Running"}),
+    );
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let snapshot = timeline
+        .iter()
+        .find(|entry| entry.kind == "session.snapshot")
+        .expect("session.snapshot timeline entry");
+    assert_eq!(snapshot.detail.get("state"), Some(&json!("Running")));
 }
