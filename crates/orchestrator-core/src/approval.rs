@@ -232,11 +232,21 @@ impl ApproverAllowlist {
         })
     }
 
-    /// SHA-256 hex over the canonical allowlist: the primary user, then the approved
-    /// identities in sorted order. Any change to who may decide changes the digest.
+    /// SHA-256 hex of the compact JSON `{"user":<id>,"approved":[<sorted ids>]}`. The fields
+    /// serialize in that order whatever serde_json's map type, so a digest stays comparable
+    /// across builds. Any change to who may decide changes the digest.
     pub fn policy_digest(&self) -> String {
-        let canonical = serde_json::json!({ "user": self.user, "approved": self.approved });
-        format!("{:x}", Sha256::digest(canonical.to_string()))
+        #[derive(Serialize)]
+        struct Canonical<'a> {
+            user: &'a str,
+            approved: &'a BTreeSet<String>,
+        }
+        let canonical = serde_json::to_vec(&Canonical {
+            user: &self.user,
+            approved: &self.approved,
+        })
+        .expect("an allowlist of strings serializes to JSON");
+        format!("{:x}", Sha256::digest(canonical))
     }
 
     /// The allowlist entry that admits the actor: the primary user or an approved identity.
@@ -521,6 +531,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(merge).unwrap(),
             serde_json::json!({ "type": "delivery", "kind": "LocalReviewMerge" })
+        );
+    }
+
+    #[test]
+    fn the_policy_digest_encoding_is_pinned() {
+        let allowlist = ApproverAllowlist::new("user-1", ["reviewer-2", "reviewer-1"]).unwrap();
+        assert_eq!(
+            allowlist.policy_digest(),
+            "81f20f169fc542e7a90efa8dde4df6eec06bac00de1cfe4352682dedb1b93ff9"
         );
     }
 }
