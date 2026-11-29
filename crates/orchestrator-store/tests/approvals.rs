@@ -319,6 +319,144 @@ fn approval_state_and_event_roll_back_together() {
     );
 }
 
+/// The payloads of one task's `approval.<event>` journal rows, in journal order.
+fn approval_payloads(store: &SqliteStore, event: &str) -> Vec<serde_json::Value> {
+    store
+        .task_events_after("t1", 0, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.kind == format!("approval.{event}"))
+        .map(|row| row.payload)
+        .collect()
+}
+
+#[test]
+fn decisions_journal_the_allowlist_entry_and_policy_digest_that_admitted_them() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    for id in ["approved-by-user", "approved-by-reviewer", "rejected"] {
+        store
+            .request_approval(id, &delivery_action(12, COMMIT_A), &agent(), &policy)
+            .unwrap();
+    }
+    store
+        .approve_approval("approved-by-user", &user(), &policy)
+        .unwrap();
+    store
+        .approve_approval("approved-by-reviewer", &reviewer(), &policy)
+        .unwrap();
+    store.reject_approval("rejected", &user(), &policy).unwrap();
+
+    let approved = approval_payloads(&store, "approved");
+    assert_eq!(approved.len(), 2);
+    assert_eq!(approved[0]["approval_id"], "approved-by-user");
+    assert_eq!(approved[0]["allowlist_entry"], "user:user-1");
+    assert_eq!(approved[0]["policy_digest"], policy.policy_digest());
+    assert_eq!(approved[1]["approval_id"], "approved-by-reviewer");
+    assert_eq!(approved[1]["allowlist_entry"], "approved:reviewer-1");
+    assert_eq!(approved[1]["policy_digest"], policy.policy_digest());
+
+    let rejected = approval_payloads(&store, "rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["approval_id"], "rejected");
+    assert_eq!(rejected[0]["allowlist_entry"], "user:user-1");
+    assert_eq!(rejected[0]["policy_digest"], policy.policy_digest());
+}
+
+#[test]
+fn a_decision_by_an_actor_off_the_allowlist_journals_refusals_without_authority() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    store
+        .request_approval(
+            "approval-1",
+            &delivery_action(13, COMMIT_A),
+            &agent(),
+            &policy,
+        )
+        .unwrap();
+    let outsider = Actor::User("outsider".into());
+
+    assert_eq!(
+        store.approve_approval("approval-1", &outsider, &policy),
+        Err(ApprovalError::UnauthorizedActor {
+            actor_id: "outsider".into(),
+        })
+    );
+    assert_eq!(
+        store.reject_approval("approval-1", &outsider, &policy),
+        Err(ApprovalError::UnauthorizedActor {
+            actor_id: "outsider".into(),
+        })
+    );
+    assert_eq!(
+        store.get_approval("approval-1").unwrap().state,
+        ApprovalState::Requested
+    );
+    assert!(approval_payloads(&store, "approved").is_empty());
+    assert!(approval_payloads(&store, "rejected").is_empty());
+    let refusals = approval_payloads(&store, "refused");
+    assert_eq!(refusals.len(), 2);
+    for refusal in refusals {
+        assert!(refusal.get("allowlist_entry").is_none());
+        assert!(refusal.get("policy_digest").is_none());
+    }
+}
+
+#[test]
+fn each_decision_records_the_policy_digest_in_force_when_it_was_made() {
+    let (_directory, store) = new_store();
+    let before = allowlist();
+    let widened = ApproverAllowlist::new("user-1", ["reviewer-1", "reviewer-2"]).unwrap();
+    assert_eq!(
+        ApproverAllowlist::new("user-1", ["reviewer-2", "reviewer-1"])
+            .unwrap()
+            .policy_digest(),
+        widened.policy_digest(),
+        "the digest does not depend on the order identities were listed"
+    );
+    assert_ne!(before.policy_digest(), widened.policy_digest());
+    assert_ne!(
+        before.policy_digest(),
+        ApproverAllowlist::new("user-2", ["reviewer-1"])
+            .unwrap()
+            .policy_digest()
+    );
+
+    store
+        .request_approval(
+            "approval-1",
+            &delivery_action(14, COMMIT_A),
+            &agent(),
+            &before,
+        )
+        .unwrap();
+    store
+        .approve_approval("approval-1", &user(), &before)
+        .unwrap();
+    store
+        .request_approval(
+            "approval-2",
+            &delivery_action(14, COMMIT_A),
+            &agent(),
+            &widened,
+        )
+        .unwrap();
+    store
+        .approve_approval(
+            "approval-2",
+            &Actor::Approved("reviewer-2".into()),
+            &widened,
+        )
+        .unwrap();
+
+    let approved = approval_payloads(&store, "approved");
+    assert_eq!(approved.len(), 2);
+    assert_eq!(approved[0]["policy_digest"], before.policy_digest());
+    assert_eq!(approved[1]["policy_digest"], widened.policy_digest());
+    assert_eq!(approved[1]["allowlist_entry"], "approved:reviewer-2");
+}
+
 fn create_failure_trigger(path: &std::path::Path) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

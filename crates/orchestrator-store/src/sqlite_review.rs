@@ -273,9 +273,12 @@ impl SqliteStore {
     ) -> Result<Approval, ReviewError> {
         validate_approval_id(id)?;
         validate_actor(actor)?;
-        if let Err(error) = authorize_decision(actor, allowlist) {
-            return Err(journal_decision_refusal_for_id(self, id, actor, error).into());
-        }
+        let authority = match authorize_decision(actor, allowlist) {
+            Ok(authority) => authority,
+            Err(error) => {
+                return Err(journal_decision_refusal_for_id(self, id, actor, error).into())
+            }
+        };
         let id = id.to_owned();
         let actor = actor.clone();
         approval_call_review(self, move |pool| async move {
@@ -312,24 +315,27 @@ impl SqliteStore {
                     return Err(error.into());
                 }
             };
-            let updated = match update_approval(&mut transaction, &current, &event, &next).await {
-                Ok(updated) => updated,
-                Err(error) => {
-                    if let Some(refusal) = ApprovalRefusal::from_error(&error) {
-                        transaction.rollback().await.map_err(persistence)?;
-                        append_refusal_event(
-                            &pool,
-                            current.action.task_id(),
-                            &current.id,
-                            Some(current.action.kind()),
-                            actor.id(),
-                            refusal,
-                        )
-                        .await?;
+            let updated =
+                match update_approval(&mut transaction, &current, &event, &next, Some(&authority))
+                    .await
+                {
+                    Ok(updated) => updated,
+                    Err(error) => {
+                        if let Some(refusal) = ApprovalRefusal::from_error(&error) {
+                            transaction.rollback().await.map_err(persistence)?;
+                            append_refusal_event(
+                                &pool,
+                                current.action.task_id(),
+                                &current.id,
+                                Some(current.action.kind()),
+                                actor.id(),
+                                refusal,
+                            )
+                            .await?;
+                        }
+                        return Err(error.into());
                     }
-                    return Err(error.into());
-                }
-            };
+                };
             transaction.commit().await.map_err(persistence)?;
             Ok(updated)
         })

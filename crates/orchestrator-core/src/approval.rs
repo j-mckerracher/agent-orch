@@ -10,6 +10,7 @@
 
 use crate::authorization::ActionKind;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -191,6 +192,16 @@ pub struct ApproverAllowlist {
     approved: BTreeSet<String>,
 }
 
+/// The authority a decision is recorded under: the allowlist entry that admitted the approver,
+/// and the digest of the allowlist in force when the approver decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionAuthority {
+    /// `user:<id>` for the primary user, or `approved:<id>` for an approved identity.
+    pub allowlist_entry: String,
+    /// [`ApproverAllowlist::policy_digest`] at decision time.
+    pub policy_digest: String,
+}
+
 impl ApproverAllowlist {
     /// Build an allowlist from one user and any approved non-agent identities.
     pub fn new<I, S>(user: impl Into<String>, approved: I) -> Result<Self, ApprovalError>
@@ -208,10 +219,42 @@ impl ApproverAllowlist {
 
     /// Whether the supplied identity is an allowlisted non-agent actor.
     pub fn allows(&self, actor: &Actor) -> bool {
+        self.admitting_slot(actor).is_some()
+    }
+
+    /// The authority a decision by this actor is recorded under, or `None` when the
+    /// allowlist does not admit the actor.
+    pub fn authority_for(&self, actor: &Actor) -> Option<DecisionAuthority> {
+        let slot = self.admitting_slot(actor)?;
+        Some(DecisionAuthority {
+            allowlist_entry: format!("{slot}:{}", actor.id()),
+            policy_digest: self.policy_digest(),
+        })
+    }
+
+    /// SHA-256 hex of the compact JSON `{"user":<id>,"approved":[<sorted ids>]}`. The fields
+    /// serialize in that order whatever serde_json's map type, so a digest stays comparable
+    /// across builds. Any change to who may decide changes the digest.
+    pub fn policy_digest(&self) -> String {
+        #[derive(Serialize)]
+        struct Canonical<'a> {
+            user: &'a str,
+            approved: &'a BTreeSet<String>,
+        }
+        let canonical = serde_json::to_vec(&Canonical {
+            user: &self.user,
+            approved: &self.approved,
+        })
+        .expect("an allowlist of strings serializes to JSON");
+        format!("{:x}", Sha256::digest(canonical))
+    }
+
+    /// The allowlist entry that admits the actor: the primary user or an approved identity.
+    fn admitting_slot(&self, actor: &Actor) -> Option<&'static str> {
         match actor {
-            Actor::User(id) => id == &self.user,
-            Actor::Approved(id) => self.approved.contains(id),
-            Actor::Agent(_) => false,
+            Actor::User(id) if id == &self.user => Some("user"),
+            Actor::Approved(id) if self.approved.contains(id) => Some("approved"),
+            Actor::User(_) | Actor::Approved(_) | Actor::Agent(_) => None,
         }
     }
 }
@@ -488,6 +531,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(merge).unwrap(),
             serde_json::json!({ "type": "delivery", "kind": "LocalReviewMerge" })
+        );
+    }
+
+    #[test]
+    fn the_policy_digest_encoding_is_pinned() {
+        let allowlist = ApproverAllowlist::new("user-1", ["reviewer-2", "reviewer-1"]).unwrap();
+        assert_eq!(
+            allowlist.policy_digest(),
+            "81f20f169fc542e7a90efa8dde4df6eec06bac00de1cfe4352682dedb1b93ff9"
         );
     }
 }
