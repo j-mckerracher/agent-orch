@@ -82,6 +82,9 @@ pub struct HomeConfig {
 pub struct ExportConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// Holds pull request delivery until the spool is armed and writable. See `delivery_sink_ready`.
+    #[serde(default)]
+    pub required: bool,
     pub endpoint: String,
     pub signing_principal_id: String,
     pub signing_key_id: String,
@@ -89,11 +92,13 @@ pub struct ExportConfig {
     pub home: HomeConfig,
 }
 
-/// Just the switch, so a disabled file needs no other field and never stops the daemon starting.
+/// The switches, so a disabled file needs no other field and never stops the daemon starting.
 #[derive(Deserialize)]
-struct EnabledSwitch {
+struct ExportSwitch {
     #[serde(default)]
     enabled: bool,
+    #[serde(default)]
+    required: bool,
 }
 
 /// Reads `siem-export.json` from `data_dir`. Returns `None` when the file is absent or disabled.
@@ -105,11 +110,52 @@ pub fn load_config(data_dir: &Path) -> Result<Option<ExportConfig>, ExportError>
         Err(error) => return Err(error.into()),
     };
     let invalid = |error: serde_json::Error| ExportError::Config(error.line());
-    let switch: EnabledSwitch = serde_json::from_str(&text).map_err(invalid)?;
+    let switch: ExportSwitch = serde_json::from_str(&text).map_err(invalid)?;
     if !switch.enabled {
         return Ok(None);
     }
     serde_json::from_str(&text).map(Some).map_err(invalid)
+}
+
+/// Why a pull request delivery is held because the audit sink it must reach is not ready.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SinkUnavailable {
+    /// The exporter has not armed the spool on this home, so there is no spool for the delivery's evidence.
+    NotArmed,
+    /// The store refused the probe write, so it cannot take records.
+    NotWritable,
+    /// The file cannot be parsed while export is on, so whether the sink is required is unknown.
+    ConfigUnknown,
+}
+
+/// Whether a pull request delivery may push or open one now. It is held only when export is on and
+/// `required` is set, and then only until the spool is armed and the store accepts a write. No receiver
+/// is contacted. An unreadable or malformed file holds delivery only when export is on: the file's
+/// `enabled` switch says so if it can be read, and otherwise the armed flag does.
+pub fn delivery_sink_ready(store: &SqliteStore, data_dir: &Path) -> Result<(), SinkUnavailable> {
+    let text = match std::fs::read_to_string(data_dir.join(CONFIG_FILE)) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => None,
+    };
+    let switch = match text.as_deref().map(serde_json::from_str::<ExportSwitch>) {
+        Some(Ok(switch)) => switch,
+        _ => {
+            return match store.siem_spool_probe() {
+                Ok(true) => Err(SinkUnavailable::ConfigUnknown),
+                Ok(false) => Ok(()),
+                Err(_) => Err(SinkUnavailable::NotWritable),
+            }
+        }
+    };
+    if !(switch.enabled && switch.required) {
+        return Ok(());
+    }
+    match store.siem_spool_probe() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(SinkUnavailable::NotArmed),
+        Err(_) => Err(SinkUnavailable::NotWritable),
+    }
 }
 
 /// Outcome of one export step.

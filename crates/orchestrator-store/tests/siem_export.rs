@@ -23,7 +23,9 @@ use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, Task
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_private_fs::create_private_file;
 use orchestrator_store::audit_batch::{signing_payload, verify_signed_batch};
-use orchestrator_store::siem_export::{self, ExportError, Exporter, Step, CONFIG_FILE};
+use orchestrator_store::siem_export::{
+    self, ExportError, Exporter, SinkUnavailable, Step, CONFIG_FILE,
+};
 use orchestrator_store::{SqliteStore, Store, StoreError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -297,6 +299,148 @@ fn enabled_file_missing_its_endpoint_is_refused() {
         siem_export::load_config(dir.path()),
         Err(ExportError::Config(_))
     ));
+}
+
+#[test]
+fn a_missing_config_holds_no_delivery() {
+    let dir = tempfile::tempdir().expect("temporary data directory");
+    let store = open_store_in(dir.path());
+    assert_eq!(siem_export::delivery_sink_ready(&store, dir.path()), Ok(()));
+}
+
+#[test]
+fn a_disabled_sink_holds_no_delivery_even_when_marked_required() {
+    let site = Site::new();
+    write_config(
+        site.dir.path(),
+        site.port,
+        &site.dir.path().join(KEY_FILE),
+        false,
+    );
+    set_required(site.dir.path(), true);
+    assert_eq!(
+        siem_export::delivery_sink_ready(&site.open_store(), site.dir.path()),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_sink_that_is_not_required_holds_no_delivery_before_the_spool_is_armed() {
+    let site = Site::new();
+    assert_eq!(
+        siem_export::delivery_sink_ready(&site.open_store(), site.dir.path()),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_required_sink_holds_delivery_until_the_exporter_arms_the_spool() {
+    let site = Site::new();
+    set_required(site.dir.path(), true);
+    let store = site.open_store();
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Err(SinkUnavailable::NotArmed)
+    );
+    let _exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_required_sink_is_not_held_by_an_unreachable_receiver() {
+    let site = Site::new();
+    set_required(site.dir.path(), true);
+    let store = site.open_store();
+    let _exporter = site.exporter(Arc::clone(&store));
+    // Nothing listens on the reserved port, so any reachability check would fail here.
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_required_sink_holds_delivery_when_the_store_refuses_the_spool_probe() {
+    let site = Site::new();
+    set_required(site.dir.path(), true);
+    let store = site.open_store();
+    let _exporter = site.exporter(Arc::clone(&store));
+    refuse_export_state_writes(&site.dir.path().join("store.sqlite"));
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Err(SinkUnavailable::NotWritable)
+    );
+}
+
+#[test]
+fn an_unparseable_config_holds_delivery_only_when_export_has_armed_the_spool() {
+    let site = Site::new();
+    let store = site.open_store();
+    std::fs::write(site.dir.path().join(CONFIG_FILE), "{ not json")
+        .expect("write siem-export.json");
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Ok(())
+    );
+    write_config(
+        site.dir.path(),
+        site.port,
+        &site.dir.path().join(KEY_FILE),
+        true,
+    );
+    let _exporter = site.exporter(Arc::clone(&store));
+    std::fs::write(site.dir.path().join(CONFIG_FILE), "{ not json")
+        .expect("write siem-export.json");
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Err(SinkUnavailable::ConfigUnknown)
+    );
+}
+
+#[test]
+fn required_is_read_from_the_config_file() {
+    let site = Site::new();
+    set_required(site.dir.path(), true);
+    let config = siem_export::load_config(site.dir.path())
+        .expect("config readable")
+        .expect("export enabled");
+    assert!(config.required);
+}
+
+fn open_store_in(dir: &Path) -> Arc<SqliteStore> {
+    Arc::new(SqliteStore::new(&dir.join("store.sqlite")).expect("open store"))
+}
+
+fn set_required(data_dir: &Path, required: bool) {
+    let path = data_dir.join(CONFIG_FILE);
+    let mut config: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read siem-export.json"))
+            .expect("siem-export.json is JSON");
+    config["required"] = json!(required);
+    std::fs::write(&path, config.to_string()).expect("write siem-export.json");
+}
+
+fn refuse_export_state_writes(database: &Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query(
+            "CREATE TRIGGER refuse_export_state_writes BEFORE UPDATE ON siem_export_state \
+             BEGIN SELECT RAISE(ABORT, 'read only'); END",
+        )
+        .execute(&mut connection)
+        .await
+        .expect("create the write refusal");
+    });
 }
 
 struct Site {

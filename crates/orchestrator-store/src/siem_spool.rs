@@ -118,6 +118,24 @@ impl SqliteStore {
             Ok(())
         })
     }
+
+    /// Probes the spool's store with a committed write that changes no row, then reports whether the exporter
+    /// has armed the spool. A store that refuses writes fails here. No record, cursor or journal row changes,
+    /// and nothing is sent.
+    pub(crate) fn siem_spool_probe(&self) -> Result<bool, StoreError> {
+        self.call(|pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query("UPDATE siem_export_state SET armed = armed WHERE id = 1")
+                .execute(&mut *transaction)
+                .await?;
+            let (armed,): (i64,) =
+                sqlx::query_as("SELECT armed FROM siem_export_state WHERE id = 1")
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            transaction.commit().await?;
+            Ok(armed == 1)
+        })
+    }
 }
 
 /// Once export is armed, rotation may drop only journal rows the spool has already projected.

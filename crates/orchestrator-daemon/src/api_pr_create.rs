@@ -11,7 +11,8 @@
 //!    delivery, in a pull request mode. The project's repository must not be MCAO's own upstream.
 //! 2. The grant is checked against the candidate, task, run, attempt, base, branch and repository as
 //!    they are now. A handoff receipt already `pr_pending`, `pr_opened` or `failed` is settled from the
-//!    store alone, before any remote read.
+//!    store alone, before any remote read. A required audit sink is checked next, before any remote read
+//!    or claim, so a held delivery reaches no remote and writes no receipt.
 //! 3. The handoff receipt is claimed for that binding. The candidate worktree must be clean and at the
 //!    approved commit. The remote's endpoint is pinned once: it must be a single URL for fetch and push,
 //!    and the forge must say it belongs to the approved repository. The remote base branch must still be
@@ -54,6 +55,7 @@ use orchestrator_git::pr_evidence::{
 };
 use orchestrator_git::verification::{CommandStatus, VerificationStatus};
 use orchestrator_git::Repository;
+use orchestrator_store::siem_export;
 use orchestrator_store::{
     HandoffBinding, HandoffClaim, HandoffPullRequest, HandoffReceipt, HandoffState, SqliteStore,
     Store, StoreError, TaskRecord,
@@ -76,12 +78,13 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
 /// Refusals that come from a read or write that may succeed on a later pass. They never end a receipt.
-const RETRYABLE: [&str; 5] = [
+const RETRYABLE: [&str; 6] = [
     "remote_unreachable",
     "lookup_failed",
     "claim_refused",
     "internal",
     "host_unavailable",
+    "audit_sink_unavailable",
 ];
 /// Refusals that are expected states, not faults, so they are never logged.
 const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
@@ -494,6 +497,13 @@ impl DaemonApi {
         Ok(endpoint)
     }
 
+    /// Holds a delivery while a required audit sink is not armed and writable. A held delivery reaches no
+    /// remote and changes no receipt.
+    fn require_audit_sink(&self) -> Result<(), Refusal> {
+        siem_export::delivery_sink_ready(&self.store, &self.config.data_dir)
+            .map_err(|_| "audit_sink_unavailable")
+    }
+
     /// Opens the pull request a granted approval names, once. See the module documentation.
     pub(super) fn create_pull_request(
         &self,
@@ -518,6 +528,7 @@ impl DaemonApi {
                 // A returned receipt reconciles against the destination its approval named, not the current
                 // settings: a pull request the host shows there is recorded before those settings are read.
                 HandoffState::Adopted if stored.version > 2 => {
+                    self.require_audit_sink()?;
                     if self.reconcile_returned(&task, &stored, approval_id)? {
                         return Ok(());
                     }
@@ -525,6 +536,7 @@ impl DaemonApi {
                 HandoffState::Pending | HandoffState::Adopted => {}
             }
         }
+        self.require_audit_sink()?;
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
