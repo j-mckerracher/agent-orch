@@ -3540,13 +3540,7 @@ fn an_interrupted_wait_after_a_resume_does_not_quote_the_earlier_note() {
         .unwrap();
     f.api
         .store
-        .enter_waiting(
-            "t-wait",
-            "t-wait-a1",
-            "t-wait-s2",
-            WaitReason::Blocker,
-            &[],
-        )
+        .enter_waiting("t-wait", "t-wait-a1", "t-wait-s2", WaitReason::Blocker, &[])
         .unwrap();
 
     tick(&f);
@@ -3562,6 +3556,127 @@ fn an_interrupted_wait_after_a_resume_does_not_quote_the_earlier_note() {
     let turn = f.probe.last().context;
     assert!(!turn.contains(FIRST_NOTE), "{turn}");
     assert!(!turn.contains("BEGIN REPORT"), "{turn}");
+}
+
+/// The user answers while a wake turn is running, and the worker resumes and asks the same question
+/// again. The running turn read an earlier snapshot, so the new wait is a new question with its own
+/// record.
+#[test]
+fn a_re_wait_during_a_running_turn_is_a_new_record() {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+    f.api
+        .store
+        .transition("t-wait", TaskEvent::ResumeStarted)
+        .unwrap();
+    f.api
+        .store
+        .update_attempt_state("t-wait", "t-wait-a1", AttemptState::Running)
+        .unwrap();
+    f.api
+        .store
+        .add_session(
+            "t-wait",
+            &Session {
+                id: "t-wait-s2".into(),
+                attempt_id: "t-wait-a1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("choice".into()),
+                    note: Some(FIRST_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s2",
+            WaitReason::Decision,
+            &[],
+        )
+        .unwrap();
+
+    tick(&f);
+
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 2);
+}
+
+/// A worker's note that the task no longer quotes has no evidence. Its record must not take the one
+/// text slot, so the scout report of the same window still reaches this turn.
+#[test]
+fn a_wait_whose_note_changed_does_not_take_the_text_slot_from_a_report() {
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    worker_waits(&f, "t-wait", "Pick the store", FIRST_NOTE);
+    tick(&f);
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            &[(
+                2,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("cache".into()),
+                    note: Some(SECOND_NOTE.into()),
+                },
+            )],
+        )
+        .unwrap();
+    finish_scout(&f, "scout-1", "A finding.");
+
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkerNeedsDecision).len(), 1);
+    assert_eq!(records_of(&f, WakeKind::ScoutReportReady).len(), 1);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let turn = f.probe.last().context;
+    assert!(turn.contains("A finding."), "{turn}");
+    assert_eq!(turn.matches("BEGIN REPORT").count(), 1, "{turn}");
+    assert_eq!(
+        records_of(&f, WakeKind::WorkerNeedsDecision)[0].state,
+        WakeState::Running
+    );
+}
+
+/// A wait deferred by a turn was debounced when it arrived. It runs as soon as that turn ends, not
+/// after another window.
+#[test]
+fn a_deferred_wait_runs_as_soon_as_the_turn_before_it_ends() {
+    let f = fixture();
+    worker_waits(&f, "t-a", "Pick the store", FIRST_NOTE);
+    worker_waits(&f, "t-b", "Pick the cache", SECOND_NOTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+    assert_eq!(f.probe.started(), 1);
+
+    f.probe.finish(0, "Which store should I use?");
+    assert_eq!(tick(&f).started, 1, "no new window is needed");
+    assert_eq!(f.probe.started(), 2);
 }
 
 #[test]

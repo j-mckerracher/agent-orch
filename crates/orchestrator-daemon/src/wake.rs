@@ -12,7 +12,7 @@
 //!
 //! Nothing here logs a path, a token or an environment value: log fields are counts and words.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::supervision::{
     admit, admits_heartbeat, advance_worktree, stalled, Activity, Admission, Clock, Debounce,
-    MonitoringMode, PauseReason, Stall, WorktreeMark, HOUR_MS, STALL_QUIET_FLOOR,
+    MonitoringMode, PauseReason, Stall, WorktreeMark, DEBOUNCE_MS, HOUR_MS, STALL_QUIET_FLOOR,
 };
 use orchestrator_core::task::TaskState;
 use orchestrator_diagnostics::Diagnostics;
@@ -197,6 +197,26 @@ fn stable_id(prefix: &str, seed: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{prefix}-{hex}")
+}
+
+/// A wait's identity for the open-question check: its scope, task, kind and note digest.
+type OpenWait = (String, String, &'static str, String);
+
+/// The identity of a worker wait, or `None` for any other record and for a wait without a note.
+fn open_wait_key(scope: &str, subject: &str, kind: WakeKind, dedupe_key: &str) -> Option<OpenWait> {
+    if !matches!(
+        kind,
+        WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
+    ) {
+        return None;
+    }
+    let digest = wait_digest_of(dedupe_key)?;
+    Some((
+        scope.to_owned(),
+        subject.to_owned(),
+        kind.as_str(),
+        digest.to_owned(),
+    ))
 }
 
 fn skip_reason(reason: PauseReason) -> SkipReason {
@@ -766,57 +786,36 @@ impl WakeService {
         }
     }
 
-    /// Whether a wait is the same open question as a record already in this pass, or as one still
-    /// pending or running: the same task, kind and note digest. The observer classifies with the
-    /// task's latest note, so a worker that waits again on its note before the observer reads the
-    /// first transition gives both transitions one question, and that question gets one record.
-    fn repeats_open_wait(
+    /// Whether a wait opens a question that no pending record and no earlier wait of this pass
+    /// already asks. The observer classifies with the task's latest note, so a worker that waits
+    /// again on its note before the observer reads the first transition gives both transitions one
+    /// question. A running record is not open: its turn read an earlier snapshot, so a re-wait
+    /// after it is a new question.
+    fn opens_question(
         &self,
-        candidate: &Candidate,
-        scope: &str,
-        pass: &[NewWakeRecord],
+        open: &mut Option<HashSet<OpenWait>>,
+        key: OpenWait,
     ) -> Result<bool, String> {
-        if !matches!(
-            candidate.kind,
-            WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
-        ) {
-            return Ok(false);
+        if open.is_none() {
+            let pending = self
+                .store
+                .pending_wake_records()
+                .map_err(|_| "cannot read wake records".to_owned())?;
+            *open = Some(
+                pending
+                    .iter()
+                    .filter_map(|record| {
+                        open_wait_key(
+                            &record.scope,
+                            &record.subject,
+                            record.kind,
+                            &record.dedupe_key,
+                        )
+                    })
+                    .collect(),
+            );
         }
-        let Some(digest) = wait_digest_of(&candidate.dedupe_key) else {
-            return Ok(false);
-        };
-        let repeats = |record_scope: &str, subject: &str, kind: WakeKind, key: &str| {
-            record_scope == scope
-                && subject == candidate.subject.as_str()
-                && kind == candidate.kind
-                && wait_digest_of(key) == Some(digest)
-        };
-        if pass.iter().any(|record| {
-            repeats(
-                record.scope.as_str(),
-                record.subject.as_str(),
-                record.kind,
-                record.dedupe_key.as_str(),
-            )
-        }) {
-            return Ok(true);
-        }
-        let pending = self
-            .store
-            .pending_wake_records()
-            .map_err(|_| "cannot read wake records".to_owned())?;
-        let running = self
-            .store
-            .running_wake_records()
-            .map_err(|_| "cannot read wake records".to_owned())?;
-        Ok(pending.iter().chain(&running).any(|record| {
-            repeats(
-                record.scope.as_str(),
-                record.subject.as_str(),
-                record.kind,
-                record.dedupe_key.as_str(),
-            )
-        }))
+        Ok(open.as_mut().is_some_and(|keys| keys.insert(key)))
     }
 
     /// Step 2: classify the durable events after the wake cursor. The cursor moves in the same
@@ -835,6 +834,7 @@ impl WakeService {
         };
         let mut records = Vec::new();
         let mut coordinator_facts = Vec::new();
+        let mut open_waits = None;
         for event in &events {
             if event.kind == "task.report_ready"
                 && self
@@ -880,10 +880,18 @@ impl WakeService {
                 let scope = facts
                     .as_ref()
                     .map_or(GLOBAL_SCOPE, |facts| facts.scope.as_str());
-                if self.repeats_open_wait(&candidate, scope, &records)? {
-                    continue;
+                let fresh = match open_wait_key(
+                    scope,
+                    &candidate.subject,
+                    candidate.kind,
+                    &candidate.dedupe_key,
+                ) {
+                    Some(key) => self.opens_question(&mut open_waits, key)?,
+                    None => true,
+                };
+                if fresh {
+                    Self::expand(candidate, scope, &mut records);
                 }
-                Self::expand(candidate, scope, &mut records);
             }
         }
         // Facts first: the cursor moves with the wake records, so a crash before that replays
@@ -1270,10 +1278,12 @@ impl WakeService {
             let Some(route) = queued.first().map(|record| wake_route(record.kind)) else {
                 continue;
             };
-            // One block of agent text per turn keeps the prompt bound: a scout report's relay or a
-            // worker's full note. Other such records stay pending rather than being marked handled
-            // without their text reaching the model. Candidates are not deferred: their notices
-            // always go in the batch.
+            // One block of agent text per turn keeps the prompt bound: a scout report's relay, or a
+            // worker's note that the task still quotes. Other such records stay pending rather than
+            // being marked handled without their text reaching the model. A wait without such a note
+            // has no text to give, so it stays in the batch as its notice. Candidates are not
+            // deferred: their notices always go in the batch.
+            let usable = self.or_offer(self.usable_waits(&queued), &scope, &ids, now)?;
             let mut has_text = false;
             let mut deferred = Vec::new();
             let records: Vec<&WakeRecord> = queued
@@ -1283,7 +1293,9 @@ impl WakeService {
                         deferred.push(record.id.clone());
                         return false;
                     }
-                    if carries_text(record.kind) {
+                    let gives_text = record.kind == WakeKind::ScoutReportReady
+                        || (carries_text(record.kind) && usable.contains(&record.id));
+                    if gives_text {
                         if has_text {
                             deferred.push(record.id.clone());
                             return false;
@@ -1293,7 +1305,7 @@ impl WakeService {
                     true
                 })
                 .collect();
-            self.offer_again(&scope, &deferred, now);
+            self.offer_due(&scope, &deferred, now);
             let Some(first) = records.first() else {
                 continue;
             };
@@ -1485,6 +1497,34 @@ impl WakeService {
         for id in ids {
             state.debounce.offer(scope, id, now);
         }
+    }
+
+    /// Offers deferred records again as already due. Each was debounced when it arrived, so it runs
+    /// as soon as the turn before it ends instead of after another window.
+    fn offer_due(&self, scope: &str, ids: &[String], now: u64) {
+        let mut state = self.state();
+        for id in ids {
+            state
+                .debounce
+                .offer(scope, id, now.saturating_sub(DEBOUNCE_MS));
+        }
+    }
+
+    /// The ids of the queued worker waits whose note the task still quotes. Only these can give
+    /// their turn the one text slot.
+    fn usable_waits(&self, queued: &[&WakeRecord]) -> Result<HashSet<String>, String> {
+        let mut usable = HashSet::new();
+        for record in queued.iter().copied().filter(|record| {
+            matches!(
+                record.kind,
+                WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
+            )
+        }) {
+            if self.wait_evidence(&[record])?.is_some() {
+                usable.insert(record.id.clone());
+            }
+        }
+        Ok(usable)
     }
 
     /// Step 6: hourly, forget ledger rows older than two days.
