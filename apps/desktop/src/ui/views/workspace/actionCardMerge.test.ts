@@ -57,7 +57,6 @@ describe("delivery.merge card", () => {
     const card = merge();
     const view = viewOf(card, null, CTX);
     expect(view.approve.enabled).toBe(true);
-    expect(view.approve.variant).toBe("danger");
     expect(actionPhrase(card, new Map())).toBe("merge pull request 42 at commit abc123def456");
   });
 

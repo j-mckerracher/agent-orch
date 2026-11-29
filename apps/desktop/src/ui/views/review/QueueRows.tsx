@@ -150,7 +150,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
         pending ? (
           <>
             <Button
-              variant={view.approve.variant === "danger" ? "danger" : "primary"}
+              variant="approve"
               aria-label={`Approve: ${phrase}`}
               aria-describedby={view.approve.enabled ? undefined : messageId}
               pending={sending === "approve"}
@@ -163,7 +163,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
               Approve
             </Button>
             <Button
-              variant="quiet"
+              variant="danger"
               aria-label={`Reject: ${phrase}`}
               aria-describedby={view.reject.enabled ? undefined : messageId}
               pending={sending === "reject"}

@@ -77,7 +77,7 @@ export function Badge({ tone = "neutral", className, children, ...rest }: BadgeP
 /* Button -------------------------------------------------------------------------------- */
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "secondary" | "danger" | "quiet";
+  variant?: "primary" | "secondary" | "approve" | "danger" | "quiet";
   /**
    * The action is running: a spinner replaces the label (the width stays), and clicks are ignored. The button is not
    * `disabled`, so a person on the keyboard keeps focus on it; disable the other controls instead.
