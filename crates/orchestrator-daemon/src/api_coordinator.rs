@@ -325,10 +325,12 @@ impl DaemonApi {
         &self,
         workstream_id: &str,
     ) -> Result<Value, RpcError> {
-        let ws = self
+        let summary = self
             .store
             .get_workstream(workstream_id)
-            .map_err(super::workstreams::map_workstream_error)?;
+            .ok()
+            .map(|ws| ws.summary)
+            .filter(|s| !s.trim().is_empty());
         let target = orchestrator_store::CoordinatorTarget::Workstream(workstream_id.to_owned());
         let requests = self
             .store
@@ -364,7 +366,7 @@ impl DaemonApi {
             .open_routed_request_count(&target)
             .map_err(map_store_error)?;
         Ok(json!({
-            "scope_sentence": (!ws.summary.trim().is_empty()).then_some(ws.summary),
+            "scope_sentence": summary,
             "open_tasks": open_tasks,
             "open_requests": open_requests,
             "routed_requests": requests.iter().map(|request| json!({

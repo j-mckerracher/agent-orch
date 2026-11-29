@@ -1978,7 +1978,7 @@
    "thinking_tools_and_reply_keep_sequence_order",
    "tool_entries_survive_reopen_and_clear",
    "a_finished_task_that_never_reported_a_session_cannot_be_continued",
-   "a_busy_task_takes_no_message_and_one_not_started_queues_it_for_the_launch",
+   "a_running_task_takes_messages_and_one_not_started_queues_it_for_the_launch",
    "a_user_message_reopens_a_finished_task_under_an_attempt_that_continues_its_session",
    "migration_0075_applies_to_a_0074_database_and_keeps_every_message",
    "a_disable_persists_across_a_restart_and_later_patches",

@@ -50,6 +50,7 @@ fn main() {
     {
         std::process::exit(mcp_relay::run(std::env::args_os().skip(1)));
     }
+    // A Finder-launched app hands the daemon launchd's minimal PATH, and every agent and
     // shell it starts inherits it, so Homebrew CLIs such as `gh` were "not found".
     if let Some(path) =
         orchestrator_agents::path_with_install_dirs(std::env::var_os("PATH").as_deref())
