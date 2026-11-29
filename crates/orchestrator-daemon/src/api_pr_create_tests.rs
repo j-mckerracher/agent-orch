@@ -688,3 +688,95 @@ fn a_remote_branch_at_another_commit_with_no_pull_request_fails_the_receipt() {
     assert_eq!(receipt.reason.as_deref(), Some("branch_exists"));
     assert!(pr.created().is_empty());
 }
+
+#[test]
+fn a_moved_base_is_refused_before_anything_is_pushed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    commit(&pr.project, "moved.txt", "moved");
+    git(&pr.project, &["push", "-q", "origin", "HEAD:main"]);
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("base_moved")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
+}
+
+#[test]
+fn a_dirty_candidate_worktree_is_refused_and_nothing_is_pushed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    fs::write(pr.workspace.join("stray.txt"), "not committed").unwrap();
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("dirty_worktree")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
+}
+
+#[test]
+fn a_push_url_that_differs_from_the_fetch_url_is_refused_and_nothing_is_pushed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    git(
+        &pr.project,
+        &["remote", "set-url", "--push", "origin", "/elsewhere.git"],
+    );
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("remote_push_url")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
+}
+
+#[test]
+fn a_create_whose_reply_is_lost_leaves_the_receipt_pending_and_is_never_repeated() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github.lose_next_create_reply();
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("in_flight")
+    );
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_failed_read_back_leaves_the_receipt_pending_and_is_never_repeated() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::View, GitHubError::Failed("gh_failed"));
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("in_flight")
+    );
+    assert_eq!(pr.created().len(), 1);
+}
