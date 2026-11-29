@@ -5,24 +5,25 @@
 //! it through the user-only `approvals.resolve`; no other route approves it. The landing thread then
 //! creates the pull request:
 //!
-//! 1. The request is made only when its deterministic requirements hold: a Jira key, and a passing
-//!    verifier record for the candidate commit that the delivery rule admits. The task must be a
-//!    succeeded cloud task that was not discarded, whose envelope grants the pull request delivery,
-//!    in a pull request mode. The project's repository must not be MCAO's own upstream.
+//! 1. The request is made only when its deterministic requirements hold: a Jira key, a usable head
+//!    branch, and a passing verifier record for the candidate commit that the delivery rule admits. The
+//!    task must be a succeeded cloud task that was not discarded, whose envelope grants the pull request
+//!    delivery, in a pull request mode. The project's repository must not be MCAO's own upstream.
 //! 2. The grant is checked against the candidate, task, run, attempt, base, branch and repository as
 //!    they are now. A handoff receipt already `pr_pending`, `pr_opened` or `failed` is settled from the
 //!    store alone, before any remote read.
 //! 3. The handoff receipt is claimed for that binding. The candidate worktree must be clean and at the
-//!    approved commit. The remote's endpoint is pinned once: it must be a single URL for both fetch and
-//!    push, and when it is a GitHub URL it must name the approved repository. The remote base branch
-//!    must still be the base the candidate was checked against. A moved base is refused, not rebased.
-//! 4. The branch is read before the commit point, and the eligibility and the grant are read again
-//!    after the remote reads. The store then moves the receipt to `pr_pending` in the same transaction
-//!    that refuses a discarded task or a withdrawn grant. Only then is the branch pushed create-only,
-//!    the pull request opened under the user's `gh` login, and read back. Its facts go onto the receipt
-//!    in one update.
+//!    approved commit. The remote's endpoint is pinned once: it must be a single URL for fetch and push,
+//!    and the forge must say it belongs to the approved repository. The remote base branch must still be
+//!    the base the candidate was checked against. A moved base is refused, not rebased.
+//! 4. The branch is read before the commit point. The task, the destination and the grant are then read
+//!    again, and the store moves the receipt to `pr_pending` in the same transaction that refuses a
+//!    discarded task or a grant not approved for exactly that action. Only then is the branch pushed
+//!    create-only. The base is read once more, the pull request is opened under the user's `gh` login,
+//!    and it is read back. Its facts go onto the receipt in one update.
 //!
-//! A refusal before the commit point ends the receipt `failed` with a reason code. An outcome the
+//! A refusal that the store can settle ends the receipt `failed` with a reason code. A read or write
+//! that may succeed later leaves the receipt where it is, so a later pass tries again. An outcome the
 //! daemon cannot establish, such as a push or create that may have reached the host, leaves the receipt
 //! `pr_pending` for reconciliation. Nothing here merges, deploys or approves.
 
@@ -44,7 +45,7 @@ use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, TaskState};
 use orchestrator_core::verification_selection::{run_admits_delivery, TESTS_NOT_REQUIRED};
 use orchestrator_core::work_item::SourceKind;
-use orchestrator_git::branch_prefix::is_safe_branch_name;
+use orchestrator_git::branch_prefix::{is_safe_branch_name, MAX_BRANCH_NAME_LEN};
 use orchestrator_git::branch_push::{self, PushError};
 use orchestrator_git::github::{NewPullRequest, RepoRef, MAX_TITLE_CHARS};
 use orchestrator_git::pr_evidence::{
@@ -72,7 +73,7 @@ const NO_GATE_REASON: &str = "no verification gate configured";
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
-/// Refusals that come from a read that may succeed on a later pass.
+/// Refusals that come from a read or write that may succeed on a later pass. They never end a receipt.
 const RETRYABLE: [&str; 4] = [
     "remote_unreachable",
     "lookup_failed",
@@ -110,13 +111,13 @@ struct CandidateCheck {
 struct Candidate {
     run_id: String,
     attempt_number: u32,
+    attempt_id: String,
     base: String,
     target: String,
     branch: String,
     commit: String,
     path: String,
     approval_id: String,
-    expected: Action,
 }
 
 impl DaemonApi {
@@ -245,6 +246,9 @@ impl DaemonApi {
         jira_key(&task)?;
         verification_record(&self.store, &task, &check.commit)?;
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
+        if !head_branch_ok(&workspace.branch) {
+            return Err("unsafe_branch");
+        }
         let target = self.base_branch(&task.contract.project_id)?;
         let remote = self
             .repo_for_project(&task.contract.project_id)
@@ -414,6 +418,9 @@ impl DaemonApi {
             }
         }
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
+        if !head_branch_ok(&workspace.branch) {
+            return Err("unsafe_branch");
+        }
         let target = self.base_branch(&task.contract.project_id)?;
         let remote = self
             .repo_for_project(&task.contract.project_id)
@@ -461,21 +468,22 @@ impl DaemonApi {
                 let candidate = Candidate {
                     run_id: check.run_id,
                     attempt_number: attempt.attempt_number,
+                    attempt_id: attempt.id.clone(),
                     base: check.base,
                     target,
                     branch: workspace.branch,
                     commit: check.commit,
                     path: workspace.path,
                     approval_id: approval_id.to_owned(),
-                    expected,
                 };
                 self.open_claimed(&task, &receipt, &candidate, &remote, &repository)
             }
         }
     }
 
-    /// The steps after the claim. A refusal before the commit point ends the receipt `failed`; after it
-    /// an outcome the daemon cannot establish leaves the receipt `pr_pending` for reconciliation.
+    /// The steps after the claim. A refusal the store can settle ends the receipt `failed`; a read or
+    /// write that may succeed later leaves it where it is; after the commit point an outcome the daemon
+    /// cannot establish leaves it `pr_pending` for reconciliation.
     fn open_claimed(
         &self,
         task: &TaskRecord,
@@ -488,13 +496,15 @@ impl DaemonApi {
         let run = candidate.run_id.as_str();
         let attempt = candidate.attempt_number;
         let fail = |reason: Refusal| -> Refusal {
-            let _ = self.store.advance_handoff_receipt(
-                task_id,
-                run,
-                attempt,
-                HandoffState::Failed,
-                Some(reason),
-            );
+            if !RETRYABLE.contains(&reason) {
+                let _ = self.store.advance_handoff_receipt(
+                    task_id,
+                    run,
+                    attempt,
+                    HandoffState::Failed,
+                    Some(reason),
+                );
+            }
             reason
         };
 
@@ -508,14 +518,14 @@ impl DaemonApi {
         if head != candidate.commit {
             return Err(fail("sha_mismatch"));
         }
-        // The endpoint is pinned here: every remote call below uses this URL. A GitHub URL must name
-        // the repository the approval was granted for.
         let endpoint = match branch_push::single_endpoint(repository, "origin") {
             Ok(Some(url)) => url,
             Ok(None) => return Err(fail("remote_push_url")),
             Err(_) => return Err("remote_unreachable"),
         };
-        if RepoRef::from_remote_url(&endpoint).is_some_and(|identity| identity != *remote) {
+        // The forge says which repository the endpoint is. Anything it cannot name, such as a non-GitHub
+        // URL, or a different repository, is refused: the push goes only to the approved repository.
+        if self.github.endpoint_repo(&endpoint).as_ref() != Some(remote) {
             return Err(fail("remote_mismatch"));
         }
         match branch_push::remote_head(repository, &endpoint, &candidate.target) {
@@ -548,22 +558,44 @@ impl DaemonApi {
             Err(_) => return Err("remote_unreachable"),
         }
 
-        // The eligibility and the grant are read again after the remote reads, next to the commit point.
-        // The store repeats the discard and grant checks inside the transaction that moves the receipt,
-        // so a withdrawal committed before that transaction is never published over.
+        // The task, the destination and the grant are read again here, after the remote reads. The
+        // destination and the grant are rebuilt from current state, so a changed target never matches the
+        // grant made for the old one. The store repeats the discard and grant checks inside the
+        // transaction that moves the receipt.
         let current = self.store.get(task_id).map_err(|_| fail("internal"))?;
         match self.may_open_pull_request(&current) {
             Ok(true) => {}
             Ok(false) => return Err(fail("withdrawn")),
             Err(reason) => return Err(fail(reason)),
         }
-        let approval = pull_request_approval(&candidate.expected).map_err(&fail)?;
+        let target = self.base_branch(&task.contract.project_id).map_err(&fail)?;
+        if target != candidate.target {
+            return Err(fail("approval_moved"));
+        }
+        let expected = bind_repository(
+            authorization::pull_request_create(
+                task_id,
+                run,
+                &candidate.attempt_id,
+                &candidate.base,
+                &target,
+                &candidate.branch,
+                &candidate.commit,
+            ),
+            &remote.to_string(),
+        );
+        let approval = pull_request_approval(&expected).map_err(&fail)?;
         self.store
             .check_approval(&candidate.approval_id, &approval)
             .map_err(|_| fail("approval_moved"))?;
         if !self
             .store
-            .issue_handoff_pr(task_id, run, attempt, Some(&candidate.approval_id))
+            .issue_handoff_pr(
+                task_id,
+                run,
+                attempt,
+                Some((candidate.approval_id.as_str(), &approval)),
+            )
             .map_err(|_| fail("internal"))?
         {
             return Err(fail("withdrawn"));
@@ -579,6 +611,13 @@ impl DaemonApi {
             Err(PushError::BranchExists) => return Err(fail("branch_exists")),
             Err(PushError::Unknown) => return Err("unknown"),
             Err(PushError::Git(_)) => return Err(fail("push_failed")),
+        }
+        // The base is read once more after the push. A branch that is pushed cannot be taken back, so a
+        // base that moved leaves the receipt pending for reconciliation, and no pull request is opened.
+        match branch_push::remote_head(repository, &endpoint, &candidate.target) {
+            Ok(Some(head)) if head == candidate.base => {}
+            Ok(_) => return Err("base_moved"),
+            Err(_) => return Err("unknown"),
         }
 
         let request = NewPullRequest {
@@ -646,6 +685,12 @@ fn bind_repository(mut action: Action, repository: &str) -> Action {
         .parameters
         .insert("repository".to_owned(), repository.to_owned());
     action
+}
+
+/// Whether a workspace branch can be a pull request head: a name the forge accepts within the length the
+/// lookup allows.
+fn head_branch_ok(branch: &str) -> bool {
+    branch.len() <= MAX_BRANCH_NAME_LEN && is_safe_branch_name(branch)
 }
 
 /// The candidate check of `attempt_id` that the user granted, read from the check's own parameters.
@@ -739,20 +784,24 @@ fn jira_key(task: &TaskRecord) -> Result<&str, Refusal> {
     Ok(reference)
 }
 
-/// The pull request title: the task's title as plain text, or the Jira key with a fixed suffix when that
-/// text is empty or looks sensitive. A title goes to GitHub, so it gets the same screen as the body.
+/// The pull request title in the organisation's form, `type(scope): KEY - Description`. The description
+/// is the task's title as plain text, or a fixed phrase when that text is empty or looks sensitive, and
+/// the whole title stays within the length bound.
 fn pull_request_title(task: &TaskRecord, jira: &str) -> String {
-    let title: String = task
+    let prefix = format!("feat(cloud): {jira} - ");
+    let room = MAX_TITLE_CHARS.saturating_sub(prefix.chars().count());
+    let description: String = task
         .contract
         .display_title()
         .chars()
         .filter(|character| !character.is_control())
-        .take(MAX_TITLE_CHARS)
+        .take(room)
         .collect();
-    if title.trim().is_empty() || looks_sensitive(&title) {
-        format!("{jira} - cloud candidate")
+    let description = description.trim();
+    if description.is_empty() || looks_sensitive(description) {
+        format!("{prefix}cloud candidate")
     } else {
-        title
+        format!("{prefix}{description}")
     }
 }
 

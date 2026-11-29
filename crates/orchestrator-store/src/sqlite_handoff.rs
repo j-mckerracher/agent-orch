@@ -25,6 +25,7 @@
 use std::fmt;
 use std::io;
 
+use orchestrator_core::approval::ApprovalAction;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
@@ -313,17 +314,17 @@ impl SqliteStore {
     /// that moved it. Only that caller may push and create the pull request, and it commits this
     /// move before the remote call. Any other call gets `false`, because the receipt is in another
     /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
-    /// approval that is no longer granted, so a withdrawal committed first is never published over.
-    /// An unknown receipt fails with `RecordNotFound`.
+    /// approval that is not granted for exactly that action, so a withdrawal or a changed destination
+    /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
         run_id: &str,
         attempt: u32,
-        grant: Option<&str>,
+        grant: Option<(&str, &ApprovalAction)>,
     ) -> Result<bool, StoreError> {
         let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
-        let grant = grant.map(str::to_owned);
+        let grant = grant.map(|(approval_id, action)| (approval_id.to_owned(), action.clone()));
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             read_receipt(&mut transaction, &task_id, &run_id, attempt)
@@ -335,16 +336,21 @@ impl SqliteStore {
                     .fetch_optional(&mut *transaction)
                     .await?
                     .is_some();
-            let granted = match grant.as_deref() {
+            let granted = match &grant {
                 None => true,
-                Some(approval_id) => sqlx::query_scalar::<_, i64>(
-                    "SELECT 1 FROM approvals WHERE id = ? AND task_id = ? AND status = 'approved'",
-                )
-                .bind(approval_id)
-                .bind(task_id.as_str())
-                .fetch_optional(&mut *transaction)
-                .await?
-                .is_some(),
+                Some((approval_id, expected)) => {
+                    let stored: Option<String> = sqlx::query_scalar(
+                        "SELECT action FROM approvals WHERE id = ? AND task_id = ? AND status = 'approved'",
+                    )
+                    .bind(approval_id.as_str())
+                    .bind(task_id.as_str())
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+                    stored.is_some_and(|json| {
+                        serde_json::from_str::<ApprovalAction>(&json)
+                            .is_ok_and(|action| action == *expected)
+                    })
+                }
             };
             if discarded || !granted {
                 transaction.rollback().await?;

@@ -54,11 +54,7 @@ fn git_bounded(
         Ok(output) => Err(Error::Git {
             step,
             status: output.status,
-            stderr: String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         }),
         Err(RunError::Timeout) => Err(Error::GitTimedOut { step }),
         Err(RunError::Spawn(error)) => Err(Error::GitSpawn {
@@ -145,11 +141,35 @@ pub fn push_new_branch(
         (_, Ok(Some(head))) if head == sha => Ok(()),
         (_, Ok(Some(_))) => Err(PushError::BranchExists),
         (Ok(()), Ok(None)) => Err(PushError::Unknown),
-        // The push timed out or its outcome was not read: it may have landed.
-        (Err(Error::GitTimedOut { .. } | Error::GitInterrupted { .. }), Ok(None)) => {
-            Err(PushError::Unknown)
+        (Err(error), Ok(None)) => {
+            if known_not_landed(&error) {
+                Err(PushError::Git(error))
+            } else {
+                Err(PushError::Unknown)
+            }
         }
-        (Err(error), Ok(None)) => Err(PushError::Git(error)),
+    }
+}
+
+/// Whether a failed push is known not to have landed: git never started, or git's own words say the
+/// remote refused the update. Any other failure, such as a connection dropped after the update was
+/// sent, may have landed, so its outcome is unknown.
+fn known_not_landed(error: &Error) -> bool {
+    const REFUSALS: [&str; 6] = [
+        "rejected",
+        "denied",
+        "declined",
+        "protected branch",
+        "stale info",
+        "non-fast-forward",
+    ];
+    match error {
+        Error::GitSpawn { .. } => true,
+        Error::Git { stderr, .. } => {
+            let lowered = stderr.to_ascii_lowercase();
+            REFUSALS.iter().any(|marker| lowered.contains(marker))
+        }
+        _ => false,
     }
 }
 

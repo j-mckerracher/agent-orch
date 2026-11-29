@@ -574,3 +574,23 @@ fn a_failed_read_back_leaves_the_receipt_pending_and_is_never_repeated() {
     );
     assert_eq!(pr.created().len(), 1);
 }
+
+#[test]
+fn a_withdrawal_during_the_host_lookup_refuses_before_any_push_or_create() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let store = pr.api.store.clone();
+    pr.github.on_next_find_by_branch(move || {
+        store.discard_task_candidate(TASK).unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("withdrawn")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Failed)
+    );
+}

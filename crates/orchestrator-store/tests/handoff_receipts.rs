@@ -6,7 +6,11 @@
 
 use std::path::Path;
 
+use orchestrator_core::approval::{
+    Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
+};
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
     VerificationPolicy,
@@ -774,4 +778,93 @@ fn the_table_refuses_a_pr_opened_row_without_its_pull_request_facts() {
     assert!(bare.contains("CHECK constraint failed"), "{bare}");
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!(receipt.state, HandoffState::PrPending);
+}
+
+fn allowlist() -> ApproverAllowlist {
+    ApproverAllowlist::new("user-1", std::iter::empty::<String>()).expect("approval allowlist")
+}
+
+fn pull_request_grant(digest: u8) -> ApprovalAction {
+    ApprovalAction::new(
+        ApprovalActionKind::Delivery(ActionKind::PullRequestCreate),
+        ParameterDigest::from_sha256([digest; 32]),
+        CANDIDATE,
+        "cloud-1",
+    )
+    .expect("approval action")
+}
+
+#[test]
+fn an_issue_moves_only_for_a_grant_approved_for_exactly_this_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_project(&dir.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    let granted = pull_request_grant(7);
+    let other = pull_request_grant(8);
+    let agent = Actor::Agent("agent-1".into());
+    let user = Actor::User("user-1".into());
+    store
+        .request_approval("pending", &granted, &agent, &allowlist())
+        .unwrap();
+    store
+        .request_approval("granted", &granted, &agent, &allowlist())
+        .unwrap();
+    store
+        .approve_approval("granted", &user, &allowlist())
+        .unwrap();
+    // Unknown, not yet granted, and granted for another action: each refuses and writes nothing.
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("missing", &granted)))
+        .unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("pending", &granted)))
+        .unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &other)))
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
+    // The one grant approved for this action moves the receipt.
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &granted)))
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(
+        (receipt.state, receipt.version),
+        (HandoffState::PrPending, 3)
+    );
+}
+
+#[test]
+fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_project(&dir.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    store
+        .record_cloud_candidate("cloud-1", RUN, CANDIDATE)
+        .unwrap();
+    store
+        .transition("cloud-1", TaskEvent::VerificationOutcome { passed: true })
+        .unwrap();
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    store.discard_task_candidate("cloud-1").unwrap();
+    assert!(store.task_discarded("cloud-1").unwrap());
+    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None).unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
 }
