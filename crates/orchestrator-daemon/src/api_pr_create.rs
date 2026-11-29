@@ -76,11 +76,12 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
 /// Refusals that come from a read or write that may succeed on a later pass. They never end a receipt.
-const RETRYABLE: [&str; 4] = [
+const RETRYABLE: [&str; 5] = [
     "remote_unreachable",
     "lookup_failed",
     "claim_refused",
     "internal",
+    "host_unavailable",
 ];
 /// Refusals that are expected states, not faults, so they are never logged.
 const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
@@ -98,7 +99,7 @@ pub(super) struct PrCreateState {
     /// The last refusal logged for each task, so a standing refusal is logged once, not every pass.
     reported: HashMap<String, Refusal>,
     /// The remote default branch of each project, with when it was read.
-    default_branches: HashMap<String, (Instant, String)>,
+    default_branches: HashMap<(String, String), (Instant, String)>,
 }
 
 /// The candidate check an approval was requested for: the commit it names, the base it was checked
@@ -269,6 +270,9 @@ impl DaemonApi {
         if !self.may_open_pull_request(&task)? {
             return Ok(());
         }
+        if self.slot_returned(task_id).map_err(|_| "internal")? {
+            return Ok(());
+        }
         let attempt = newest_attempt(&task).ok_or("no_attempt")?;
         let Some(check) = candidate_check(&self.store, task_id, &attempt.id)? else {
             return Ok(());
@@ -298,6 +302,7 @@ impl DaemonApi {
         if is_own_upstream(&remote) {
             return Ok(());
         }
+        RepoSlug::parse(remote.owner(), remote.name()).map_err(|_| "bad_repository")?;
         let action = bind_repository(
             authorization::pull_request_create(
                 task_id,
@@ -429,8 +434,7 @@ impl DaemonApi {
         if let Some(branch) = cached {
             return Ok(branch);
         }
-        let repository = Repository::new(Path::new(project_id)).map_err(|_| "no_repository")?;
-        let branch = branch_push::default_branch(&repository, "origin")
+        let branch = branch_push::default_branch(&repository, &endpoint)
             .map_err(|_| "remote_unreachable")?
             .ok_or("no_default_branch")?;
         self.pr_create
@@ -581,7 +585,13 @@ impl DaemonApi {
                 let granted = Some((approval_id, &approval));
                 if !self
                     .store
-                    .issue_handoff_pr(&binding.task_id, &binding.run_id, binding.attempt, granted)
+                    .issue_handoff_pr(
+                        &binding.task_id,
+                        &binding.run_id,
+                        binding.attempt,
+                        granted,
+                        None,
+                    )
                     .map_err(|_| fail("internal"))?
                 {
                     return Err(fail("withdrawn"));
@@ -636,6 +646,10 @@ impl DaemonApi {
             }
             reason
         };
+
+        if self.slot_returned(task_id).map_err(|_| "internal")? {
+            return Err(fail("slot_returned"));
+        }
 
         let slot = Path::new(&candidate.path);
         match Repository::new(slot).and_then(|tree| tree.guarded_uncommitted_paths(slot)) {
@@ -791,6 +805,13 @@ impl DaemonApi {
         match self.github.create_pull_request(remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),
+            // Refused before the host saw it, and a later pass may succeed. The branch is pushed already, so
+            // the receipt stays pending.
+            Err(
+                orchestrator_git::github::GitHubError::NotAvailable
+                | orchestrator_git::github::GitHubError::NotSignedIn
+                | orchestrator_git::github::GitHubError::RateLimited,
+            ) => return Err("host_unavailable"),
             Err(_) => return Err(fail("create_failed")),
         }
 
