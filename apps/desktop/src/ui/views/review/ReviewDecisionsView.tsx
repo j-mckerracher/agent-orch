@@ -4,8 +4,9 @@
 // delivery.request, idempotency keys, stale handling), embedded without its own <main> because the app shell
 // already provides one. Proposed actions and questions are decided in the queue's rows. The session is shared per
 // daemon connection so an approved-but-undelivered candidate survives leaving and re-entering the view.
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import type { ConnectionManager } from "../../../daemon/connection";
+import type { Approval } from "../../../daemon/types";
 import type { ReviewClient } from "../../../review/client";
 import { createReviewClient } from "../../../review/client";
 import { createDaemonChangeRequestSource, createDaemonReviewEvidenceSource } from "../../../review/daemonSources";
@@ -137,9 +138,27 @@ export function ReviewDecisionsView({
 }
 
 /**
- * A task whose pull request approval is pending, or was decided in this session, shows that approval's card in place
- * of the review screen: the review screen's accept and delivery steps do not apply to this approval kind. Any other
- * task, and a task while the daemon is not connected, shows the review screen.
+ * The pull request approval a task shows, or none. An unsettled one comes first, since its decision must still settle.
+ * Then the pending one. A decided one stands in only when nothing is pending for the task, so the newest decision is
+ * the one shown.
+ */
+function pullRequestFor(
+  taskId: string,
+  pending: readonly Approval[],
+  resolved: readonly Approval[],
+  unsettled: Readonly<Record<string, Approval>>,
+): Approval | undefined {
+  const stuck = Object.values(unsettled).find((item) => item.action.task_id === taskId && isPullRequestCreate(item));
+  if (stuck !== undefined) return stuck;
+  const forTask = pending.filter((item) => item.action.task_id === taskId);
+  if (forTask.length > 0) return forTask.find(isPullRequestCreate);
+  return resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)).at(-1);
+}
+
+/**
+ * A task with a pull request approval shows that approval's card in place of the review screen. The review screen's
+ * accept and delivery steps do not apply to this approval kind, so until the approval list is read nothing else is
+ * shown; a failed read offers a retry and no review screen.
  */
 function TaskDecision({
   client,
@@ -159,17 +178,28 @@ function TaskDecision({
   const { data } = useServices();
   const snapshot = useStore(connection);
   const shell = useStore(data);
+  const { unsettled } = useSyncExternalStore(session.subscribe, session.state);
   // The queue reads again when the shell's pending approvals or the connection change, as ReviewQueue's list does.
   const approvalIds = shell.approvals.data?.map((item) => item.id).join(",") ?? "";
-  const { queue, resolved } = useApprovalQueue(client, session, `${snapshot.status}:${snapshot.generation}:${approvalIds}`);
-  const pending = (queue.status === "ready" ? queue.candidates : []).filter((item) => item.action.task_id === taskId);
-  // A pending approval of the task decides what it shows. A decided pull request approval stands in only when nothing
-  // is pending, and then the newest decision is the one shown.
-  const approval =
-    pending.length > 0
-      ? pending.find(isPullRequestCreate)
-      : resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)).at(-1);
-  if (approval === undefined || snapshot.status !== "connected") return children;
+  const { queue, resolved, refresh } = useApprovalQueue(
+    client,
+    session,
+    `${snapshot.status}:${snapshot.generation}:${approvalIds}`,
+  );
+  if (queue.status === "loading") return <p role="status">Loading this task&rsquo;s approvals.</p>;
+  if (queue.status === "error") {
+    return (
+      <>
+        <p role="alert">The approvals could not be read: {queue.message}</p>
+        <Button onClick={() => void refresh().catch(() => undefined)}>Try again</Button>
+      </>
+    );
+  }
+  const approval = pullRequestFor(taskId, queue.candidates, resolved, unsettled);
+  if (approval === undefined) return children;
+  if (snapshot.status !== "connected") {
+    return <p role="status">Not connected to the daemon. The approval is shown again when it reconnects.</p>;
+  }
   return (
     <>
       <Button variant="quiet" onClick={onBack}>
