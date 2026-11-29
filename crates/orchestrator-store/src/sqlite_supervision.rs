@@ -64,7 +64,8 @@ pub struct TaskWakeFacts {
     /// storing a report: an Investigate task, or a task of a project that runs in place.
     pub report_only: bool,
     /// The note of the latest attempt's newest `needs-decision` or `blocked` status line, cut
-    /// to 160 bytes. Worker text, already redacted when stored. `None` when there is none.
+    /// to [`WAIT_NOTE_BYTES`]. Worker text, already redacted when stored. `None` when there is
+    /// none.
     pub wait_note: Option<String>,
     /// The user's words the task was started from, on one line, cut to 160 bytes. `None` for a
     /// task the user did not start, such as one a coordinator started for a routed request.
@@ -75,6 +76,9 @@ pub struct TaskWakeFacts {
 const FAILURE_REASON_BYTES: usize = 160;
 /// Longest summary a wake fact carries, in bytes.
 const SUMMARY_BYTES: usize = 4096;
+/// Longest worker wait note a wake fact carries, in bytes. Matches the stored question cap
+/// (`MAX_QUESTION_BYTES`) so the wake turn's evidence block receives the full question or blocker.
+const WAIT_NOTE_BYTES: usize = orchestrator_core::question::MAX_QUESTION_BYTES;
 /// Longest request a wake fact carries, in bytes.
 const REQUEST_BYTES: usize = 160;
 
@@ -332,7 +336,7 @@ impl SqliteStore {
                     report_only: contract.kind == TaskKind::Investigate || in_place,
                     wait_note: row
                         .try_get::<Option<String>, _>("wait_note")?
-                        .map(|note| cut_bytes(note, FAILURE_REASON_BYTES)),
+                        .map(|note| cut_bytes(note, WAIT_NOTE_BYTES)),
                     request_text: row
                         .try_get::<Option<String>, _>("request_text")?
                         .map(|text| cut_bytes(one_line(&text), REQUEST_BYTES))

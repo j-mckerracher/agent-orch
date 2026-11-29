@@ -1073,9 +1073,10 @@ impl WakeService {
         self.record(settings, &records, now)
     }
 
-    /// The one block of agent text a wake turn is handed: the first scout report's relay, else the
-    /// first candidate's summary and file count. A report wins, since its findings are what the
-    /// user waits for. A candidate that gets no block still has its notice.
+    /// The one block of agent text a wake turn is handed: the first scout report's relay, else
+    /// the first candidate's summary and file count, else the first waiting worker's full note.
+    /// A report wins, since its findings are what the user waits for. Any other record still has
+    /// its notice.
     fn evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
         if let Some(record) = records
             .iter()
@@ -1091,23 +1092,41 @@ impl WakeService {
                 is_report: true,
             }));
         }
-        let Some(record) = records
+        if let Some(record) = records
             .iter()
             .find(|record| record.kind == WakeKind::CandidateReady)
-        else {
+        {
+            let facts = self
+                .store
+                .task_wake_facts(&record.subject)
+                .map_err(|_| "cannot read task facts".to_owned())?;
+            return Ok(facts.map(|facts| Evidence {
+                block: super::report::candidate_block(
+                    &record.subject,
+                    facts.changed_files,
+                    facts.summary.as_deref(),
+                ),
+                is_report: false,
+            }));
+        }
+        let Some(record) = records.iter().find(|record| {
+            matches!(
+                record.kind,
+                WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked
+            )
+        }) else {
             return Ok(None);
         };
         let facts = self
             .store
             .task_wake_facts(&record.subject)
             .map_err(|_| "cannot read task facts".to_owned())?;
-        Ok(facts.map(|facts| Evidence {
-            block: super::report::candidate_block(
-                &record.subject,
-                facts.changed_files,
-                facts.summary.as_deref(),
-            ),
-            is_report: false,
+        Ok(facts.and_then(|facts| {
+            let note = facts.wait_note.as_deref().filter(|n| !n.trim().is_empty())?;
+            Some(Evidence {
+                block: super::report::wait_note_block(&record.subject, note),
+                is_report: false,
+            })
         }))
     }
 
