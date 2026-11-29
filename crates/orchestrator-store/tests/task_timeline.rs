@@ -640,7 +640,7 @@ fn migrated_session_snapshot_projects_its_state() {
 }
 
 #[test]
-fn timeline_projects_reason_only_for_refusal_codes() {
+fn timeline_projects_reason_only_for_closed_codes() {
     let (_dir, db_path, store) = new_store();
     let contract = task_contract(TASK);
     store
@@ -660,6 +660,16 @@ fn timeline_projects_reason_only_for_refusal_codes() {
             }),
         );
     }
+    insert_raw_event(
+        &db_path,
+        TASK,
+        None,
+        "task.transition",
+        &json!({
+            "state": "Failed",
+            "reason": orchestrator_core::execution_guard::AWAITING_SETTLEMENT,
+        }),
+    );
 
     let timeline = task_timeline(&store, TASK).expect("project timeline");
     let refusals: Vec<_> = timeline
@@ -668,6 +678,8 @@ fn timeline_projects_reason_only_for_refusal_codes() {
         .map(|entry| entry.detail.get("reason").cloned())
         .collect();
     assert_eq!(refusals, [None, Some(json!("unauthorized_actor"))]);
+    assert!(timeline.iter().any(|entry| entry.kind == "task.transition"
+        && entry.detail.get("reason") == Some(&json!("awaiting_settlement"))));
     let serialized = serde_json::to_string(&timeline).expect("serialize timeline");
     assert!(
         !serialized.contains("whoami"),

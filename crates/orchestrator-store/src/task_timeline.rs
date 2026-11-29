@@ -2,10 +2,11 @@
 //!
 //! Auditors reconstruct one task's execution step by step without re-running anything and
 //! without exporting prompts, command text, or tool output. Only allowlisted metadata keys
-//! appear in [`TimelineEntry::detail`], and only as scalar values. `reason` is the one text key
-//! that survives, and only on `approval.refused` with a closed refusal code. Unknown event kinds
-//! are preserved with an empty `detail` map rather than refused.
+//! appear in [`TimelineEntry::detail`], and only as scalar values. `reason` survives only as a
+//! closed code for its kind (see `closed_reason_codes`). Unknown event kinds are preserved with an
+//! empty `detail` map rather than refused.
 
+use orchestrator_core::execution_guard;
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -165,16 +166,23 @@ fn project_row(row: &SqliteRow) -> Result<TimelineEntry, StoreError> {
     })
 }
 
+/// The closed reason codes that may survive projection, per event kind. Any other `reason` is
+/// free text, such as an operator note or a cloud failure message, and is dropped.
+fn closed_reason_codes(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "approval.refused" => REFUSAL_CODES,
+        "task.transition" => &[execution_guard::AWAITING_SETTLEMENT],
+        _ => &[],
+    }
+}
+
 /// Keeps a payload value in the detail. Scalars only, so a nested object or array cannot carry an
-/// excluded key into the detail. `reason` is the one text key that can pass. It passes only on
-/// `approval.refused`, and only as a closed refusal code. Every other reason is free text, such as
-/// an operator note or a cloud failure message.
+/// excluded key into the detail. `reason` also has to be one of its kind's closed codes.
 fn keeps_value(kind: &str, key: &str, value: &Value) -> bool {
     if key == "reason" {
-        return kind == "approval.refused"
-            && value
-                .as_str()
-                .is_some_and(|code| REFUSAL_CODES.contains(&code));
+        return value
+            .as_str()
+            .is_some_and(|code| closed_reason_codes(kind).contains(&code));
     }
     matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
 }
