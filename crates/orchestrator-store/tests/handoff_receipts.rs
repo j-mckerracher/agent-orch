@@ -775,3 +775,106 @@ fn the_table_refuses_a_pr_opened_row_without_its_pull_request_facts() {
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!(receipt.state, HandoffState::PrPending);
 }
+
+/// The change of `task`'s receipt to `to`, as one raw UPDATE. It bumps the version and sets the
+/// columns that state's CHECK constraint needs. Built from this file's constants only.
+fn change_to(task: &str, to: HandoffState) -> String {
+    let columns = match to {
+        HandoffState::Failed => ", reason = 'refused'".to_owned(),
+        HandoffState::PrOpened => format!(
+            ", pr_number = 7, pr_url = 'https://github.com/acme/widgets/pull/7', \
+             repository = 'acme/widgets', base_branch = 'main', pushed_sha = '{CANDIDATE}'"
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "UPDATE handoff_receipts SET state = '{}', version = version + 1{columns} \
+         WHERE task_id = '{task}'",
+        to.as_str()
+    )
+}
+
+/// A cloud receipt for `task` in `state`, reached through the store's own edges.
+fn receipt_in(store: &SqliteStore, task: &str, state: HandoffState) {
+    if matches!(state, HandoffState::PrPending | HandoffState::PrOpened) {
+        pr_pending_receipt(store, task);
+        if state == HandoffState::PrOpened {
+            store
+                .settle_handoff_pr_opened(task, RUN, 1, &pull_request(7))
+                .unwrap();
+        }
+        return;
+    }
+    start_cloud_task(store, task, RUN);
+    claimed(store.claim_handoff_receipt(&binding(task, RUN, 1)).unwrap());
+    match state {
+        HandoffState::Adopted => {
+            store
+                .advance_handoff_receipt(task, RUN, 1, HandoffState::Adopted, None)
+                .unwrap();
+        }
+        HandoffState::Failed => {
+            store
+                .advance_handoff_receipt(task, RUN, 1, HandoffState::Failed, Some("refused"))
+                .unwrap();
+        }
+        _ => {}
+    }
+}
+
+/// Every state change, tried as one raw UPDATE on a second connection: the six edges of migrations
+/// 0098 and 0099, the one migration 0100 adds, and no other. Each change starts from its own
+/// receipt, so no change alters a receipt another one reads. The triggers decide here, not
+/// `can_become`.
+#[test]
+fn the_triggers_accept_the_six_old_edges_and_pr_pending_to_adopted_and_no_other() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    let states = [
+        HandoffState::Pending,
+        HandoffState::Adopted,
+        HandoffState::PrPending,
+        HandoffState::PrOpened,
+        HandoffState::Failed,
+    ];
+    let accepted = [
+        (HandoffState::Pending, HandoffState::Adopted),
+        (HandoffState::Pending, HandoffState::Failed),
+        (HandoffState::Adopted, HandoffState::PrPending),
+        (HandoffState::Adopted, HandoffState::Failed),
+        (HandoffState::PrPending, HandoffState::PrOpened),
+        (HandoffState::PrPending, HandoffState::Failed),
+        (HandoffState::PrPending, HandoffState::Adopted),
+    ];
+    for from in states {
+        for to in states.into_iter().filter(|to| *to != from) {
+            let task = format!("cloud-{}-{}", from.as_str(), to.as_str());
+            receipt_in(&store, &task, from);
+            let result = raw_exec(&path, &change_to(&task, to));
+            assert_eq!(
+                result.is_ok(),
+                accepted.contains(&(from, to)),
+                "{} -> {}: {result:?}",
+                from.as_str(),
+                to.as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pr_pending_receipt_returns_to_adopted_and_one_caller_issues_it_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    pr_pending_receipt(&store, "cloud-1");
+    let back = store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    assert_eq!((back.state, back.version), (HandoffState::Adopted, 4));
+    // The compare-and-set that moves adopted to pr_pending is the only way back in.
+    assert!(store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
+    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1).unwrap());
+    let issued = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!((issued.state, issued.version), (HandoffState::PrPending, 5));
+}
