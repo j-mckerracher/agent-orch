@@ -186,6 +186,8 @@ fn record_synthetic_task(store: &SqliteStore, task_id: &str) {
                     state: CheckState::Passed,
                 }],
                 title: "Project metadata-only task timeline".into(),
+                merged_at: None,
+                closed_at: None,
             },
             PR_OBSERVED_MS,
         )
@@ -378,10 +380,7 @@ fn timeline_excludes_command_summary_and_arbitrary_payload_keys() {
         .iter()
         .find(|entry| entry.kind == "tool.call_started")
         .expect("tool.call_started timeline entry");
-    assert_eq!(
-        started_entry.detail.get("tool_id"),
-        Some(&json!("toolu_secret"))
-    );
+    assert!(!started_entry.detail.contains_key("tool_id"));
     assert_eq!(started_entry.detail.get("tool_name"), Some(&json!("shell")));
     assert!(!started_entry.detail.contains_key("command_summary"));
 
