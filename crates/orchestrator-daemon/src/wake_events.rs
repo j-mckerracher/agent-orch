@@ -526,6 +526,24 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_wait_notice_with_request_text_and_long_note_fits_the_wake_brief_line() {
+        let mut event = event(
+            "task.transition",
+            json!({"state": "Waiting", "audit": "WorkerNeedsDecision"}),
+        );
+        event.task_id = format!("task-{}", "a1".repeat(32));
+        let mut waiting = facts(&"o".repeat(80));
+        waiting.request_text = Some("r".repeat(160));
+        waiting.wait_note = Some("Options: (A) stop; (B) docs-only; ".repeat(20));
+        let notice = classify(&event, Some(&waiting)).unwrap().notice;
+        assert!(
+            notice.len() <= crate::api::conversation_runtime::WAKE_BRIEF_LINE_BYTES,
+            "{}: {notice}",
+            notice.len()
+        );
+    }
+
+    #[test]
     fn a_worker_wait_wakes_with_its_kind_and_its_note_as_redacted_data() {
         let mut waiting = facts("Pick a database");
         waiting.wait_note = Some("Use /etc/app/db.conf or Postgres?".into());

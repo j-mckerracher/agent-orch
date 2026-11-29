@@ -1158,6 +1158,61 @@ fn a_candidate_ready_task_writes_a_notice_and_wakes_with_its_summary_as_evidence
 }
 
 #[test]
+fn a_worker_wait_wakes_with_its_full_note_as_evidence() {
+    use orchestrator_core::task::WaitReason;
+    use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+
+    let f = fixture();
+    run_task(&f, "t-wait", "Incorporate gh-axi into motif-mcao");
+    let full_note = "key=gh-axi-vs-gh-deny gh-axi conflicts with motif-mcao policy, so I stopped \
+        before changing anything (no branch, no edits). Workers are denied `gh` by design. \
+        Options: (A) stop, no integration; (B) docs-only note; (C) allow only read subcommands \
+        for workers; (D) something else. Which one?";
+    assert!(full_note.len() > 160);
+    f.api
+        .store
+        .record_status_events(
+            "t-wait",
+            "t-wait-a1",
+            "t-wait-s1",
+            &[(
+                1,
+                StatusLine {
+                    verb: StatusVerb::NeedsDecision,
+                    key: Some("gh-axi-vs-gh-deny".into()),
+                    note: Some(full_note.into()),
+                },
+            )],
+        )
+        .unwrap();
+    f.api
+        .store
+        .enter_waiting("t-wait", "t-wait-a1", "t-wait-s1", WaitReason::Decision, &[])
+        .unwrap();
+
+    tick(&f);
+
+    let records = records_of(&f, WakeKind::WorkerNeedsDecision);
+    assert_eq!(records.len(), 1);
+    assert!(
+        records[0].notice.len() <= crate::api::conversation_runtime::WAKE_BRIEF_LINE_BYTES,
+        "{}",
+        records[0].notice.len()
+    );
+    assert_eq!(start_batch(&f).started, 1);
+    let seen = f.probe.last();
+    assert!(seen.wake);
+    assert!(
+        seen.context.contains("Options: (A) stop, no integration; (B) docs-only note; (C) allow only read subcommands for workers; (D) something else. Which one?"),
+        "{}",
+        seen.context
+    );
+    assert_eq!(seen.context.matches("BEGIN REPORT").count(), 1);
+    let turn = running_turn(&f).unwrap();
+    assert!(!f.api.store.turn_read_report(&turn.id).unwrap());
+}
+
+#[test]
 fn a_candidate_and_a_report_in_one_batch_relay_only_the_report() {
     let f = fixture();
     finish_scout(&f, "scout-1", "The loader is slow.");
