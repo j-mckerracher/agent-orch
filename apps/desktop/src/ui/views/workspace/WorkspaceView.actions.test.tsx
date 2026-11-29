@@ -145,6 +145,26 @@ describe("orchestrator action cards over the daemon stub", () => {
     expect(reply.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("styles Approve green and Reject red even for destructive proposals", async () => {
+    const fake = liveDaemon();
+    const state = stubConversation(fake, "completed");
+    state.proposals = [
+      proposal({
+        kind: "workstream.update",
+        params: { workstream_id: "ws-1", expected_revision: 2, state: "archived" },
+      }),
+    ];
+    const services = track(build({ fake }));
+    const user = await mountLive(services);
+    await pickGlobal(user);
+    await sendAndReply(user);
+
+    const approve = await screen.findByRole("button", { name: /^Approve:/ });
+    const reject = screen.getByRole("button", { name: /^Reject:/ });
+    expect(approve).toHaveClass("ui-btn-approve");
+    expect(reject).toHaveClass("ui-btn-danger");
+  });
+
   it("approves once through actions.resolve and disables both buttons while in flight", async () => {
     const fake = liveDaemon();
     const state = stubConversation(fake, "completed");

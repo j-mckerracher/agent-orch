@@ -84,6 +84,13 @@ describe("Review queue in fixture mode", () => {
     await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent("Fixture data: nothing was created."));
   });
 
+  it("styles_proposal_approve_green_and_reject_red", async () => {
+    mount(createServices());
+    const row = await screen.findByText("Create workstream: Post-MVP work").then((el) => el.closest("li")!);
+    expect(within(row).getByRole("button", { name: /^Approve:/ })).toHaveClass("ui-btn-approve");
+    expect(within(row).getByRole("button", { name: /^Reject:/ })).toHaveClass("ui-btn-danger");
+  });
+
   it("refresh_is_busy_while_it_reads_and_then_says_the_pending_decisions_were_refreshed", async () => {
     mount(createServices());
     await screen.findByText(/Pull request 42/);
