@@ -226,7 +226,14 @@ impl DaemonApi {
             if !names_binding(&action, binding, &attempt.id) {
                 continue;
             }
-            if matches!(approval.state, ApprovalState::Approved { .. }) {
+            let was_granted = matches!(
+                approval.state,
+                ApprovalState::Approved { .. }
+                    | ApprovalState::Superseded {
+                        approved_by: Some(_)
+                    }
+            );
+            if was_granted {
                 granted.push(action);
             } else {
                 others.push(action);
@@ -366,10 +373,25 @@ impl DaemonApi {
         }
     }
 
-    /// A failed host read stops the pass. A rate limit also pauses the pollers, as the poller does.
-    fn host_failure(&self, error: GitHubError, clock: &PassClock) -> Visit {
-        if error == GitHubError::RateLimited {
-            self.pause(clock.now());
+    /// A failed host read. A rate limit pauses every poller and stops the pass. A repository or pull request
+    /// the host does not find is this receipt's alone: it waits on its own cooldown, and the pass goes on.
+    /// Any other failure is the host's, so the pass stops.
+    fn host_failure(
+        &self,
+        error: GitHubError,
+        receipt: &HandoffReceipt,
+        clock: &PassClock,
+    ) -> Visit {
+        match error {
+            GitHubError::RateLimited => {
+                self.pause(clock.now());
+                Visit::Stop
+            }
+            GitHubError::NotFound => {
+                self.cool_down(receipt, clock.now() + COOLDOWN_MS);
+                Visit::Done
+            }
+            _ => Visit::Stop,
         }
     }
 
