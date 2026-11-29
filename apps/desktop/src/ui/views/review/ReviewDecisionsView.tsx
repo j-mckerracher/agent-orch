@@ -138,28 +138,28 @@ export function ReviewDecisionsView({
 }
 
 /**
- * The pull request approval a task shows, or none. An unsettled one comes first, since its decision must still settle.
- * Then the pending one. A decided one stands in only when nothing is pending for the task, so the newest decision is
- * the one shown.
+ * The pull request approval a task shows, or none. A pending one comes first, so a replacement is never hidden behind an
+ * old decision. Then an unsettled one, whose decision must still settle. A decided one stands in only when nothing is
+ * pending for the task, and only from a list that was read: `listing` is null while the list is not trusted.
  */
 function pullRequestFor(
   taskId: string,
-  pending: readonly Approval[],
-  resolved: readonly Approval[],
   unsettled: Readonly<Record<string, Approval>>,
+  listing: { pending: readonly Approval[]; resolved: readonly Approval[] } | null,
 ): Approval | undefined {
+  const pending = listing?.pending.find((item) => item.action.task_id === taskId && isPullRequestCreate(item));
+  if (pending !== undefined) return pending;
   const stuck = Object.values(unsettled).find((item) => item.action.task_id === taskId && isPullRequestCreate(item));
   if (stuck !== undefined) return stuck;
-  const forTask = pending.filter((item) => item.action.task_id === taskId);
-  if (forTask.length > 0) return forTask.find(isPullRequestCreate);
-  return resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)).at(-1);
+  if (listing === null || listing.pending.some((item) => item.action.task_id === taskId)) return undefined;
+  return listing.resolved.filter((item) => item.action.task_id === taskId && isPullRequestCreate(item)).at(-1);
 }
 
 /**
  * A task with a pull request approval shows that approval's card in place of the review screen. The review screen's
- * accept step needs evidence the daemon never reports for this approval kind, so the review screen stays up while the
- * list is read. A failed read, when connected, says so and offers a check again; the card replaces the screen once the
- * list shows the approval.
+ * accept step needs evidence the daemon never reports for this approval kind. The review screen keeps its place in the
+ * tree while the list is read, fails, or the connection drops, so a draft in it survives. A failed read, when connected,
+ * says so and offers a check again.
  */
 function TaskDecision({
   client,
@@ -182,12 +182,18 @@ function TaskDecision({
   const { unsettled } = useSyncExternalStore(session.subscribe, session.state);
   // The queue reads again when the shell's pending approvals or the connection change, as ReviewQueue's list does.
   const approvalIds = shell.approvals.data?.map((item) => item.id).join(",") ?? "";
-  const { queue, resolved, refresh } = useApprovalQueue(
+  const { queue, resolved, reading, refresh } = useApprovalQueue(
     client,
     session,
     `${snapshot.status}:${snapshot.generation}:${approvalIds}`,
   );
-  if (queue.status !== "ready") {
+  // A list being read again is not trusted yet: meanwhile only this task's recovery records can show.
+  const approval = pullRequestFor(
+    taskId,
+    unsettled,
+    queue.status === "ready" && !reading ? { pending: queue.candidates, resolved } : null,
+  );
+  if (approval === undefined) {
     return (
       <>
         {queue.status === "error" && snapshot.status === "connected" && (
@@ -200,8 +206,6 @@ function TaskDecision({
       </>
     );
   }
-  const approval = pullRequestFor(taskId, queue.candidates, resolved, unsettled);
-  if (approval === undefined) return children;
   if (snapshot.status !== "connected") {
     return <p role="status">Not connected to the daemon. The approval is shown again when it reconnects.</p>;
   }

@@ -2,7 +2,7 @@
 // checks and evidence from `review.evidence`, and approves or denies through `approvals.resolve`. The approval record
 // binds the commit. A decision reads the evidence first and goes to that approval id only. A decision whose outcome is
 // unknown keeps its idempotency key, and the card stays unknown until the daemon settles that key.
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { DaemonApi } from "../../../daemon/api";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { Approval, ReviewEvidenceWire } from "../../../daemon/types";
@@ -52,6 +52,7 @@ const PHASE_TEXT: Record<CardPhase, string> = {
     "The outcome of an earlier decision is unknown. Check again to read the approval, or choose again to settle it.",
 };
 
+const SENDING = "Sending your decision. The outcome is shown when the daemon answers.";
 const MOVED = "The worktree moved, so this approval cannot be approved for this commit. Deny it, or check again.";
 const CHANGES = "Changes were requested on this approval, so it cannot be approved. Deny it instead.";
 const UNKNOWN_OUTCOME =
@@ -70,10 +71,18 @@ function hold(session: ReviewSession, approval: Approval, decision: Decision, ke
   session.update((state) => ({ ...state, unsettled: { ...state.unsettled, [approval.id]: approval } }));
 }
 
-/** Drops one decision's key. The approval stays unsettled while the other decision's key is still held. */
+/**
+ * Drops one decision's key and notifies the card. The approval stays unsettled, so its decided state stays listed, until
+ * its receipt is stored or the daemon no longer holds it.
+ */
 function release(session: ReviewSession, approvalId: string, decision: Decision): void {
   session.keys.delete(decisionKey(approvalId, decision));
-  if (DECISIONS.some((other) => session.keys.has(decisionKey(approvalId, other)))) return;
+  session.update((state) => ({ ...state }));
+}
+
+/** Drops both keys and the unsettled record of an approval the daemon no longer holds. */
+function forget(session: ReviewSession, approvalId: string): void {
+  for (const decision of DECISIONS) session.keys.delete(decisionKey(approvalId, decision));
   session.update((state) => ({
     ...state,
     unsettled: Object.fromEntries(Object.entries(state.unsettled).filter(([id]) => id !== approvalId)),
@@ -110,8 +119,9 @@ export function PullRequestCreateCard({
   const bound = approval.action.candidate_commit;
   const task = approval.action.task_id;
   const reasonId = useId();
-  const shared = useSyncExternalStore(session.subscribe, session.state);
-  const outcomeUnknown = shared.unsettled[approval.id] !== undefined;
+  // Subscribed, so a key the card holds or releases shows at once.
+  useSyncExternalStore(session.subscribe, session.state);
+  const outcomeUnknown = DECISIONS.some((decision) => session.keys.has(decisionKey(approval.id, decision)));
   const [live, setLive] = useState<LiveApproval>({ state: approval.state.state, candidateCommit: bound });
   const [facts, setFacts] = useState<PullRequestFacts | null>(null);
   const [workspaceHead, setWorkspaceHead] = useState<string | null>(null);
@@ -121,6 +131,8 @@ export function PullRequestCreateCard({
   const [sending, setSending] = useState<Decision | null>(null);
   // Each evidence read bumps this: a retry, a check again and an unknown outcome read the approval again.
   const [reads, setReads] = useState(0);
+  // One replay of the saved keys at a time: a second press, or a remount, must not start an overlapping replay.
+  const replaying = useRef(false);
   const again = () => setReads((n) => n + 1);
 
   // Takes the evidence the daemon reports now, and settles the keys it rules out.
@@ -140,7 +152,7 @@ export function PullRequestCreateCard({
   // A decided approval cannot record the other decision, and a removed one cannot be decided. While changes are
   // requested the store refuses every approval, so a saved approve key can never succeed; the reject key stays.
   function settleKeys(now: LiveApproval, changes: boolean): void {
-    if (now.state === "gone") for (const decision of DECISIONS) release(session, approval.id, decision);
+    if (now.state === "gone") forget(session, approval.id);
     if (now.state === "approved") release(session, approval.id, "reject");
     if (now.state === "rejected") release(session, approval.id, "approve");
     if (now.state === "requested" && changes) release(session, approval.id, "approve");
@@ -149,17 +161,25 @@ export function PullRequestCreateCard({
   // Replays the saved keys of a decided approval, so their receipts are kept. Only the approver's session replays: the
   // daemon refuses any other session before it reads a key, so those keys stay.
   async function settleDecided(now: LiveApproval): Promise<void> {
-    if (!approver) return;
-    for (const decision of REPLAYS[now.state] ?? []) {
-      const key = session.keys.get(decisionKey(approval.id, decision));
-      if (key === undefined) continue;
-      try {
-        record(session, await api.approvalsResolve(approval.id, decision, key));
-        setActionFailure(null);
-      } catch (error) {
-        if (REFUSED[asDaemonError(error).kind] === true) release(session, approval.id, decision);
-        else setActionFailure("The earlier decision is not confirmed yet. Settle it again to keep its receipt.");
+    if (!approver || replaying.current) return;
+    replaying.current = true;
+    try {
+      for (const decision of REPLAYS[now.state] ?? []) {
+        const fingerprint = decisionKey(approval.id, decision);
+        const key = session.keys.get(fingerprint);
+        if (key === undefined) continue;
+        try {
+          record(session, await api.approvalsResolve(approval.id, decision, key));
+          setActionFailure(null);
+        } catch (error) {
+          // A key settled or replaced while this replay ran has nothing left to report.
+          if (session.keys.get(fingerprint) !== key) continue;
+          if (REFUSED[asDaemonError(error).kind] === true) release(session, approval.id, decision);
+          else setActionFailure("The earlier decision is not confirmed yet. Settle it again to keep its receipt.");
+        }
       }
+    } finally {
+      replaying.current = false;
     }
   }
 
@@ -175,7 +195,7 @@ export function PullRequestCreateCard({
         if (!current) return;
         const reason = asDaemonError(error);
         if (reason.kind === "not-found") {
-          settleKeys(GONE, false);
+          forget(session, approval.id);
           setLive(GONE);
           setLoadFailure("This approval is no longer on the task.");
         } else {
@@ -243,6 +263,7 @@ export function PullRequestCreateCard({
   const phase = phaseOf(bound, live, workspaceHead, outcomeUnknown);
   const moved = movedOf(bound, live, workspaceHead);
   const decided = live.state === "approved" || live.state === "rejected" || live.state === "superseded";
+  const busy = sending !== null;
   const open = facts !== null && (phase === "pending" || phase === "unknown");
   const settleable = facts !== null && outcomeUnknown && decided;
   const approveBlocked = !approver || moved || changesRequested;
@@ -263,7 +284,7 @@ export function PullRequestCreateCard({
           {loadFailure} <Button onClick={again}>Try again</Button>
         </p>
       )}
-      {facts !== null && <p role="status">{PHASE_TEXT[phase]}</p>}
+      {facts !== null && <p role="status">{busy ? SENDING : PHASE_TEXT[phase]}</p>}
       {actionFailure !== null && <p role="alert">{actionFailure}</p>}
       {open && (
         <>
@@ -287,11 +308,12 @@ export function PullRequestCreateCard({
             >
               Deny
             </Button>
-            {phase === "unknown" && <Button onClick={again}>Check again</Button>}
+            {phase === "unknown" && !busy && <Button onClick={again}>Check again</Button>}
           </div>
         </>
       )}
       {settleable &&
+        !busy &&
         (approver ? (
           <p>
             <Button onClick={again}>Settle the earlier decision</Button>

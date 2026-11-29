@@ -454,7 +454,8 @@ describe("pull request approval card (DPES-880 S6)", () => {
     await until(() => !session.keys.has(decisionKey(APPROVAL, "approve")));
     expect(await screen.findByText(/^Approved\./)).toBeTruthy();
     expect(screen.queryByText(/not confirmed yet/)).toBeNull();
-    expect(session.state().unsettled[APPROVAL]).toBeUndefined();
+    // The approval is still decided on the daemon, so it stays listed until its receipt is stored.
+    expect(session.state().unsettled[APPROVAL]).toBeDefined();
   });
 
   it("a session that is not the approver keeps a saved key, and replays nothing", async () => {
@@ -500,5 +501,43 @@ describe("pull request approval card (DPES-880 S6)", () => {
       expect(text).not.toContain(secret);
     }
     expect(screen.getByText("No branch is shown for this candidate.")).toBeTruthy();
+  });
+
+  it("a null command status is not counted as passed, and does not stop the card", async () => {
+    const fake = new FakeDaemon();
+    fake.stub(
+      "review.evidence",
+      evidence(SHA, {
+        test_evidence: { run_id: "run-1", status: "passed", required: null, ran: [null, "Passed"], reason: null, decision: null, admitted: true, markdown: "" },
+      }),
+    );
+    await mount(fake);
+
+    expect(await screen.findByText("1 of 2 passed")).toBeTruthy();
+  });
+
+  it("a decision in flight says it is being sent, and hides the recovery controls", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    fake.failNext("approvals.resolve", "hang");
+    fake.stub("approvals.resolve", decided({ state: "approved", by: { kind: "user", id: "u1" } }));
+    const { user } = await mount(fake);
+
+    await user.click(await screen.findByRole("button", { name: "Approve pull request" }));
+
+    expect(await screen.findByText("Sending your decision. The outcome is shown when the daemon answers.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("a decided approval observed without a receipt shows its outcome, with nothing to settle", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { approval: approvalAs("rejected") }));
+    const session = createReviewSession();
+    session.update((state) => ({ ...state, unsettled: { [APPROVAL]: decided({ state: "rejected" }) } }));
+    await mount(fake, { session });
+
+    expect(await screen.findByText(/^Denied\./)).toBeTruthy();
+    expect(session.keys.size).toBe(0);
+    expect(screen.queryByRole("button", { name: "Settle the earlier decision" })).toBeNull();
   });
 });

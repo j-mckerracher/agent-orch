@@ -81,8 +81,8 @@ function citationOf(newest: ReviewVerificationRun | null, tests: ReviewTestEvide
   return {
     kind: "cited",
     run: RUN_ID.test(tests.run_id) ? tests.run_id : null,
-    // The daemon forwards S3's command status words as written, such as `Passed`.
-    passed: tests.ran.filter((status) => status.toLowerCase() === "passed").length,
+    // The daemon forwards stored command statuses as raw JSON, so a status may be missing or not a string.
+    passed: tests.ran.filter((status) => typeof status === "string" && status.toLowerCase() === "passed").length,
     ran: tests.ran.length,
     admitted: tests.admitted,
   };

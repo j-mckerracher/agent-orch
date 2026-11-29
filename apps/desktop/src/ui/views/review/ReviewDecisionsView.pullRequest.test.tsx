@@ -92,4 +92,13 @@ describe("pull request approval on the review route (DPES-880 S6)", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Pull request approval" })).toBeNull();
   });
+
+  it("keeps the card for an approval decided without a receipt, after the list no longer shows it", async () => {
+    const decidedApproval: Approval = { ...pullRequest, state: { state: "approved", by: { kind: "user", id: "u1" } } };
+    const { client, openTask } = setup(() => []);
+    sessionFor(client).update((state) => ({ ...state, unsettled: { [pullRequest.id]: decidedApproval } }));
+    await openTask();
+
+    expect(await screen.findByRole("region", { name: "Pull request approval" })).toBeTruthy();
+  });
 });
