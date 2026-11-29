@@ -50,12 +50,13 @@ pub(super) const PERMANENT_RETRY_MS: u64 = 10 * 60 * 1000;
 /// The first wait after a refusal that may clear. Each further refusal doubles it.
 const TRANSIENT_BASE_MS: u64 = 30_000;
 /// The refusals a later pass may clear. Every other refusal is permanent.
-const TRANSIENT: [&str; 5] = [
+const TRANSIENT: [&str; 6] = [
     "host_unavailable",
     "unknown",
     "remote_unreachable",
     "internal",
     "rate_limited",
+    "audit_sink_unavailable",
 ];
 /// The most characters of the objective a pull request body carries.
 pub(super) const MAX_BODY_CHARS: usize = 4_000;
@@ -218,6 +219,7 @@ impl DaemonApi {
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
         }
+        self.require_audit_sink()?;
         let (_, target) = self.base_target(project, true)?;
         let remote = match self.repo_for_project(project) {
             Ok(remote) => remote,
@@ -263,6 +265,7 @@ impl DaemonApi {
             return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
         self.still_wanted(task_id, project)?;
+        self.require_audit_sink()?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
             Ok(()) => {}
             Err(PushError::BranchExists) => {
@@ -289,6 +292,7 @@ impl DaemonApi {
             body: &body,
         };
         self.still_wanted(task_id, project)?;
+        self.require_audit_sink()?;
         match self.github.create_pull_request(&remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),

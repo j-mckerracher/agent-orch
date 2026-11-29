@@ -98,7 +98,7 @@ pub(super) type Refusal = &'static str;
 #[derive(Default)]
 pub(super) struct PrCreateState {
     /// Tasks whose remote work waits until this instant after a retryable refusal.
-    retry_at: HashMap<String, Instant>,
+    pub(super) retry_at: HashMap<String, Instant>,
     /// The last refusal logged for each task, so a standing refusal is logged once, not every pass.
     reported: HashMap<String, Refusal>,
     /// The remote default branch of each project, with when it was read.
@@ -145,10 +145,31 @@ impl DaemonApi {
             .unwrap_or_else(PoisonError::into_inner)
             .endpoints
             .clear();
-        // A held sink reads no host and changes no receipt, so the pass settles nothing while it is held.
-        let sink = self.require_audit_sink();
-        self.note_sink(sink);
-        if sink.is_ok() {
+        // Probe the audit sink lazily on this pass: an idle home runs no SQLite write probe, while
+        // any receipt settle or eligible candidate checks once and caches the result for the pass.
+        let mut sink_checked: Option<Result<(), Refusal>> = None;
+        let mut check_sink = || -> Result<(), Refusal> {
+            if let Some(cached) = sink_checked {
+                return cached;
+            }
+            let result = self.require_audit_sink();
+            self.note_sink(result);
+            sink_checked = Some(result);
+            result
+        };
+        let has_settle_work = self
+            .store
+            .handoff_receipt_page(HandoffState::PrPending, 0)
+            .map_or(true, |page| !page.is_empty())
+            || self
+                .store
+                .returned_receipt_page(0)
+                .map_or(true, |page| !page.is_empty())
+            || self
+                .store
+                .discarded_unissued_receipts()
+                .map_or(true, |page| !page.is_empty());
+        if has_settle_work && check_sink().is_ok() {
             self.settle_pull_request_receipts(crate::executor::unix_now_ms());
             self.settle_discarded_receipts();
         }
@@ -174,7 +195,7 @@ impl DaemonApi {
                 continue;
             }
             let outcome = self
-                .request_pull_request_approval(&task_id, &actor, &allowlist, sink)
+                .request_pull_request_approval(&task_id, &actor, &allowlist, &mut check_sink)
                 .and_then(|()| self.run_granted_pull_requests(&task_id));
             self.note_outcome(&task_id, outcome);
         }
@@ -311,7 +332,7 @@ impl DaemonApi {
         task_id: &str,
         actor: &Actor,
         allowlist: &ApproverAllowlist,
-        sink: Result<(), Refusal>,
+        check_sink: &mut impl FnMut() -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         let task = self.store.get(task_id).map_err(|_| "internal")?;
         if !self.may_open_pull_request(&task)? {
@@ -343,7 +364,7 @@ impl DaemonApi {
             return Err("unsafe_branch");
         }
         // Settled and ineligible candidates have returned above, so only a candidate that would read the remote waits here.
-        sink?;
+        check_sink()?;
         let (_, target) = self.base_target(&task.contract.project_id, true)?;
         let remote = self
             .repo_for_project(&task.contract.project_id)
@@ -538,7 +559,7 @@ impl DaemonApi {
 
     /// Holds a delivery while a required audit sink is not armed and writable. A held delivery reaches no
     /// remote and changes no receipt.
-    fn require_audit_sink(&self) -> Result<(), Refusal> {
+    pub(super) fn require_audit_sink(&self) -> Result<(), Refusal> {
         siem_export::delivery_sink_ready(&self.store, &self.config.data_dir)
             .map_err(|_| "audit_sink_unavailable")
     }
@@ -853,6 +874,9 @@ impl DaemonApi {
             Ok(_) => return Err("approval_moved"),
             Err(_) => return Err("remote_unreachable"),
         }
+        // Revalidate the audit sink immediately before issuing the receipt, in case `required` was
+        // enabled or the spool lost capacity while remote preflight was running.
+        self.require_audit_sink()?;
         // Known limitation: the receipt does not record the approval that authorized this push. After a
         // destination drift and a replacement grant, a lost create reply leaves two granted approvals for the
         // binding, and the reconcile fails the receipt as `approval_ambiguous`. That outcome is safe: no second

@@ -27,11 +27,11 @@ const PROJECT_PAGE: i64 = 500;
 const DAEMON_ACTOR_ID: &str = "mcao-daemon";
 /// The one journal kind a user performs, attributed to the resolved identity.
 const MANUAL_RELEASE_KIND: &str = "cancellation.owner_manually_released";
-/// Sequence of the writability probe's row. Records take the cursor's next seq, which never reaches it.
-const PROBE_SEQ: i64 = i64::MAX;
-/// Size of the writability probe's row: one default page, so the insert needs a page of its own, as an append does.
-const PROBE_BYTES: i64 = 4096;
-
+/// Size of the writability probe's inline payload: fits in a leaf cell (forcing a leaf split when
+/// the leaf page is nearly full) without spilling immediately to a single overflow page.
+const PROBE_INLINE_BYTES: i64 = 1024;
+/// Size of a large writability probe's payload: forces an overflow page allocation as well.
+const PROBE_OVERFLOW_BYTES: i64 = 4096;
 /// A projected record awaiting acknowledgement, exactly as it will be exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpooledEvent {
@@ -123,28 +123,69 @@ impl SqliteStore {
         })
     }
 
-    /// Proves the spool takes a write of a page-sized row, then reports whether the exporter has armed it. The probe
-    /// inserts a sentinel row one page long and deletes it in one transaction, so the append path allocates a page
-    /// and the commit writes pages. SQLite reserves no pages, so this checks capacity as it stands now. Records,
-    /// cursors and the armed flag are unchanged, and nothing is sent.
+    /// Proves the spool can append a record and update `siem_export_state` in one transaction,
+    /// then reports whether the exporter has armed it. Uses the real `next_seq` append key and
+    /// touches `siem_export_state` before reverting both in the same transaction, so an exhausted
+    /// page budget fails here just as `project_page` would. Records, cursors and the armed flag
+    /// are unchanged, and nothing is sent.
     pub(crate) fn siem_spool_probe(&self) -> Result<bool, StoreError> {
         self.call(|pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let (projected_through, next_seq, chain_head, armed): (i64, i64, Option<String>, i64) =
+                sqlx::query_as(
+                    "SELECT projected_through, next_seq, chain_head, armed \
+                     FROM siem_export_state WHERE id = 1",
+                )
+                .fetch_one(&mut *transaction)
+                .await?;
+            // Exercise the exact append key (`next_seq`) and `siem_export_state` update path,
+            // including a realistic chain-head value, then restore both before committing so the
+            // WAL and page allocator prove capacity for an actual projection commit.
+            let probe_chain =
+                "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+            // Insert an inline-sized row first (triggering a leaf split if the leaf page is near
+            // full, which needs two pages) and a page-sized row to prove overflow capacity too.
             sqlx::query(
-                "INSERT INTO siem_spool (seq, event_id, event_json) VALUES (?, 'writability-probe', zeroblob(?))",
+                "INSERT INTO siem_spool (seq, event_id, event_json) \
+                 VALUES (?, 'writability-probe-inline', zeroblob(?))",
             )
-            .bind(PROBE_SEQ)
-            .bind(PROBE_BYTES)
+            .bind(next_seq)
+            .bind(PROBE_INLINE_BYTES)
             .execute(&mut *transaction)
             .await?;
-            sqlx::query("DELETE FROM siem_spool WHERE seq = ?")
-                .bind(PROBE_SEQ)
+            sqlx::query(
+                "INSERT INTO siem_spool (seq, event_id, event_json) \
+                 VALUES (?, 'writability-probe-overflow', zeroblob(?))",
+            )
+            .bind(next_seq.saturating_add(1))
+            .bind(PROBE_OVERFLOW_BYTES)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query(
+                "UPDATE siem_export_state \
+                 SET projected_through = ?, next_seq = ?, chain_head = ? \
+                 WHERE id = 1",
+            )
+            .bind(projected_through)
+            .bind(next_seq.saturating_add(1))
+            .bind(probe_chain)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query("DELETE FROM siem_spool WHERE seq IN (?, ?)")
+                .bind(next_seq)
+                .bind(next_seq.saturating_add(1))
                 .execute(&mut *transaction)
                 .await?;
-            let (armed,): (i64,) =
-                sqlx::query_as("SELECT armed FROM siem_export_state WHERE id = 1")
-                    .fetch_one(&mut *transaction)
-                    .await?;
+            sqlx::query(
+                "UPDATE siem_export_state \
+                 SET projected_through = ?, next_seq = ?, chain_head = ? \
+                 WHERE id = 1",
+            )
+            .bind(projected_through)
+            .bind(next_seq)
+            .bind(chain_head.as_deref())
+            .execute(&mut *transaction)
+            .await?;
             transaction.commit().await?;
             Ok(armed == 1)
         })
@@ -641,5 +682,46 @@ mod tests {
             .iter()
             .any(|record| session_of(record) == "session-c"));
         assert_chain(&records);
+    }
+
+    #[test]
+    fn spool_probe_fails_on_populated_spool_with_one_spare_page() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        store.siem_arm().expect("arm spool");
+        store
+            .call(|pool| async move {
+                sqlx::query("PRAGMA secure_delete = ON")
+                    .execute(&pool)
+                    .await?;
+                for seq in 0..3_i64 {
+                    sqlx::query(
+                        "INSERT INTO siem_spool (seq, event_id, event_json) \
+                         VALUES (?, ?, zeroblob(1100))",
+                    )
+                    .bind(seq)
+                    .bind(format!("seed-event-{seq}"))
+                    .execute(&pool)
+                    .await?;
+                }
+                sqlx::query("UPDATE siem_export_state SET next_seq = 3 WHERE id = 1")
+                    .execute(&pool)
+                    .await?;
+                let (page_count,): (i64,) =
+                    sqlx::query_as("PRAGMA page_count").fetch_one(&pool).await?;
+                let max_pages = page_count + 1;
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "PRAGMA max_page_count = {max_pages}"
+                )))
+                .execute(&pool)
+                .await?;
+                Ok::<(), StoreError>(())
+            })
+            .expect("seed spool and cap max_page_count");
+
+        assert!(
+            store.siem_spool_probe().is_err(),
+            "probe must fail when populated spool has only one spare page"
+        );
     }
 }

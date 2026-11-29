@@ -1207,15 +1207,52 @@ fn a_held_sink_requests_no_approval_and_reads_no_base_branch() {
     write_sink_config(&pr, true, true);
 
     pr.api.pr_create_pending();
-
     assert!(pr.requested_pull_request().is_none());
-    assert!(pr
-        .api
-        .config
-        .diagnostics
-        .lines()
-        .iter()
-        .any(|line| line.contains("audit_sink_unavailable")));
+    assert!(pr.api.config.diagnostics.lines().iter().any(|line| {
+        line.contains("\"event\":\"pr_refused\"")
+            && line.contains(&format!("\"task_id\":\"{TASK}\""))
+            && line.contains("\"reason\":\"audit_sink_unavailable\"")
+    }));
+    // Releasing the sink does not bypass the task's retry window.
+    write_sink_config(&pr, true, false);
+    pr.api.pr_create_pending();
+    assert!(pr.requested_pull_request().is_none());
+}
+
+#[test]
+fn enabling_required_during_remote_preflight_stops_before_issuing_receipt_and_push() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let data_dir = pr._data.path().to_path_buf();
+    pr.github.on_next_find_by_branch(move || {
+        let key_path = data_dir.join("siem-signing.key");
+        create_private_file(&key_path).unwrap();
+        fs::write(&key_path, SIGNING_SEED_BASE64).unwrap();
+        let config = json!({
+            "enabled": true,
+            "required": true,
+            "endpoint": "https://ingest.example.com/v1/ingest/audit-batches",
+            "signing_principal_id": "firstmate-test",
+            "signing_key_id": "ed25519-test-1",
+            "key_path": key_path.to_str().unwrap(),
+            "home": {
+                "home_id": "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6",
+                "timezone": "UTC",
+                "user_id": "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+                "identity_source": "github_login",
+                "role": "orchestrator",
+            },
+        });
+        fs::write(data_dir.join("siem-export.json"), config.to_string()).unwrap();
+    });
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("audit_sink_unavailable")
+    );
+    assert_eq!(pr.receipt().map(|r| r.state), Some(HandoffState::Adopted));
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
 }
 
 #[test]
@@ -1236,13 +1273,15 @@ fn a_held_sink_logs_once_per_hold_and_again_after_it_recovers() {
     pr.api.pr_create_pending();
     assert_eq!(logged(&pr), 1);
 
+    // Expire the retry window so the candidate runs again on the next pass.
+    pr.api.pr_create.lock().unwrap().retry_at.clear();
     write_sink_config(&pr, true, false);
     pr.api.pr_create_pending();
+    pr.api.pr_create.lock().unwrap().retry_at.clear();
     write_sink_config(&pr, true, true);
     pr.api.pr_create_pending();
     assert_eq!(logged(&pr), 2);
 }
-
 #[test]
 fn an_unheld_sink_requests_the_approval_against_the_remote_default_branch() {
     let pr = ready();
