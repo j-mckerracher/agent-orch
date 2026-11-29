@@ -656,3 +656,52 @@ fn a_superseded_grant_during_the_lookup_waits_for_a_replacement_and_completes_th
         Some(HandoffState::PrOpened)
     );
 }
+
+#[test]
+fn a_destination_change_during_the_lookup_waits_for_a_replacement_grant_and_keeps_the_receipt_adopted(
+) {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // A release branch at the candidate's base, so the replacement destination's base check passes.
+    let refspec = format!("{}:refs/heads/release", pr.base);
+    git(&pr.project, &["push", "-q", "origin", refspec.as_str()]);
+    let store = pr.api.store.clone();
+    let project = pr.project.to_str().unwrap().to_owned();
+    pr.github.on_next_find_by_branch(move || {
+        store
+            .update_project_defaults(
+                &project,
+                &orchestrator_store::ProjectDefaultsPatch {
+                    base_branch: Some(Some("release".to_owned())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("approval_moved")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+    // The landing pass asks for a grant of the new destination; that grant completes the same receipt.
+    pr.api.pr_create_pending();
+    let replacement = pr
+        .pending_pull_request()
+        .expect("the new destination is requested");
+    pr.store()
+        .approve_approval(&replacement, &pr.actor, &pr.allowlist)
+        .unwrap();
+    pr.api.create_pull_request(TASK, &replacement).unwrap();
+    assert_eq!(pr.remote_head(BRANCH), Some(pr.candidate.clone()));
+    assert_eq!(pr.created().len(), 1);
+    assert_eq!(pr.created()[0].base, "release");
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrOpened)
+    );
+}
