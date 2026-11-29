@@ -261,4 +261,19 @@ impl SqliteStore {
             .collect())
         })
     }
+
+    /// Whether the task is archived: the same answer as `archived_task_ids` for that task, read for that
+    /// task alone.
+    pub fn task_archived(&self, task_id: &str) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM tasks WHERE id = ? AND archived_at IS NOT NULL",
+            )
+            .bind(&task_id)
+            .fetch_optional(&pool)
+            .await?
+            .is_some())
+        })
+    }
 }
