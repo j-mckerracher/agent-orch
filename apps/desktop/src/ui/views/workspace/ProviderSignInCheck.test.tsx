@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ProviderSignInCheck } from "./ProviderSignInCheck";
+
+afterEach(cleanup);
 
 describe("ProviderSignInCheck (DPES-1234)", () => {
   it("lists provider sign-in states and renders verification URL and code during login", async () => {
@@ -33,6 +35,61 @@ describe("ProviderSignInCheck (DPES-1234)", () => {
       expect(onLogin).toHaveBeenCalledWith("anthropic");
       expect(screen.getByText("ABCD-1234")).toBeTruthy();
       expect(screen.getByText("https://example.test/device")).toBeTruthy();
+    });
+  });
+
+  it("clears a pending login flow once refresh reports the provider signed in", async () => {
+    const onRefresh = vi.fn().mockResolvedValue({
+      providers: [{ id: "anthropic", name: "Anthropic", available: true, authenticated: true }],
+    });
+    const onLogin = vi.fn().mockResolvedValue({
+      provider: "anthropic",
+      state: "pending",
+      verification_url: "https://example.test/device",
+      user_code: "WXYZ-5678",
+      detail: "Complete login in your browser.",
+    });
+
+    render(
+      <ProviderSignInCheck
+        providers={[{ id: "anthropic", name: "Anthropic", available: true, authenticated: false }]}
+        onRefresh={onRefresh}
+        onLogin={onLogin}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("WXYZ-5678")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("WXYZ-5678")).toBeNull();
+      expect(screen.queryByText("https://example.test/device")).toBeNull();
+    });
+  });
+
+  it("renders failed login responses as an alert with fallback detail", async () => {
+    const onRefresh = vi.fn().mockResolvedValue({ providers: [] });
+    const onLogin = vi
+      .fn()
+      .mockResolvedValueOnce({ provider: "anthropic", state: "failed", detail: "Device code expired." })
+      .mockResolvedValueOnce({ provider: "anthropic", state: "failed" });
+
+    render(
+      <ProviderSignInCheck
+        providers={[{ id: "anthropic", name: "Anthropic", available: true, authenticated: false }]}
+        onRefresh={onRefresh}
+        onLogin={onLogin}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Device code expired.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Sign-in failed.");
     });
   });
 });

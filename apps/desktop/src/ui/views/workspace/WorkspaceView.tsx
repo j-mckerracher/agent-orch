@@ -978,6 +978,7 @@ function Conversation({
               provenance={surfaces.models.provenance}
               validate={surfaces.models.validate}
               copilotSignIn={surfaces.models}
+              ompSignIn={surfaces.models}
               onRetry={retryModels}
               refreshing={modelLoaded.status === "loading"}
               onChoiceChange={setChoice}

@@ -490,4 +490,30 @@ describe("ModelPicker and chat modes", () => {
     expect(within(chip).getByText("PLACEHOLDER (D14)")).toBeInTheDocument();
     expect(chip).toHaveAccessibleName("Model settings: Codex (placeholder) · default model · high PLACEHOLDER (D14)");
   });
+
+  it("mounts ProviderSignInCheck for OMP and refreshes the model catalog after authentication", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const checkSignIn = vi
+      .fn()
+      .mockResolvedValueOnce({ providers: [{ id: "anthropic", name: "Anthropic", available: true, authenticated: false }] })
+      .mockResolvedValueOnce({ providers: [{ id: "anthropic", name: "Anthropic", available: true, authenticated: true }] });
+    const loginProvider = vi.fn().mockResolvedValue({ provider: "anthropic", state: "authenticated" });
+    render(
+      <ModelPicker
+        catalog={catalog([provider("omp", "OMP")])}
+        provenance={provenance}
+        ompSignIn={{ checkSignIn, loginProvider }}
+        onRetry={onRetry}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    expect(await screen.findByText(/Anthropic: not signed in/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(loginProvider).toHaveBeenCalledWith("anthropic");
+      expect(onRetry).toHaveBeenCalled();
+    });
+    expect(await screen.findByText(/Anthropic: signed in/)).toBeInTheDocument();
+  });
 });
