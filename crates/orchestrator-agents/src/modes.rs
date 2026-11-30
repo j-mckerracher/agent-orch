@@ -13,7 +13,7 @@ use orchestrator_core::permission::PermissionLevel;
 use serde::Serialize;
 
 const PERMISSION_GROUP: &str = "permission";
-const AGENTS: [&str; 3] = ["claude-code", "github-copilot", "codex"];
+const AGENTS: [&str; 4] = ["claude-code", "github-copilot", "codex", "omp"];
 
 /// A group from which a send selects exactly one option.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -74,6 +74,7 @@ pub fn groups(agent: &str) -> Vec<ModeGroup> {
         "claude-code" => claude_groups(),
         "github-copilot" => copilot_groups(),
         "codex" => codex_groups(),
+        "omp" => crate::omp::modes::omp_groups(),
         _ => Vec::new(),
     }
 }
@@ -144,7 +145,7 @@ pub fn choices_of_profile(profile: &str) -> Option<BTreeMap<String, String>> {
 /// Codex full access is the one exception to its argv: legacy Full had no sandbox
 /// flag, so the user's config decided; this option pins `danger-full-access`.
 pub fn legacy_option(agent: &str, level: PermissionLevel) -> Option<&'static str> {
-    use PermissionLevel::{Auto, Full, Restricted};
+    use PermissionLevel::{Auto, Extended, Full, Restricted};
     Some(match (agent, level) {
         ("claude-code", Restricted) => "dontAsk",
         ("claude-code", Auto) => "auto",
@@ -155,6 +156,10 @@ pub fn legacy_option(agent: &str, level: PermissionLevel) -> Option<&'static str
         ("codex", Restricted) => "read-only",
         ("codex", Auto) => "auto",
         ("codex", Full) => "full-access",
+        ("omp", Restricted) => "restricted",
+        ("omp", Extended) => "extended",
+        ("omp", Auto) => "auto",
+        ("omp", Full) => "full",
         _ => return None,
     })
 }
@@ -207,6 +212,64 @@ fn permission(
         tier: Some(tier),
         allows_actions: true,
         ..plain(id, label, description)
+    }
+}
+
+impl ModeOption {
+    pub(crate) fn permission(
+        tier: PermissionLevel,
+        id: &'static str,
+        label: &'static str,
+        description: &'static str,
+    ) -> Self {
+        permission(tier, id, label, description)
+    }
+
+    pub(crate) fn permission_default(
+        tier: PermissionLevel,
+        id: &'static str,
+        label: &'static str,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            default: true,
+            ..permission(tier, id, label, description)
+        }
+    }
+
+    pub(crate) fn permission_confirm(
+        tier: PermissionLevel,
+        id: &'static str,
+        label: &'static str,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            needs_confirmation: true,
+            ..permission(tier, id, label, description)
+        }
+    }
+
+    pub(crate) fn plain_default(
+        id: &'static str,
+        label: &'static str,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            default: true,
+            ..plain(id, label, description)
+        }
+    }
+
+    pub(crate) fn plain_with_flags(
+        id: &'static str,
+        label: &'static str,
+        description: &'static str,
+        flags: &'static [&'static str],
+    ) -> Self {
+        Self {
+            flags,
+            ..plain(id, label, description)
+        }
     }
 }
 
@@ -533,7 +596,14 @@ mod tests {
                 tier(agent, PermissionLevel::Full),
                 Some(PermissionLevel::Full)
             );
-            assert_eq!(tier(agent, PermissionLevel::Extended), None);
+            if agent == "omp" {
+                assert_eq!(
+                    tier(agent, PermissionLevel::Extended),
+                    Some(PermissionLevel::Extended)
+                );
+            } else {
+                assert_eq!(tier(agent, PermissionLevel::Extended), None);
+            }
         }
         assert_eq!(
             resolve("codex", &ModeRequest::Legacy(PermissionLevel::Full))

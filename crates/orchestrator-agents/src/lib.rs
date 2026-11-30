@@ -56,6 +56,7 @@ pub use copilot_adapter::{
 pub use copilot_sign_in::{CopilotSignIn, SignInRecord, SignInState};
 pub use locate::{locate_program, path_with_install_dirs};
 pub use mcp_wiring::{McpWiring, MCP_SERVER_NAME, MCP_TOOLS};
+pub use omp::{OmpAdapter, OmpHandle, OmpLaunch, OmpMode, OmpSession, OmpSource, OMP_AGENT};
 pub use pi_rpc_adapter::PiRpcAdapter;
 pub use routing::{
     select_adapter, AdapterCapabilityGap, Capability, RoutableAdapter, RoutingError,

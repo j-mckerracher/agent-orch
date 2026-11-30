@@ -22,6 +22,7 @@ pub enum AgentKind {
     ClaudeCode,
     Pi,
     GithubCopilot,
+    Omp,
 }
 
 /// A launch request. The caller owns the argument array; the adapter
