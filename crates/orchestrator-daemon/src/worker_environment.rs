@@ -33,7 +33,9 @@ pub(crate) const EXTENDED_READ_ONLY_SHELL: &str = "cannot_start: this task is se
     permission, which gives the agent only read-only git, and implementation work needs a shell \
     that runs tests and commits. Set the task to auto or full permission and start it again.";
 pub(crate) const PLUGIN_MISSING: &str =
-    "cannot_start: the pstack workflow agent plugin is not installed";
+    "cannot_start: the pstack workflow agent plugin is not installed. Install pstack@mayo-skills \
+    from Settings > Agents, or run: claude plugin marketplace add mc-innersource/mayo-skills && \
+    claude plugin install pstack@mayo-skills";
 pub(crate) const PLUGIN_UNSTAGEABLE: &str =
     "cannot_start: the pstack workflow agent plugin cannot be copied for this attempt";
 pub(crate) const STAGED_PLUGIN_MISSING: &str =

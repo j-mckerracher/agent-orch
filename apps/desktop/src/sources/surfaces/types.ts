@@ -38,7 +38,7 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, TaskKind, TaskState } from "../../daemon/types";
+import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, LoginResponse, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
@@ -842,6 +842,10 @@ export interface ModelCatalogSource {
   checkCopilotSignIn?(force: boolean): Promise<SurfaceResult<CopilotSignInRecord>>;
   /** DPES-1105. Zero-cost read of the sign-in record (from `agents.capabilities`); used while a check runs. */
   copilotSignInStatus?(): Promise<SurfaceResult<CopilotSignInRecord>>;
+  /** DPES-1234. Read OMP provider sign-in statuses (`agents.check_sign_in`). */
+  checkSignIn?(provider?: string): Promise<CheckSignInResponse>;
+  /** DPES-1234. Start OMP interactive provider login flow (`agents.login`). */
+  loginProvider?(provider: string): Promise<LoginResponse>;
 }
 
 // D15 -- SearchSource. A local index over what D9 and D16 loaded; there is no fixture of its own.
@@ -1306,13 +1310,22 @@ export interface HoldsSource {
 }
 
 // Questions for the user (DPES-1108). Derived: decisions.list / decisions.answer / decisions.defer (capability `holds`).
-/** One open question bound to a task. Only the user answers it. */
+/** One suggested choice for a decision question. */
+export interface QuestionOptionItem {
+  label: string;
+  description: string | null;
+}
+
+/** One open question bound to a task or conversation. Only the user answers it. */
 export interface QuestionItem {
   id: string;
-  taskId: string;
+  taskId: string | null;
   taskTitle: string;
+  scope: string | null;
+  turnId: string | null;
   question: string;
-  options: string[];
+  options: QuestionOptionItem[];
+  recommended: number | null;
   /** `YYYY-MM-DD` while a deferral is in the future, else null. A deferred question stays open. */
   deferredUntil: string | null;
   state: string;

@@ -24,6 +24,7 @@ import { CHOICE_PREFERENCE_KEY } from "./modelChoice";
 import { workspaceRegistration } from "./register";
 import { COORDINATOR_HEADING, REMOVE_OPEN_WORK_TEXT } from "./coordinatorModel";
 import { formatAt } from "./time";
+import { reloadWorkstreams } from "../workstreams/model";
 import { GLOBAL_TASKS_WORKSTREAM_ID, WorkspaceView } from "./WorkspaceView";
 
 function memoryStorage(): DraftStorage & { data: Map<string, string> } {
@@ -191,7 +192,7 @@ describe("saved model choice across a remount, live (DPES-1105)", () => {
     const { user } = await mountView(services, false);
     await waitLive(services);
     await pickTarget(user, /Global orchestrator/);
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · unavailable/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · unavailable/ })).toBeInTheDocument();
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hello");
     const send = screen.getByRole("button", { name: "Send message to Global orchestrator" });
     expect(send).toBeDisabled();
@@ -587,7 +588,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const model = await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model).toBeEnabled());
     expect(within(model).getAllByRole("option").map((o) => o.textContent)).toEqual(["Default model", "GPT A", "GPT B"]);
-    expect(screen.getByRole("button", { name: /^Model settings: Codex · default model · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · default model · default effort/ })).toBeInTheDocument();
     // With no model chosen, Codex's per-model levels are not known yet: the effort control says why.
     expect(screen.getByRole("combobox", { name: "Effort" })).toBeDisabled();
     expect(screen.getByText("Effort levels are listed per model. Choose a model to see its levels.")).toBeInTheDocument();
@@ -689,7 +690,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({ selection: { agent: "codex", model: "gpt-a" } });
     expect(window.localStorage.getItem(CHOICE_PREFERENCE_KEY)).toBe(JSON.stringify({ agent: "codex", model: "gpt-a" }));
-    expect(screen.getByRole("button", { name: /^Model settings: Codex · GPT A/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · GPT A/ })).toBeInTheDocument();
   });
 
   it("sends a project coordinator message with the saved model, effort and the agent's default modes", async () => {
@@ -703,7 +704,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitLive(services);
     await screen.findByRole("heading", { name: /alpha coordinator/ });
     // The picker label arrives with the catalog read, which a slow runner can finish after the heading.
-    expect(await screen.findByRole("button", { name: /^Model settings: Codex · GPT A · high/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Model settings: Codex \(retired\) · GPT A · high/ })).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Message alpha coordinator" }), "a note");
     expect(screen.queryByText(/Coordinator notes take no model/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
@@ -776,11 +777,11 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await screen.findByRole("heading", { name: /alpha coordinator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const provider = await screen.findByRole("combobox", { name: "Provider" });
-    const pi = within(provider).getByRole("option", { name: /Pi \(not launchable\)/ });
+    const pi = within(provider).getByRole("option", { name: /Pi \(retired\) \(not launchable\)/ });
     expect(pi).toBeDisabled();
-    expect(within(provider).getByRole("option", { name: "Codex" })).toBeEnabled();
+    expect(within(provider).getByRole("option", { name: "Codex (retired)" })).toBeEnabled();
     await waitFor(() => expect(provider).toHaveValue("codex"));
-    expect(screen.getByRole("button", { name: /^Model settings: Codex · default model/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · default model/ })).toBeInTheDocument();
     await user.selectOptions(provider, "pi");
     expect(provider).toHaveValue("codex");
   });
@@ -804,10 +805,10 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await screen.findByRole("heading", { name: /alpha coordinator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const provider = await screen.findByRole("combobox", { name: "Provider" });
-    const copilot = within(provider).getByRole("option", { name: /GitHub Copilot \(not launchable\)/ });
+    const copilot = within(provider).getByRole("option", { name: /GitHub Copilot \(retired\) \(not launchable\)/ });
     expect(copilot).toBeDisabled();
     await waitFor(() => expect(provider).toHaveValue("codex"));
-    expect(screen.getByRole("button", { name: /^Model settings: Codex · default model/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · default model/ })).toBeInTheDocument();
   });
 
   it("does not offer model settings when no provider is launchable", async () => {
@@ -873,14 +874,14 @@ describe("workspace view, live (daemon-derived) mode", () => {
     ]);
     expect(screen.getByText(/Aliases documented by Claude Code/)).toBeInTheDocument();
     expect(model).toHaveAccessibleDescription(/availability depends on your account/);
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · default model · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · default model · default effort/ })).toBeInTheDocument();
     await user.selectOptions(model, "sonnet");
     await waitFor(() => {
       const last = fake.callsTo("agents.validate_selection").at(-1)!.params as Record<string, unknown>;
       expect(last).toEqual({ agent: "claude-code", model: "sonnet" });
     });
     expect(await screen.findByText("The daemon accepts this choice.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · Sonnet \(alias\) · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · Sonnet \(alias\) · default effort/ })).toBeInTheDocument();
   });
 
   it("shows a provider with no model list as a disabled Default model, with its reason under the control", async () => {
@@ -906,7 +907,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const reason = screen.getByText("The CLI cannot enumerate the models available to the account.");
     expect(reason.tagName).toBe("P");
     expect(model).toHaveAccessibleDescription(/cannot enumerate the models available to the account/);
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · default model · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · default model · default effort/ })).toBeInTheDocument();
   });
 
   it("keeps the model menu honest when the daemon has no catalog method", async () => {
@@ -1695,6 +1696,48 @@ describe("Global tasks workstream is not a target (DPES-1106)", () => {
 
   it("pins the id to the daemon's seed: workstream- plus sha256 of default:global-tasks", () => {
     expect(GLOBAL_TASKS_WORKSTREAM_ID).toBe(`workstream-${createHash("sha256").update("default:global-tasks").digest("hex")}`);
+  });
+});
+
+describe("suspended workstream targets", () => {
+  it("hides a suspended workstream orchestrator and restores it when resumed", async () => {
+    const fake = liveDaemon();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    const picker = await screen.findByRole("button", { name: /Choose conversation target/ });
+    await user.click(picker);
+    expect(await screen.findByRole("radio", { name: /Session hardening orchestrator/ })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Docs refresh orchestrator/ })).toBeNull();
+
+    // Resuming ws-2 ("Docs refresh") brings its orchestrator back into the dropdown.
+    const ws2 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-2")!;
+    ws2.state = "active";
+    act(() => reloadWorkstreams());
+    await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
+    expect(await screen.findByRole("radio", { name: /Docs refresh orchestrator/ })).toBeInTheDocument();
+
+    // Suspending ws-1 ("Session hardening") removes its orchestrator from the dropdown.
+    const ws1 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-1")!;
+    ws1.state = "suspended";
+    act(() => reloadWorkstreams());
+    await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
+    expect(await screen.findByRole("radio", { name: /Docs refresh orchestrator/ })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Session hardening orchestrator/ })).toBeNull();
+  });
+
+  it("falls back when the currently selected workstream is suspended", async () => {
+    const fake = liveDaemon();
+    const services = track(build({ fake, storage: memoryStorage() }));
+    services.drafts.setWorkspaceTarget("workstream:ws-1");
+    await mountView(services, false);
+    await waitLive(services);
+    expect(await screen.findByRole("heading", { name: "Talking to: Session hardening orchestrator" })).toBeInTheDocument();
+
+    const ws1 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-1")!;
+    ws1.state = "suspended";
+    act(() => reloadWorkstreams());
+    expect(await screen.findByRole("heading", { name: "Talking to: alpha coordinator" })).toBeInTheDocument();
   });
 });
 

@@ -152,9 +152,10 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
     <>
       {question && question.options.length > 0 && (
         <span role="group" aria-label="Options" className="task-chat-options">
-          {question.options.map((option) => (
-            <Button key={option} variant="quiet" onClick={() => setText(option)}>
-              {option}
+          {question.options.map((option, index) => (
+            <Button key={option.label} variant="quiet" onClick={() => setText(option.label)}>
+              {option.label}
+              {question.recommended === index ? " (Recommended)" : ""}
             </Button>
           ))}
         </span>

@@ -544,6 +544,14 @@ export class FakeDaemon implements DaemonConnector {
       }
       case "approvals.list":
         return reply(this.approvals);
+      case "agents.pstack_status": {
+        const stub = this.stubs.get("agents.pstack_status");
+        return reply(
+          stub
+            ? stub(params)
+            : { installed: true, state: "installed", installer: "claude", reason: null, updated_at_ms: null },
+        );
+      }
       case "queue.snapshot": {
         const stub = this.stubs.get("queue.snapshot");
         return reply(stub ? stub(params) : fakeQueueSnapshot(this.tasks, this.queue, this.events.length, this.journalEpoch ?? "epoch-1"));

@@ -141,10 +141,12 @@ export function pendingDecisionCount(
   approvals: readonly Approval[],
   proposals: readonly { id?: string; state: string }[],
   held: HeldSets = NO_HELD,
+  questions: readonly { deferredUntil: string | null; state: string }[] = [],
 ): number {
   const approvalCount = pendingApprovals(approvals).filter((approval) => !held.tasks.has(approval.action.task_id)).length;
   const proposalCount = pendingProposals(proposals).filter((proposal) => proposal.id === undefined || !held.proposals.has(proposal.id)).length;
-  return approvalCount + proposalCount;
+  const questionCount = questions.filter((q) => q.state === "open" && q.deferredUntil === null).length;
+  return approvalCount + proposalCount + questionCount;
 }
 
 /**

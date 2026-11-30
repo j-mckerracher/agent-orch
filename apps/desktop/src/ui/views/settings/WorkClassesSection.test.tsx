@@ -80,7 +80,7 @@ describe("Work classes section", () => {
     page(services);
     await user.click(await screen.findByRole("button", { name: "Add work class" }));
     await user.type(within(group(1)).getByLabelText("Name"), "review");
-    await within(group(1)).findByRole("option", { name: "Codex" });
+    await within(group(1)).findByRole("option", { name: "Codex (retired)" });
     await user.selectOptions(within(group(1)).getByLabelText("Agent"), "codex");
     await user.selectOptions(within(group(1)).getByLabelText("Model"), "gpt-a");
     await user.selectOptions(within(group(1)).getByLabelText("Effort"), "high");

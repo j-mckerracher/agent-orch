@@ -32,6 +32,10 @@ The picker lists agents the daemon can launch. Check that the CLI (`codex`, `cla
 
 On Windows, background catalog probes run without opening a console window.
 
+## A task fails because the pstack plugin is not installed
+
+Task attempts require `pstack@mayo-skills` from [`mc-innersource/mayo-skills`](https://github.com/mc-innersource/mayo-skills). Open **Settings > Agents** and click **Install pstack plugin**, or run the CLI commands in [Install the pstack plugin](install.md#install-the-pstack-plugin).
+
 ## A task stays queued
 
 The scheduler runs at most two tasks at once, and two per project. New tasks also wait while the machine is over a [load limit](settings.md#machine-load-limits). Raise a limit to 100 to turn that check off.

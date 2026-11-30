@@ -7,6 +7,7 @@
 //! Migration 0064 enforces the same limits.
 
 use crate::orchestrator_action::is_disallowed_objective_char;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Longest question, in bytes.
 pub const MAX_QUESTION_BYTES: usize = 1024;
@@ -14,6 +15,10 @@ pub const MAX_QUESTION_BYTES: usize = 1024;
 pub const MAX_OPTIONS: usize = 6;
 /// Longest option, in bytes.
 pub const MAX_OPTION_BYTES: usize = 200;
+/// Longest option description, in bytes.
+pub const MAX_OPTION_DESCRIPTION_BYTES: usize = 160;
+/// Maximum serialized JSON size for `options_json` (matches migration 0064).
+pub const MAX_OPTIONS_JSON_BYTES: usize = 2048;
 /// Longest key, in characters: lowercase ASCII letters, digits and `-`.
 pub const MAX_KEY_CHARS: usize = 64;
 /// Longest answer or reconcile evidence, in bytes.
@@ -25,6 +30,7 @@ pub enum QuestionField {
     Question,
     Options,
     Key,
+    Recommended,
     /// The answer or the reconcile evidence.
     Reply,
 }
@@ -36,7 +42,85 @@ impl QuestionField {
             Self::Question => "question",
             Self::Options => "options",
             Self::Key => "key",
+            Self::Recommended => "recommended",
             Self::Reply => "reply",
+        }
+    }
+}
+
+/// One suggested answer offered on a decision question.
+///
+/// Serializes as a plain string when `description` is `None` (backwards-compatible with
+/// existing string arrays) and as `{"label": ..., "description": ...}` when a description is set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+impl QuestionOption {
+    pub fn simple(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            description: None,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+impl From<String> for QuestionOption {
+    fn from(label: String) -> Self {
+        Self::simple(label)
+    }
+}
+
+impl From<&str> for QuestionOption {
+    fn from(label: &str) -> Self {
+        Self::simple(label)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OptionObject {
+    label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+impl Serialize for QuestionOption {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.description {
+            None => serializer.serialize_str(&self.label),
+            Some(description) => OptionObject {
+                label: self.label.clone(),
+                description: Some(description.clone()),
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for QuestionOption {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Plain(String),
+            Detailed(OptionObject),
+        }
+        match Wire::deserialize(deserializer)? {
+            Wire::Plain(label) => Ok(Self {
+                label,
+                description: None,
+            }),
+            Wire::Detailed(obj) => Ok(Self {
+                label: obj.label,
+                description: obj.description,
+            }),
         }
     }
 }
@@ -49,13 +133,40 @@ pub fn check_question(
     options: &[String],
     key: Option<&str>,
 ) -> Result<(), QuestionField> {
+    let wrapped: Vec<QuestionOption> = options.iter().cloned().map(QuestionOption::from).collect();
+    check_question_detailed(question, &wrapped, None, key)
+}
+
+/// Checks a question with structured options and an optional recommended option index.
+pub fn check_question_detailed(
+    question: &str,
+    options: &[QuestionOption],
+    recommended: Option<usize>,
+    key: Option<&str>,
+) -> Result<(), QuestionField> {
     if !is_text(question, MAX_QUESTION_BYTES) {
         return Err(QuestionField::Question);
     }
-    let one_line =
-        |option: &String| is_text(option, MAX_OPTION_BYTES) && !option.contains(['\n', '\r']);
-    if options.len() > MAX_OPTIONS || !options.iter().all(one_line) {
+    let valid_option = |option: &QuestionOption| {
+        let label_ok = is_text(&option.label, MAX_OPTION_BYTES)
+            && !option.label.contains(['\n', '\r']);
+        let desc_ok = option.description.as_deref().is_none_or(|desc| {
+            is_text(desc, MAX_OPTION_DESCRIPTION_BYTES) && !desc.contains(['\n', '\r'])
+        });
+        label_ok && desc_ok
+    };
+    if options.len() > MAX_OPTIONS || !options.iter().all(valid_option) {
         return Err(QuestionField::Options);
+    }
+    if serde_json::to_string(options)
+        .map_or(true, |encoded| encoded.len() > MAX_OPTIONS_JSON_BYTES)
+    {
+        return Err(QuestionField::Options);
+    }
+    if let Some(index) = recommended {
+        if index >= options.len() {
+            return Err(QuestionField::Recommended);
+        }
     }
     if let Some(key) = key {
         let shaped = (1..=MAX_KEY_CHARS).contains(&key.len())
@@ -153,5 +264,31 @@ mod tests {
             Err(QuestionField::Reply)
         );
         assert_eq!(check_reply("ok\u{0007}"), Err(QuestionField::Reply));
+    }
+
+    #[test]
+    fn structured_options_and_recommended_validate_and_round_trip() {
+        let options = vec![
+            QuestionOption {
+                label: "Send follow-up".to_owned(),
+                description: Some("Queue the DPES-1038 task now".to_owned()),
+            },
+            QuestionOption::simple("Wait"),
+        ];
+        assert_eq!(
+            check_question_detailed("Send DPES-1038?", &options, Some(0), Some("dpes-1038")),
+            Ok(())
+        );
+        assert_eq!(
+            check_question_detailed("Send DPES-1038?", &options, Some(2), None),
+            Err(QuestionField::Recommended)
+        );
+        let encoded = serde_json::to_string(&options).unwrap();
+        assert_eq!(
+            encoded,
+            r#"[{"label":"Send follow-up","description":"Queue the DPES-1038 task now"},"Wait"]"#
+        );
+        let decoded: Vec<QuestionOption> = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, options);
     }
 }

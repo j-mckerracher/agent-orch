@@ -16,6 +16,7 @@ import type {
   ModeGroup,
   ModeSelection,
   Workstream,
+  QuestionItem,
 } from "../../../sources/surfaces/types";
 import type { Route } from "../../router";
 import { useGate, useServices, useStore, useSurface, type SurfaceState } from "../../services";
@@ -27,9 +28,12 @@ import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
 import { Badge, Bubble, Button, CopyButton, EmptyState, Markdown } from "../../theme";
 import { PullRequestLinks } from "./PullRequestLinks";
+import { ActionStatus } from "../../action";
 import { ErrorNotice, Notice } from "../../widgets";
 import { useWorkstreamsVersion } from "../workstreams/model";
 import { ActionCard } from "./ActionCard";
+import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
+import { useQuestions } from "../review/useQuestions";
 import { CliPermissionCard } from "./CliPermissionCard";
 import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "../settings/cliPermissionsModel";
 import { projectCode } from "../settings/projectCode";
@@ -286,8 +290,8 @@ function buildOptions(
     live && workstreams.status === "ok"
       ? workstreams.data.flatMap((ws) => {
           const id = ws.workstreamId ?? ws.id;
-          // An archived workstream is read-only, so it is not a coordinator target.
-          return isFixtureId(id) || id === GLOBAL_TASKS_WORKSTREAM_ID || ws.state === "archived"
+          // Only active workstreams are interactive orchestrator targets; suspended and archived ones stay hidden.
+          return isFixtureId(id) || id === GLOBAL_TASKS_WORKSTREAM_ID || ws.state !== "active"
             ? []
             : [
                 {
@@ -464,6 +468,32 @@ function Conversation({
     announce: (text) => setFeedback({ key: option.key, notice: text, error: null }),
     reload: () => setNonce((value) => value + 1),
   });
+  const questions = useQuestions(actionsShown);
+  const [answeredQuestions, setAnsweredQuestions] = useState<ReadonlyMap<string, { question: QuestionItem; answer: string }>>(() => new Map());
+  const openQuestionById = useMemo(
+    () => new Map(questions.items.map((item) => [item.id, item])),
+    [questions.items],
+  );
+  const conversationScope =
+    target.kind === "global"
+      ? "conversation:global"
+      : target.kind === "workstream"
+        ? `conversation:workstream:${target.workstreamId}`
+        : `conversation:project:${target.projectId}`;
+  const onQuestionAnswered = useCallback(
+    (questionId: string, answer: string) => {
+      const item = openQuestionById.get(questionId);
+      if (item) {
+        setAnsweredQuestions((current) => {
+          const next = new Map(current);
+          next.set(questionId, { question: item, answer });
+          return next;
+        });
+      }
+      setNonce((value) => value + 1);
+    },
+    [openQuestionById],
+  );
   const listed = actionsShown && transcript.status === "ok" ? (transcript.data.proposals ?? []) : [];
   const shownProposals = listed.map((p) => newerRecord(p, decisions.confirmed.get(p.id)));
   // An approved action runs in the daemon: keep reading until it reports the outcome.
@@ -759,10 +789,22 @@ function Conversation({
       !loadedTurns.has(p.turnId) &&
       (p.state === "pending" || decisions.confirmed.has(p.id) || decisions.inFlight.has(p.id)),
   );
+  const waitingQuestions: QuestionGroupItem[] = questions.items
+    .filter(
+      (item) =>
+        item.scope === conversationScope &&
+        item.state === "open" &&
+        item.deferredUntil === null &&
+        (item.turnId === null || !loadedTurns.has(item.turnId)),
+    )
+    .map((question) => ({ question, answeredText: null }));
   const leading: ReactNode =
-    waiting.length > 0 ? (
+    waiting.length > 0 || waitingQuestions.length > 0 ? (
       <section className="ws-action-group" aria-label="Waiting for your decision">
         <h3>Waiting for your decision</h3>
+        {waitingQuestions.length > 0 && (
+          <QuestionGroup items={waitingQuestions} questions={questions} onAnswered={onQuestionAnswered} />
+        )}
         {waiting.map(cardOf)}
       </section>
     ) : null;
@@ -795,10 +837,40 @@ function Conversation({
     }
   };
   const afterTurn = (turnId: string): ReactNode => {
-    const cards = shownProposals
+    const turnProposals = shownProposals
       .filter((p) => p.turnId === turnId)
-      .sort((a, b) => a.index - b.index)
-      .map(cardOf);
+      .sort((a, b) => a.index - b.index);
+    const turnQuestions: QuestionGroupItem[] = [];
+    const seenQuestionIds = new Set<string>();
+    const cards: ReactNode[] = [];
+    for (const p of turnProposals) {
+      const qid =
+        p.kind === "decision.ask" && p.state === "executed" && p.resultRef?.startsWith("question:")
+          ? p.resultRef.slice("question:".length)
+          : null;
+      if (qid !== null) {
+        const open = openQuestionById.get(qid);
+        const answered = answeredQuestions.get(qid);
+        if (open) {
+          turnQuestions.push({ question: open, answeredText: answered?.answer ?? null });
+          seenQuestionIds.add(qid);
+          continue;
+        }
+        if (answered) {
+          turnQuestions.push({ question: answered.question, answeredText: answered.answer });
+          seenQuestionIds.add(qid);
+          continue;
+        }
+      }
+      cards.push(cardOf(p));
+    }
+    for (const item of questions.items) {
+      if (item.turnId === turnId && item.scope === conversationScope && !seenQuestionIds.has(item.id)) {
+        const answered = answeredQuestions.get(item.id);
+        turnQuestions.push({ question: item, answeredText: answered?.answer ?? null });
+        seenQuestionIds.add(item.id);
+      }
+    }
     const turnEntries =
       cliPermissionsSupported && transcript.status === "ok"
         ? transcript.data.entries.filter((entry) => entry.turnId === turnId)
@@ -816,6 +888,9 @@ function Conversation({
           <Notice tone="warn">
             The orchestrator&apos;s action block in this reply could not be read. No action was proposed. Nothing was changed.
           </Notice>
+        )}
+        {turnQuestions.length > 0 && (
+          <QuestionGroup items={turnQuestions} questions={questions} onAnswered={onQuestionAnswered} />
         )}
         {cards}
         {blockedClis.map((cli) => (
@@ -978,6 +1053,7 @@ function Conversation({
               provenance={surfaces.models.provenance}
               validate={surfaces.models.validate}
               copilotSignIn={surfaces.models}
+              ompSignIn={surfaces.models}
               onRetry={retryModels}
               refreshing={modelLoaded.status === "loading"}
               onChoiceChange={setChoice}
@@ -999,6 +1075,7 @@ function Conversation({
       <p role="status" aria-live="polite" className="ws-visually-hidden">
         {announced > 0 ? `${NEW_UPDATE_TEXT}${announced % 2 === 0 ? "\u00a0" : ""}` : ""}
       </p>
+      {questions.action.state.phase !== "idle" && <ActionStatus action={questions.action} />}
       <div aria-live="polite" className="ws-feedback">
         {notice && <p role="status">{notice}</p>}
         {error && (

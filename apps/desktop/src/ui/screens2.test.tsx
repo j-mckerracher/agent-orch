@@ -280,7 +280,7 @@ describe("S4 task and session detail", () => {
     expect(policy.closest("details")).toBeNull();
     expect(within(policy).getByText("PullRequest")).toBeInTheDocument();
     expect(within(policy).getByText("Commands: cargo test; cargo clippy")).toBeInTheDocument();
-    expect(within(policy).getByText("Claude Code")).toBeInTheDocument();
+    expect(within(policy).getByText("Claude Code (retired)")).toBeInTheDocument();
   });
 
   it("explains a queued task's launch blocker on the task page", async () => {

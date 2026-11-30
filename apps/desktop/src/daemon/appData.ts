@@ -11,7 +11,8 @@ import type { ConnectionManager } from "./connection";
 import type { SessionClaim, SessionSteer } from "./api";
 import { DaemonError, asDaemonError, isMissingFeature } from "./errors";
 import { mapHold } from "../sources/surfaces/holds";
-import type { HoldItem } from "../sources/surfaces/types";
+import { mapQuestion } from "../sources/surfaces/questions";
+import type { HoldItem, QuestionItem } from "../sources/surfaces/types";
 import { IdempotencyTracker } from "./idempotency";
 import { Store } from "./store";
 import type {
@@ -46,6 +47,8 @@ export interface ProposalsSlice extends Loadable<ActionsPendingWire["proposals"]
 
 /** `holds.list`: the holds in force now. Only the decision count reads it, to leave out held decisions. */
 export type HoldsSlice = Loadable<HoldItem[]>;
+/** `decisions.list`: open questions for the user. Counted in "N need you" alongside approvals and proposals. */
+export type QuestionsSlice = Loadable<QuestionItem[]>;
 
 export interface Timeline {
   taskId: string;
@@ -71,6 +74,8 @@ export interface AppDataSnapshot {
   proposals: ProposalsSlice;
   /** `holds.list` (DPES-1105): a daemon without the method gives an empty loaded list, never an error. */
   holds: HoldsSlice;
+  /** `decisions.list`: a daemon without the method gives an empty loaded list, never an error. */
+  questions: QuestionsSlice;
   /** Set when the daemon lacks `tasks.archive` (DPES-1106); the archive controls then stay disabled. */
   archiveUnsupported: boolean;
   timelines: Record<string, Timeline>;
@@ -173,7 +178,7 @@ export class AppData extends Store<AppDataSnapshot> {
   private readonly outputLoads = new Map<string, number>();
   private proposalsLoads = 0;
   private holdsLoads = 0;
-
+  private questionsLoads = 0;
   constructor(
     private readonly connection: ConnectionManager,
     options: AppDataOptions = {},
@@ -185,6 +190,7 @@ export class AppData extends Store<AppDataSnapshot> {
       approvals: idle(),
       proposals: { status: "idle", data: null, error: null, more: false },
       holds: idle(),
+      questions: idle(),
       archiveUnsupported: false,
       timelines: {},
       taskDetails: {},
@@ -208,6 +214,7 @@ export class AppData extends Store<AppDataSnapshot> {
         if (document.hidden || this.refreshing) return;
         void this.refreshProposals();
         void this.refreshHolds();
+        void this.refreshQuestions();
       }, PROPOSALS_REFRESH_MS);
     }
   }
@@ -237,6 +244,7 @@ export class AppData extends Store<AppDataSnapshot> {
           this.load("approvals", (api) => api.approvalsList()),
           this.loadProposals(),
           this.loadHolds(),
+          this.loadQuestions(),
           ...[...this.watched.values()].map((reload) => reload()),
         ]);
       } while (this.dirty);
@@ -255,6 +263,34 @@ export class AppData extends Store<AppDataSnapshot> {
   async refreshHolds(): Promise<void> {
     if (this.connection.getSnapshot().status !== "connected") return;
     await this.loadHolds();
+  }
+
+  /** Reads the open decision questions again. While disconnected nothing is sent; the next connect reads them. */
+  async refreshQuestions(): Promise<void> {
+    if (this.connection.getSnapshot().status !== "connected") return;
+    await this.loadQuestions();
+  }
+
+  /** Same newest-read-wins guard as `loadHolds`. A daemon without decisions.list reads as no open questions. */
+  private async loadQuestions(): Promise<void> {
+    const generation = ++this.questionsLoads;
+    const stale = () => this.questionsLoads !== generation;
+    const snap = this.connection.getSnapshot();
+    if (!snap.approver || !snap.capabilities.includes("holds")) {
+      this.update({ questions: { status: "ready", data: [], error: null } });
+      return;
+    }
+    const previous = this.getSnapshot().questions;
+    this.update({ questions: { ...previous, status: "loading", error: null } });
+    try {
+      const { questions } = await this.connection.api().decisionsList();
+      if (!stale()) this.update({ questions: { status: "ready", data: questions.map(mapQuestion), error: null } });
+    } catch (error) {
+      const failure = asDaemonError(error);
+      if (stale()) return;
+      if (isMissingFeature(failure)) this.update({ questions: { status: "ready", data: [], error: null } });
+      else this.update({ questions: { status: "error", data: previous.data, error: failure } });
+    }
   }
 
   /** Same newest-read-wins guard as `loadProposals`. A daemon without holds reads as nothing held. */

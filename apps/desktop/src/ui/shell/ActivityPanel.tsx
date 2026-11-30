@@ -549,7 +549,7 @@ export function ActivityPanel() {
     : 0;
   const attentionTotal =
     appData.approvals.data && appData.proposals.data
-      ? pendingDecisionCount(appData.approvals.data, appData.proposals.data, heldSets(appData.holds.data ?? []))
+      ? pendingDecisionCount(appData.approvals.data, appData.proposals.data, heldSets(appData.holds.data ?? []), appData.questions.data ?? [])
       : null;
   const attentionCount = attentionTotal !== null ? decisionCountText(attentionTotal, more) : null;
   const attentionWaiting = (attentionTotal !== null && attentionTotal > 0) || openQuestionCount > 0;
@@ -558,7 +558,7 @@ export function ActivityPanel() {
   const proposalCount = appData.proposals.data ? pendingProposals(appData.proposals.data).length : 0;
   const attentionKnown = !snapshot?.degraded?.approvals;
   const statusLine = snapshot
-    ? `${running.length} running, ${queued.length} queued, ${attentionKnown ? `${decisionCountText(attention.length + proposalCount, more)} require attention` : "attention not available"}.`
+    ? `${running.length} running, ${queued.length} queued, ${attentionKnown ? `${decisionCountText(attention.length + proposalCount + openQuestionCount, more)} require attention` : "attention not available"}.`
     : activity.status === "loading"
       ? "Loading workspace activity."
       : `Workspace activity is ${activity.status} (observed ${formatAge(activity.observedAt, activity.ageMs, Date.now())}).`;

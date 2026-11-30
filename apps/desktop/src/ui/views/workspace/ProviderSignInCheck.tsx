@@ -5,7 +5,7 @@
  * `agents.check_sign_in` and `agents.login`. OMP stores credentials in its own
  * `agent.db`; MCAO stores no credentials.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import type { CheckSignInResponse, LoginProviderStatus, LoginResponse } from "../../../daemon/types";
 import { Button } from "../../theme";
@@ -23,11 +23,22 @@ export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderS
   const [loginFlow, setLoginFlow] = useState<LoginResponse | null>(null);
   const [error, setError] = useState<DaemonError | null>(null);
 
+  useEffect(() => {
+    if (!loginFlow) return;
+    const match = providers.find((p) => p.id === loginFlow.provider);
+    if (match?.authenticated) {
+      setLoginFlow(null);
+    }
+  }, [loginFlow, providers]);
+
   async function handleRefresh() {
     setRefreshing(true);
     setError(null);
     try {
-      await onRefresh();
+      const response = await onRefresh();
+      if (loginFlow && response.providers.some((p) => p.id === loginFlow.provider && p.authenticated)) {
+        setLoginFlow(null);
+      }
     } catch (err) {
       setError(asDaemonError(err));
     } finally {
@@ -91,6 +102,11 @@ export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderS
             </p>
           )}
           {loginFlow.detail && <p>{loginFlow.detail}</p>}
+        </div>
+      )}
+      {loginFlow && loginFlow.state === "failed" && (
+        <div className="provider-login-failed" role="alert">
+          {loginFlow.detail || "Sign-in failed."}
         </div>
       )}
     </div>
