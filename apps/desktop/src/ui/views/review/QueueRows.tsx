@@ -110,9 +110,19 @@ function FieldList({ proposal, names }: { proposal: ActionProposal; names: Works
   );
 }
 
-const whereOf = (scope: Extract<QueueItem, { source: "proposal" }>["proposal"]["scope"]): string => {
-  if (scope.kind === "global") return "Global orchestrator";
-  return scope.kind === "project" ? `${basename(scope.projectId)} coordinator` : `Workstream ${scope.workstreamId}`;
+const whereOf = (item: Extract<QueueItem, { source: "proposal" }>["proposal"]): string => {
+  const scope = item.scope;
+  const origin =
+    scope.kind === "global"
+      ? "Global orchestrator"
+      : scope.kind === "project"
+        ? `${basename(scope.projectId)} coordinator`
+        : `Workstream ${scope.workstreamId}`;
+  if (item.proposal.kind !== "coordinator.route") return origin;
+  const work = typeof item.proposal.params.work === "string" ? item.proposal.params.work.trim().replace(/\s+/g, " ") : "";
+  if (work === "") return origin;
+  const summary = work.length <= 120 ? work : `${work.slice(0, 119).trimEnd()}…`;
+  return `${origin} · ${summary}`;
 };
 
 function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "proposal" }>; env: RowEnv }) {
@@ -145,7 +155,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
       item={item}
       env={env}
       title={subject === "" ? heading : `${heading}: ${subject}`}
-      sub={whereOf(item.proposal.scope)}
+      sub={whereOf(item.proposal)}
       actions={
         pending ? (
           <>
