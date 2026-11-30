@@ -176,19 +176,18 @@ credential, permission-level and approval write (user-only methods, never action
   shell and can call `tasks.submit` with the daemon token, as the Auto paragraph already admits.
   So at Full the origin and bound checks constrain only the orchestrator's own action path, not
   that shell. A wake turn runs Restricted, except one routed into a session while the chat is at Auto (see the bullet below).
-- Automatic updates in a session (DPES-1220). A wake turn routed into a session runs at Auto when the chat is at Auto, and at Restricted otherwise. A routed turn at Auto has the shell that Auto gives an orchestrator turn, and no user message starts it. Its update text is still redacted and framed as data, and the wake trigger rules are unchanged. Its autonomous actions keep the wake limits: it may retry, message, ask, or (a coordinator) report about existing work, and everything else it proposes stays a card. A merge runs only from a card the user approves, or under a merge grant the user made. Every level that may propose actions may propose a merge card, and each one is a card the user approves. The rule that only a Restricted turn's merge card may be approved is not built (`docs/design/orchestrator-session-continuity.md`, section 8). Scout report relays and candidate, delivery and work-check wakes stay one-shot at Restricted.
+- Automatic updates in a session (DPES-1220). A wake turn routed into a session runs at Auto when the chat is at Auto, and at Restricted otherwise. A routed turn at Auto has the shell that Auto gives an orchestrator turn, and no user message starts it. Its update text is still redacted and framed as data, and the wake trigger rules are unchanged. Its autonomous actions keep the wake limits: it may retry, message, ask, (Global) route to an active coordinator, or (a coordinator) report about existing work, and everything else it proposes stays a card. A merge runs only from a card the user approves, or under a merge grant the user made. Every level that may propose actions may propose a merge card, and each one is a card the user approves. The rule that only a Restricted turn's merge card may be approved is not built (`docs/design/orchestrator-session-continuity.md`, section 8). Scout report relays and candidate, delivery and work-check wakes stay one-shot at Restricted.
 - Origin. A task the orchestrator starts on its own must cite a user turn: a turn the user's
   own message opened that read no agent report. Reading report text over the MCP server
   (`task_report`) counts as reading a report, and the turn is marked before the text is
   returned. The daemon writes the origin before it admits the task, and the store refuses any
   origin that is not such a turn (`record_task_origin`).
-  A wake turn, or a relay of a scout report, may only retry, message, ask or (a coordinator)
-  report about existing work (`autonomy_check`); a task, workstream, objective, route or
-  learning it proposes stays a card. The one exception is a coordinator's task for an open
-  routed request: the request is its origin (`record_task_routed_origin` checks that the task
-  serves that request and that it has no answer yet). A route itself runs on its own only from
-  a user turn, so every routed request goes back to the user's word or the user's approval.
-  One request is the origin of at most 5 tasks started this way. The same checks run again
+  A wake turn, or a relay of a scout report, may only retry, message, ask, (Global) route to an
+  active coordinator, or (a coordinator) report about existing work (`autonomy_check`); a task,
+  workstream, objective or learning it proposes stays a card. The one exception is a
+  coordinator's task for an open routed request: the request is its origin
+  (`record_task_routed_origin` checks that the task serves that request and that it has no answer
+  yet). One request is the origin of at most 5 tasks started this way. The same checks run again
   when a restart finishes an approved action.
 - Web content (DPES-1105 part 3b). A turn that started a web tool (`WebFetch`, `WebSearch`,
   Copilot's `web_fetch`, Codex's `web_search`, or any name containing `web` or `fetch`, or

@@ -1696,10 +1696,12 @@ mod tests {
             None,
         ));
         assert!(
-            wake.starts_with("Run at once: task.retry, decision.ask, task.message, at most 5"),
+            wake.starts_with(
+                "Run at once: task.retry, decision.ask, task.message, coordinator.route, at most 5"
+            ),
             "{wake}"
         );
-        // Global may route on its own from a user turn, never report; a coordinator is the
+        // Global may route on its own (user or wake turn), never report; a coordinator is the
         // reverse, and in a wake turn it may still serve an open routed request (DPES-1108
         // integration).
         assert!(user.contains("coordinator.route"), "{user}");

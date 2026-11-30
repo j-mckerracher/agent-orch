@@ -318,14 +318,19 @@ impl ActionKind {
     }
 
     /// Whether the kind only acts on work that already exists: a retry, a message to a waiting
-    /// worker, a question for the user, or a coordinator's report up the parent channel, which
-    /// only informs. Only these may run on their own from a turn with no user words to cite (a
-    /// wake, or a turn that read an agent's report). A coordinator's `task.propose` that serves an
-    /// open routed request is the one exception: the request is its origin ([`autonomy_check`]).
+    /// worker, a question for the user, a coordinator's report up the parent channel, or Global
+    /// routing follow-up work to an active coordinator. Only these may run on their own from a
+    /// turn with no user words to cite (a wake, or a turn that read an agent's report). A
+    /// coordinator's `task.propose` that serves an open routed request is the one exception: the
+    /// request is its origin ([`autonomy_check`]).
     pub const fn acts_on_existing_work(self) -> bool {
         matches!(
             self,
-            Self::TaskRetry | Self::TaskMessage | Self::DecisionAsk | Self::CoordinatorReport
+            Self::TaskRetry
+                | Self::TaskMessage
+                | Self::DecisionAsk
+                | Self::CoordinatorRoute
+                | Self::CoordinatorReport
         )
     }
 
@@ -2240,10 +2245,10 @@ mod tests {
     }
 
     /// A coordinator's wake turn may report up and start a task for an open routed request: the
-    /// request is the origin. A route creates work, so a turn with no user words never routes
-    /// (DPES-1108 integration).
+    /// request is the origin. Global may also route to an active coordinator from a wake turn;
+    /// `inside_bounds` still checks that the target project and coordinator are active.
     #[test]
-    fn a_coordinator_wake_may_report_and_serve_a_routed_request_but_never_route() {
+    fn a_coordinator_wake_may_report_and_serve_a_routed_request_and_global_wake_may_route() {
         let report = action(
             r#"{"kind":"coordinator.report","verb":"answer","note":"Done.","request":"r-0123456789abcdef"}"#,
         );
@@ -2259,10 +2264,7 @@ mod tests {
             r#"{"kind":"coordinator.route","project":"p-3fa9c1d2","work":"Fix the build."}"#,
         );
         assert_eq!(autonomy_check(&route, true, 0), Ok(()));
-        assert_eq!(
-            autonomy_check(&route, false, 0),
-            Err(AutonomyRefusal::NoUserOrigin)
-        );
+        assert_eq!(autonomy_check(&route, false, 0), Ok(()));
         // A routed task still may not open a pull request on its own.
         let routed_pr = action(&propose(&[
             ("request", json!("r-0123456789abcdef")),

@@ -393,6 +393,45 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
 }
 
 #[test]
+fn global_wake_turn_routes_autonomously_to_active_coordinator() {
+    let (_directory, api) = new_api();
+    let code = with_coordinator(&api);
+    api.store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            "g-wake-route",
+            "wake",
+            "test-runtime",
+            "1.0.0",
+            orchestrator_store::TurnTrigger::Wake,
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            "g-wake-route",
+            TurnPermission {
+                level: PermissionLevel::Auto,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let held = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"coordinator.route\", \"project\": \"{code}\", \"work\": \"Report why the task failed.\"}}]}}\n```"
+    );
+    let block = parse_block(&held, BlockScope::Global).unwrap();
+    let ids = api
+        .store
+        .complete_conversation_turn("g-wake-route", TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        api.run_autonomous("g-wake-route", &ids, crate::executor::unix_now_ms()),
+        1
+    );
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
+}
+
+#[test]
 fn cutover_01_workstream_and_project_coordinators_under_global() {
     use orchestrator_core::workstream::{Workstream, WorkstreamState};
     use orchestrator_store::CoordinatorTarget;

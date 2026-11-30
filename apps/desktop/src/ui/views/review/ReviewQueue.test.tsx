@@ -91,6 +91,34 @@ describe("Review queue in fixture mode", () => {
     expect(within(row).getByRole("button", { name: /^Reject:/ })).toHaveClass("ui-btn-danger");
   });
 
+  it("shows_routed_work_summary_in_review_row_subtitle", async () => {
+    const routeWire = (id: string, work: string) => ({
+      id,
+      turn_id: "turn-1",
+      index: 0,
+      kind: "coordinator.route",
+      params: { project: "p-6d9c819f", work },
+      digest: id.repeat(8).slice(0, 64),
+      subject: `coordinator.route:p-6d9c819f:${id}`,
+      state: "pending",
+      created_at: "2026-11-30T02:24:00Z",
+      updated_at: "2026-11-30T02:24:00Z",
+      target: { project_name: "motif-mcao-cloud", coordinator_active: true },
+      scope: { kind: "global" },
+    });
+    await connected((fake) => {
+      fake.stub("actions.pending", {
+        proposals: [
+          routeWire("a", "Recover the already-completed tasks DPES-1038 and DPES-1057."),
+          routeWire("b", `${"a".repeat(118)}🚀 trailing text`),
+        ],
+        more: false,
+      });
+    });
+    expect(await screen.findByText(/Global orchestrator · Recover the already-completed tasks/)).toBeTruthy();
+    expect(screen.getByText(`Global orchestrator · ${"a".repeat(118)}🚀…`)).toBeTruthy();
+  });
+
   it("refresh_is_busy_while_it_reads_and_then_says_the_pending_decisions_were_refreshed", async () => {
     mount(createServices());
     await screen.findByText(/Pull request 42/);
