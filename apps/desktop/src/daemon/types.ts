@@ -444,6 +444,10 @@ export interface AgentCapabilityEntry {
   sign_in?: CopilotSignInRecord | null;
   /** Keyed by mode option id: why a mode cannot run with this agent yet. Read from this row, as the other agent capabilities are. */
   mode_compatibility?: Record<string, { retryable: boolean; reason: string }>;
+  /** DPES-1234: OMP binary provenance ("bundled" | "override" | "path"). */
+  source?: "bundled" | "override" | "path" | null;
+  /** DPES-1234: detected OMP CLI version string. */
+  version?: string | null;
 }
 
 export interface ProposalTaskSummary {
@@ -908,6 +912,29 @@ export interface CopilotSignInRecord {
   ai_credits: number | null;
   /** A sanitized error a user hook reported during a completed run. Shown as a warning, never a blocker. */
   warning: string | null;
+}
+
+/** DPES-1234: provider status returned by `agents.check_sign_in`. */
+export interface LoginProviderStatus {
+  id: string;
+  name: string;
+  available: boolean;
+  authenticated: boolean;
+}
+
+export interface CheckSignInResponse {
+  providers: LoginProviderStatus[];
+}
+
+export type LoginFlowState = "authenticated" | "pending" | "failed";
+
+/** DPES-1234: interactive provider login result returned by `agents.login`. */
+export interface LoginResponse {
+  provider: string;
+  state: LoginFlowState;
+  verification_url: string | null;
+  user_code: string | null;
+  detail: string | null;
 }
 
 /** Harness check state (DPES-696). `running` is a background check in flight; `idle` means none has run. */

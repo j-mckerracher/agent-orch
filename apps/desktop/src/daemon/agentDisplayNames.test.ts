@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import { TASK_AGENT_IDS, agentDisplayName } from "./agentDisplayNames";
 
 describe("agentDisplayName (DPES-1105)", () => {
-  it("labels each daemon agent id with its product name", () => {
-    expect(agentDisplayName("codex")).toBe("Codex");
-    expect(agentDisplayName("claude-code")).toBe("Claude Code");
-    expect(agentDisplayName("github-copilot")).toBe("GitHub Copilot");
-    expect(agentDisplayName("pi")).toBe("Pi");
+  it("labels omp and marks retired legacy agent ids", () => {
+    expect(agentDisplayName("omp")).toBe("OMP");
+    expect(agentDisplayName("codex")).toBe("Codex (retired)");
+    expect(agentDisplayName("claude-code")).toBe("Claude Code (retired)");
+    expect(agentDisplayName("github-copilot")).toBe("GitHub Copilot (retired)");
+    expect(agentDisplayName("pi")).toBe("Pi (retired)");
   });
 
   it("shows an unknown id as-is rather than inventing a label", () => {
@@ -21,6 +22,6 @@ describe("agentDisplayName (DPES-1105)", () => {
   });
 
   it("offers only agents the daemon can run a task on to a project default", () => {
-    expect(TASK_AGENT_IDS).toEqual(["codex", "claude-code", "github-copilot"]);
+    expect(TASK_AGENT_IDS).toEqual(["omp"]);
   });
 });

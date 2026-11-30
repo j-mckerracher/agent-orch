@@ -41,7 +41,7 @@ export function choiceBlock(level: PermissionLevel, daemonAdvertises: boolean): 
 export const OLDER_DAEMON_NOTICE = "This daemon predates permission levels. Update the daemon, or choose Restricted.";
 
 export const FULL_SUMMARY =
-  "Full lets the agent run any command and edit any file your account can. MCAO adds no sandbox and no approval checks.";
+  "Full lets the agent run any command and edit any file your account can. Permission levels restrict tools and do not OS-sandbox them.";
 
 /** Full has no review step at all, so the review's limits are stated beside it. */
 export const FULL_REVIEW_TEXT =
@@ -49,10 +49,12 @@ export const FULL_REVIEW_TEXT =
 
 export const FULL_SAVE_TEXT = "Full lasts until you choose another level. It is not kept after a restart.";
 
-export type AgentId = "codex" | "claude-code" | "github-copilot";
-const AGENT_IDS: readonly AgentId[] = ["codex", "claude-code", "github-copilot"];
+export type AgentId = "omp" | "codex" | "claude-code" | "github-copilot";
+const AGENT_IDS: readonly AgentId[] = ["omp", "codex", "claude-code", "github-copilot"];
 
 export const FULL_AGENT_TEXT: Record<AgentId, string> = {
+  omp:
+    "OMP runs with --approval-mode yolo and uses your ~/.omp config as-is. Permission levels restrict tools and do not OS-sandbox execution.",
   codex:
     "Codex runs with no sandbox. MCAO passes --sandbox danger-full-access, and your own ~/.codex settings still decide the approvals.",
   "claude-code":
@@ -60,7 +62,6 @@ export const FULL_AGENT_TEXT: Record<AgentId, string> = {
   "github-copilot":
     "Copilot can run any shell command, edit any file your account can, reach any URL, and use your own Copilot settings and hooks. No OS sandbox is applied. Copilot cannot ask you anything during the run.",
 };
-
 /**
  * The agent texts that apply to a message. A message with a named agent gets that agent's text. Without one,
  * the daemon routes it, so every agent that could answer is named.
