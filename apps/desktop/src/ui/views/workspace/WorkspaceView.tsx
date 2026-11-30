@@ -290,8 +290,8 @@ function buildOptions(
     live && workstreams.status === "ok"
       ? workstreams.data.flatMap((ws) => {
           const id = ws.workstreamId ?? ws.id;
-          // An archived workstream is read-only, so it is not a coordinator target.
-          return isFixtureId(id) || id === GLOBAL_TASKS_WORKSTREAM_ID || ws.state === "archived"
+          // Only active workstreams are interactive orchestrator targets; suspended and archived ones stay hidden.
+          return isFixtureId(id) || id === GLOBAL_TASKS_WORKSTREAM_ID || ws.state !== "active"
             ? []
             : [
                 {

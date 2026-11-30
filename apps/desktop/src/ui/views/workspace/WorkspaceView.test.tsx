@@ -24,6 +24,7 @@ import { CHOICE_PREFERENCE_KEY } from "./modelChoice";
 import { workspaceRegistration } from "./register";
 import { COORDINATOR_HEADING, REMOVE_OPEN_WORK_TEXT } from "./coordinatorModel";
 import { formatAt } from "./time";
+import { reloadWorkstreams } from "../workstreams/model";
 import { GLOBAL_TASKS_WORKSTREAM_ID, WorkspaceView } from "./WorkspaceView";
 
 function memoryStorage(): DraftStorage & { data: Map<string, string> } {
@@ -1695,6 +1696,48 @@ describe("Global tasks workstream is not a target (DPES-1106)", () => {
 
   it("pins the id to the daemon's seed: workstream- plus sha256 of default:global-tasks", () => {
     expect(GLOBAL_TASKS_WORKSTREAM_ID).toBe(`workstream-${createHash("sha256").update("default:global-tasks").digest("hex")}`);
+  });
+});
+
+describe("suspended workstream targets", () => {
+  it("hides a suspended workstream orchestrator and restores it when resumed", async () => {
+    const fake = liveDaemon();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    const picker = await screen.findByRole("button", { name: /Choose conversation target/ });
+    await user.click(picker);
+    expect(await screen.findByRole("radio", { name: /Session hardening orchestrator/ })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Docs refresh orchestrator/ })).toBeNull();
+
+    // Resuming ws-2 ("Docs refresh") brings its orchestrator back into the dropdown.
+    const ws2 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-2")!;
+    ws2.state = "active";
+    act(() => reloadWorkstreams());
+    await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
+    expect(await screen.findByRole("radio", { name: /Docs refresh orchestrator/ })).toBeInTheDocument();
+
+    // Suspending ws-1 ("Session hardening") removes its orchestrator from the dropdown.
+    const ws1 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-1")!;
+    ws1.state = "suspended";
+    act(() => reloadWorkstreams());
+    await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
+    expect(await screen.findByRole("radio", { name: /Docs refresh orchestrator/ })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Session hardening orchestrator/ })).toBeNull();
+  });
+
+  it("falls back when the currently selected workstream is suspended", async () => {
+    const fake = liveDaemon();
+    const services = track(build({ fake, storage: memoryStorage() }));
+    services.drafts.setWorkspaceTarget("workstream:ws-1");
+    await mountView(services, false);
+    await waitLive(services);
+    expect(await screen.findByRole("heading", { name: "Talking to: Session hardening orchestrator" })).toBeInTheDocument();
+
+    const ws1 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-1")!;
+    ws1.state = "suspended";
+    act(() => reloadWorkstreams());
+    expect(await screen.findByRole("heading", { name: "Talking to: alpha coordinator" })).toBeInTheDocument();
   });
 });
 
