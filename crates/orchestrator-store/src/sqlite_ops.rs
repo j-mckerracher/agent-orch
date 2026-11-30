@@ -2305,6 +2305,13 @@ impl SqliteStore {
         )
     }
 
+    /// Every task in newest-created-first order (`rowid DESC`). Used by `tasks.list` so the
+    /// Agents view lists the most recently created sessions at the top without altering the
+    /// deterministic task-id order of `Store::list`.
+    pub fn list_newest_first(&self) -> Result<Vec<TaskRecord>, StoreError> {
+        self.list_records("SELECT id FROM tasks ORDER BY rowid DESC")
+    }
+
     /// How many tasks are in one of `states`, counted by one SQL `COUNT`: no task record is loaded.
     /// An empty `states` counts none.
     pub fn count_tasks_in_states(&self, states: &[TaskState]) -> Result<usize, StoreError> {
