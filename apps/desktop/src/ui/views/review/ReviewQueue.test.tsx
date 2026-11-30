@@ -110,13 +110,13 @@ describe("Review queue in fixture mode", () => {
       fake.stub("actions.pending", {
         proposals: [
           routeWire("a", "Recover the already-completed tasks DPES-1038 and DPES-1057."),
-          routeWire("b", "Report why the task in request r-242ed735 failed."),
+          routeWire("b", `${"a".repeat(118)}🚀 trailing text`),
         ],
         more: false,
       });
     });
     expect(await screen.findByText(/Global orchestrator · Recover the already-completed tasks/)).toBeTruthy();
-    expect(screen.getByText(/Global orchestrator · Report why the task in request/)).toBeTruthy();
+    expect(screen.getByText(`Global orchestrator · ${"a".repeat(118)}🚀…`)).toBeTruthy();
   });
 
   it("refresh_is_busy_while_it_reads_and_then_says_the_pending_decisions_were_refreshed", async () => {

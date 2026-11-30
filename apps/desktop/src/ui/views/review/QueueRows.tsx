@@ -121,7 +121,8 @@ const whereOf = (item: Extract<QueueItem, { source: "proposal" }>["proposal"]): 
   if (item.proposal.kind !== "coordinator.route") return origin;
   const work = typeof item.proposal.params.work === "string" ? item.proposal.params.work.trim().replace(/\s+/g, " ") : "";
   if (work === "") return origin;
-  const summary = work.length <= 120 ? work : `${work.slice(0, 119).trimEnd()}…`;
+  const chars = Array.from(work);
+  const summary = chars.length <= 120 ? work : `${chars.slice(0, 119).join("").trimEnd()}…`;
   return `${origin} · ${summary}`;
 };
 
