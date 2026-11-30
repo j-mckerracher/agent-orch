@@ -1,6 +1,6 @@
 # Getting started
 
-This page takes you from a fresh install to a first chat and a first task. You need MCAO [installed](install.md), at least one signed-in agent CLI, and the [`pstack` workflow agent plugin](install.md#install-the-pstack-plugin) (which you can also install from **Settings > Agents**).
+This page takes you from a fresh install to a first chat and a first task. You need MCAO [installed](install.md). MCAO bundles the OMP agent harness, so you never install a separate agent CLI; sign in to a model provider directly inside the app.
 
 ## 1. Open the app
 
@@ -18,7 +18,7 @@ In the Orchestrator Workspace, pick a target (Global, or a project) and type a m
 
 ## 4. Submit a task
 
-Open the project, scroll to New task, write an objective, choose an agent (`codex` or `claude-code`), and click Submit. The task is queued and starts when the scheduler has capacity. See [Tasks](tasks.md).
+Open the project, scroll to New task, write an objective, pick a `provider/model` (runs through bundled `omp`), and click Submit. The task is queued and starts when the scheduler has capacity. See [Tasks](tasks.md).
 
 ## 5. Review the result
 
