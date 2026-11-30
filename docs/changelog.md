@@ -5,6 +5,31 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.67](https://github.com/mc-innersource/motif-mcao/compare/v0.1.66...v0.1.67) (2026-11-30)
+
+
+### Features
+
+* **daemon:** DPES-1220 - Expose pending attention to global orchestrator ([7269d25](https://github.com/mc-innersource/motif-mcao/commit/7269d252f0b3b3d28d836d82e781ed3304f697cc))
+* **desktop:** DPES-1220 - Pulse Attention block when items wait on user ([14f2649](https://github.com/mc-innersource/motif-mcao/commit/14f26493a1274a4d19a90a93c9c29c455c24afdc))
+* **orchestrator:** DPES-1220 - Expose pending attention to global orchestrator and pulse Attention block ([f7ef769](https://github.com/mc-innersource/motif-mcao/commit/f7ef769d67fba46a751551c5abd652020ff1e3da))
+* **workspace:** DPES-1220 - Add Pause Work control and status indicator ([25f258b](https://github.com/mc-innersource/motif-mcao/commit/25f258b8f2410fa82eb44605638d59742dd2459f))
+* **workspace:** DPES-1220 - Add Pause Work control and status indicator ([e1e417c](https://github.com/mc-innersource/motif-mcao/commit/e1e417ce4a0e523f7848003a0e64ebdd9696f56d))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1220 - Truncate routed work summary by code point ([583fdc1](https://github.com/mc-innersource/motif-mcao/commit/583fdc10e2f5a5cb82869e038f405b6666311f64))
+* **orchestrator:** DPES-1220 - Address PR 1137 review findings ([a6ace6d](https://github.com/mc-innersource/motif-mcao/commit/a6ace6d162b9a89276ea3c96c60dde01834e95e9))
+* **orchestrator:** DPES-1220 - Allow wake routes and show work summary ([6f66944](https://github.com/mc-innersource/motif-mcao/commit/6f66944fffbabca5439ad6e6c3e1fa4370708799))
+* **orchestrator:** DPES-1220 - Allow wake routes and show work summary ([370e7e6](https://github.com/mc-innersource/motif-mcao/commit/370e7e630bbf3639dba6dd398381c60d48029156))
+* **workspace:** DPES-1220 - Address review findings on work pause ([64630eb](https://github.com/mc-innersource/motif-mcao/commit/64630eb28814e1d816fed97f5ff23b88720d726a))
+
+
+### Tests
+
+* **daemon:** DPES-1220 - Build fixture token dynamically for gitleaks ([eef98e7](https://github.com/mc-innersource/motif-mcao/commit/eef98e7042495efc441c622796e55fdd591bcd21))
+
 ## [0.1.66](https://github.com/mc-innersource/motif-mcao/compare/v0.1.65...v0.1.66) (2026-11-30)
 
 
