@@ -5,6 +5,23 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.70](https://github.com/mc-innersource/motif-mcao/compare/v0.1.69...v0.1.70) (2026-11-30)
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1220 - Address Copilot review findings on PR 1223 ([a3e6e3f](https://github.com/mc-innersource/motif-mcao/commit/a3e6e3f116fedacf15b1cb82c8e36d7b410694c7))
+* **daemon:** DPES-1220 - Expose proposal denials to orchestrators ([234eabe](https://github.com/mc-innersource/motif-mcao/commit/234eabe668fd75c3805176cdb31723a967576851))
+* **daemon:** DPES-1220 - Expose proposal denials to orchestrators ([12b5fcc](https://github.com/mc-innersource/motif-mcao/commit/12b5fcc28b733b9d798bd9cb72ffcae1d07e3ea1))
+* **daemon:** DPES-1220 - Order tasks.list newest created first ([3055bb4](https://github.com/mc-innersource/motif-mcao/commit/3055bb42f639d78ec74973717e878d27bddd1815))
+* **daemon:** DPES-1220 - Order tasks.list newest created first ([94aa68e](https://github.com/mc-innersource/motif-mcao/commit/94aa68ef12f069915416581e36fb5140a513a21a))
+
+
+### Tests
+
+* **daemon:** DPES-1220 - Add failing test for tasks.list creation order ([313eafd](https://github.com/mc-innersource/motif-mcao/commit/313eafddcbec920d063ca63bdd953166cf2c6fab))
+* **daemon:** DPES-1220 - Reproduce hidden proposal denials ([7e1ed58](https://github.com/mc-innersource/motif-mcao/commit/7e1ed587df2a728926f5f33a47cd636ad195e271))
+
 ## [0.1.69](https://github.com/mc-innersource/motif-mcao/compare/v0.1.68...v0.1.69) (2026-11-30)
 
 
