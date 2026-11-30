@@ -182,6 +182,16 @@ impl DaemonApi {
     /// 3. Tries each new pending proposal once, oldest first.
     pub(super) fn grant_matcher_tick(&self, now_ms: u64) -> MatchReport {
         let mut report = MatchReport::default();
+        match self.store.orchestrator_settings() {
+            Ok(settings) if settings.work_paused => return report,
+            Ok(_) => {}
+            Err(_) => {
+                self.config
+                    .diagnostics
+                    .warn(LOG, "grant_settings_unread", &[]);
+                return report;
+            }
+        }
         self.reconcile_grant_approvals(now_ms, &mut report);
         let grants = match self.store.standing_grants(false, now_ms, GRANT_PAGE) {
             Ok(grants) => grants,

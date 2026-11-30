@@ -1241,6 +1241,22 @@ impl Inner {
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {
         let diag = &self.config.diagnostics;
+        match self.store.orchestrator_settings() {
+            Ok(settings) if settings.work_paused => {
+                // Running tasks and cloud reconciliation continue; no new local or cloud tasks are assigned.
+                self.reconcile_cloud_tasks();
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                diag.error(
+                    LOG,
+                    "scheduler_state_unreadable",
+                    &[("error", &error.to_string())],
+                );
+                return;
+            }
+        }
         let (tasks, workspaces, projects) = match (
             local_scheduler_records(&self.store),
             self.store.list_workspaces(),

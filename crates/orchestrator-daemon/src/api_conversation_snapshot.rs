@@ -262,10 +262,16 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 /// coordinator turn with no user words may still start a task that serves an open routed
 /// request: the request is that task's origin (DPES-1108 integration).
 fn run_at_once(store: &SqliteStore, target: &ConversationTarget, from_user: bool) -> String {
-    let on = store
-        .orchestrator_settings()
-        .is_ok_and(|settings| settings.autonomous_actions);
-    if !on {
+    let settings = match store.orchestrator_settings() {
+        Ok(settings) => settings,
+        Err(_) => {
+            return "Run at once: none. Every action waits for the user's approval.".to_owned();
+        }
+    };
+    if settings.work_paused {
+        return "Work assignment: paused by the user. Do not assign or start new work for agents until the user resumes work. Every action waits for the user's approval.".to_owned();
+    }
+    if !settings.autonomous_actions {
         return "Run at once: none. Every action waits for the user's approval.".to_owned();
     }
     let mut kinds: Vec<&str> = ActionKind::ALL

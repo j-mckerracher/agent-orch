@@ -42,8 +42,9 @@ use super::*;
 /// The approver an autonomous run records: the orchestrator agent itself. Its proposal names the
 /// turn, so the audit trail ties every such approval to the turn that issued it.
 pub(super) const AUTONOMOUS_ACTOR: &str = "agent";
-/// Failure code of an autonomous approval the restart path finds the switch turned off for.
+/// Failure code of an autonomous approval the restart path finds the switch turned off or work paused for.
 const AUTONOMY_OFF: &str = "autonomy_off";
+const WORK_PAUSED: &str = "work_paused";
 
 const LOG: &str = "autonomy";
 
@@ -60,7 +61,9 @@ impl DaemonApi {
     /// returns how many it approved. A card it does not run stays pending for the user.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
         let policy = match self.store.orchestrator_settings() {
-            Ok(settings) if settings.autonomous_actions => settings.unattended_task_policy(),
+            Ok(settings) if settings.autonomous_actions && !settings.work_paused => {
+                settings.unattended_task_policy()
+            }
             Ok(_) => return 0,
             Err(_) => {
                 self.config
@@ -272,6 +275,9 @@ impl DaemonApi {
             .map_err(map_store_error)?;
         if !settings.autonomous_actions {
             return Ok(Some(AUTONOMY_OFF));
+        }
+        if settings.work_paused {
+            return Ok(Some(WORK_PAUSED));
         }
         let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
             return Ok(Some("invalid"));

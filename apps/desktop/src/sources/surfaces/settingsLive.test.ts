@@ -152,6 +152,7 @@ describe("live D17 settings adapter", () => {
       default_task_permission: "restricted",
       worker_limits: { max_concurrent_workers: 4, max_workers_per_project: 2 },
       auto_create_pull_requests: true,
+      work_paused: true,
     };
     fake.stub("settings.get", wire);
     fake.stub("settings.set", wire);
@@ -164,6 +165,7 @@ describe("live D17 settings adapter", () => {
         defaultTaskPermission: "restricted",
         workerLimits: { maxConcurrentWorkers: 4, maxWorkersPerProject: 2 },
         autoCreatePullRequests: true,
+        workPaused: true,
       },
     });
     await source.setGroups({
@@ -171,6 +173,7 @@ describe("live D17 settings adapter", () => {
       defaultTaskPermission: "full",
       workerLimits: { maxConcurrentWorkers: 6, maxWorkersPerProject: 3 },
       autoCreatePullRequests: false,
+      workPaused: false,
     });
     expect(fake.callsTo("settings.set")[0]?.params).toEqual({
       idempotency_key: expect.any(String),
@@ -178,6 +181,7 @@ describe("live D17 settings adapter", () => {
       default_task_permission: "full",
       worker_limits: { max_concurrent_workers: 6, max_workers_per_project: 3 },
       auto_create_pull_requests: false,
+      work_paused: false,
     });
   });
 });

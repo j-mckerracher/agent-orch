@@ -89,6 +89,7 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
           },
         }),
     ...(wire.auto_create_pull_requests === undefined ? {} : { autoCreatePullRequests: wire.auto_create_pull_requests }),
+    ...(wire.work_paused === undefined ? {} : { workPaused: wire.work_paused }),
   };
 }
 
@@ -103,7 +104,7 @@ function patchOf(patch: Partial<LoadLimits>): Partial<LoadLimitsWire> {
 /** Only the fields present are sent, and a group with no field is left out: the daemon refuses an empty group. */
 export function groupsPatchOf(
   patch: GroupsPatch,
-): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests"> {
+): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests" | "work_paused"> {
   const { supervision: s, wakeLimits: w } = patch;
   const supervision = {
     ...(s?.baseIntervalSecs === undefined ? {} : { base_interval_secs: s.baseIntervalSecs }),
@@ -142,6 +143,7 @@ export function groupsPatchOf(
           },
         }),
     ...(patch.autoCreatePullRequests === undefined ? {} : { auto_create_pull_requests: patch.autoCreatePullRequests }),
+    ...(patch.workPaused === undefined ? {} : { work_paused: patch.workPaused }),
   };
 }
 

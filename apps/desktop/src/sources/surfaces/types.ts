@@ -956,6 +956,8 @@ export interface GroupsPatch {
   workerLimits?: WorkerLimits;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. */
   autoCreatePullRequests?: boolean;
+  /** Whether all orchestrators are paused from assigning work to agents. */
+  workPaused?: boolean;
 }
 export interface DispatchDefaults {
   defaultAgent: string | null;
@@ -989,6 +991,8 @@ export interface SettingsSnapshot {
   workerLimits?: WorkerLimits;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from a daemon that cannot change it. */
   autoCreatePullRequests?: boolean;
+  /** Whether all orchestrators are paused from assigning work to agents. Absent from a daemon that cannot change it. */
+  workPaused?: boolean;
   gate: { state: "open" | "closed"; hold: LoadHold | null; readings: Record<LoadMeterName, LoadReading> };
   /** `disabled_by_environment` only on a test daemon: no load check runs there, so tasks start whatever the load. */
   feed: "sampler" | "disabled_by_environment";
