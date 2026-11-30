@@ -5,6 +5,29 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.69](https://github.com/mc-innersource/motif-mcao/compare/v0.1.68...v0.1.69) (2026-11-30)
+
+
+### Features
+
+* **desktop:** DPES-1220 - Move work pause to Agent slots and enable controls ([3bac840](https://github.com/mc-innersource/motif-mcao/commit/3bac840176f31e912bad02e8bcaaa1a079fb0dde))
+* **desktop:** DPES-1220 - Move work pause to Agent slots and enable controls ([7efe80b](https://github.com/mc-innersource/motif-mcao/commit/7efe80bf2726837b0a570a660479e4fb9ce84111))
+
+
+### Bug Fixes
+
+* **coordinator:** DPES-1220 - Report when idle or blocked ([c6de409](https://github.com/mc-innersource/motif-mcao/commit/c6de4092c0f8a6bb00b225cfd74fc6ed5ee6f4fe))
+* **coordinator:** DPES-1220 - Report when idle or blocked ([2c0d9d9](https://github.com/mc-innersource/motif-mcao/commit/2c0d9d9a1dc1323a0bf484c7bd8092926a77631b))
+* **daemon:** DPES-1105 - Cache Copilot capability detection by binary ([a16c891](https://github.com/mc-innersource/motif-mcao/commit/a16c891a1600fdf6019fcb654f3fa98f089f0194))
+* **daemon:** DPES-1105 - Cache Copilot capability detection by binary ([e0bc604](https://github.com/mc-innersource/motif-mcao/commit/e0bc604ba0dbdb06013243f8b4d3af78976e07ef))
+* **desktop:** DPES-1220 - Label Stop menu scope and manage focus ([a201214](https://github.com/mc-innersource/motif-mcao/commit/a2012149067b646ab631c35a73189617de32a0be))
+
+
+### Tests
+
+* **daemon:** DPES-1105 - Cover cached Copilot capability detection ([63409ba](https://github.com/mc-innersource/motif-mcao/commit/63409ba985faa429919e228f9ce4569c9e36ef6f))
+* **daemon:** DPES-1105 - Cover Copilot cache replacement and removal ([93dd2e7](https://github.com/mc-innersource/motif-mcao/commit/93dd2e7baa99040d3d9c3702f025982d6733fb6c))
+
 ## [0.1.68](https://github.com/mc-innersource/motif-mcao/compare/v0.1.67...v0.1.68) (2026-11-30)
 
 
