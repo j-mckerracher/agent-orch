@@ -15,11 +15,11 @@ import "./topbar.css";
  */
 export function NeedYouCount() {
   const { data } = useServices();
-  const { approvals, proposals, holds } = useStore(data);
+  const { approvals, proposals, holds, questions } = useStore(data);
   const gate = useGate();
   const link = { name: "global", view: "review" } as const;
   if (approvals.data && proposals.data) {
-    const count = pendingDecisionCount(approvals.data, proposals.data, heldSets(holds.data ?? []));
+    const count = pendingDecisionCount(approvals.data, proposals.data, heldSets(holds.data ?? []), questions.data ?? []);
     return (
       <p className="top-need" data-testid="top-need-you">
         <NavLink to={link}>

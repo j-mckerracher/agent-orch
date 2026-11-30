@@ -742,19 +742,24 @@ pub struct HoldDecision {
     pub until: String,
 }
 
-/// `decision.ask`. Raises a question for the user, bound to a task. While it is open the task
-/// does not start. Only the user closes it (`decisions.answer` or `decisions.reconcile`).
+/// `decision.ask`. Raises a question for the user, bound to a task or to the conversation that
+/// raised it when `task_id` is omitted. While open, a task-bound question holds its task back.
+/// Only the user closes it (`decisions.answer` or `decisions.reconcile`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskDecision {
-    pub task_id: String,
-    /// The question, as the user will read it. See [`crate::question::check_question`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// The question, as the user will read it. See [`crate::question::check_question_detailed`].
     pub question: String,
     /// Suggested answers. The user may still answer in their own words. Left out of the
     /// canonical form when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<String>,
-    /// A short slug naming the decision. One open question per task and key: asking again
+    pub options: Vec<crate::question::QuestionOption>,
+    /// Optional 0-based index into `options` marking the orchestrator's recommended choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<usize>,
+    /// A short slug naming the decision. One open question per subject and key: asking again
     /// with the same key finds the open one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
@@ -1306,9 +1311,16 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             }
         }
         Action::DecisionAsk(ask) => {
-            check(validate_id("task_id", &ask.task_id), "task_id")?;
-            crate::question::check_question(&ask.question, &ask.options, ask.key.as_deref())
-                .map_err(|field| BlockError::InvalidField(field.as_str()))
+            if let Some(task_id) = &ask.task_id {
+                check(validate_id("task_id", task_id), "task_id")?;
+            }
+            crate::question::check_question_detailed(
+                &ask.question,
+                &ask.options,
+                ask.recommended,
+                ask.key.as_deref(),
+            )
+            .map_err(|field| BlockError::InvalidField(field.as_str()))
         }
         Action::TaskMessage(message) => {
             check(validate_id("task_id", &message.task_id), "task_id")?;
@@ -1753,7 +1765,7 @@ impl Action {
             Self::TaskRevise(revise) => Some(revise.task_id.as_str()),
             Self::DeliveryMerge(merge) => Some(merge.task_id.as_str()),
             Self::DecisionHold(hold) => Some(hold.task_id.as_str()),
-            Self::DecisionAsk(ask) => Some(ask.task_id.as_str()),
+            Self::DecisionAsk(ask) => ask.task_id.as_deref(),
             Self::TaskMessage(message) => Some(message.task_id.as_str()),
             _ => None,
         }
@@ -1855,13 +1867,16 @@ impl Action {
             }
             Self::DecisionHold(hold) => format!("decision.hold:{}", hold.task_id),
             // A keyed question is one decision whatever its wording; an unkeyed one is its text.
-            Self::DecisionAsk(ask) => match &ask.key {
-                Some(key) => format!("decision.ask:{}:{key}", ask.task_id),
-                None => {
-                    let digest = Sha256::digest(normalize(&ask.question).as_bytes());
-                    format!("decision.ask:{}:{}", ask.task_id, hex(&digest))
+            Self::DecisionAsk(ask) => {
+                let target = ask.task_id.as_deref().unwrap_or("conversation");
+                match &ask.key {
+                    Some(key) => format!("decision.ask:{target}:{key}"),
+                    None => {
+                        let digest = Sha256::digest(normalize(&ask.question).as_bytes());
+                        format!("decision.ask:{target}:{}", hex(&digest))
+                    }
                 }
-            },
+            }
             // A newer message to the same task replaces one the user has not approved yet.
             Self::TaskMessage(message) => format!("task.message:{}", message.task_id),
             // A newer write to the same entry replaces one the user has not approved yet.

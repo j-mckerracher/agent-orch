@@ -14,7 +14,7 @@
 use std::fmt;
 use std::io;
 
-use orchestrator_core::question::{check_question, check_reply};
+use orchestrator_core::question::{check_question_detailed, check_reply, QuestionOption};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
@@ -24,8 +24,8 @@ use crate::{SqliteStore, StoreError};
 
 /// 2100-01-01 in milliseconds; migration 0064 bounds `until_ms` by the same number.
 const MAX_UNTIL_MS: i64 = 4_102_444_800_000;
-const COLUMNS: &str =
-    "id, subject_id, set_by, state, created_at, question, options_json, question_key";
+const COLUMNS: &str = "id, subject_id, set_by, state, created_at, question, options_json, \
+     question_key, question_scope, question_turn_id, recommended_option";
 
 /// Who raised a question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,9 +83,17 @@ pub struct QuestionClosing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecisionQuestion {
     pub id: String,
-    pub task_id: String,
+    /// The task this question is bound to, or `None` for a conversation-scoped question.
+    pub task_id: Option<String>,
+    /// The conversation scope (`conversation:global`, `conversation:workstream:...`,
+    /// `conversation:project:...`) that raised this question, if any.
+    pub scope: Option<String>,
+    /// The conversation turn that raised this question via `decision.ask`, if any.
+    pub turn_id: Option<String>,
     pub question: String,
-    pub options: Vec<String>,
+    pub options: Vec<QuestionOption>,
+    /// Optional 0-based index into `options` marking the recommended choice.
+    pub recommended: Option<usize>,
     pub key: Option<String>,
     pub raised_by: QuestionRaiser,
     pub created_at: String,
@@ -94,6 +102,17 @@ pub struct DecisionQuestion {
     /// The newest deferral, as `YYYY-MM-DD` and the end of that UTC day in milliseconds. It
     /// hides an open question while `until_ms` is after the caller's clock.
     pub deferred_until: Option<(String, i64)>,
+}
+
+impl DecisionQuestion {
+    /// The `decision_holds.subject_id` backing this question: the task id, or the conversation
+    /// scope for a conversation-scoped question.
+    pub fn subject_id(&self) -> &str {
+        self.task_id
+            .as_deref()
+            .or(self.scope.as_deref())
+            .unwrap_or_default()
+    }
 }
 
 impl DecisionQuestion {
@@ -190,19 +209,68 @@ impl SqliteStore {
         key: Option<&str>,
         raised_by: QuestionRaiser,
     ) -> Result<DecisionQuestion, StoreError> {
-        if !(1..=128).contains(&id.chars().count()) || !(1..=160).contains(&task_id.chars().count())
+        let wrapped: Vec<QuestionOption> = options.iter().cloned().map(QuestionOption::from).collect();
+        self.raise_question_detailed(
+            id,
+            Some(task_id),
+            None,
+            None,
+            question,
+            &wrapped,
+            None,
+            key,
+            raised_by,
+        )
+    }
+
+    /// Raises a question bound to either `task_id` or `scope` (when `task_id` is `None`),
+    /// recording optional structured options, recommended index, conversation scope and turn id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn raise_question_detailed(
+        &self,
+        id: &str,
+        task_id: Option<&str>,
+        scope: Option<&str>,
+        turn_id: Option<&str>,
+        question: &str,
+        options: &[QuestionOption],
+        recommended: Option<usize>,
+        key: Option<&str>,
+        raised_by: QuestionRaiser,
+    ) -> Result<DecisionQuestion, StoreError> {
+        let (subject_id, is_task) = match (task_id, scope) {
+            (Some(tid), _) => (tid, true),
+            (None, Some(sc)) if sc.starts_with("conversation:") => (sc, false),
+            _ => return Err(QuestionError::BadId.into()),
+        };
+        if !(1..=128).contains(&id.chars().count())
+            || !(1..=160).contains(&subject_id.chars().count())
         {
             return Err(QuestionError::BadId.into());
         }
-        check_question(question, options, key).map_err(|_| QuestionError::BadQuestion)?;
+        if let Some(sc) = scope {
+            if !(1..=256).contains(&sc.chars().count()) {
+                return Err(QuestionError::BadId.into());
+            }
+        }
+        if let Some(tid) = turn_id {
+            if !(1..=128).contains(&tid.chars().count()) {
+                return Err(QuestionError::BadId.into());
+            }
+        }
+        check_question_detailed(question, options, recommended, key)
+            .map_err(|_| QuestionError::BadQuestion)?;
         let options_json = serde_json::to_string(options)
             .map_err(|_| corrupt("question options do not serialize".to_owned()))?;
-        let (id, task_id, question) = (id.to_owned(), task_id.to_owned(), question.to_owned());
+        let (id, subject_id, question) = (id.to_owned(), subject_id.to_owned(), question.to_owned());
+        let scope = scope.map(str::to_owned);
+        let turn_id = turn_id.map(str::to_owned);
         let key = key.map(str::to_owned);
+        let recommended_i64 = recommended.map(|i| i64::try_from(i).unwrap_or(i64::MAX));
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             if let Some(found) = read_question(&mut transaction, &id).await? {
-                return if found.task_id == task_id {
+                return if found.subject_id() == subject_id {
                     Ok(found)
                 } else {
                     Err(QuestionError::IdInUse.into())
@@ -213,7 +281,7 @@ impl SqliteStore {
                     "SELECT id FROM decision_holds WHERE subject_kind = 'question' \
                      AND state = 'active' AND subject_id = ? AND question_key = ?",
                 )
-                .bind(&task_id)
+                .bind(&subject_id)
                 .bind(key)
                 .fetch_optional(&mut *transaction)
                 .await?;
@@ -223,24 +291,39 @@ impl SqliteStore {
                         .ok_or_else(|| corrupt("the open question is missing".to_owned()));
                 }
             }
-            let task = sqlx::query_scalar::<_, i64>("SELECT 1 FROM tasks WHERE id = ?")
-                .bind(&task_id)
-                .fetch_optional(&mut *transaction)
-                .await?;
-            if task.is_none() {
-                return Err(QuestionError::NoTask.into());
+            if is_task {
+                let task = sqlx::query_scalar::<_, i64>("SELECT 1 FROM tasks WHERE id = ?")
+                    .bind(&subject_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+                if task.is_none() {
+                    return Err(QuestionError::NoTask.into());
+                }
+            } else {
+                let conversation =
+                    sqlx::query_scalar::<_, i64>("SELECT 1 FROM conversations WHERE id = ?")
+                        .bind(&subject_id)
+                        .fetch_optional(&mut *transaction)
+                        .await?;
+                if conversation.is_none() {
+                    return Err(QuestionError::NoTask.into());
+                }
             }
             sqlx::query(
                 "INSERT INTO decision_holds \
-                 (id, subject_kind, subject_id, set_by, question, options_json, question_key) \
-                 VALUES (?, 'question', ?, ?, ?, ?, ?)",
+                 (id, subject_kind, subject_id, set_by, question, options_json, question_key, \
+                  question_scope, question_turn_id, recommended_option) \
+                 VALUES (?, 'question', ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
-            .bind(&task_id)
+            .bind(&subject_id)
             .bind(raised_by.as_str())
             .bind(&question)
             .bind(&options_json)
             .bind(&key)
+            .bind(&scope)
+            .bind(&turn_id)
+            .bind(recommended_i64)
             .execute(&mut *transaction)
             .await?;
             let saved = read_question(&mut transaction, &id)
@@ -351,7 +434,8 @@ impl SqliteStore {
         self.call(|pool| async move {
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT DISTINCT subject_id FROM decision_holds \
-                 WHERE subject_kind = 'question' AND state = 'active'",
+                 WHERE subject_kind = 'question' AND state = 'active' \
+                 AND subject_id NOT LIKE 'conversation:%'",
             )
             .fetch_all(&pool)
             .await?;
@@ -429,13 +513,15 @@ impl SqliteStore {
                 .await?
                 .ok_or_else(|| corrupt("the closed question is missing".to_owned()))?;
             // A waiting worker gets the reply when its task resumes (DPES-1108 phase 4).
-            crate::sqlite_worker_status::queue_reply_if_waiting(
-                &mut transaction,
-                &saved.task_id,
-                &question_id,
-                kind,
-            )
-            .await?;
+            if let Some(task_id) = &saved.task_id {
+                crate::sqlite_worker_status::queue_reply_if_waiting(
+                    &mut transaction,
+                    task_id,
+                    &question_id,
+                    kind,
+                )
+                .await?;
+            }
             transaction.commit().await?;
             Ok(saved)
         })
@@ -535,12 +621,27 @@ async fn read_question(
 fn question_from_row(row: &SqliteRow) -> Result<DecisionQuestion, StoreError> {
     let set_by: String = row.try_get("set_by")?;
     let options_json: String = row.try_get("options_json")?;
+    let subject_id: String = row.try_get("subject_id")?;
+    let question_scope: Option<String> = row.try_get("question_scope")?;
+    let question_turn_id: Option<String> = row.try_get("question_turn_id")?;
+    let recommended_option: Option<i64> = row.try_get("recommended_option")?;
+    let recommended = recommended_option
+        .map(|v| usize::try_from(v).map_err(|_| corrupt("negative recommended_option".to_owned())))
+        .transpose()?;
+    let (task_id, scope) = if subject_id.starts_with("conversation:") {
+        (None, question_scope.or(Some(subject_id)))
+    } else {
+        (Some(subject_id), question_scope)
+    };
     Ok(DecisionQuestion {
         id: row.try_get("id")?,
-        task_id: row.try_get("subject_id")?,
+        task_id,
+        scope,
+        turn_id: question_turn_id,
         question: row.try_get("question")?,
         options: serde_json::from_str(&options_json)
-            .map_err(|_| corrupt("question options are not a list of text".to_owned()))?,
+            .map_err(|_| corrupt("question options are not a list of options".to_owned()))?,
+        recommended,
         key: row.try_get("question_key")?,
         raised_by: QuestionRaiser::parse(&set_by)
             .ok_or_else(|| corrupt(format!("unknown question raiser {set_by:?}")))?,

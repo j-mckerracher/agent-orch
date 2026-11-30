@@ -11,21 +11,29 @@
 import type { ConnectionManager } from "../../daemon/connection";
 import { DaemonError, asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
-import type { QuestionWire } from "../../daemon/types";
+import type { QuestionOptionWire, QuestionWire } from "../../daemon/types";
 import type { SurfaceFixtureScenario } from "./fixtures";
 import { liveRead } from "./liveSupport";
 import { notOk, observation, okResult } from "./result";
-import type { Provenance, QuestionItem, QuestionReceipt, QuestionsSource } from "./types";
+import type { Provenance, QuestionItem, QuestionOptionItem, QuestionReceipt, QuestionsSource } from "./types";
 
 export const QUESTIONS_METHODS = ["decisions.list", "decisions.answer", "decisions.defer"] as const;
+
+export function mapQuestionOption(option: QuestionOptionWire): QuestionOptionItem {
+  if (typeof option === "string") return { label: option, description: null };
+  return { label: option.label, description: option.description ?? null };
+}
 
 export function mapQuestion(wire: QuestionWire): QuestionItem {
   return {
     id: wire.id,
-    taskId: wire.task_id,
+    taskId: wire.task_id ?? null,
     taskTitle: wire.task_title,
+    scope: wire.scope ?? null,
+    turnId: wire.turn_id ?? null,
     question: wire.question,
-    options: wire.options,
+    options: wire.options.map(mapQuestionOption),
+    recommended: typeof wire.recommended === "number" ? wire.recommended : null,
     deferredUntil: wire.deferred_until,
     state: wire.state,
     askedAt: wire.created_at,
@@ -64,8 +72,14 @@ const FIXTURE_QUESTION: QuestionItem = {
   id: "fixture:question-1",
   taskId: "fixture:task-auth-1",
   taskTitle: "Fix the login bug",
+  scope: null,
+  turnId: null,
   question: "Should existing sessions be migrated to the new format, or expire at their next refresh?",
-  options: ["Migrate them now", "Let them expire"],
+  options: [
+    { label: "Migrate them now", description: "Convert active sessions on first request" },
+    { label: "Let them expire", description: "Users sign in again after the TTL passes" },
+  ],
+  recommended: 0,
   deferredUntil: null,
   state: "open",
   askedAt: "2026-11-18T09:00:00Z",

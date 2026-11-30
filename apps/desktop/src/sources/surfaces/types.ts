@@ -1306,13 +1306,22 @@ export interface HoldsSource {
 }
 
 // Questions for the user (DPES-1108). Derived: decisions.list / decisions.answer / decisions.defer (capability `holds`).
-/** One open question bound to a task. Only the user answers it. */
+/** One suggested choice for a decision question. */
+export interface QuestionOptionItem {
+  label: string;
+  description: string | null;
+}
+
+/** One open question bound to a task or conversation. Only the user answers it. */
 export interface QuestionItem {
   id: string;
-  taskId: string;
+  taskId: string | null;
   taskTitle: string;
+  scope: string | null;
+  turnId: string | null;
   question: string;
-  options: string[];
+  options: QuestionOptionItem[];
+  recommended: number | null;
   /** `YYYY-MM-DD` while a deferral is in the future, else null. A deferred question stays open. */
   deferredUntil: string | null;
   state: string;

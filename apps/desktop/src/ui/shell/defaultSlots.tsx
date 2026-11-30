@@ -10,7 +10,7 @@ import { NeedYouCount } from "./TopBar";
  */
 export function ReviewCount() {
   const { data } = useServices();
-  const { approvals, proposals, holds } = useStore(data);
+  const { approvals, proposals, holds, questions } = useStore(data);
   if (approvals.data === null || proposals.data === null) {
     return (
       <span className="shell-count" aria-label="pending decisions: not available" data-testid="nav-review-count">
@@ -20,15 +20,17 @@ export function ReviewCount() {
   }
   // Held decisions are not counted; until the holds have loaded nothing is held, so the count is as before.
   const held = heldSets(holds.data ?? []);
-  const count = decisionCountText(pendingDecisionCount(approvals.data, proposals.data, held), proposals.more);
+  const openQuestions = questions.data ?? [];
+  const count = decisionCountText(pendingDecisionCount(approvals.data, proposals.data, held, openQuestions), proposals.more);
   const approvalCount = pendingDecisionCount(approvals.data, [], held);
   const proposalCount = decisionCountText(pendingDecisionCount([], proposals.data, held), proposals.more);
+  const questionCount = pendingDecisionCount([], [], held, openQuestions);
+  const label =
+    questionCount > 0
+      ? `${count} pending decisions: ${approvalCount} approvals, ${proposalCount} proposed actions, ${questionCount} questions`
+      : `${count} pending decisions: ${approvalCount} approvals, ${proposalCount} proposed actions`;
   return (
-    <span
-      className="shell-count"
-      aria-label={`${count} pending decisions: ${approvalCount} approvals, ${proposalCount} proposed actions`}
-      data-testid="nav-review-count"
-    >
+    <span className="shell-count" aria-label={label} data-testid="nav-review-count">
       {count}
     </span>
   );
