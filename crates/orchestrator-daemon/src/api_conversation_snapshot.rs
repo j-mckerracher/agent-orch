@@ -68,8 +68,9 @@ const RANK_PROJECTS: u8 = 2;
 const RANK_MODELS: u8 = RANK_PROJECTS;
 const RANK_WORKSTREAMS: u8 = 3;
 const RANK_OPEN_TASKS: u8 = 4;
-/// Proposals of this conversation, cut first when the snapshot is full.
-const RANK_PROPOSALS: u8 = 5;
+/// Proposals of this conversation, kept ahead of the project and task lists so the agent sees
+/// denied or rejected proposals even when many projects are registered.
+const RANK_PROPOSALS: u8 = 1;
 /// Scout reports, cut after every list above.
 const RANK_REPORTS: u8 = 6;
 /// Pull requests listed in the snapshot (DPES-1105 phase 4c), cut with the reports.

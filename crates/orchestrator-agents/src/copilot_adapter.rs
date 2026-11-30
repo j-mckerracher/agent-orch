@@ -756,6 +756,8 @@ mod tests {
                 "mcao(conversation_messages)".to_owned(),
                 "--allow-tool".to_owned(),
                 "mcao(pending_attention)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(recent_proposals)".to_owned(),
             ]
         );
     }

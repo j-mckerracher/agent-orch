@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use orchestrator_core::task::{AttemptState, SessionState, TaskState};
 use orchestrator_diagnostics::redact;
 use orchestrator_store::{
-    ConversationTarget, HoldSubject, SqliteStore, Store, StoreError, TaskDurableEvent, TaskReport,
-    WorkstreamTask,
+    ConversationTarget, HoldSubject, ProposalState, SqliteStore, Store, StoreError,
+    TaskDurableEvent, TaskReport, WorkstreamTask,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
@@ -589,6 +589,10 @@ impl Turn<'_> {
                 only_keys(arguments, &["kind", "offset", "limit"])?;
                 self.pending_attention(arguments)?
             }
+            "recent_proposals" => {
+                only_keys(arguments, &["state", "limit"])?;
+                self.recent_proposals(arguments)?
+            }
             _ => return Err(Fail::Invalid),
         };
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
@@ -1135,6 +1139,75 @@ impl Turn<'_> {
         }))
     }
 
+    /// Recent action proposals of this conversation with their outcome, error code, denial key,
+    /// and the actor that made the last state transition. Bounded and redacted.
+    fn recent_proposals(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
+        let state_filter = match arguments.get("state") {
+            None => None,
+            Some(value) => match value.as_str() {
+                Some(s) if PROPOSAL_STATE_TAGS.contains(&s) => Some(s),
+                _ => return Err(Fail::Invalid),
+            },
+        };
+        let limit = match arguments.get("limit") {
+            None => DEFAULT_PROPOSAL_LIMIT,
+            Some(value) => {
+                let n = value.as_u64().ok_or(Fail::Invalid)?;
+                if n == 0 {
+                    return Err(Fail::Invalid);
+                }
+                usize::try_from(n)
+                    .map_err(|_| Fail::Invalid)?
+                    .min(MAX_PROPOSAL_LIMIT)
+            }
+        };
+        let store = &*self.view.store;
+        // Read up to MAX_LISTED when filtering by state so recent matches are not missed behind
+        // newer proposals in other states.
+        let fetch = if state_filter.is_some() {
+            MAX_LISTED
+        } else {
+            limit
+        };
+        let proposals = store
+            .action_proposals(self.target, fetch)
+            .map_err(Fail::from_store)?;
+        let mut rows = Vec::new();
+        for proposal in proposals {
+            let state_str = proposal.state.as_str();
+            if state_filter.is_some_and(|wanted| state_str != wanted) {
+                continue;
+            }
+            if rows.len() >= limit {
+                break;
+            }
+            let decided_by = if proposal.state == ProposalState::Pending {
+                None
+            } else {
+                store
+                    .action_proposal_events(&proposal.id)
+                    .map_err(Fail::from_store)?
+                    .into_iter()
+                    .rev()
+                    .find(|event| event.to_state == proposal.state)
+                    .map(|event| event.actor)
+            };
+            rows.push(json!({
+                "proposal_id": proposal.id,
+                "kind": proposal.kind.as_str(),
+                "state": state_str,
+                "result_ref": proposal.result_ref,
+                "error_code": proposal.error_code,
+                "denial": proposal.denial,
+                "decided_by": decided_by,
+                "summary": proposal_summary(&proposal.params_json),
+                "created_at": proposal.created_at,
+                "updated_at": proposal.updated_at,
+            }));
+        }
+        Ok(cut_list("proposals", rows))
+    }
+
     fn resolve_project_code(&self, code: &str) -> Result<String, Fail> {
         let projects = self.view.store.list_projects().map_err(Fail::from_store)?;
         projects
@@ -1164,6 +1237,18 @@ const TASK_STATE_TAGS: [&str; 9] = [
     "verification_failed",
     "failed",
     "cancelled",
+];
+
+const DEFAULT_PROPOSAL_LIMIT: usize = 20;
+const MAX_PROPOSAL_LIMIT: usize = 50;
+const PROPOSAL_STATE_TAGS: [&str; 7] = [
+    "pending",
+    "approved",
+    "executed",
+    "failed",
+    "rejected",
+    "superseded",
+    "expired",
 ];
 
 fn list_state(value: &str) -> Result<&'static str, Fail> {
@@ -1324,6 +1409,18 @@ fn tools() -> Value {
                     "kind": {"type": "string", "enum": ["all", "questions", "approvals", "proposals"]},
                     "offset": {"type": "integer", "minimum": 0},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "recent_proposals",
+            "description": "List recent action proposals in this conversation with state, error_code, denial reason, result_ref, and who decided them. Filter by state. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "state": {"type": "string", "enum": PROPOSAL_STATE_TAGS},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50}
                 },
                 "additionalProperties": false
             }
