@@ -272,7 +272,13 @@ impl CopilotAdapter {
                 ]));
                 flags
             }
-            PermissionLevel::Full => vec!["--allow-all".to_owned()],
+            PermissionLevel::Full => {
+                let mut flags = vec!["--allow-all".to_owned()];
+                for cli in &cli_guard.denied_clis {
+                    flags.extend(["--deny-tool".to_owned(), format!("shell({cli}:*)")]);
+                }
+                flags
+            }
         };
         let mut args = base_args(objective, usage_file, worktree, level, credit_cap);
         args.extend(flags);
@@ -746,6 +752,8 @@ mod tests {
                 "mcao(workstreams_list)".to_owned(),
                 "--allow-tool".to_owned(),
                 "mcao(reports_list)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(conversation_messages)".to_owned(),
             ]
         );
     }

@@ -496,7 +496,9 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         None,
         &guard,
     );
-    assert!(values_of(&task_full, "--deny-tool").is_empty());
+    let task_full_denies = values_of(&task_full, "--deny-tool");
+    assert!(task_full_denies.iter().any(|v| v == "shell(gh:*)"));
+    assert!(task_full_denies.iter().any(|v| v == "shell(kubectl:*)"));
 
     let chat_auto = CopilotAdapter::conversation_args(
         &chat(PermissionLevel::Auto),

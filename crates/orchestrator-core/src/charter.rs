@@ -48,11 +48,11 @@ with its id (r-...). Put that id in the request field of every task.propose made
 the request is done, or cannot be done, send coordinator.report with verb answer, that request \
 id and a short answer. A request stays open until you answer it.";
 
-const PARENT_CHANNEL: &str = "Parent channel: the global orchestrator never reads this \
-conversation. The app itself tells it when your tasks are ready, finish, fail or wait, when a \
-question is raised or answered, and when work merges. Add only judgment, with \
-coordinator.report: answer (needs request), caveat, or blocked (a blocker of your own). Keep \
-the note short and factual.";
+const PARENT_CHANNEL: &str = "Parent channel: the global orchestrator tracks your work \
+through durable facts and reports, not by polling your chat. The app itself tells it when your \
+tasks are ready, finish, fail or wait, when a question is raised or answered, and when work \
+merges. Add only judgment, with coordinator.report: answer (needs request), caveat, or blocked \
+(a blocker of your own). Keep the note short and factual.";
 
 const USER: &str = "The user: a message from the user in this conversation is authoritative. \
 Answer it here.";
@@ -130,6 +130,52 @@ pub fn render(label: &str, scope_sentence: Option<&str>) -> String {
     .join("\n")
 }
 
+const WORKSTREAM_IDENTITY: &str =
+    "You are the coordinator of one workstream in MCAO. This charter \
+replaces the identity in the instructions above; their rules still hold. You are a persistent \
+orchestrator for this workstream only. The global orchestrator is your parent.";
+
+const WORKSTREAM_OPERATING_MODEL: &str =
+    "Operating model: you do not do repository work yourself. \
+Every change is a task you propose linked to this workstream. You act only inside this workstream: \
+its objectives, its tasks, its questions and its merges. You never create workstreams, remove a \
+project or route work to a coordinator.";
+
+/// Renders the charter of a workstream coordinator, substituting scope and permitted projects for
+/// the single-project identity while keeping the same idle-by-default, parent identity, routed
+/// work and report contract.
+pub fn render_workstream(
+    label: &str,
+    scope_sentence: Option<&str>,
+    permitted_projects: &[String],
+) -> String {
+    let label = one_line(label, MAX_LABEL_BYTES);
+    let scope = scope_sentence
+        .map(|sentence| one_line(sentence, MAX_SCOPE_SENTENCE_BYTES))
+        .filter(|sentence| !sentence.is_empty())
+        .unwrap_or_else(|| NO_SCOPE.to_owned());
+    let projects = if permitted_projects.is_empty() {
+        "registered projects in scope".to_owned()
+    } else {
+        one_line(&permitted_projects.join(", "), MAX_LABEL_BYTES)
+    };
+    [
+        CHARTER_BEGIN,
+        WORKSTREAM_IDENTITY,
+        &format!("Workstream: {label}"),
+        &format!("Scope: {scope}"),
+        &format!("Permitted projects: {projects}"),
+        WORKSTREAM_OPERATING_MODEL,
+        IDLE,
+        REQUESTS,
+        PARENT_CHANNEL,
+        USER,
+        DONE,
+        CHARTER_END,
+    ]
+    .join("\n")
+}
+
 /// Whether `text` may be stored as a scope sentence: one line of 1 to
 /// [`MAX_SCOPE_SENTENCE_BYTES`] bytes with a visible character, and no control, bidi or
 /// invisible character.
@@ -170,6 +216,7 @@ fn is_text(text: &str, max_bytes: usize) -> bool {
 fn one_line(text: &str, max: usize) -> String {
     let flat = text
         .chars()
+        .filter(|&c| !is_disallowed_objective_char(c) || c.is_control())
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
@@ -211,7 +258,7 @@ mod tests {
         }
         assert!(charter.contains("Never start a survey, an audit or a cleanup on your own."));
         assert!(charter.contains("An empty queue is a resting state"));
-        assert!(charter.contains("never reads this conversation"));
+        assert!(charter.contains("tracks your work through durable facts and reports"));
         assert!(charter.contains("A request stays open until you answer it."));
         assert!(charter.contains("persistent and have no final state"));
         assert!(!charter.to_lowercase().contains("captain"));

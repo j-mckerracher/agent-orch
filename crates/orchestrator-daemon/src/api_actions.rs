@@ -19,9 +19,9 @@ use orchestrator_core::task_envelope::{check_task, CHAT_TASK_MAX_REPAIRS, CHAT_T
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ArchiveError, AuthorityError, ConversationTarget,
-    CoordinatorError, DecisionRecord, GrantOutcome, HoldSubject, LineageError, LineageRelation,
-    MemoryWriteOutcome, MemoryWriter, MessageAuthor, ProposalState, ResolveError, TaskOverride,
-    TaskRecord, WaitError, WorkstreamStoreError,
+    CoordinatorError, CoordinatorTarget, DecisionRecord, GrantOutcome, HoldSubject, LineageError,
+    LineageRelation, MemoryWriteOutcome, MemoryWriter, MessageAuthor, ProposalState, ResolveError,
+    TaskOverride, TaskRecord, WaitError, WorkstreamStoreError,
 };
 
 use super::authority::AUTONOMOUS_ACTOR;
@@ -191,13 +191,12 @@ enum TaskOriginPlan {
     },
 }
 
-/// A task's owning coordinator (its project) and the routed request the task serves.
+/// A task's owning coordinator (project or workstream) and the routed request the task serves.
 #[derive(Clone)]
 struct Owner {
-    project_id: String,
+    target: CoordinatorTarget,
     request_id: Option<String>,
 }
-
 #[derive(Clone)]
 struct LinkTarget {
     workstream_id: String,
@@ -289,6 +288,7 @@ struct AskParams {
 struct MessageParams {
     task_id: String,
     text: String,
+    scope: String,
     idempotency_key: String,
 }
 
@@ -310,16 +310,22 @@ struct MemoryParams {
 /// derives from the execution key, so a rerun finds the request it made.
 #[derive(Serialize)]
 struct RouteParams {
-    project_id: String,
+    target_kind: &'static str,
+    target_id: String,
+    #[serde(skip)]
+    target: CoordinatorTarget,
     work: String,
     request_id: String,
     origin_proposal_id: String,
 }
 
-/// A `coordinator.report`. The project is the proposal's own conversation, never a field.
+/// A `coordinator.report`. The target is the proposal's own conversation, never a field.
 #[derive(Serialize)]
 struct ReportParams {
-    project_id: String,
+    target_kind: &'static str,
+    target_id: String,
+    #[serde(skip)]
+    target: CoordinatorTarget,
     verb: ReportVerb,
     request_id: Option<String>,
     key: Option<String>,
@@ -484,6 +490,48 @@ impl Execution {
                 .map(|question| format!("question:{}", question.id))
                 .map_err(ActionError::from),
             Self::MessageTask(request) => {
+                let task = api.store.get(&request.task_id)?;
+                if task.state == TaskState::Running
+                    && orchestrator_agents::resume_refusal(
+                        &task.contract.agent,
+                        task.contract.permission,
+                    )
+                    .is_some()
+                {
+                    return Err(RpcError::Conflict.into());
+                }
+                // Firstmate cutover step 3: if an undelivered user order is already queued on this
+                // task (and this execution key was not already queued/delivered), do not silently
+                // overwrite or race — pause behind an open decision question quoting both orders
+                // and interrupt a live worker so work stops until the user resolves it once.
+                if !api.store.task_message_queued(&request.idempotency_key)? {
+                    let pending = api.store.pending_replies(&request.task_id)?;
+                    if let Some(existing) = pending.iter().find(|reply| {
+                        matches!(reply.kind, orchestrator_store::ReplyKind::UserMessage)
+                    }) {
+                        if task.state == TaskState::Running {
+                            if let Some(executor) = &api.executor {
+                                executor.interrupt_task(&request.task_id)?;
+                            }
+                        }
+                        let qid = question_id(&format!("conflict:{}", request.idempotency_key));
+                        let existing_excerpt: String = existing.text.chars().take(120).collect();
+                        let incoming_excerpt: String = request.text.chars().take(120).collect();
+                        let raised = api
+                        .ask_inner(
+                            &qid,
+                            &request.task_id,
+                            &format!(
+                                "Conflicting orders for task {} (from {}): existing \"{}\" vs incoming \"{}\". Reply with the instruction to apply.",
+                                request.task_id, request.scope, existing_excerpt, incoming_excerpt
+                            ),
+                            &[existing.text.clone(), request.text.clone()],
+                            Some("order-conflict"),
+                        )
+                        .map_err(ActionError::from)?;
+                        return Ok(format!("question:{}", raised.id));
+                    }
+                }
                 match api.store.queue_task_message(
                     &request.task_id,
                     &request.idempotency_key,
@@ -491,10 +539,24 @@ impl Execution {
                     MessageAuthor::Orchestrator,
                 ) {
                     Ok(()) => {
+                        if task.state == TaskState::Running {
+                            if let Some(executor) = &api.executor {
+                                if let Err(error) =
+                                    executor.steer_task(&request.task_id, request.text.clone())
+                                {
+                                    let err_str = format!("{error:?}");
+                                    api.config.diagnostics.warn(
+                                        "api",
+                                        "task_message_steer_failed",
+                                        &[("task_id", &request.task_id), ("error", &err_str)],
+                                    );
+                                }
+                            }
+                        }
                         api.wake_resumes();
                         Ok(format!("message:{}", request.task_id))
                     }
-                    // Only a waiting task takes a message, and only a few at a time.
+                    // Only a waiting/running task takes a message, and only a few at a time.
                     Err(error) => Err(match WaitError::of(&error) {
                         Some(_) => RpcError::Conflict.into(),
                         None => error.into(),
@@ -517,9 +579,9 @@ impl Execution {
             }
             Self::Route(request) => api
                 .store
-                .create_routed_request(
+                .create_routed_request_for_target(
                     &request.request_id,
-                    &request.project_id,
+                    &request.target,
                     &request.work,
                     &request.origin_proposal_id,
                 )
@@ -527,9 +589,9 @@ impl Execution {
                 .map_err(coordinator_error),
             Self::Report(request) => api
                 .store
-                .record_coordinator_report(
+                .record_coordinator_report_for_target(
                     &request.report_id,
-                    &request.project_id,
+                    &request.target,
                     request.verb,
                     request.request_id.as_deref(),
                     request.key.as_deref(),
@@ -707,12 +769,31 @@ impl ProposeExec {
                 (true, checked.contract.execution_target)
             }
         };
+        if let Some(link) = &link {
+            api.link_task_inner(&LinkTaskParams {
+                workstream_id: link.workstream_id.clone(),
+                task_id: task_id.clone(),
+                objective_id: link.objective_id.clone(),
+                idempotency_key: self.submit.idempotency_key.clone(),
+            })?;
+        }
         // The owner is written before the task is admitted, so no event of a coordinator's task
         // is ever read as the global orchestrator's (DPES-1108 phase 7).
         if let Some(owner) = &self.owner {
-            api.store
-                .set_task_coordinator(&task_id, &owner.project_id, owner.request_id.as_deref())
-                .map_err(coordinator_error)?;
+            match &owner.target {
+                CoordinatorTarget::Project(project_id) => {
+                    api.store
+                        .set_task_coordinator(&task_id, project_id, owner.request_id.as_deref())
+                        .map_err(coordinator_error)?;
+                }
+                CoordinatorTarget::Workstream(workstream_id) => {
+                    if let Some(request_id) = owner.request_id.as_deref() {
+                        api.store
+                            .set_task_workstream_request(&task_id, workstream_id, request_id)
+                            .map_err(coordinator_error)?;
+                    }
+                }
+            }
         }
         // Then its origin, then admitted: a task the orchestrator starts itself is never queued
         // without the user turn or routed request it cites (DPES-1108 phase 5). A routed origin
@@ -735,14 +816,6 @@ impl ProposeExec {
             api.store
                 .add_task_lineage(&task_id, source, LineageRelation::PromotedFrom, None)
                 .map_err(lineage_error)?;
-        }
-        if let Some(link) = &link {
-            api.link_task_inner(&LinkTaskParams {
-                workstream_id: link.workstream_id.clone(),
-                task_id: task_id.clone(),
-                objective_id: link.objective_id.clone(),
-                idempotency_key: self.submit.idempotency_key.clone(),
-            })?;
         }
         api.wake_executor();
         Ok(task_id)
@@ -772,7 +845,7 @@ impl ProposeExec {
     /// another project, or already answered. No task is made that cannot be owned.
     fn preflight_owner(&self, api: &DaemonApi) -> Result<(), ActionError> {
         let Some(Owner {
-            project_id,
+            target,
             request_id: Some(request_id),
         }) = &self.owner
         else {
@@ -781,7 +854,7 @@ impl ProposeExec {
         let open = api
             .store
             .routed_request(request_id)?
-            .is_some_and(|request| request.project_id == *project_id && !request.answered);
+            .is_some_and(|request| request.target == *target && !request.answered);
         if open {
             Ok(())
         } else {
@@ -1655,24 +1728,26 @@ impl DaemonApi {
             }
             Execution::UnlinkTask(request) => request.workstream_id == workstream,
             Execution::PrioritizeWorkstream(request) => request.workstream_id == workstream,
+            Execution::Report(request) => {
+                request.target == CoordinatorTarget::Workstream(workstream.to_owned())
+            }
             Execution::RegisterProject(_) => false,
-            Execution::RemoveProject(_) | Execution::Route(_) | Execution::Report(_) => false,
+            Execution::RemoveProject(_) | Execution::Route(_) => false,
         })
     }
 
     /// A coordinator's proposal (DPES-1108 phase 7) runs only inside its own project: its tasks,
-    /// owned by it and linked to no workstream, the tasks of the project, and its own reports. It
-    /// never routes, so depth stays two.
+    /// owned by it and linked to no workstream, the tasks of the project that are not supervised
+    /// by a workstream, and its own reports. It never routes, so depth stays two.
     fn within_project(&self, project: &str, execution: &Execution) -> Result<bool, ActionError> {
         Ok(match execution {
             Execution::Propose(exec) => {
                 exec.submit.contract.project_id == project
                     && exec.link.is_none()
                     && !exec.default_link
-                    && exec
-                        .owner
-                        .as_ref()
-                        .is_some_and(|owner| owner.project_id == project)
+                    && exec.owner.as_ref().is_some_and(|owner| {
+                        owner.target == CoordinatorTarget::Project(project.to_owned())
+                    })
             }
             Execution::ReviseTask(exec) => self.task_in_project(&exec.old_task_id, project)?,
             Execution::Cancel(request) => self.task_in_project(&request.task_id, project)?,
@@ -1680,8 +1755,10 @@ impl DaemonApi {
             Execution::HoldDecision(request) => self.task_in_project(&request.task_id, project)?,
             Execution::AskDecision(request) => self.task_in_project(&request.task_id, project)?,
             Execution::MessageTask(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::Report(request) => request.project_id == project,
-            // A coordinator writes only its own project's documents; the shared ones were
+            Execution::Report(request) => {
+                request.target == CoordinatorTarget::Project(project.to_owned())
+            }
+            // A coordinator writes only its own project's documents; shared ones were
             // refused when the execution was built (DPES-1108 integration).
             Execution::SetMemory(request) => {
                 request.document.1 == MemoryScope::Project(project.to_owned())
@@ -1704,12 +1781,16 @@ impl DaemonApi {
         })
     }
 
-    /// Whether the task belongs to the project. An unknown task does not.
+    /// Whether the task belongs to the project and is not supervised by a workstream.
     fn task_in_project(&self, task_id: &str, project: &str) -> Result<bool, ActionError> {
-        Ok(find_task(self, task_id)?.is_some_and(|task| task.contract.project_id == project))
+        let Some(task) = find_task(self, task_id)? else {
+            return Ok(false);
+        };
+        if task.contract.project_id != project {
+            return Ok(false);
+        }
+        Ok(self.store.workstream_task_link(task_id)?.is_none())
     }
-
-    /// Whether the task is linked to the workstream. An unlinked task is not.
     fn task_in_workstream(&self, task_id: &str, workstream: &str) -> Result<bool, ActionError> {
         let link = self.store.workstream_task_link(task_id)?;
         Ok(link.is_some_and(|link| link.workstream_id == workstream))
@@ -1838,16 +1919,23 @@ impl DaemonApi {
             }
             Action::TaskPropose(propose) => {
                 let request_id = propose.request.clone();
-                let coordinator = proposal.scope_project();
-                // Only a coordinator's task serves a routed request.
-                if request_id.is_some() && coordinator.is_none() {
+                let coordinator_target = proposal
+                    .scope_project()
+                    .map(|id| CoordinatorTarget::Project(id.to_owned()))
+                    .or_else(|| {
+                        proposal
+                            .scope_workstream()
+                            .map(|id| CoordinatorTarget::Workstream(id.to_owned()))
+                    });
+                // Only a project or workstream coordinator's task serves a routed request.
+                if request_id.is_some() && coordinator_target.is_none() {
                     return Err(INVALID);
                 }
                 let mut exec = self.propose_execution(*propose, parent, key, unattended)?;
                 // A coordinator's task is its own, never a member of "Global tasks".
                 exec.default_link = exec.link.is_none()
                     && proposal.scope_workstream().is_none()
-                    && coordinator.is_none();
+                    && proposal.scope_project().is_none();
                 let words = self
                     .user_words(&proposal.turn_id)
                     .map_err(|()| "internal")?;
@@ -1870,10 +1958,7 @@ impl DaemonApi {
                     exec.delivery_override =
                         self.delivery_override(&exec.submit.contract, &words, &proposal.turn_id);
                 }
-                exec.owner = coordinator.map(|project_id| Owner {
-                    project_id: project_id.to_owned(),
-                    request_id,
-                });
+                exec.owner = coordinator_target.map(|target| Owner { target, request_id });
                 Execution::Propose(Box::new(exec))
             }
             Action::TaskCancel(cancel) => Execution::Cancel(CancelParams {
@@ -1949,6 +2034,7 @@ impl DaemonApi {
             Action::TaskMessage(message) => Execution::MessageTask(MessageParams {
                 task_id: message.task_id,
                 text: message.text,
+                scope: proposal.scope.clone(),
                 idempotency_key: key,
             }),
             Action::MemorySet(set) => {
@@ -1964,21 +2050,47 @@ impl DaemonApi {
                     idempotency_key: key,
                 })
             }
-            Action::CoordinatorRoute(route) => Execution::Route(RouteParams {
-                project_id: self.resolve_project(&route.project)?,
-                work: route.work,
-                request_id: request_id(&key),
-                origin_proposal_id: proposal.id.clone(),
-            }),
-            Action::CoordinatorReport(report) => Execution::Report(ReportParams {
-                project_id: proposal.scope_project().ok_or(INVALID)?.to_owned(),
-                verb: report.verb,
-                request_id: report.request,
-                key: report.key,
-                note: report.note,
-                report_id: idempotency::stable_id("coordinator-report", &key),
-                origin_proposal_id: proposal.id.clone(),
-            }),
+            Action::CoordinatorRoute(route) => {
+                let target = match (&route.project, &route.workstream_id) {
+                    (Some(project), None) => {
+                        CoordinatorTarget::Project(self.resolve_project(project)?)
+                    }
+                    (None, Some(workstream_id)) => {
+                        CoordinatorTarget::Workstream(workstream_id.clone())
+                    }
+                    _ => return Err(INVALID),
+                };
+                Execution::Route(RouteParams {
+                    target_kind: target.kind(),
+                    target_id: target.id().to_owned(),
+                    target,
+                    work: route.work,
+                    request_id: request_id(&key),
+                    origin_proposal_id: proposal.id.clone(),
+                })
+            }
+            Action::CoordinatorReport(report) => {
+                let target = proposal
+                    .scope_project()
+                    .map(|id| CoordinatorTarget::Project(id.to_owned()))
+                    .or_else(|| {
+                        proposal
+                            .scope_workstream()
+                            .map(|id| CoordinatorTarget::Workstream(id.to_owned()))
+                    })
+                    .ok_or(INVALID)?;
+                Execution::Report(ReportParams {
+                    target_kind: target.kind(),
+                    target_id: target.id().to_owned(),
+                    target,
+                    verb: report.verb,
+                    request_id: report.request,
+                    key: report.key,
+                    note: report.note,
+                    report_id: idempotency::stable_id("coordinator-report", &key),
+                    origin_proposal_id: proposal.id.clone(),
+                })
+            }
         })
     }
 
@@ -2074,7 +2186,7 @@ impl DaemonApi {
     /// The owner a revise of `task_id` inherits: its coordinator, with its request while that
     /// request has no answer.
     fn revised_owner(&self, task_id: &str) -> Result<Option<Owner>, StoreError> {
-        let Some((project_id, request_id)) = self.store.task_coordinator(task_id)? else {
+        let Some((target, request_id)) = self.store.task_supervisor(task_id)? else {
             return Ok(None);
         };
         let request_id = match request_id {
@@ -2085,10 +2197,7 @@ impl DaemonApi {
                 .map(|request| request.id),
             None => None,
         };
-        Ok(Some(Owner {
-            project_id,
-            request_id,
-        }))
+        Ok(Some(Owner { target, request_id }))
     }
 
     /// The `tasks.submit` request a `task.propose` stands for. Autonomy and verification
@@ -2221,20 +2330,34 @@ impl DaemonApi {
         })
     }
 
-    /// What a `coordinator.route` card shows: the project's folder name and whether it has an
-    /// active coordinator now (the route fails closed without one).
-    fn route_target(&self, code: &str) -> Value {
-        let Ok(project_id) = self.resolve_project(code) else {
-            return Value::Null;
-        };
-        let active = self
-            .store
-            .coordinator_scope(&project_id)
-            .is_ok_and(|scope| !scope.removed);
-        json!({
-            "project_name": project_name(&project_id),
-            "coordinator_active": active,
-        })
+    /// What a `coordinator.route` card shows: the project's folder name or workstream title and
+    /// whether it has an active coordinator now (the route fails closed without one).
+    fn route_target(&self, route: &orchestrator_core::orchestrator_action::RouteWork) -> Value {
+        if let Some(code) = &route.project {
+            let Ok(project_id) = self.resolve_project(code) else {
+                return Value::Null;
+            };
+            let active = self
+                .store
+                .coordinator_scope(&project_id)
+                .is_ok_and(|scope| !scope.removed);
+            return json!({
+                "project_name": project_name(&project_id),
+                "coordinator_active": active,
+            });
+        }
+        if let Some(workstream_id) = &route.workstream_id {
+            let Ok(ws) = self.store.get_workstream(workstream_id) else {
+                return Value::Null;
+            };
+            let active = ws.state != orchestrator_core::workstream::WorkstreamState::Archived;
+            return json!({
+                "workstream_id": ws.id,
+                "workstream_title": cut_at_char(&ws.title, TARGET_TITLE_BYTES),
+                "coordinator_active": active,
+            });
+        }
+        Value::Null
     }
 
     /// The registered project whose code is `token`. `Err("not_found")` for none,
@@ -2366,7 +2489,7 @@ impl DaemonApi {
                 return target;
             }
             Action::ProjectRemove(remove) => return self.remove_target(&remove.project),
-            Action::CoordinatorRoute(route) => return self.route_target(&route.project),
+            Action::CoordinatorRoute(route) => return self.route_target(route),
             Action::CoordinatorReport(report) => {
                 return report
                     .request
@@ -2539,7 +2662,14 @@ fn action_decision_summary(action: &Action) -> String {
         Action::DecisionAsk(a) => format!("{} {}", a.task_id, a.question),
         Action::TaskMessage(a) => a.task_id.clone(),
         Action::MemorySet(a) => format!("{} {}", a.document.as_str(), a.key),
-        Action::CoordinatorRoute(a) => format!("{} {}", a.project, a.work),
+        Action::CoordinatorRoute(a) => format!(
+            "{} {}",
+            a.project
+                .as_deref()
+                .or(a.workstream_id.as_deref())
+                .unwrap_or_default(),
+            a.work
+        ),
         Action::CoordinatorReport(a) => format!("{} {}", a.verb.as_str(), a.note),
     };
     let clean = super::wake_events::redact(&subject);

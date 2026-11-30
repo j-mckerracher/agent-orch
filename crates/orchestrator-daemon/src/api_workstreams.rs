@@ -487,6 +487,14 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
         WorkstreamStoreError::NotFound { .. } => RpcError::NotFound,
         WorkstreamStoreError::ObjectiveMismatch { .. }
         | WorkstreamStoreError::EvidenceNotLinked { .. } => RpcError::InvalidParams,
-        WorkstreamStoreError::Store(error) => map_store_error(error),
+        WorkstreamStoreError::Store(error) => {
+            if orchestrator_store::CoordinatorError::of(&error)
+                == Some(orchestrator_store::CoordinatorError::OpenWork)
+            {
+                RpcError::Conflict
+            } else {
+                map_store_error(error)
+            }
+        }
     }
 }

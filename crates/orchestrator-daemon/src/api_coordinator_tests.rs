@@ -391,3 +391,241 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
         "{reports:?}"
     );
 }
+
+#[test]
+fn cutover_01_workstream_and_project_coordinators_under_global() {
+    use orchestrator_core::workstream::{Workstream, WorkstreamState};
+    use orchestrator_store::CoordinatorTarget;
+
+    let (_dir, api) = new_api();
+    let code = with_coordinator(&api);
+    let ws_a = "ws-alpha";
+    let ws_b = "ws-beta";
+    api.store
+        .create_workstream(
+            &Workstream::new(ws_a.to_owned(), "Alpha", "Owns alpha flow.").unwrap(),
+            "user",
+        )
+        .unwrap();
+    api.store
+        .create_workstream(
+            &Workstream::new(ws_b.to_owned(), "Beta", "Owns beta flow.").unwrap(),
+            "user",
+        )
+        .unwrap();
+
+    // Authenticated Global routes an exact goal to workstream A.
+    let route_ids = propose(
+        &api,
+        &ConversationTarget::Global,
+        BlockScope::Global,
+        "g-route-ws",
+        &format!(
+            r#"{{"kind": "coordinator.route", "workstream_id": "{ws_a}", "work": "Ship alpha parser."}}"#
+        ),
+    );
+    let routed = approve(&api, &route_ids[0], "g-route-ws-approve");
+    assert_eq!(routed.state, ProposalState::Executed, "{routed:?}");
+    let request_id = routed
+        .result_ref
+        .unwrap()
+        .strip_prefix("request:")
+        .unwrap()
+        .to_owned();
+
+    let stored_req = api.store.routed_request(&request_id).unwrap().unwrap();
+    assert_eq!(
+        stored_req.target,
+        CoordinatorTarget::Workstream(ws_a.to_owned())
+    );
+    assert!(!stored_req.answered);
+
+    // Workstream A wakes and dispatches a task serving that routed request.
+    let ws_a_target = ConversationTarget::Workstream(ws_a.to_owned());
+    api.store
+        .begin_conversation_turn_as(
+            &ws_a_target,
+            "ws-a-wake",
+            "wake",
+            "test-runtime",
+            "1.0.0",
+            orchestrator_store::TurnTrigger::Wake,
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            "ws-a-wake",
+            TurnPermission {
+                level: PermissionLevel::Restricted,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let held = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"workstream_id\": \"{ws_a}\", \"objective\": \"Build alpha parser.\", \"agent\": \"codex\", \"request\": \"{request_id}\"}}]}}\n```"
+    );
+    let block = parse_block(&held, BlockScope::Workstream(ws_a)).unwrap();
+    let ws_a_ids = api
+        .store
+        .complete_conversation_turn("ws-a-wake", TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        api.run_autonomous("ws-a-wake", &ws_a_ids, crate::executor::unix_now_ms()),
+        1
+    );
+    let made = proposal(&api, &ws_a_ids[0]);
+    assert_eq!(made.state, ProposalState::Executed, "{made:?}");
+    let task_id = made.result_ref.unwrap();
+    let origin = api.store.task_origin(&task_id).unwrap().unwrap();
+    assert_eq!(origin.kind, orchestrator_store::OriginKind::RoutedRequest);
+    assert_eq!(origin.origin_ref, request_id);
+
+    // Verify workstream owns supervision for its task and project coordinator gets no control.
+    assert_eq!(
+        api.store.task_wake_facts(&task_id).unwrap().unwrap().scope,
+        format!("conversation:workstream:{ws_a}")
+    );
+    assert_eq!(
+        api.store.task_supervisor(&task_id).unwrap(),
+        Some((
+            CoordinatorTarget::Workstream(ws_a.to_owned()),
+            Some(request_id.clone())
+        ))
+    );
+    // Also test a task that has both a project coordinator owner and a workstream link:
+    // workstream owns supervision and the project coordinator gets no implicit control.
+    let dual_ids = propose(
+        &api,
+        &project_target(),
+        BlockScope::Project(&code),
+        "proj-dual",
+        &format!(
+            r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "Dual task.", "agent": "codex"}}"#
+        ),
+    );
+    let dual_task = approve(&api, &dual_ids[0], "proj-dual-approve")
+        .result_ref
+        .unwrap();
+    api.store.link_task(ws_a, &dual_task, None).unwrap();
+    assert_eq!(
+        api.store
+            .task_wake_facts(&dual_task)
+            .unwrap()
+            .unwrap()
+            .scope,
+        format!("conversation:workstream:{ws_a}")
+    );
+    assert_eq!(
+        api.store.task_supervisor(&dual_task).unwrap(),
+        Some((CoordinatorTarget::Workstream(ws_a.to_owned()), None))
+    );
+
+    // Project coordinator cannot act on workstream A's task even though it is in PROJECT.
+    let proj_cancel_ids = propose(
+        &api,
+        &project_target(),
+        BlockScope::Project(&code),
+        "proj-hijack",
+        &format!(r#"{{"kind": "task.cancel", "task_id": "{task_id}"}}"#),
+    );
+    let proj_cancel = approve(&api, &proj_cancel_ids[0], "proj-hijack-approve");
+    assert_eq!(proj_cancel.state, ProposalState::Failed);
+
+    // Sibling workstream B cannot act on A's task or answer A's routed request.
+    let ws_b_target = ConversationTarget::Workstream(ws_b.to_owned());
+    let sib_cancel_ids = propose(
+        &api,
+        &ws_b_target,
+        BlockScope::Workstream(ws_b),
+        "ws-b-hijack-task",
+        &format!(r#"{{"kind": "task.cancel", "task_id": "{task_id}"}}"#),
+    );
+    assert_eq!(
+        approve(&api, &sib_cancel_ids[0], "ws-b-hijack-task-approve").state,
+        ProposalState::Failed
+    );
+    let sib_ans_ids = propose(
+        &api,
+        &ws_b_target,
+        BlockScope::Workstream(ws_b),
+        "ws-b-hijack-req",
+        &format!(
+            r#"{{"kind": "coordinator.report", "verb": "answer", "request": "{request_id}", "note": "Stolen answer."}}"#
+        ),
+    );
+    assert_eq!(
+        approve(&api, &sib_ans_ids[0], "ws-b-hijack-req-approve").state,
+        ProposalState::Failed
+    );
+
+    // Unfinished workstream A cannot be archived while it owns open work or unanswered request.
+    let archive_err = api
+        .store
+        .update_workstream(ws_a, 1, None, None, Some(WorkstreamState::Archived), "user")
+        .unwrap_err();
+    assert!(matches!(
+        &archive_err,
+        orchestrator_store::WorkstreamStoreError::Store(e)
+            if orchestrator_store::CoordinatorError::of(e)
+                == Some(orchestrator_store::CoordinatorError::OpenWork)
+    ),);
+
+    // Workstream A answers its routed request once; a second answer is refused.
+    let ans_ids = propose(
+        &api,
+        &ws_a_target,
+        BlockScope::Workstream(ws_a),
+        "ws-a-answer",
+        &format!(
+            r#"{{"kind": "coordinator.report", "verb": "answer", "request": "{request_id}", "note": "Alpha parser shipped."}}"#
+        ),
+    );
+    let ans = approve(&api, &ans_ids[0], "ws-a-answer-approve");
+    assert_eq!(ans.state, ProposalState::Executed, "{ans:?}");
+    assert!(
+        api.store
+            .routed_request(&request_id)
+            .unwrap()
+            .unwrap()
+            .answered
+    );
+
+    let ans2_ids = propose(
+        &api,
+        &ws_a_target,
+        BlockScope::Workstream(ws_a),
+        "ws-a-answer-2",
+        &format!(
+            r#"{{"kind": "coordinator.report", "verb": "answer", "request": "{request_id}", "note": "Duplicate answer."}}"#
+        ),
+    );
+    assert_eq!(
+        approve(&api, &ans2_ids[0], "ws-a-answer-2-approve").state,
+        ProposalState::Failed
+    );
+
+    // Workstream conversation view exposes routed requests and reports.
+    let ws_view = call(
+        &api,
+        "conversations.get",
+        json!({"target": {"kind": "workstream", "workstream_id": ws_a}}),
+    )
+    .unwrap();
+    assert_eq!(
+        ws_view["coordinator"]["routed_requests"][0]["id"],
+        request_id
+    );
+    assert_eq!(
+        ws_view["coordinator"]["routed_requests"][0]["answered"],
+        true
+    );
+    assert_eq!(ws_view["coordinator"]["reports"][0]["verb"], "answer");
+
+    // Workstream charter renders scope and permitted projects.
+    let charter = super::conversation_runtime::workstream_charter_for_test(&api.store, ws_a);
+    assert!(charter.contains("Alpha"));
+    assert!(charter.contains("Owns alpha flow."));
+    assert!(charter.contains("Permitted projects:"));
+    assert!(charter.contains("Idle by default:"));
+}

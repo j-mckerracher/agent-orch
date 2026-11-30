@@ -164,8 +164,8 @@ impl DaemonApi {
     /// user's answer stands, and the fact is only lost from the report list. A worker's question
     /// gets its raised fact from the task's wait event instead.
     fn record_question_fact(&self, question: &DecisionQuestion, fact: CoordinatorFact) {
-        let owner = match self.store.task_coordinator(&question.task_id) {
-            Ok(Some((project_id, _))) => project_id,
+        let owner = match self.store.task_supervisor(&question.task_id) {
+            Ok(Some((target, _))) => target,
             Ok(None) => return,
             Err(error) => {
                 internal("decisions", &error);
@@ -174,7 +174,7 @@ impl DaemonApi {
         };
         let recorded = self.store.record_coordinator_facts(&[NewCoordinatorFact {
             id: idempotency::stable_id("fact", &format!("{}:{}", question.id, fact.as_str())),
-            project_id: owner,
+            target: owner,
             fact,
             task_id: question.task_id.clone(),
             key: question.key.clone(),

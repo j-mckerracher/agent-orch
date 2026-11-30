@@ -788,3 +788,162 @@ fn a_task_the_orchestrator_starts_shows_the_words_the_user_asked_with() {
         .expect("task.propose decision recorded");
     assert_eq!(propose_decision.task_id.as_deref(), Some(task_id.as_str()));
 }
+
+#[test]
+fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
+    use orchestrator_core::orchestrator_action::MAX_AUTONOMOUS_TASKS_PER_REQUEST;
+    use orchestrator_core::workstream::Workstream;
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ws = "ws-goal-06";
+    api.store
+        .create_workstream(
+            &Workstream::new(ws.to_owned(), "Goal 06", "Durable user goal.").unwrap(),
+            "user",
+        )
+        .unwrap();
+
+    // 1. User gives Global a durable goal; Global routes it to the workstream coordinator.
+    let route_ids = turn(
+        &api,
+        "g-goal-06",
+        Opened::User,
+        &format!(
+            r#"{{"kind": "coordinator.route", "workstream_id": "{ws}", "work": "Deliver goal 06 across multiple tasks."}}"#
+        ),
+    );
+    assert_eq!(
+        api.run_autonomous("g-goal-06", &route_ids, crate::executor::unix_now_ms()),
+        1
+    );
+    let routed = proposal(&api, &route_ids[0]);
+    assert_eq!(routed.state, ProposalState::Executed);
+    let req_id = routed
+        .result_ref
+        .unwrap()
+        .strip_prefix("request:")
+        .unwrap()
+        .to_owned();
+
+    // 2. Across multiple autonomous wake turns, the workstream coordinator keeps assigning
+    // tasks inside that durable routed goal, up to MAX_AUTONOMOUS_TASKS_PER_REQUEST.
+    let ws_target = ConversationTarget::Workstream(ws.to_owned());
+    let mut created_tasks = Vec::new();
+    for i in 0..MAX_AUTONOMOUS_TASKS_PER_REQUEST {
+        let turn_id = format!("ws-wake-06-{i}");
+        api.store
+            .begin_conversation_turn_as(
+                &ws_target,
+                &turn_id,
+                "wake",
+                "test-runtime",
+                "1.0.0",
+                TurnTrigger::Wake,
+            )
+            .unwrap();
+        api.store
+            .record_conversation_turn_permission(
+                &turn_id,
+                TurnPermission {
+                    level: PermissionLevel::Restricted,
+                    profile: "test-profile".into(),
+                },
+            )
+            .unwrap();
+        let held = format!(
+            "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"workstream_id\": \"{ws}\", \"objective\": \"Goal 06 step {i}.\", \"agent\": \"codex\", \"request\": \"{req_id}\"}}]}}\n```"
+        );
+        let block = parse_block(&held, BlockScope::Workstream(ws)).unwrap();
+        let ids = api
+            .store
+            .complete_conversation_turn(&turn_id, TurnBlock::Accepted(block))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            api.run_autonomous(&turn_id, &ids, crate::executor::unix_now_ms()),
+            1,
+            "step {i} should run autonomously under durable goal"
+        );
+        let made = proposal(&api, &ids[0]);
+        assert_eq!(made.state, ProposalState::Executed);
+        created_tasks.push(made.result_ref.unwrap());
+    }
+    assert_eq!(
+        api.store.routed_request_origin_count(&req_id).unwrap(),
+        MAX_AUTONOMOUS_TASKS_PER_REQUEST
+    );
+
+    // 3. One more task beyond the cap stays pending for the user (cannot exceed goal cap).
+    let over_turn = "ws-wake-06-over";
+    api.store
+        .begin_conversation_turn_as(
+            &ws_target,
+            over_turn,
+            "wake",
+            "test-runtime",
+            "1.0.0",
+            TurnTrigger::Wake,
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            over_turn,
+            TurnPermission {
+                level: PermissionLevel::Restricted,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let held = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"workstream_id\": \"{ws}\", \"objective\": \"Goal 06 over cap.\", \"agent\": \"codex\", \"request\": \"{req_id}\"}}]}}\n```"
+    );
+    let block = parse_block(&held, BlockScope::Workstream(ws)).unwrap();
+    let over_ids = api
+        .store
+        .complete_conversation_turn(over_turn, TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        api.run_autonomous(over_turn, &over_ids, crate::executor::unix_now_ms()),
+        0
+    );
+    assert_eq!(proposal(&api, &over_ids[0]).state, ProposalState::Pending);
+
+    // 4. Unrequested work (without citing the routed request) on a wake turn stays pending.
+    let rogue_turn = "ws-wake-06-rogue";
+    api.store
+        .begin_conversation_turn_as(
+            &ws_target,
+            rogue_turn,
+            "wake",
+            "test-runtime",
+            "1.0.0",
+            TurnTrigger::Wake,
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            rogue_turn,
+            TurnPermission {
+                level: PermissionLevel::Restricted,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let rogue_held = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"workstream_id\": \"{ws}\", \"objective\": \"Self-invented work.\", \"agent\": \"codex\"}}]}}\n```"
+    );
+    let rogue_block = parse_block(&rogue_held, BlockScope::Workstream(ws)).unwrap();
+    let rogue_ids = api
+        .store
+        .complete_conversation_turn(rogue_turn, TurnBlock::Accepted(rogue_block))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        api.run_autonomous(rogue_turn, &rogue_ids, crate::executor::unix_now_ms()),
+        0
+    );
+    assert_eq!(proposal(&api, &rogue_ids[0]).state, ProposalState::Pending);
+}

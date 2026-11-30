@@ -53,7 +53,7 @@ use orchestrator_cloud::limits::{
     CLOUD_SOURCE_MAX_BYTES,
 };
 use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
-use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection};
+use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
 use orchestrator_core::contract::{ExecutionTarget, ModelSelection, TaskKind};
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
@@ -1575,11 +1575,7 @@ impl Inner {
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
         let early: Vec<_> = early.iter().map(reply_for_worker).collect();
-        let cli_guard = cli_guard_for_launch(
-            store,
-            job.permission,
-            Some(&crate::api::project_code(&job.project_id)),
-        );
+        let cli_guard = cli_guard_for_task_launch(store, &job);
         // The agent launches with the brief, never the bare objective (DPES-1108).
         job.objective = orchestrator_core::brief::render(
             &task.contract,
@@ -2174,17 +2170,33 @@ impl RunChannel<'_> {
 
 pub(crate) fn cli_guard_for_launch(
     store: &SqliteStore,
+    role: CliRole,
     permission: PermissionLevel,
     project_code: Option<&str>,
 ) -> CliGuardProjection {
-    if permission == PermissionLevel::Full {
+    if permission == PermissionLevel::Full && !role.denies_all_guarded_clis() {
         return CliGuardProjection::default();
     }
+    let effective_project = match role {
+        CliRole::Global | CliRole::WorkstreamCoordinator | CliRole::Reviewer => None,
+        CliRole::ProjectCoordinator | CliRole::Worker => project_code,
+    };
     let now = unix_now_ms();
     let grants = store
-        .active_cli_grants_for(project_code, now)
+        .active_cli_grants_for(effective_project, now)
         .unwrap_or_default();
-    CliGuardPolicy::default().project(&grants, project_code, now)
+    CliGuardPolicy::default().project_for_role(role, &grants, effective_project, now)
+}
+
+/// Task launches (both `Implement` and `Investigate`/scout) run as `CliRole::Worker` so explicit
+/// user grants reach scouts; `CliRole::Reviewer` is reserved for independent verification reviews.
+fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjection {
+    cli_guard_for_launch(
+        store,
+        CliRole::Worker,
+        job.permission,
+        Some(&crate::api::project_code(&job.project_id)),
+    )
 }
 
 /// The program and argument vector the daemon launches for `agent`, or `None`
@@ -2589,11 +2601,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
         return Ok(());
     };
-    let cli_guard = cli_guard_for_launch(
-        store,
-        job.permission,
-        Some(&crate::api::project_code(&job.project_id)),
-    );
+    let cli_guard = cli_guard_for_task_launch(store, job);
     let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow), &cli_guard)
         .await
     {
@@ -3870,10 +3878,8 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
     use orchestrator_runtime::reconcile::{observe_owner_process, observe_process};
     use orchestrator_runtime::supervisor::process_group_alive;
 
-    let (Ok(tasks), Ok(owners)) = (
-        store.list_local_tasks(),
-        store.open_cancellation_owners(),
-    ) else {
+    let (Ok(tasks), Ok(owners)) = (store.list_local_tasks(), store.open_cancellation_owners())
+    else {
         return;
     };
     let owned: BTreeSet<String> = owners
@@ -3884,9 +3890,10 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
         })
         .map(|owner| owner.task_id)
         .collect();
-    for task in tasks.iter().filter(|task| {
-        task.state == TaskState::Running && !owned.contains(&task.contract.id)
-    }) {
+    for task in tasks
+        .iter()
+        .filter(|task| task.state == TaskState::Running && !owned.contains(&task.contract.id))
+    {
         for session in task
             .sessions
             .iter()
@@ -4047,7 +4054,10 @@ mod running_listing_tests {
             running_task_ids(&store, &diagnostics, "before_recovery_gate"),
             Some(Vec::new())
         );
-        assert_eq!(reconcile_before_scheduling_with(&store, &diagnostics), Ok(()));
+        assert_eq!(
+            reconcile_before_scheduling_with(&store, &diagnostics),
+            Ok(())
+        );
         assert!(diagnostics.lines().is_empty());
     }
 }

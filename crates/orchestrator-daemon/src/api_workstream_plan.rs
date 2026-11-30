@@ -272,7 +272,10 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let first = self.store.get(&request.task_ids[0]).map_err(map_store_error)?;
+                let first = self
+                    .store
+                    .get(&request.task_ids[0])
+                    .map_err(map_store_error)?;
                 self.replacement_permission(&resubmission(&first))
             },
             || {

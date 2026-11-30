@@ -391,20 +391,22 @@ fn a_reconcile_is_a_reply_and_a_question_on_a_running_task_queues_none() {
 }
 
 #[test]
-fn a_message_is_taken_only_by_a_waiting_task_and_only_up_to_the_queue() {
+fn a_message_is_taken_by_a_waiting_or_running_task_and_only_up_to_the_queue() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
-    run_task(&store, "t1");
-    let refusal = store
+    run_task(&store, "t_run");
+    // Cutover step 3: orchestrator/coordinator orders may steer a running task too.
+    store
         .queue_task_message(
-            "t1",
-            "k0",
+            "t_run",
+            "k-run",
             "The network is back.",
             MessageAuthor::Orchestrator,
         )
-        .unwrap_err();
-    assert_eq!(WaitError::of(&refusal), Some(WaitError::NotWaiting));
+        .unwrap();
+    assert_eq!(store.pending_replies("t_run").unwrap().len(), 1);
 
+    run_task(&store, "t1");
     store
         .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::Blocker, &[])
         .unwrap();
@@ -497,14 +499,15 @@ fn the_users_messages_are_their_own_and_queue_apart_from_the_orchestrators() {
         )
         .unwrap_err();
     assert_eq!(WaitError::of(&asked), Some(WaitError::QuestionOpen));
-    store
+    let orch_asked = store
         .queue_task_message(
             "t2",
             "k-asked",
             "Use the other branch.",
             MessageAuthor::Orchestrator,
         )
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(WaitError::of(&orch_asked), Some(WaitError::QuestionOpen));
 
     let replies = store.pending_replies("t1").unwrap();
     let kinds: Vec<ReplyKind> = replies.iter().map(|reply| reply.kind).collect();
@@ -881,35 +884,38 @@ fn a_finished_task_that_never_reported_a_session_cannot_be_continued() {
 }
 
 #[test]
-fn a_busy_task_takes_no_message_and_one_not_started_queues_it_for_the_launch() {
+fn a_running_task_takes_messages_and_one_not_started_queues_it_for_the_launch() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
     run_task(&store, "busy");
-    let refusal = store
-        .queue_task_message("busy", "k0", "Hi", MessageAuthor::Orchestrator)
-        .unwrap_err();
-    assert_eq!(WaitError::of(&refusal), Some(WaitError::NotWaiting));
-    assert!(!store.has_undelivered_task_messages("busy").unwrap());
+    // Cutover step 3: orchestrator/coordinator orders may also queue onto a running task.
     store
-        .queue_task_message("busy", "u0", "Change plan", MessageAuthor::User)
+        .queue_task_message("busy", "k0", "Hi", MessageAuthor::Orchestrator)
         .unwrap();
     assert!(store.has_undelivered_task_messages("busy").unwrap());
-    let queued = store.pending_replies("busy").unwrap();
+    // Check User message on a fresh running task `busy_user` so the existing user-message assertions stay exact.
+    run_task(&store, "busy_user");
+    assert!(!store.has_undelivered_task_messages("busy_user").unwrap());
+    store
+        .queue_task_message("busy_user", "u0", "Change plan", MessageAuthor::User)
+        .unwrap();
+    assert!(store.has_undelivered_task_messages("busy_user").unwrap());
+    let queued = store.pending_replies("busy_user").unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].kind, ReplyKind::UserMessage);
     assert_eq!(queued[0].text, "Change plan");
 
     store
-        .record_agent_session_id("busy", "busy-s1", "agent-busy-1")
+        .record_agent_session_id("busy_user", "busy_user-s1", "agent-busy-1")
         .unwrap();
     store
-        .interrupt_running_to_waiting("busy", "busy-a1", "busy-s1")
+        .interrupt_running_to_waiting("busy_user", "busy_user-a1", "busy_user-s1")
         .unwrap();
-    assert_eq!(store.get("busy").unwrap().state, TaskState::Waiting);
-    let target = store.resume_target("busy").unwrap().unwrap();
-    assert_eq!(target.attempt_id, "busy-a1");
+    assert_eq!(store.get("busy_user").unwrap().state, TaskState::Waiting);
+    let target = store.resume_target("busy_user").unwrap().unwrap();
+    assert_eq!(target.attempt_id, "busy_user-a1");
     assert_eq!(target.agent_session_id.as_deref(), Some("agent-busy-1"));
-    assert!(store.tasks_ready_to_resume().unwrap().contains("busy"));
+    assert!(store.tasks_ready_to_resume().unwrap().contains("busy_user"));
     let contract = TaskContract {
         id: "early".into(),
         project_id: "p".into(),

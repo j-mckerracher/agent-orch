@@ -489,7 +489,7 @@ fn daemon_facts_land_only_for_owned_tasks_once_and_carry_the_request() {
     store.set_task_coordinator("t1", "p", Some("r-1")).unwrap();
     let fact = |id: &str, task: &str| NewCoordinatorFact {
         id: id.into(),
-        project_id: "p".into(),
+        target: orchestrator_store::CoordinatorTarget::Project("p".into()),
         fact: CoordinatorFact::TaskFailed,
         task_id: task.into(),
         key: None,
@@ -707,5 +707,67 @@ fn migrations_0070_and_0071_apply_to_a_0069_style_database_and_keep_every_row() 
             "SELECT json_array(scope_sentence) FROM coordinator_scopes"
         ),
         ["[null]"]
+    );
+}
+
+#[test]
+fn migration_0103_preserves_seeded_project_requests_and_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let legacy_dir = directory.path().join("pre-0103-migrations");
+    fs::create_dir(&legacy_dir).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for entry in fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap().path();
+        let name = entry.file_name().unwrap().to_str().unwrap().to_owned();
+        let version: u32 = name.split('_').next().unwrap().parse().unwrap();
+        if version < 103 {
+            fs::copy(&entry, legacy_dir.join(name)).unwrap();
+        }
+    }
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        Migrator::new(legacy_dir.as_path())
+            .await
+            .unwrap()
+            .run(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+    });
+    for statement in [
+        "INSERT INTO projects (id, root_path, settings) VALUES ('p1', '/work/p1', '{}')",
+        "INSERT INTO coordinator_scopes (project_id, removed) VALUES ('p1', 0)",
+        "INSERT INTO conversations (id, target_kind) VALUES ('conversation:global', 'global')",
+        "INSERT INTO conversation_turns (id, conversation_id, state, runtime_name, runtime_version) \
+         VALUES ('turn-1', 'conversation:global', 'completed', 'test-runtime', '1.0.0')",
+        "INSERT INTO action_proposals (id, scope, turn_id, idx, kind, params_json, digest, subject, state) \
+         VALUES ('pr-route', 'conversation:global', 'turn-1', 0, 'coordinator.route', '{}', \
+                 '0000000000000000000000000000000000000000000000000000000000000010', 's1', 'executed')",
+        "INSERT INTO routed_requests (id, project_id, work, origin_proposal_id, woken) \
+         VALUES ('r-legacy', 'p1', 'Ship the legacy fix.', 'pr-route', 1)",
+        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, coordinator_project_id, routed_request_id) \
+         VALUES ('t-legacy', 'p1', NULL, '\"Queued\"', '{}', 1, 'p1', 'r-legacy')",
+        "INSERT INTO coordinator_reports (id, project_id, author, verb, request_id, task_id, woken) \
+         VALUES ('rep-legacy', 'p1', 'daemon', 'task_ready', 'r-legacy', 't-legacy', 1)",
+    ] {
+        try_sql(&path, statement).unwrap();
+    }
+    let store = SqliteStore::new(&path).unwrap();
+    let req = store.routed_request("r-legacy").unwrap().unwrap();
+    assert_eq!(req.project_id, "p1");
+    assert_eq!(req.work, "Ship the legacy fix.");
+    let reports = store.coordinator_reports("p1", 10).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].id, "rep-legacy");
+    assert_eq!(
+        store.task_coordinator("t-legacy").unwrap(),
+        Some(("p1".to_owned(), Some("r-legacy".to_owned())))
     );
 }

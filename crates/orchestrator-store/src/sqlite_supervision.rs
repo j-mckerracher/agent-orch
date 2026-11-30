@@ -98,14 +98,13 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
     Ok(serde_json::to_string(value)?)
 }
 
-/// The conversation that supervises a task: its coordinator while one owns it and is active
-/// (DPES-1108 phase 7), else its workstream, else Global. Ownership wins over a workstream link,
-/// so a coordinator's task never wakes the global orchestrator. The queries pass the owner only
-/// while its coordinator is active, so the tasks of a removed coordinator return to Global.
+/// The conversation that supervises a task: its linked workstream when present, else its active
+/// project coordinator, else Global. If both exist, workstream owns supervision and the project
+/// coordinator gets no implicit control.
 fn task_scope(coordinator_project_id: Option<String>, workstream_id: Option<String>) -> String {
-    match (coordinator_project_id, workstream_id) {
-        (Some(project_id), _) => ConversationTarget::Project(project_id).id(),
-        (None, Some(id)) => ConversationTarget::Workstream(id).id(),
+    match (workstream_id, coordinator_project_id) {
+        (Some(id), _) => ConversationTarget::Workstream(id).id(),
+        (None, Some(project_id)) => ConversationTarget::Project(project_id).id(),
         (None, None) => GLOBAL_SCOPE.to_owned(),
     }
 }
@@ -195,7 +194,9 @@ impl SqliteStore {
             let owned: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT t.coordinator_project_id, COUNT(*) FROM tasks t \
                  JOIN coordinator_scopes cs ON cs.project_id = t.coordinator_project_id \
-                 WHERE t.state = ? AND cs.removed = 0 GROUP BY t.coordinator_project_id",
+                 WHERE t.state = ? AND cs.removed = 0 \
+                   AND NOT EXISTS (SELECT 1 FROM workstream_tasks wt WHERE wt.task_id = t.id) \
+                 GROUP BY t.coordinator_project_id",
             )
             .bind(&running)
             .fetch_all(&pool)
@@ -212,8 +213,9 @@ impl SqliteStore {
             let rows: Vec<(Option<String>, i64)> = sqlx::query_as(
                 "SELECT ws.workstream_id, COUNT(*) FROM tasks t \
                  LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
-                 WHERE t.state = ? AND NOT EXISTS (SELECT 1 FROM coordinator_scopes cs \
-                   WHERE cs.project_id = t.coordinator_project_id AND cs.removed = 0) \
+                 WHERE t.state = ? AND (ws.workstream_id IS NOT NULL OR NOT EXISTS ( \
+                   SELECT 1 FROM coordinator_scopes cs \
+                   WHERE cs.project_id = t.coordinator_project_id AND cs.removed = 0)) \
                  GROUP BY ws.workstream_id",
             )
             .bind(&running)

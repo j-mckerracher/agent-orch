@@ -1949,3 +1949,66 @@ fn update_idle_is_refused_while_a_merge_runs_and_no_merge_starts_after_it_is_acc
     assert_eq!(l.api.merge_pending(now() + 1_000), 0);
     assert_eq!(l.github.merge_count(), 1);
 }
+
+#[test]
+fn cutover_08_close_local_pr_review_and_ci_loop() {
+    use orchestrator_core::workstream::Workstream;
+
+    let l = landing();
+    // Bind task to a workstream coordinator so we also verify the merge fact reaches it.
+    l.api
+        .store
+        .create_workstream(&Workstream::new("ws-08", "PR Loop", "").unwrap(), "user")
+        .unwrap();
+    l.api.store.link_task("ws-08", &l.task, None).unwrap();
+
+    // 1. PR initially has a failing check -> merge card is denied / blocked.
+    let mut failing = view(NUMBER, BRANCH);
+    failing.head_sha = HEAD.into();
+    failing.checks = vec![check_of("ci/test", CheckState::Failed)];
+    l.github.set_pull_request(&l.repo, failing);
+    l.tick(now());
+
+    let blocked_ids = propose_checked(&l.api, "t-08-fail", &merge_action(&l.task, NUMBER, HEAD));
+    assert_eq!(
+        proposal(&l.api, &blocked_ids[0]).state,
+        ProposalState::Failed
+    );
+
+    // 2. Worker pushes fix (new head OTHER) and CI turns green -> poller observes new head.
+    let mut green = view(NUMBER, BRANCH);
+    green.head_sha = OTHER.into();
+    green.checks = vec![check_of("ci/test", CheckState::Passed)];
+    l.github.set_pull_request(&l.repo, green);
+    retick(&l);
+
+    // 3. Stale head HEAD merge card is refused; current head OTHER merge card stays pending
+    // (never autonomous) until user explicitly approves it.
+    let stale_ids = propose_checked(&l.api, "t-08-stale", &merge_action(&l.task, NUMBER, HEAD));
+    assert_eq!(proposal(&l.api, &stale_ids[0]).state, ProposalState::Failed);
+
+    let ok_ids = propose_checked(&l.api, "t-08-ok", &merge_action(&l.task, NUMBER, OTHER));
+    assert_eq!(proposal(&l.api, &ok_ids[0]).state, ProposalState::Pending);
+    // Autonomous pass must NEVER merge a PR without explicit user approval.
+    assert_eq!(l.api.run_autonomous("t-08-ok", &ok_ids, now()), 0);
+    assert_eq!(proposal(&l.api, &ok_ids[0]).state, ProposalState::Pending);
+
+    // 4. User approves the head-bound merge card; landing thread merges on GitHub and records
+    // the merge fact for the owning workstream coordinator.
+    approve(&l, &ok_ids[0], "merge-08-approve");
+    l.api.merge_pending(now());
+    assert_eq!(proposal(&l.api, &ok_ids[0]).state, ProposalState::Executed);
+    assert_eq!(l.github.merge_count(), 1);
+    let reports = l
+        .api
+        .store
+        .coordinator_reports_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream("ws-08".into()),
+            10,
+        )
+        .unwrap();
+    assert!(
+        reports.iter().any(|r| r.verb == "merged"),
+        "expected merged fact for workstream coordinator: {reports:?}"
+    );
+}

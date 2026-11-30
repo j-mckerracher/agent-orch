@@ -63,6 +63,7 @@ mod sqlite_cloud;
 mod sqlite_conversation_usage;
 mod sqlite_conversations;
 mod sqlite_coordinators;
+mod sqlite_cutover;
 mod sqlite_delivery;
 mod sqlite_grants;
 mod sqlite_handoff;
@@ -104,9 +105,10 @@ pub use sqlite_conversations::{
     MAX_WORKSTREAM_ID_BYTES,
 };
 pub use sqlite_coordinators::{
-    CoordinatorError, CoordinatorFact, CoordinatorReport, CoordinatorSummary, NewCoordinatorFact,
-    RoutedRequest,
+    CoordinatorError, CoordinatorFact, CoordinatorReport, CoordinatorSummary, CoordinatorTarget,
+    NewCoordinatorFact, RoutedRequest,
 };
+pub use sqlite_cutover::{InventoryError, ReportInventory};
 pub use sqlite_delivery::{DeliveryOutcome, DeliveryStepRecord};
 pub use sqlite_grants::{GrantClaimError, GrantError, GrantEvent, GrantEventKind, GrantOutcome};
 pub use sqlite_handoff::{
