@@ -5,6 +5,28 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.72](https://github.com/mc-innersource/motif-mcao/compare/v0.1.71...v0.1.72) (2026-11-30)
+
+
+### Features
+
+* **agents:** DPES-1126 - Detect, document, and install pstack workflow agent plugin ([6c8815b](https://github.com/mc-innersource/motif-mcao/commit/6c8815b63846ccb69dff9194655d764a0c5318ca))
+* **daemon:** DPES-1126 - Detect and install pstack workflow agent plugin ([2718583](https://github.com/mc-innersource/motif-mcao/commit/2718583d975278f5786e3ababdfbdef58183da2a))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1126 - Address Copilot review findings on pstack installer ([e38ce74](https://github.com/mc-innersource/motif-mcao/commit/e38ce747d5b76ed797259e427c685c4c2642e42b))
+* **ci:** DPES-625 - Pin PR review orchestrator to router fix ([f23072b](https://github.com/mc-innersource/motif-mcao/commit/f23072b3fffb8694a74ffab12b0320f3f9b2eaab))
+* **ci:** DPES-625 - Pin PR review orchestrator to router fix ([2a3dbb2](https://github.com/mc-innersource/motif-mcao/commit/2a3dbb27545d4833db71982f784447b8321a83ce))
+* **desktop:** DPES-1220 - Hide suspended workstream targets from workspace picker ([80e1221](https://github.com/mc-innersource/motif-mcao/commit/80e1221b671e89af3796ea07458a483f5f8ebe51))
+* **desktop:** DPES-1220 - Hide suspended workstream targets from workspace picker ([edb493b](https://github.com/mc-innersource/motif-mcao/commit/edb493bfba4abf7cec93f8024169921536bb81b8))
+
+
+### Tests
+
+* **desktop:** DPES-1220 - Cover hiding suspended workstream targets ([201ff54](https://github.com/mc-innersource/motif-mcao/commit/201ff541286ab60b1b2b0bfca68106ac92a14d6a))
+
 ## [0.1.71](https://github.com/mc-innersource/motif-mcao/compare/v0.1.70...v0.1.71) (2026-11-30)
 
 
