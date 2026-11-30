@@ -231,6 +231,7 @@ export function noAgentsEnv(): Record<string, string> {
     AGENT_ORCH_CLAUDE_PROGRAM: missing,
     AGENT_ORCH_PI_PROGRAM: missing,
     AGENT_ORCH_COPILOT_PROGRAM: missing,
+    AGENT_ORCH_OMP_PROGRAM: missing,
   };
 }
 
@@ -242,6 +243,7 @@ export function fakeAgentEnv(): Record<string, string> {
     AGENT_ORCH_CLAUDE_PROGRAM: missing,
     AGENT_ORCH_PI_PROGRAM: missing,
     AGENT_ORCH_COPILOT_PROGRAM: missing,
+    AGENT_ORCH_OMP_PROGRAM: fakeAgentBinary(),
     AGENT_ORCH_CONVERSATION_PINS: "codex@0.0.0-fake",
   };
 }
