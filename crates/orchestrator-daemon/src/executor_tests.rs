@@ -120,6 +120,7 @@ impl Fixture {
             copilot_credit_cap: false,
             // Never probe a real copilot from a test: a missing path is a fact.
             copilot_program: Some(self.root.path().join("no-such-copilot")),
+            omp_program: None,
             treehouse_program: test_treehouse_program(),
             copilot_sign_in: Default::default(),
             compatibility: Default::default(),

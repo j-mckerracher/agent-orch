@@ -131,6 +131,43 @@ impl DispatchDefaults {
         }
         Ok(())
     }
+
+    /// Read-time normalization of legacy persisted `DispatchDefaults` to the bundled `omp` agent
+    /// with `provider/model` selectors. Returns `(normalized, needs_model_reselect)`.
+    pub fn normalized_for_omp(&self) -> (Self, bool) {
+        use orchestrator_core::agent_migration::{
+            normalize_agent_id, normalize_model_selection, OMP_AGENT_ID,
+        };
+        let mut needs_reselect = false;
+        let default_agent = self
+            .default_agent
+            .as_deref()
+            .map(normalize_agent_id);
+        let mut providers = BTreeMap::new();
+        if let Some(omp_sel) = self.providers.get(OMP_AGENT_ID) {
+            providers.insert(OMP_AGENT_ID.to_owned(), omp_sel.clone());
+        } else if let Some(preferred_legacy) = self.default_agent.as_deref() {
+            if let Some(sel) = self.providers.get(preferred_legacy) {
+                let (norm, reselect) = normalize_model_selection(preferred_legacy, sel);
+                needs_reselect |= reselect;
+                providers.insert(OMP_AGENT_ID.to_owned(), norm);
+            }
+        }
+        if !providers.contains_key(OMP_AGENT_ID) {
+            if let Some((legacy_agent, sel)) = self.providers.iter().next() {
+                let (norm, reselect) = normalize_model_selection(legacy_agent, sel);
+                needs_reselect |= reselect;
+                providers.insert(OMP_AGENT_ID.to_owned(), norm);
+            }
+        }
+        (
+            Self {
+                default_agent,
+                providers,
+            },
+            needs_reselect,
+        )
+    }
 }
 
 /// The read-only MCP server setting (migration 0049). Only `settings.set` changes it.

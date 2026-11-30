@@ -37,6 +37,7 @@ pub enum TaskSession<'a> {
 /// cannot resume at the same level fails closed: the daemon never resumes at another level.
 pub fn resume_refusal(agent: &str, level: PermissionLevel) -> Option<&'static str> {
     match (agent, level) {
+        (crate::OMP_AGENT, _) => None,
         ("codex", PermissionLevel::Auto) => Some(
             "Codex cannot continue an Auto task's session: `codex exec resume` has no \
              --approve-for-me, and its `-c` equivalent is not verified live yet",
@@ -46,6 +47,19 @@ pub fn resume_refusal(agent: &str, level: PermissionLevel) -> Option<&'static st
         }
         ("codex" | "claude-code" | crate::COPILOT_AGENT, _) => None,
         _ => Some("this agent has no daemon launcher"),
+    }
+}
+
+/// Refusal message when attempting to resume a session recorded by a legacy
+/// non-OMP adapter after switching to the bundled OMP backend.
+pub fn legacy_session_resume_refusal(stored_adapter: &str) -> Option<&'static str> {
+    if stored_adapter == crate::OMP_AGENT {
+        None
+    } else {
+        Some(
+            "This session was started by a retired legacy agent backend and cannot be resumed \
+             with OMP. Start a new task or conversation instead.",
+        )
     }
 }
 
