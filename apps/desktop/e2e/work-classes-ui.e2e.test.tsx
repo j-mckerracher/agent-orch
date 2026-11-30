@@ -44,7 +44,7 @@ describe("Work classes section over the real daemon", () => {
       await screen.findByText("No work classes yet.", undefined, { timeout: 15000 });
       await user.click(screen.getByRole("button", { name: "Add work class" }));
       await user.type(within(group(1)).getByLabelText("Name"), "review");
-      await within(group(1)).findByRole("option", { name: "Codex" }, { timeout: 20000 });
+      await within(group(1)).findByRole("option", { name: "Codex (retired)" }, { timeout: 20000 });
       await user.selectOptions(within(group(1)).getByLabelText("Agent"), "codex");
       const modelSelect = within(group(1)).getByLabelText("Model") as HTMLSelectElement;
       await waitFor(() => expect(modelSelect.options.length).toBeGreaterThan(1), { timeout: 20000 });

@@ -160,7 +160,7 @@ describe("Workspace monitoring", () => {
     });
     await mount(fake);
     expect(await screen.findByText("Retry it.")).toBeInTheDocument();
-    expect(screen.getAllByText("Update, not a reply to you · Codex 1")).toHaveLength(2);
+    expect(screen.getAllByText("Update, not a reply to you · Codex (retired) 1")).toHaveLength(2);
     expect(screen.getAllByText("Update, not a reply to you")).toHaveLength(2);
   });
 
