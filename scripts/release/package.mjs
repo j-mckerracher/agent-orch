@@ -153,6 +153,9 @@ try {
     // The daemon runs treehouse from beside itself (DPES-1044). The Windows copy is checked by install-smoke.
     const treehouse = join(app, "Contents", "MacOS", "treehouse");
     if (!existsSync(treehouse)) throw new Error(`treehouse missing from the app bundle: ${treehouse}`);
+    // The bundled OMP harness is staged as a resource to preserve its upstream signature and JIT entitlements (DPES-1234).
+    const omp = join(app, "Contents", "Resources", "omp", "omp");
+    if (!existsSync(omp)) throw new Error(`omp missing from the app bundle: ${omp}`);
     if (decision.sign) {
       run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", app]);
       if (decision.notarize) {

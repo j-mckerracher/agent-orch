@@ -55,6 +55,8 @@ run(process.execPath, [join(here, "prepare-daemon-sidecar.mjs")]);
 run(process.execPath, [join(here, "prepare-codeburn-sidecar.mjs")]);
 // The pinned treehouse worktree tool, bundled beside the daemon as an externalBin (DPES-1044).
 run(process.execPath, [join(here, "prepare-treehouse-sidecar.mjs")]);
+// The pinned OMP agent harness, staged as a bundle resource to keep upstream JIT entitlements (DPES-1234).
+run(process.execPath, [join(here, "prepare-omp-sidecar.mjs")]);
 run(process.execPath, [
   tauri,
   "build",
