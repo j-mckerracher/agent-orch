@@ -1205,6 +1205,8 @@ export interface SettingsWire {
   worker_limits?: WorkerLimitsWire;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from an older daemon. */
   auto_create_pull_requests?: boolean;
+  /** Whether all orchestrators are paused from assigning work to agents. Absent from an older daemon. */
+  work_paused?: boolean;
 }
 
 /** `settings.get` and `settings.set` worker limits: whole numbers from 1 to 64, always sent as a pair. */
@@ -1258,6 +1260,7 @@ export interface SettingsPatchWire {
   /** Sent whole: both limits. */
   worker_limits?: WorkerLimitsWire;
   auto_create_pull_requests?: boolean;
+  work_paused?: boolean;
 }
 
 /** How long each kind of record is kept (DPES-1220). `null` is Forever, Off or Never, as the field's choices say. */

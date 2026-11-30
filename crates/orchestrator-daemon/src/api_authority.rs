@@ -60,7 +60,9 @@ impl DaemonApi {
     /// returns how many it approved. A card it does not run stays pending for the user.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
         let policy = match self.store.orchestrator_settings() {
-            Ok(settings) if settings.autonomous_actions => settings.unattended_task_policy(),
+            Ok(settings) if settings.autonomous_actions && !settings.work_paused => {
+                settings.unattended_task_policy()
+            }
             Ok(_) => return 0,
             Err(_) => {
                 self.config
@@ -126,6 +128,16 @@ impl DaemonApi {
                 .idempotency_gate
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            match self.store.orchestrator_settings() {
+                Ok(settings) if settings.autonomous_actions && !settings.work_paused => {}
+                Ok(_) => break,
+                Err(_) => {
+                    self.config
+                        .diagnostics
+                        .warn(LOG, "autonomy_settings_unread", &[]);
+                    break;
+                }
+            }
             // The re-checks a user approval makes. A refusal leaves the card to the user, whose
             // approval meets the same check.
             let denied = match self.recheck_task_denial(&proposal) {
@@ -273,6 +285,7 @@ impl DaemonApi {
         if !settings.autonomous_actions {
             return Ok(Some(AUTONOMY_OFF));
         }
+        // `work_paused` defers execution in `execute_locked_at` rather than failing the proposal.
         let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
             return Ok(Some("invalid"));
         };

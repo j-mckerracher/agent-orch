@@ -68,6 +68,8 @@ pub struct OrchestratorSettings {
     pub worker_limits: WorkerLimits,
     /// Migration 0101: a local task on a pull-request project opens its pull request when it succeeds.
     pub auto_create_pull_requests: bool,
+    /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
+    pub work_paused: bool,
 }
 
 /// The most workers running at once, machine-wide and per project (migration 0101). Each is 1 to 64.
@@ -238,6 +240,8 @@ pub struct SettingsPatch {
     pub worker_limits: Option<WorkerLimits>,
     /// Migration 0101: a local task on a pull-request project opens its pull request when it succeeds.
     pub auto_create_pull_requests: Option<bool>,
+    /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
+    pub work_paused: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -266,7 +270,7 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     home_directory, dispatch_defaults, default_mode, default_checks_json, autonomous_actions, \
     orchestrator_rules, unattended_pr_tasks, unattended_full_permission, \
     default_task_permission, max_concurrent_workers, max_workers_per_project, \
-    auto_create_pull_requests";
+    auto_create_pull_requests, work_paused";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -500,6 +504,9 @@ impl SqliteStore {
                     Bound::Integer(i64::from(value)),
                 ));
             }
+            if let Some(value) = patch.work_paused {
+                named.push(("work_paused", Bound::Integer(i64::from(value))));
+            }
 
             // Set only the columns the patch names. A write must never touch a column it was
             // not given, the wake cursor above all.
@@ -715,6 +722,7 @@ pub(crate) async fn read_settings(
             max_workers_per_project: small("max_workers_per_project")?,
         },
         auto_create_pull_requests: row.try_get::<i64, _>("auto_create_pull_requests")? != 0,
+        work_paused: row.try_get::<i64, _>("work_paused")? != 0,
     })
 }
 
@@ -833,6 +841,7 @@ mod tests {
         let defaults = store.orchestrator_settings().unwrap();
         assert!(!defaults.unattended_pr_tasks && !defaults.unattended_full_permission);
         assert!(!defaults.auto_create_pull_requests);
+        assert!(!defaults.work_paused);
         assert_eq!(defaults.default_task_permission, PermissionLevel::Auto);
         assert_eq!(defaults.worker_limits, WorkerLimits::default());
 
@@ -847,6 +856,7 @@ mod tests {
                 default_task_permission: Some(PermissionLevel::Full),
                 worker_limits: Some(limits),
                 auto_create_pull_requests: Some(true),
+                work_paused: Some(true),
                 ..SettingsPatch::default()
             })
             .unwrap();
@@ -857,6 +867,7 @@ mod tests {
             .unwrap();
         assert!(saved.unattended_pr_tasks && saved.unattended_full_permission);
         assert!(saved.auto_create_pull_requests);
+        assert!(saved.work_paused);
         assert_eq!(saved.default_task_permission, PermissionLevel::Full);
         assert_eq!(saved.worker_limits, limits);
         assert_eq!(

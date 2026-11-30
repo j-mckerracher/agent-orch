@@ -616,6 +616,8 @@ function decisionSource(ctx: Ctx): DecisionQueueSource {
  */
 function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
   const envelope = settingsFixture as unknown as Envelope<Record<"open" | "closed", SettingsSnapshot>>;
+  // Mutable in-memory pause flag for fixture sessions; nothing reaches a daemon.
+  let fixtureWorkPaused = false;
   // The Phase 3 groups are the daemon's defaults (10 minutes, 1 minute, 120 minutes; 6 and 40 replies, no budget).
   const snapshotOf = (data: Record<"open" | "closed", SettingsSnapshot>): SettingsSnapshot => ({
     ...data[gate],
@@ -634,6 +636,7 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     defaultTaskPermission: "auto",
     workerLimits: { maxConcurrentWorkers: 10, maxWorkersPerProject: 10 },
     autoCreatePullRequests: false,
+    workPaused: fixtureWorkPaused,
   });
   // DPES-677. Fixture mode has no saved work classes; the page says nothing was saved.
   const workClasses: WorkClassesSnapshot = { state: "off", classes: [], maxClasses: 16 };
@@ -648,7 +651,10 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     get: () =>
       resolve<Record<"open" | "closed", SettingsSnapshot>, SettingsSnapshot>("D17", envelope, ctx, snapshotOf, snapshotOf),
     set: simulated,
-    setGroups: simulated,
+    setGroups: (patch) => {
+      if (patch.workPaused !== undefined) fixtureWorkPaused = patch.workPaused;
+      return simulated();
+    },
     workClasses: () =>
       resolve<Record<"open" | "closed", SettingsSnapshot>, WorkClassesSnapshot>("D17", envelope, ctx, () => workClasses, () => workClasses),
     setWorkClasses: () => Promise.resolve<WorkClassesReceipt>({ kind: "fixture" }),

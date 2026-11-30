@@ -947,3 +947,78 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
     );
     assert_eq!(proposal(&api, &rogue_ids[0]).state, ProposalState::Pending);
 }
+
+#[test]
+fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_in_snapshot() {
+    let (_dir, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let target = ConversationTarget::Global;
+
+    // Create a matching standing grant BEFORE the proposal so its proposal floor covers the card.
+    call(
+        &api,
+        "grants.create",
+        json!({
+            "scope": {"kind": "project", "id": code},
+            "kinds": ["task.propose"],
+            "token_budget": 5000,
+            "idempotency_key": "pause-grant-1",
+        }),
+    )
+    .unwrap();
+
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            autonomous_actions: Some(true),
+            work_paused: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 1. Snapshot tells every orchestrator that work assignment is paused.
+    let snap = super::conversation_snapshot::build_snapshot_from(
+        &api.store,
+        &target,
+        true,
+        &api.config.load.read(std::time::Instant::now()),
+        true,
+        &[],
+        None,
+    );
+    assert!(snap.contains("Work assignment: paused by the user"), "{snap}");
+
+    // 2. Autonomous actions do not execute while work is paused.
+    let action = format!(
+        "{{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"objective\": \"Should not start while paused.\", \"agent\": \"codex\"}}"
+    );
+    let ids = turn(&api, "pause-turn-1", Opened::User, &action);
+    let now_ms = crate::executor::unix_now_ms();
+    assert_eq!(api.run_autonomous("pause-turn-1", &ids, now_ms), 0);
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
+
+    // 3. Standing-grant matching also stops while work is paused, leaving the card untried.
+    let report = api.grant_matcher_tick(now_ms);
+    assert_eq!(report.approved, 0);
+    assert_eq!(report.tried, 0);
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
+
+    // 4. An already-approved autonomous proposal is deferred (not failed) while paused,
+    // and executes once work resumes.
+    let approved = api
+        .store
+        .approve_action_proposal(&ids[0], AUTONOMOUS_ACTOR)
+        .unwrap();
+    api.reconcile_actions();
+    assert_eq!(proposal(&api, &approved.id).state, ProposalState::Approved);
+
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            work_paused: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let resumed = api.grant_matcher_tick(now_ms);
+    assert_eq!(resumed.reconciled, 1);
+    assert_eq!(proposal(&api, &approved.id).state, ProposalState::Executed);
+}

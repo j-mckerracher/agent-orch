@@ -133,6 +133,9 @@ struct SetParams {
     /// Migration 0101: a local task on a pull-request project opens its pull request when it succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_create_pull_requests: Option<bool>,
+    /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_paused: Option<bool>,
 }
 
 /// The worker limits group of `settings.set` (migration 0101). It names both fields, so a partial
@@ -422,6 +425,7 @@ impl DaemonApi {
             && request.default_task_permission.is_none()
             && request.worker_limits.is_none()
             && request.auto_create_pull_requests.is_none()
+            && request.work_paused.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -549,6 +553,7 @@ impl DaemonApi {
                     default_task_permission,
                     worker_limits,
                     auto_create_pull_requests: request.auto_create_pull_requests,
+                    work_paused: request.work_paused,
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));
@@ -603,6 +608,9 @@ impl DaemonApi {
                 if let Some(value) = request.auto_create_pull_requests {
                     fields.push(("auto_create_pull_requests", value.to_string()));
                 }
+                if let Some(value) = request.work_paused {
+                    fields.push(("work_paused", value.to_string()));
+                }
                 if let Some(level) = default_task_permission {
                     fields.push(("default_task_permission", level.as_str().to_owned()));
                 }
@@ -624,7 +632,14 @@ impl DaemonApi {
                     };
                     fields.push(("orchestrator_rules", change));
                 }
-                let saved = self.store.update_orchestrator_settings(&patch);
+                let saved = {
+                    let _pause = self
+                        .config
+                        .work_pause_gate
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    self.store.update_orchestrator_settings(&patch)
+                };
                 // The default agent may have changed: its cached selection goes, and a wake
                 // pause on the old agent lifts.
                 if saved.is_ok() && request.dispatch_defaults.is_some() {
@@ -632,6 +647,10 @@ impl DaemonApi {
                     if let Some(wake) = &self.wake {
                         wake.settings_changed();
                     }
+                }
+                if saved.is_ok() && request.work_paused == Some(false) {
+                    self.wake_executor();
+                    self.poke_grant_matcher();
                 }
                 self.finish(saved, request.load.is_some(), &fields)
             },
@@ -720,6 +739,7 @@ impl DaemonApi {
                 "max_workers_per_project": settings.worker_limits.max_workers_per_project,
             },
             "auto_create_pull_requests": settings.auto_create_pull_requests,
+            "work_paused": settings.work_paused,
         }))
     }
 }

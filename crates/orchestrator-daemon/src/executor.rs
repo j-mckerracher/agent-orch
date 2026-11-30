@@ -141,6 +141,8 @@ pub(crate) struct ExecutorConfig {
     pub(crate) copilot_sign_in: Arc<CopilotSignIn>,
     pub(crate) compatibility: Arc<CompatibilityCache>,
     pub(crate) limits: WorkerLimits,
+    /// Serializes `work_paused` updates against local launches/resumes and cloud claims.
+    pub(crate) work_pause_gate: Arc<Mutex<()>>,
     /// Host-resource thresholds checked before each start; all off by default.
     pub(crate) admission: AdmissionConfig,
     pub(crate) poll: Duration,
@@ -541,6 +543,7 @@ impl ExecutorConfig {
             cloud_caps: CloudCaps::default(),
             cloud_uploads: Arc::default(),
             cloud_run: CloudRunSettings::from_env(),
+            work_pause_gate: Arc::default(),
         }
     }
 }
@@ -1239,8 +1242,30 @@ impl Inner {
         }
     }
 
+    fn work_is_paused(&self) -> Result<bool, StoreError> {
+        self.store
+            .orchestrator_settings()
+            .map(|settings| settings.work_paused)
+    }
+
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {
         let diag = &self.config.diagnostics;
+        match self.work_is_paused() {
+            Ok(true) => {
+                // Running tasks and cloud reconciliation continue; no new local or cloud tasks are assigned.
+                self.reconcile_cloud_tasks();
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                diag.error(
+                    LOG,
+                    "scheduler_state_unreadable",
+                    &[("error", &error.to_string())],
+                );
+                return;
+            }
+        }
         let (tasks, workspaces, projects) = match (
             local_scheduler_records(&self.store),
             self.store.list_workspaces(),
@@ -1325,10 +1350,32 @@ impl Inner {
         let mut last_decision = None;
         let mut deferred_decision = None;
         let mut launched_project = None;
+        let mut paused_mid_pass = false;
         for task_id in &plan.started {
             let Some(task) = tasks.iter().find(|task| &task.contract.id == task_id) else {
                 continue;
             };
+            let pause_guard = self
+                .config
+                .work_pause_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match self.work_is_paused() {
+                Ok(true) => {
+                    paused_mid_pass = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    diag.error(
+                        LOG,
+                        "scheduler_state_unreadable",
+                        &[("error", &error.to_string())],
+                    );
+                    paused_mid_pass = true;
+                    break;
+                }
+            }
             if !forced.contains(task_id) {
                 let decision = self.admission.check(running);
                 if !decision.admitted {
@@ -1346,8 +1393,11 @@ impl Inner {
             } else {
                 self.launch(task);
             }
+            drop(pause_guard);
         }
-        self.dispatch_cloud_tasks();
+        if !paused_mid_pass {
+            self.dispatch_cloud_tasks();
+        }
         self.reconcile_cloud_tasks();
         if deferred.is_empty() {
             *last_started_project = plan.last_started_project;

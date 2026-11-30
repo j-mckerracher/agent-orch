@@ -146,12 +146,18 @@ impl DaemonApi {
             .collect();
         // Same rule as the executor: a task may start while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
+        let work_paused = self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .work_paused;
         let mut snapshot = build_snapshot(
             &reading,
             self.store.store_epoch().map_err(map_store_error)?,
             self.config.limits.get(),
             cursor.as_deref(),
             dispatch_blocked,
+            work_paused,
             self.config.load.start_gate(Instant::now()),
             &authorization,
         )?;
@@ -270,6 +276,7 @@ pub(super) fn build_snapshot(
     limits: SchedulerLimits,
     cursor: Option<&str>,
     dispatch_blocked: bool,
+    work_paused: bool,
     gate: StartGate,
     authorization: &dyn Fn(&str, &str) -> bool,
 ) -> Result<QueueSnapshot, RpcError> {
@@ -339,6 +346,9 @@ pub(super) fn build_snapshot(
                 Some(rejection) => explain(rejection),
                 None if pending.contains(task_id) && dispatch_blocked => {
                     (WaitingReason::Other, None, Some("dispatch_blocked"), None)
+                }
+                None if pending.contains(task_id) && work_paused => {
+                    (WaitingReason::Other, None, Some("work_paused"), None)
                 }
                 None => (WaitingReason::Other, None, Some("dispatch_pending"), None),
             };
