@@ -33,6 +33,7 @@ import type {
   DaemonHealth,
   DeliveryRequest,
   DeliveryResult,
+  PstackStatusRecord,
   ProjectRow,
   ProjectRemoveResultWire,
   ProjectDefaultsResultWire,
@@ -1150,6 +1151,15 @@ export class DaemonApi {
     return this.session.request("agents.harness_check_status", { agent: realId(agent) });
   }
 
+  /** DPES-1126. Live check of the required `pstack@mayo-skills` workflow agent plugin; free and read-only. */
+  agentsPstackStatus(): Promise<PstackStatusRecord> {
+    return this.session.request("agents.pstack_status");
+  }
+
+  /** DPES-1126. Starts installing `pstack@mayo-skills` in the background via a local agent CLI (user-only). */
+  agentsPstackInstall(): Promise<PstackStatusRecord> {
+    return this.session.request("agents.pstack_install");
+  }
   /** DPES-677 (capability `agents`). A broken settings file reads as state `invalid_configuration`, never an error. */
   settingsWorkClassesGet(): Promise<WorkClassesWire> {
     return this.session.request("settings.workClasses.get");
