@@ -2745,7 +2745,7 @@ mod tests {
     #[test]
     fn the_prompt_names_the_mcp_tools_only_when_a_server_started() {
         let dir = tempfile::tempdir().unwrap();
-        let line = "Read-only tools may be available: task_detail, session_events, task_report, tasks_list, projects_list, workstreams_list, reports_list, conversation_messages.";
+        let line = "Read-only tools may be available: task_detail, session_events, task_report, tasks_list, projects_list, workstreams_list, reports_list, conversation_messages, pending_attention.";
         let mut asked = request("hello", Vec::new());
         assert!(!build_prompt(&asked).joined().contains(line));
         asked.mcp = Some(mcp_view(dir.path()));

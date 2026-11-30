@@ -108,6 +108,23 @@
   color: var(--ink);
 }
 
+/* Gently flash yellow when at least one item awaits the user. */
+.activity-panel .activity-group-attention-waiting > summary {
+  background: var(--amber-bg);
+  color: var(--amber);
+  animation: activity-attention-pulse 3s ease-in-out infinite;
+}
+
+.activity-panel .activity-group-attention-waiting > summary .ui-disclosure-count {
+  color: var(--amber);
+}
+
+@keyframes activity-attention-pulse {
+  50% {
+    background-color: var(--amber-pulse);
+  }
+}
+
 .activity-panel .activity-group > .ui-disclosure-body {
   padding: 0 4px 12px 18px;
 }

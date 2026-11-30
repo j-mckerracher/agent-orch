@@ -202,7 +202,7 @@ pub(crate) fn build_snapshot_from(
     blocks.push(workstreams(store, actions));
     blocks.extend(tasks(store));
     blocks.push(approvals(store));
-    blocks.push(questions(store));
+    blocks.push(questions(store, target));
     blocks.push(reports(store));
     if actions {
         let provider = match store.orchestrator_settings() {
@@ -1118,16 +1118,20 @@ fn approvals(store: &SqliteStore) -> Block {
 /// The newest scout reports, relayed or not: the task id, an 80 byte title and whether the user
 /// has had it relayed, never any report text (DPES-1105 phase 4a). A report's text reaches a turn
 /// through the user's relay or the read-only `task_report` tool.
-/// Questions open for the user (DPES-1108 phase 3), oldest first: the question and task ids
-/// and the question cut to 80 bytes, redacted. Each holds its task back until the user answers.
-fn questions(store: &SqliteStore) -> Block {
+/// Questions open for the user (DPES-1108 phase 3), oldest first: the question and task ids,
+/// the question cut to 80 bytes, and bounded options, redacted. Each holds its task back until
+/// the user answers.
+fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
     const HEAD: &str = "Questions waiting for the user";
+    const MAX_SNAPSHOT_QUESTIONS: usize = 10;
     let Ok(open) = store.open_questions() else {
         return Block::unavailable(HEAD);
     };
     let now = i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX);
+    let total = open.len();
     let items: Vec<String> = open
         .iter()
+        .take(MAX_SNAPSHOT_QUESTIONS)
         .map(|question| {
             let deferred = match &question.deferred_until {
                 Some((date, _)) if question.is_deferred_at(now) => {
@@ -1135,19 +1139,39 @@ fn questions(store: &SqliteStore) -> Block {
                 }
                 _ => String::new(),
             };
+            let options = if question.options.is_empty() {
+                String::new()
+            } else {
+                let joined = question
+                    .options
+                    .iter()
+                    .map(|opt| {
+                        let sanitized = sanitize(&opt.replace('\r', " "));
+                        let redacted = orchestrator_diagnostics::redact(&sanitized);
+                        redacted_field(&redacted, 60)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!(" [options: {}]", truncate(&joined, TEXT_BYTES))
+            };
             format!(
-                "- question {} on task {} '{}'{deferred}",
+                "- question {} on task {} '{}'{options}{deferred}",
                 field(&question.id, TEXT_BYTES),
                 field(&question.task_id, TEXT_BYTES),
                 redacted_field(&question.question, TASK_OBJECTIVE_BYTES),
             )
         })
         .collect();
+    let head = if total > 0 && *target == ConversationTarget::Global {
+        format!("{HEAD}: {total} (full text and options via pending_attention when read-only tools are listed)")
+    } else {
+        format!("{HEAD}: {total}")
+    };
     Block {
-        head: format!("{HEAD}: {}", items.len()),
-        total: items.len(),
+        head,
+        total,
         items,
-        rank: RANK_REPORTS,
+        rank: RANK_WORKSTREAMS,
     }
 }
 
@@ -2937,5 +2961,32 @@ mod tests {
             listed(&snapshot, "Last session handoff"),
             ["- Goal: ship. Next: the migration."]
         );
+    }
+
+    #[test]
+    fn snapshot_questions_redacts_short_credentials_in_options_and_qualifies_hint() {
+        let (_directory, store) = store();
+        make_project(&store, "alpha", "/work/alpha", json!({}));
+        make_task(&store, "t-q", "Check config");
+        store
+            .raise_question(
+                "q-cred",
+                "t-q",
+                "Which option should we use?",
+                &["Use password=hunter2 now".into(), "Wait".into()],
+                None,
+                orchestrator_store::QuestionRaiser::Worker,
+            )
+            .unwrap();
+        let global = snapshot_for_global(&store);
+        assert!(global.contains("pending_attention"), "{global}");
+        assert!(!global.contains("hunter2"), "short credential leaked: {global}");
+        let coord = build_snapshot(
+            &store,
+            &ConversationTarget::Project("alpha".into()),
+            true,
+            &open_load(),
+        );
+        assert!(!coord.contains("pending_attention"), "{coord}");
     }
 }

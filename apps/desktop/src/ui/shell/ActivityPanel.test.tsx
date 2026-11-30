@@ -149,6 +149,41 @@ describe("live mode", () => {
     expect(within(panel).getByText("Priority not reported")).toBeInTheDocument();
   });
 
+  it("marks the Attention block as waiting when at least 1 item needs the user and clears it at 0", async () => {
+    const fake = liveDaemon();
+    const { panel } = await mountPanel(fake);
+    await waitFor(() =>
+      expect(within(panel).getByTestId("activity-attention")).toHaveClass("activity-group-attention-waiting"),
+    );
+    fake.approvals = [mkApproval("a2", "t2", "approved")];
+    act(() => fake.emit(mkEvent(1, "t1", null, "ApprovalResolved")));
+    await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("0"));
+    expect(within(panel).getByTestId("activity-attention")).not.toHaveClass("activity-group-attention-waiting");
+  });
+
+  it("marks the Attention block as waiting for a non-deferred open question even with 0 approvals", async () => {
+    const fake = liveDaemon();
+    fake.approvals = [];
+    fake.stub("decisions.list", {
+      questions: [
+        {
+          id: "q-1",
+          task_id: "t1",
+          task_title: "objective of t1",
+          question: "Ship now?",
+          options: ["Yes", "No"],
+          deferred_until: null,
+          state: "active",
+          created_at: "2026-11-29T00:00:00Z",
+        },
+      ],
+    });
+    const { panel } = await mountPanel(fake);
+    await waitFor(() =>
+      expect(within(panel).getByTestId("activity-attention")).toHaveClass("activity-group-attention-waiting"),
+    );
+  });
+
   it("marks a stalled running task in the activity panel and no other running task", async () => {
     const fake = new FakeDaemon();
     fake.projects = [{ id: REPO }];

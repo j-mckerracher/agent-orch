@@ -52,6 +52,7 @@ import { ErrorNotice, SimulatedReceipts } from "../widgets";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
 import { formatAge, ResourceStrip } from "./ResourceStrip";
+import { useQuestions } from "../views/review/useQuestions";
 import "./ActivityPanel.css";
 
 type Loaded<T> = { status: "loading" } | SurfaceResult<T>;
@@ -377,10 +378,16 @@ export function ActivityPanel() {
   // bar, so the three cannot disagree. Fixture mode has no AppData list, so it shows "—" rather than a sample number.
   // `more`: the daemon held more proposed actions than it sent, so every count here reads "N+".
   const { more } = appData.proposals;
-  const attentionCount =
+  const questions = useQuestions(!fixture);
+  const openQuestionCount = !fixture
+    ? questions.items.filter((question) => question.deferredUntil === null).length
+    : 0;
+  const attentionTotal =
     appData.approvals.data && appData.proposals.data
-      ? decisionCountText(pendingDecisionCount(appData.approvals.data, appData.proposals.data, heldSets(appData.holds.data ?? [])), more)
+      ? pendingDecisionCount(appData.approvals.data, appData.proposals.data, heldSets(appData.holds.data ?? []))
       : null;
+  const attentionCount = attentionTotal !== null ? decisionCountText(attentionTotal, more) : null;
+  const attentionWaiting = (attentionTotal !== null && attentionTotal > 0) || openQuestionCount > 0;
   const badge = attentionCount ?? "—";
   // The source lists approvals only; a pending proposed action waits on its card in the conversation.
   const proposalCount = appData.proposals.data ? pendingProposals(appData.proposals.data).length : 0;
@@ -497,7 +504,12 @@ export function ActivityPanel() {
             )}
           </Disclosure>
 
-          <Disclosure summary="Attention" count={badge} className="activity-group" data-testid="activity-attention">
+          <Disclosure
+            summary="Attention"
+            count={badge}
+            className={attentionWaiting ? "activity-group activity-group-attention-waiting" : "activity-group"}
+            data-testid="activity-attention"
+          >
             {fixture && <Placeholder id="D11" />}
             {snapshot ? (
               <>

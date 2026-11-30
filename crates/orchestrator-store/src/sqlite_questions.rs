@@ -359,6 +359,45 @@ impl SqliteStore {
         })
     }
 
+    /// Maps each requested task id that exists in `tasks` to its `project_id` in one query,
+    /// without loading attempts, sessions, or audit events.
+    pub fn task_project_ids(
+        &self,
+        task_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+        let unique: Vec<String> = task_ids
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if unique.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        self.call(move |pool| async move {
+            let mut out = std::collections::HashMap::with_capacity(unique.len());
+            for chunk in unique.chunks(200) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT id, project_id FROM tasks WHERE id IN ({placeholders})"
+                );
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                for id in chunk {
+                    query = query.bind(id);
+                }
+                let rows = query.fetch_all(&pool).await?;
+                for row in rows {
+                    let id: String = row.try_get("id")?;
+                    let project_id: String = row.try_get("project_id")?;
+                    out.insert(id, project_id);
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn close_question(
         &self,
         question_id: &str,
