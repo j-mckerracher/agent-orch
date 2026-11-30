@@ -34,9 +34,9 @@ const TYPES = Object.keys(TYPE_LABEL) as ItemType[];
  */
 export function useWaitingCount(): string | null {
   const { data } = useServices();
-  const { approvals, proposals, holds } = useStore(data);
+  const { approvals, proposals, holds, questions } = useStore(data);
   if (approvals.data === null || proposals.data === null) return null;
-  return decisionCountText(pendingDecisionCount(approvals.data, proposals.data, heldSets(holds.data ?? [])), proposals.more);
+  return decisionCountText(pendingDecisionCount(approvals.data, proposals.data, heldSets(holds.data ?? []), questions.data ?? []), proposals.more);
 }
 
 /**

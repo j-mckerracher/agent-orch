@@ -16,6 +16,7 @@ import type {
   ModeGroup,
   ModeSelection,
   Workstream,
+  QuestionItem,
 } from "../../../sources/surfaces/types";
 import type { Route } from "../../router";
 import { useGate, useServices, useStore, useSurface, type SurfaceState } from "../../services";
@@ -30,6 +31,8 @@ import { PullRequestLinks } from "./PullRequestLinks";
 import { ErrorNotice, Notice } from "../../widgets";
 import { useWorkstreamsVersion } from "../workstreams/model";
 import { ActionCard } from "./ActionCard";
+import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
+import { useQuestions } from "../review/useQuestions";
 import { CliPermissionCard } from "./CliPermissionCard";
 import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "../settings/cliPermissionsModel";
 import { projectCode } from "../settings/projectCode";
@@ -464,6 +467,32 @@ function Conversation({
     announce: (text) => setFeedback({ key: option.key, notice: text, error: null }),
     reload: () => setNonce((value) => value + 1),
   });
+  const questions = useQuestions(actionsShown);
+  const [answeredQuestions, setAnsweredQuestions] = useState<ReadonlyMap<string, { question: QuestionItem; answer: string }>>(() => new Map());
+  const openQuestionById = useMemo(
+    () => new Map(questions.items.map((item) => [item.id, item])),
+    [questions.items],
+  );
+  const conversationScope =
+    target.kind === "global"
+      ? "conversation:global"
+      : target.kind === "workstream"
+        ? `conversation:workstream:${target.workstreamId}`
+        : `conversation:project:${target.projectId}`;
+  const onQuestionAnswered = useCallback(
+    (questionId: string, answer: string) => {
+      const item = openQuestionById.get(questionId);
+      if (item) {
+        setAnsweredQuestions((current) => {
+          const next = new Map(current);
+          next.set(questionId, { question: item, answer });
+          return next;
+        });
+      }
+      setNonce((value) => value + 1);
+    },
+    [openQuestionById],
+  );
   const listed = actionsShown && transcript.status === "ok" ? (transcript.data.proposals ?? []) : [];
   const shownProposals = listed.map((p) => newerRecord(p, decisions.confirmed.get(p.id)));
   // An approved action runs in the daemon: keep reading until it reports the outcome.
@@ -759,10 +788,22 @@ function Conversation({
       !loadedTurns.has(p.turnId) &&
       (p.state === "pending" || decisions.confirmed.has(p.id) || decisions.inFlight.has(p.id)),
   );
+  const waitingQuestions: QuestionGroupItem[] = questions.items
+    .filter(
+      (item) =>
+        item.scope === conversationScope &&
+        item.state === "open" &&
+        item.deferredUntil === null &&
+        (item.turnId === null || !loadedTurns.has(item.turnId)),
+    )
+    .map((question) => ({ question, answeredText: null }));
   const leading: ReactNode =
-    waiting.length > 0 ? (
+    waiting.length > 0 || waitingQuestions.length > 0 ? (
       <section className="ws-action-group" aria-label="Waiting for your decision">
         <h3>Waiting for your decision</h3>
+        {waitingQuestions.length > 0 && (
+          <QuestionGroup items={waitingQuestions} questions={questions} onAnswered={onQuestionAnswered} />
+        )}
         {waiting.map(cardOf)}
       </section>
     ) : null;
@@ -795,10 +836,40 @@ function Conversation({
     }
   };
   const afterTurn = (turnId: string): ReactNode => {
-    const cards = shownProposals
+    const turnProposals = shownProposals
       .filter((p) => p.turnId === turnId)
-      .sort((a, b) => a.index - b.index)
-      .map(cardOf);
+      .sort((a, b) => a.index - b.index);
+    const turnQuestions: QuestionGroupItem[] = [];
+    const seenQuestionIds = new Set<string>();
+    const cards: ReactNode[] = [];
+    for (const p of turnProposals) {
+      const qid =
+        p.kind === "decision.ask" && p.state === "executed" && p.resultRef?.startsWith("question:")
+          ? p.resultRef.slice("question:".length)
+          : null;
+      if (qid !== null) {
+        const open = openQuestionById.get(qid);
+        const answered = answeredQuestions.get(qid);
+        if (open) {
+          turnQuestions.push({ question: open, answeredText: answered?.answer ?? null });
+          seenQuestionIds.add(qid);
+          continue;
+        }
+        if (answered) {
+          turnQuestions.push({ question: answered.question, answeredText: answered.answer });
+          seenQuestionIds.add(qid);
+          continue;
+        }
+      }
+      cards.push(cardOf(p));
+    }
+    for (const item of questions.items) {
+      if (item.turnId === turnId && item.scope === conversationScope && !seenQuestionIds.has(item.id)) {
+        const answered = answeredQuestions.get(item.id);
+        turnQuestions.push({ question: item, answeredText: answered?.answer ?? null });
+        seenQuestionIds.add(item.id);
+      }
+    }
     const turnEntries =
       cliPermissionsSupported && transcript.status === "ok"
         ? transcript.data.entries.filter((entry) => entry.turnId === turnId)
@@ -816,6 +887,9 @@ function Conversation({
           <Notice tone="warn">
             The orchestrator&apos;s action block in this reply could not be read. No action was proposed. Nothing was changed.
           </Notice>
+        )}
+        {turnQuestions.length > 0 && (
+          <QuestionGroup items={turnQuestions} questions={questions} onAnswered={onQuestionAnswered} />
         )}
         {cards}
         {blockedClis.map((cli) => (

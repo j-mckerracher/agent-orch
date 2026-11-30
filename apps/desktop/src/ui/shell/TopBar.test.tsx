@@ -419,4 +419,61 @@ describe("top bar pending decisions", () => {
     await waitFor(() => expect(screen.getByTestId("top-need-you")).toHaveTextContent("2 need you"));
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("2");
   });
+
+  it("top_bar_counts_open_non_deferred_questions_with_approvals_and_proposals", async () => {
+    const fake = daemon();
+    fake.stub("actions.pending", { proposals: [pendingWire("proposal-1")], more: false });
+    fake.stub("decisions.list", {
+      questions: [
+        {
+          id: "q-open",
+          task_id: null,
+          task_title: "",
+          project: "",
+          scope: "conversation:global",
+          turn_id: "turn-1",
+          question: "Send the DPES-1038 follow-up task?",
+          options: [{ label: "Send follow-up", description: "Queue it now" }, "Wait"],
+          recommended: 0,
+          key: "dpes-1038",
+          raised_by: "orchestrator",
+          state: "open",
+          deferred_until: null,
+          created_at: "2026-11-30T10:00:00Z",
+          closing: null,
+        },
+        {
+          id: "q-deferred",
+          task_id: null,
+          task_title: "",
+          project: "",
+          scope: "conversation:global",
+          turn_id: "turn-1",
+          question: "Deferred question?",
+          options: [],
+          recommended: null,
+          key: null,
+          raised_by: "orchestrator",
+          state: "open",
+          deferred_until: "2026-12-10",
+          created_at: "2026-11-30T10:00:00Z",
+          closing: null,
+        },
+      ],
+    });
+    const services = createServices({
+      connector: fake,
+      initialRoute: WORKSPACE,
+      connection: { backoffMs: [5], requestTimeoutMs: 250 },
+      data: { coalesceMs: 10 },
+      sources: createFixtureSources(),
+    });
+    render(<App services={services} shellSlots={{ ...topBarSlots }} />);
+    await connected();
+    await waitFor(() => expect(screen.getByTestId("top-need-you")).toHaveTextContent("3 need you"));
+    expect(screen.getByTestId("nav-review-count")).toHaveTextContent("3");
+    expect(screen.getByTestId("nav-review-count")).toHaveAccessibleName(
+      "3 pending decisions: 1 approvals, 1 proposed actions, 1 questions",
+    );
+  });
 });

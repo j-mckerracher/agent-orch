@@ -53,7 +53,7 @@ function questionErrorText(error: DaemonError, operation: "answer" | "defer"): s
 }
 
 export function useQuestions(enabled = true): QuestionsModel {
-  const { surfaces } = useServices();
+  const { surfaces, data } = useServices();
   const gate = useGate();
   const source = surfaces.questions;
   const live = source.provenance.kind === "daemon";
@@ -94,6 +94,7 @@ export function useQuestions(enabled = true): QuestionsModel {
         try {
           const receipt = await send();
           setNonce((value) => value + 1);
+          void data.refreshQuestions();
           confirmed = true;
           return receipt.simulated ? { kind: "fixture", text: `${done} ${FIXTURE_HOLD_NOTICE}` } : { kind: "saved", text: done };
         } catch (error) {
@@ -102,14 +103,19 @@ export function useQuestions(enabled = true): QuestionsModel {
       });
       return confirmed;
     },
-    [action.run, busy],
+    [action.run, busy, data],
   );
 
   const answer = useCallback(
     (question: QuestionItem, text: string) =>
       text.trim() === ""
         ? Promise.resolve(false)
-        : change(question.id, "answer", () => source.answer(question.id, text), `Answered: ${question.taskTitle || question.taskId}.`),
+        : change(
+            question.id,
+            "answer",
+            () => source.answer(question.id, text),
+            `Answered: ${question.taskTitle || question.taskId || question.question}.`,
+          ),
     [change, source],
   );
 
@@ -119,7 +125,7 @@ export function useQuestions(enabled = true): QuestionsModel {
         question.id,
         "defer",
         () => source.defer(question.id, until),
-        `Deferred: ${question.taskTitle || question.taskId} until ${formatHoldDay(until, true)}.`,
+        `Deferred: ${question.taskTitle || question.taskId || question.question} until ${formatHoldDay(until, true)}.`,
       ),
     [change, source],
   );

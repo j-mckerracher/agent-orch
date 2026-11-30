@@ -549,7 +549,7 @@ export function ActivityPanel() {
     : 0;
   const attentionTotal =
     appData.approvals.data && appData.proposals.data
-      ? pendingDecisionCount(appData.approvals.data, appData.proposals.data, heldSets(appData.holds.data ?? []))
+      ? pendingDecisionCount(appData.approvals.data, appData.proposals.data, heldSets(appData.holds.data ?? []), appData.questions.data ?? [])
       : null;
   const attentionCount = attentionTotal !== null ? decisionCountText(attentionTotal, more) : null;
   const attentionWaiting = (attentionTotal !== null && attentionTotal > 0) || openQuestionCount > 0;

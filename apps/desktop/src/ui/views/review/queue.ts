@@ -92,7 +92,12 @@ export function buildQueue(input: QueueInput): QueueItem[] {
       type: "question",
       key: `question:${question.id}`,
       tab: question.deferredUntil !== null ? "held" : "needs",
-      projectId: projectOfTask(question.taskId),
+      projectId:
+        question.taskId !== null
+          ? projectOfTask(question.taskId)
+          : question.scope !== null && question.scope.startsWith("conversation:project:")
+            ? question.scope.slice("conversation:project:".length)
+            : null,
       heldUntil: question.deferredUntil,
       hold: null,
       question,

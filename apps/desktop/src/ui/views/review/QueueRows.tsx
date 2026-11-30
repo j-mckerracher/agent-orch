@@ -233,9 +233,15 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
   const answering = ours && sent === "answer";
   const deferring = ours && sent === "defer";
   const reason = questions.blocked !== null ? reasonId : undefined;
-  const label = question.taskTitle || question.taskId;
+  const label = question.taskTitle || question.taskId || "Conversation decision";
+  const sub = [
+    projectName(item.projectId),
+    question.taskId !== null ? `Task: ${label}` : "Conversation decision",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <Row item={item} env={env} title={question.question} sub={[projectName(item.projectId), `Task: ${label}`].filter(Boolean).join(" · ")}>
+    <Row item={item} env={env} title={question.question} sub={sub}>
       {questions.blocked !== null && (
         <p id={reasonId} className="rq-note">
           {questions.blocked}
@@ -243,9 +249,10 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
       )}
       {question.options.length > 0 && (
         <div className="rq-options" role="group" aria-label={`Options for ${label}`}>
-          {question.options.map((option) => (
-            <Button key={option} variant="quiet" onClick={() => setText(option)}>
-              {option}
+          {question.options.map((option, index) => (
+            <Button key={option.label} variant="quiet" onClick={() => setText(option.label)}>
+              {option.label}
+              {question.recommended === index ? " (Recommended)" : ""}
             </Button>
           ))}
         </div>
