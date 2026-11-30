@@ -5,6 +5,53 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.66](https://github.com/mc-innersource/motif-mcao/compare/v0.1.65...v0.1.66) (2026-11-30)
+
+
+### Features
+
+* **daemon:** DPES-1220 - Implement Firstmate cutover orchestration ([d6ce069](https://github.com/mc-innersource/motif-mcao/commit/d6ce069e4188a1f86d61b0548c7693dca5648445))
+* **daemon:** DPES-1220 - Implement Firstmate cutover orchestration ([153d966](https://github.com/mc-innersource/motif-mcao/commit/153d966bd6e2049c7914de5d99d1232e2a9ac8b6))
+* **daemon:** DPES-742 - Hold PR delivery for an unarmed audit sink ([a99dfbc](https://github.com/mc-innersource/motif-mcao/commit/a99dfbcf5f4fa50b66dac444bfcdeb79806cc8c8))
+* **daemon:** DPES-742 - Hold PR delivery for an unarmed audit sink ([9af9a53](https://github.com/mc-innersource/motif-mcao/commit/9af9a539c9be8c0608828a77b7aa845422a43ad0))
+* **desktop:** DPES-856 - Pulse the need-you count while decisions wait ([488defe](https://github.com/mc-innersource/motif-mcao/commit/488defea4aeaa1e9a25ef72140af953a60e6ad69))
+* **desktop:** DPES-856 - Pulse the need-you count while decisions wait ([19b0f4c](https://github.com/mc-innersource/motif-mcao/commit/19b0f4c340c3b709393b5feec9db8fd02906387d))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1220 - Match shell({cli}:*) deny syntax on Copilot Full ([dfd0549](https://github.com/mc-innersource/motif-mcao/commit/dfd0549bedf4babfdf0bfb0c8a4e4eb20b9736e8))
+* **agents:** DPES-1220 - Update MCP and Full-tier CLI deny tests and message conflict check ([734ace9](https://github.com/mc-innersource/motif-mcao/commit/734ace915a85d665a6d54786fb5d20df72a840da))
+* **ci:** DPES-1220 - Fix failing CI tests and test-name pins ([e932577](https://github.com/mc-innersource/motif-mcao/commit/e932577600ca8dcaefcff6512d695d55171e74bf))
+* **daemon:** DPES-1220 - Address Copilot PR [#1112](https://github.com/mc-innersource/motif-mcao/issues/1112) review findings ([9394442](https://github.com/mc-innersource/motif-mcao/commit/9394442b1fa9df3640571489c63c670876c78807))
+* **daemon:** DPES-1220 - Guard message conflict check on delivered keys ([033ad90](https://github.com/mc-innersource/motif-mcao/commit/033ad90cbe3b6512f5cfb0ea23d45c5fc61d5808))
+* **daemon:** DPES-742 - Address audit sink review findings ([d40c5b0](https://github.com/mc-innersource/motif-mcao/commit/d40c5b0f8c41d9aabdd2b8ac4544e1a9c52e3f7a))
+* **daemon:** DPES-742 - Address review on the held audit sink ([661041d](https://github.com/mc-innersource/motif-mcao/commit/661041d878da918816a376f05d7990017271193e))
+* **daemon:** DPES-742 - Cool down a held pending receipt ([ec9232e](https://github.com/mc-innersource/motif-mcao/commit/ec9232eeb206f31ba4c7f050f9e189456fe74fd5))
+* **daemon:** DPES-742 - Gate PR records on the sink commit point ([1a5e24e](https://github.com/mc-innersource/motif-mcao/commit/1a5e24e028deddad43622c0282a32f6cdbc2de1f))
+* **daemon:** DPES-742 - Guard discarded receipts during held passes ([ca7587f](https://github.com/mc-innersource/motif-mcao/commit/ca7587fb1f791b1c5cdf2fbd374bee2ddfb5c6f4))
+* **daemon:** DPES-742 - Hold unknown audit config and the landing pass ([7a55acc](https://github.com/mc-innersource/motif-mcao/commit/7a55acc62003bc82c9c5f43cf01a14aaa7d1b213))
+* **daemon:** DPES-742 - Log a held audit sink once per hold ([c156fca](https://github.com/mc-innersource/motif-mcao/commit/c156fcac6f65fcd34e2c28acc391c2a4616acf6b))
+* **daemon:** DPES-742 - Probe the sink only at commit points ([6bcb4f1](https://github.com/mc-innersource/motif-mcao/commit/6bcb4f15c34887646296c1d740a036c883fd33cc))
+* **daemon:** DPES-742 - Recheck sink readiness per candidate ([ab71eba](https://github.com/mc-innersource/motif-mcao/commit/ab71eba18a8be8d8cab66b75512419cad89a5a82))
+* **store:** DPES-742 - Reject duplicate switch keys in export config ([eac1ca2](https://github.com/mc-innersource/motif-mcao/commit/eac1ca2ee4d065f1b32fc227e2ed0d70c048e0c4))
+* **store:** DPES-742 - Split the sink check into read-only and commit ([63ba8e7](https://github.com/mc-innersource/motif-mcao/commit/63ba8e7f9e0527ad2602060bda0ddb35ed5e4f84))
+
+
+### Updates
+
+* **store:** DPES-749 - Omit tool_id from the task timeline ([a9e4b3b](https://github.com/mc-innersource/motif-mcao/commit/a9e4b3b1c21fff0347eabc93c69439d92a44149a))
+
+
+### Refactoring
+
+* **daemon:** DPES-1220 - Remove Step 10 crew-host code and fix gitleaks fixture ([f1d2bec](https://github.com/mc-innersource/motif-mcao/commit/f1d2bec6f88bd2cc6837060cad4aba54b4c6bea2))
+
+
+### Tests
+
+* **daemon:** DPES-1220 - Update MCP tool assertions in conversation_runtime ([b48c8b8](https://github.com/mc-innersource/motif-mcao/commit/b48c8b8af4f195ab1adbec03cf263139b94a9416))
+
 ## [0.1.65](https://github.com/mc-innersource/motif-mcao/compare/v0.1.64...v0.1.65) (2026-11-29)
 
 
