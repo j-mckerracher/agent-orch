@@ -296,3 +296,21 @@
 .activity-panel .ui-empty {
   padding: 8px 0;
 }
+
+.activity-work-status {
+  margin: 6px 0 4px;
+}
+
+.activity-stop-menu {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+}
+
+.activity-stop-confirm {
+  display: grid;
+  gap: 6px;
+}
