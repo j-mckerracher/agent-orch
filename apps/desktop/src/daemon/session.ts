@@ -105,6 +105,8 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "agents.catalog": "agents",
   "agents.validate_selection": "agents",
   "agents.check_copilot_sign_in": "agents",
+  "agents.check_sign_in": "agents",
+  "agents.login": "agents",
   "agents.harness_check": "agents",
   "agents.harness_check_status": "agents",
   "agents.pstack_status": "agents",

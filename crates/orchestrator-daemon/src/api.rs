@@ -632,6 +632,8 @@ impl RpcHandler for DaemonApi {
             "agents.catalog" => self.agents_catalog(params),
             "agents.validate_selection" => self.agents_validate_selection(params),
             "agents.check_copilot_sign_in" => self.check_copilot_sign_in(params),
+            "agents.check_sign_in" => self.check_omp_sign_in(params),
+            "agents.login" => self.omp_login(params),
             "agents.harness_check" => self.harness_check(params),
             "agents.harness_check_status" => self.harness_check_status(params),
             "agents.pstack_status" => self.pstack_status(params),
@@ -1725,6 +1727,129 @@ impl DaemonApi {
         serde_json::to_value(record).map_err(|_| RpcError::Internal)
     }
 
+    /// DPES-1234: Query OMP `get_login_providers` over RPC (optionally filtered to one `provider`).
+    fn check_omp_sign_in(&self, params: Value) -> Result<Value, RpcError> {
+        let requested_provider = params
+            .as_object()
+            .and_then(|o| o.get("provider"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let program = self
+            .config
+            .omp_program
+            .clone()
+            .or_else(|| orchestrator_agents::omp::locate_omp().map(|r| r.program))
+            .ok_or(RpcError::Internal)?;
+        let cwd = self.config.data_dir.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| RpcError::Internal)?;
+        use orchestrator_agents::AgentHandle;
+        let providers = runtime.block_on(async move {
+            let adapter = orchestrator_agents::OmpAdapter::with_program(program.clone());
+            let mut handle = adapter
+                .spawn_omp(
+                    orchestrator_agents::AgentLaunchRequest {
+                        program,
+                        args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
+                        working_dir: cwd,
+                        git_guard: false,
+                    },
+                    orchestrator_agents::OmpMode::RpcUi,
+                )
+                .await
+                .map_err(|_| RpcError::Internal)?;
+            let resp = handle
+                .send_command(json!({ "type": "get_login_providers" }))
+                .await
+                .map_err(|_| RpcError::Internal)?;
+            let _ = handle.cancel().await;
+            let _ = handle.wait().await;
+            let mut list = resp
+                .data
+                .as_ref()
+                .and_then(orchestrator_agents::omp::parse_login_providers)
+                .unwrap_or_default();
+            if let Some(wanted) = &requested_provider {
+                list.retain(|p| p.id == *wanted);
+            }
+            Ok::<_, RpcError>(list)
+        })?;
+        serde_json::to_value(orchestrator_agents::omp::CheckSignInResponse { providers })
+            .map_err(|_| RpcError::Internal)
+    }
+
+    /// DPES-1234: Start an OMP RPC `login` flow for a provider. OMP stores credentials in its own agent.db.
+    fn omp_login(&self, params: Value) -> Result<Value, RpcError> {
+        let provider = params
+            .as_object()
+            .and_then(|o| o.get("provider"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or(RpcError::InvalidParams)?
+            .to_owned();
+        let program = self
+            .config
+            .omp_program
+            .clone()
+            .or_else(|| orchestrator_agents::omp::locate_omp().map(|r| r.program))
+            .ok_or(RpcError::Internal)?;
+        let cwd = self.config.data_dir.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| RpcError::Internal)?;
+        use orchestrator_agents::AgentHandle;
+        let response = runtime.block_on(async move {
+            let adapter = orchestrator_agents::OmpAdapter::with_program(program.clone());
+            let mut handle = adapter
+                .spawn_omp(
+                    orchestrator_agents::AgentLaunchRequest {
+                        program,
+                        args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
+                        working_dir: cwd,
+                        git_guard: false,
+                    },
+                    orchestrator_agents::OmpMode::RpcUi,
+                )
+                .await
+                .map_err(|_| RpcError::Internal)?;
+            let resp = handle
+                .send_command(json!({ "type": "login", "provider": provider }))
+                .await
+                .map_err(|_| RpcError::Internal)?;
+            let _ = handle.cancel().await;
+            let _ = handle.wait().await;
+            let data = resp.data.unwrap_or(Value::Null);
+            let verification_url = data
+                .get("verificationUrl")
+                .or_else(|| data.get("url"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let user_code = data
+                .get("userCode")
+                .or_else(|| data.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let state = if !resp.success {
+                orchestrator_agents::omp::LoginFlowState::Failed
+            } else if verification_url.is_some() || user_code.is_some() {
+                orchestrator_agents::omp::LoginFlowState::Pending
+            } else {
+                orchestrator_agents::omp::LoginFlowState::Authenticated
+            };
+            Ok::<_, RpcError>(orchestrator_agents::omp::LoginResponse {
+                provider,
+                state,
+                verification_url,
+                user_code,
+                detail: resp.error,
+            })
+        })?;
+        serde_json::to_value(response).map_err(|_| RpcError::Internal)
+    }
+
     /// Refuses an objective the operating system could not pass to the agent
     /// CLI. `InvalidParams` carries no detail, so the actionable message goes to
     /// the diagnostics log and the caller sees `InvalidParams`.
@@ -1848,6 +1973,7 @@ impl DaemonApi {
 /// names are accepted at the boundary and persisted as the launcher's ID.
 fn canonical_agent_id(agent: &str) -> Option<&'static str> {
     match agent.trim().to_ascii_lowercase().as_str() {
+        "omp" => Some("omp"),
         "codex" => Some("codex"),
         "claude-code" | "claude code" => Some("claude-code"),
         "github-copilot" | "github copilot" => Some("github-copilot"),

@@ -128,6 +128,7 @@ pub(crate) struct ExecutorConfig {
     #[allow(dead_code)]
     pub(crate) pi_program: Option<PathBuf>,
     pub(crate) copilot_program: Option<PathBuf>,
+    pub(crate) omp_program: Option<PathBuf>,
     /// The bundled treehouse program that leases each task's worktree.
     pub(crate) treehouse_program: PathBuf,
     /// Pool directories (`<pool>/<repo>-<hex>/<slot>/<repo>`) whose work trees are registered as
@@ -515,6 +516,10 @@ impl ExecutorConfig {
             claude_program: std::env::var_os("AGENT_ORCH_CLAUDE_PROGRAM").map(PathBuf::from),
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
             copilot_program: std::env::var_os("AGENT_ORCH_COPILOT_PROGRAM").map(PathBuf::from),
+            omp_program: std::env::var_os("AGENT_ORCH_OMP_PROGRAM")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| orchestrator_agents::omp::locate_omp().map(|r| r.program)),
             treehouse_program: treehouse_program(),
             treehouse_pools: treehouse_pools(data_dir),
             copilot_credit_cap: std::env::var("AGENT_ORCH_COPILOT_CREDIT_CAP").as_deref()
@@ -2542,6 +2547,9 @@ async fn spawn_agent(
     if job.agent == COPILOT_AGENT {
         return spawn_copilot(config, job, workflow_agent, cli_guard).await;
     }
+    if job.agent == orchestrator_agents::OMP_AGENT {
+        return spawn_omp(config, job, workflow_agent).await;
+    }
     let selection = job.model_selection.as_ref();
     let program = config
         .locate_agent(&job.agent)
@@ -2599,6 +2607,7 @@ async fn spawn_agent(
     let result = match detect {
         AdapterChoice::Codex(adapter) => adapter.spawn(request).await,
         AdapterChoice::Claude(adapter) => adapter.spawn(request).await,
+        AdapterChoice::Omp(adapter) => adapter.spawn(request).await,
     };
     result
         .map(|handle| (handle, support))
@@ -2643,6 +2652,100 @@ pub(crate) async fn launch_harness_check(
 enum AdapterChoice {
     Codex(CodexAdapter),
     Claude(ClaudeCodeAdapter),
+    #[allow(dead_code)]
+    Omp(orchestrator_agents::OmpAdapter),
+}
+
+/// Launch one task worker through the bundled OMP RPC adapter (`--mode rpc`).
+async fn spawn_omp(
+    config: &ExecutorConfig,
+    job: &Job,
+    workflow_agent: Option<WorkflowAgent>,
+) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
+    let resolved = if let Some(override_path) = &config.omp_program {
+        orchestrator_agents::omp::ResolvedOmp {
+            program: override_path.clone(),
+            source: orchestrator_agents::OmpSource::Override,
+        }
+    } else {
+        orchestrator_agents::omp::locate_omp()
+            .ok_or_else(|| LaunchFailure::Other("the bundled omp executable was not found".into()))?
+    };
+    let resolved_mode = orchestrator_agents::modes::resolve(
+        orchestrator_agents::OMP_AGENT,
+        &orchestrator_agents::modes::ModeRequest::Legacy(job.permission),
+    )
+    .ok_or_else(|| {
+        LaunchFailure::Other(format!(
+            "omp has no permission mode mapping for {}",
+            job.permission.as_str()
+        ))
+    })?;
+
+    let auto_config_path = if job.permission == PermissionLevel::Auto {
+        let omp_dir = config.data_dir.join("omp");
+        let _ = std::fs::create_dir_all(&omp_dir);
+        let cfg_path = omp_dir.join("auto-v1.yml");
+        let _ = std::fs::write(&cfg_path, orchestrator_agents::omp::AUTO_V1_CONFIG_YAML);
+        Some(cfg_path)
+    } else {
+        None
+    };
+
+    let session_dir = config
+        .data_dir
+        .join("omp-sessions")
+        .join(job.task_id.to_string());
+    let _ = std::fs::create_dir_all(&session_dir);
+    let launch = orchestrator_agents::OmpLaunch {
+        program: resolved.program.clone(),
+        source: resolved.source,
+        model: job.model_selection.as_ref().and_then(|s| s.model.clone()),
+        thinking: job.model_selection.as_ref().and_then(|s| s.effort.clone()),
+        mode: orchestrator_agents::OmpMode::Rpc,
+        resolved_mode,
+        session: Some(orchestrator_agents::OmpSession {
+            session_dir,
+            resume_session_id: match job.session.as_task_session() {
+                TaskSession::Resume(id) => Some(id.to_owned()),
+                TaskSession::New(_) => None,
+            },
+        }),
+        auto_config_path,
+        append_system_prompt: workflow_agent.map(|w| w.plugin_dir.join("agent.md")),
+    };
+    let args = orchestrator_agents::omp::build_argv(&launch);
+    let adapter = orchestrator_agents::OmpAdapter::with_program(resolved.program.clone());
+    let mut handle = adapter
+        .spawn_omp(
+            AgentLaunchRequest {
+                git_guard: job.git_guard(),
+                program: resolved.program,
+                args,
+                working_dir: job.worktree.clone(),
+            },
+            orchestrator_agents::OmpMode::Rpc,
+        )
+        .await
+        .map_err(|e| LaunchFailure::Other(e.to_string()))?;
+    handle
+        .perform_handshake()
+        .await
+        .map_err(|e| LaunchFailure::Other(e.to_string()))?;
+    let _ = handle
+        .send_command(serde_json::json!({
+            "type": "prompt",
+            "message": job.objective,
+        }))
+        .await
+        .map_err(|e| LaunchFailure::Other(e.to_string()))?;
+    Ok((
+        Box::new(handle),
+        ChannelSupport {
+            status_dir: false,
+            session: true,
+        },
+    ))
 }
 
 async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {

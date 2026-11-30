@@ -11,7 +11,8 @@ use std::{
 use orchestrator_agents::{
     select_adapter, AdapterCapabilityGap, AgentAdapter, AgentCapabilities, AgentError, AgentEvent,
     AgentExit, AgentHandle, AgentKind, AgentLaunchRequest, Capability, ClaudeCodeAdapter,
-    CodexAdapter, PiRpcAdapter, RoutableAdapter, RoutingError, TurnOutcome,
+    CodexAdapter, OmpAdapter, OmpHandle, OmpMode, PiRpcAdapter, RoutableAdapter, RoutingError,
+    TurnOutcome,
 };
 use orchestrator_runtime::is_process_running;
 use tempfile::TempDir;
@@ -21,6 +22,7 @@ pub(super) enum Adapter {
     Codex,
     ClaudeCode,
     PiRpc,
+    Omp,
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +56,7 @@ impl Adapter {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude",
             Self::PiRpc => "pi",
+            Self::Omp => "omp",
         }
     }
 
@@ -62,6 +65,7 @@ impl Adapter {
             Self::Codex => AgentKind::Codex,
             Self::ClaudeCode => AgentKind::ClaudeCode,
             Self::PiRpc => AgentKind::Pi,
+            Self::Omp => AgentKind::Omp,
         }
     }
 
@@ -70,6 +74,7 @@ impl Adapter {
             Self::Codex => Box::new(CodexAdapter::new()),
             Self::ClaudeCode => Box::new(ClaudeCodeAdapter::new()),
             Self::PiRpc => Box::new(PiRpcAdapter::new()),
+            Self::Omp => Box::new(OmpAdapter::new()),
         }
     }
 }
@@ -177,6 +182,7 @@ fn launch_request(
 enum Handle {
     Shared(Box<dyn AgentHandle>),
     Pi(Box<orchestrator_agents::pi_rpc_adapter::PiRpcHandle>),
+    Omp(Box<OmpHandle>),
 }
 
 impl Handle {
@@ -184,6 +190,7 @@ impl Handle {
         match self {
             Self::Shared(handle) => handle.pid(),
             Self::Pi(handle) => handle.pid(),
+            Self::Omp(handle) => handle.pid(),
         }
     }
 
@@ -191,6 +198,7 @@ impl Handle {
         match self {
             Self::Shared(handle) => handle.next_event().await,
             Self::Pi(handle) => handle.next_event().await,
+            Self::Omp(handle) => handle.next_event().await,
         }
     }
 
@@ -198,6 +206,7 @@ impl Handle {
         match self {
             Self::Shared(handle) => handle.cancel().await,
             Self::Pi(handle) => handle.cancel().await,
+            Self::Omp(handle) => handle.cancel().await,
         }
     }
 
@@ -205,14 +214,23 @@ impl Handle {
         match self {
             Self::Shared(handle) => handle.wait().await,
             Self::Pi(handle) => handle.wait().await,
+            Self::Omp(handle) => handle.wait().await,
         }
     }
 
     async fn send_prompt(&mut self) -> orchestrator_agents::Result<()> {
-        if let Self::Pi(handle) = self {
-            handle
-                .send_command(serde_json::json!({"type":"prompt","message":"M4-04"}))
-                .await?;
+        match self {
+            Self::Pi(handle) => {
+                handle
+                    .send_command(serde_json::json!({"type":"prompt","message":"M4-04"}))
+                    .await?;
+            }
+            Self::Omp(handle) => {
+                let _ = handle
+                    .send_command(serde_json::json!({"type":"prompt","message":"M4-04"}))
+                    .await?;
+            }
+            Self::Shared(_) => {}
         }
         Ok(())
     }
@@ -223,7 +241,7 @@ impl Handle {
     ) -> orchestrator_agents::Result<String> {
         match self {
             Self::Pi(handle) => handle.send_command(command).await,
-            Self::Shared(_) => panic!("RPC commands are only available for Pi"),
+            Self::Shared(_) | Self::Omp(_) => panic!("RPC commands are only available for Pi"),
         }
     }
 
@@ -233,7 +251,7 @@ impl Handle {
     ) -> orchestrator_agents::Result<orchestrator_agents::pi_rpc_adapter::PiRpcResponse> {
         match self {
             Self::Pi(handle) => handle.read_response(id).await,
-            Self::Shared(_) => panic!("RPC responses are only available for Pi"),
+            Self::Shared(_) | Self::Omp(_) => panic!("RPC responses are only available for Pi"),
         }
     }
 }
@@ -254,6 +272,9 @@ async fn spawn_handle(
         Adapter::PiRpc => Ok(Handle::Pi(Box::new(
             PiRpcAdapter::new().spawn_rpc(request).await?,
         ))),
+        Adapter::Omp => Ok(Handle::Omp(Box::new(
+            OmpAdapter::new().spawn_omp(request, OmpMode::Rpc).await?,
+        ))),
     }
 }
 
@@ -265,6 +286,7 @@ async fn spawn_missing(
         Adapter::Codex => CodexAdapter::new().spawn(request).await,
         Adapter::ClaudeCode => ClaudeCodeAdapter::new().spawn(request).await,
         Adapter::PiRpc => PiRpcAdapter::new().spawn(request).await,
+        Adapter::Omp => OmpAdapter::new().spawn(request).await,
     }
 }
 
@@ -277,6 +299,40 @@ async fn collect_events(handle: &mut Handle) -> Vec<AgentEvent> {
 }
 
 async fn framing(adapter: Adapter, child: &FakeChild) {
+    if matches!(adapter, Adapter::Omp) {
+        let mut handle = spawn_handle(adapter, child, Scenario::Framing, "partial", None)
+            .await
+            .expect("spawn OMP framing child");
+        let Handle::Omp(ref mut omp) = handle else {
+            unreachable!()
+        };
+        let response = omp
+            .send_command(serde_json::json!({"type":"get_state"}))
+            .await
+            .expect("decode split response");
+        assert_eq!(response.data.expect("response data")["marker"], "complete");
+        assert!(matches!(
+            handle.wait().await.expect("reap framing child"),
+            AgentExit::Completed { code: Some(0), .. }
+        ));
+
+        let mut oversized = spawn_handle(adapter, child, Scenario::Framing, "oversized", None)
+            .await
+            .expect("spawn oversized OMP child");
+        let Handle::Omp(ref mut omp_over) = oversized else {
+            unreachable!()
+        };
+        let error = omp_over
+            .send_command(serde_json::json!({"type":"get_state"}))
+            .await
+            .expect_err("over-limit response must be rejected");
+        assert!(matches!(error, AgentError::Protocol(_)), "error: {error}");
+        assert!(matches!(
+            oversized.wait().await.expect("reap oversized child"),
+            AgentExit::Failed { code: Some(0), .. }
+        ));
+        return;
+    }
     if matches!(adapter, Adapter::PiRpc) {
         let mut handle = spawn_handle(adapter, child, Scenario::Framing, "partial", None)
             .await
@@ -456,7 +512,7 @@ async fn errors(adapter: Adapter, child: &FakeChild) {
         reason.contains("code 7"),
         "failure reason must preserve the exit code: {reason}"
     );
-    if !matches!(adapter, Adapter::PiRpc) {
+    if !matches!(adapter, Adapter::PiRpc | Adapter::Omp) {
         assert!(
             reason.contains("last message: done"),
             "failure reason must preserve the completed message: {reason}"
@@ -495,6 +551,24 @@ fn has_turn_outcome(events: &[AgentEvent], expected: TurnOutcome) -> bool {
 /// A producer that terminates records with CRLF, as Windows tools commonly do,
 /// must decode exactly like the LF-only stream.
 async fn crlf_framing(adapter: Adapter, child: &FakeChild) {
+    if matches!(adapter, Adapter::Omp) {
+        let mut handle = spawn_handle(adapter, child, Scenario::CrlfFraming, "crlf", None)
+            .await
+            .expect("spawn OMP CRLF child");
+        let Handle::Omp(ref mut omp) = handle else {
+            unreachable!()
+        };
+        let response = omp
+            .send_command(serde_json::json!({"type":"get_state"}))
+            .await
+            .expect("decode CRLF response");
+        assert_eq!(response.data.expect("response data")["marker"], "complete");
+        assert!(matches!(
+            handle.wait().await.expect("reap CRLF child"),
+            AgentExit::Completed { code: Some(0), .. }
+        ));
+        return;
+    }
     if matches!(adapter, Adapter::PiRpc) {
         let mut handle = spawn_handle(adapter, child, Scenario::CrlfFraming, "crlf", None)
             .await
@@ -583,7 +657,7 @@ async fn item_outside_turn(adapter: Adapter, child: &FakeChild) {
 async fn error_result(adapter: Adapter, child: &FakeChild) {
     let variant = match adapter {
         Adapter::ClaudeCode => "result_error",
-        Adapter::PiRpc => "aborted",
+        Adapter::PiRpc | Adapter::Omp => "aborted",
         Adapter::Codex => panic!("Codex has no failed-turn result record"),
     };
     let (events, exit) = run_variant(adapter, child, Scenario::ErrorResult, variant).await;
@@ -769,13 +843,27 @@ fn interrupt(pid: u32) {
 }
 
 async fn approvals(adapter: Adapter, child: &FakeChild) {
+    if matches!(adapter, Adapter::Omp) {
+        // Headless --mode rpc auto-cancels dialogs and never surfaces ApprovalRequested.
+        let (events, exit) = run_variant(adapter, child, Scenario::Approvals, "request").await;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ApprovalRequested { .. })),
+            "headless rpc mode must auto-cancel dialogs: {events:?}"
+        );
+        assert!(
+            matches!(exit, AgentExit::Completed { code: Some(0), .. }),
+            "exit: {exit:?}"
+        );
+        return;
+    }
     let routed = adapter.routable();
     let capabilities = routed.capabilities();
     assert!(
         !capabilities.approvals,
         "approval workflow requires a protocol fixture when approvals are supported"
     );
-    // No approval protocol is implemented, so a provider approval-style
     // request must never surface as (or be auto-granted through) an
     // `ApprovalRequested` event. Codex rejects the unknown record and fails
     // closed; Claude Code and Pi ignore unknown records and the run completes.

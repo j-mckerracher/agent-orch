@@ -4,20 +4,20 @@ A permission level sets how much an agent may do without asking you. In the desk
 
 ## The four levels
 
-| Level | Meaning |
-| --- | --- |
-| Restricted | Read-only chat: agent write, shell, and web access is denied. |
-| Extended | Not yet available for chat. |
-| Auto | The default. The agent CLI's own automatic review decides risky actions. |
-| Full | No MCAO sandbox and no approval checks. |
+| Level | OMP flags | Meaning |
+| --- | --- | --- |
+| Restricted | `--approval-mode always-ask --tools read,grep,find,ls` | Read-only tools only. Prompts and shell commands fail closed. |
+| Extended | `--approval-mode write` | File writes allowed; shell commands fail closed. |
+| Auto | `--approval-mode write --config <data>/omp/auto-v1.yml` | Default. Allows writes and bash in the worktree; denies browser, computer, and eval. |
+| Full | `--approval-mode yolo` | Unrestricted tool execution. |
 
-## What Auto does and does not guarantee
+## What levels do and do not guarantee
 
-Auto relies on each CLI's own automatic review. That review is not a guarantee. For tasks, Claude Code's Bash and Copilot's shell are not confined to the task worktree.
+Permission levels restrict which tools OMP can run and how approvals are enforced. They do **not** OS-sandbox execution. Auto relies on tool restrictions, the worktree boundary, and the task git guard, not an OS container or sandbox.
 
 ## What Full does
 
-Full gives the agent the same access as your account: any command, any file you can edit. MCAO adds no sandbox, no approval checks, and no review step. Codex follows your own `~/.codex` settings, and Claude Code and Copilot follow your own settings and hooks.
+Full gives OMP the same access as your account (`--approval-mode yolo`): any command and any file you can edit. MCAO adds no sandbox, no approval checks, and no review step. OMP runs inherit your `~/.omp` configuration (extensions, MCP servers, skills).
 
 ## What is remembered
 

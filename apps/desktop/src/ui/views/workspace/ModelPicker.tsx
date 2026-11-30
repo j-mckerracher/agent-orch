@@ -10,12 +10,13 @@ import type {
   Provenance,
   SurfaceResult,
 } from "../../../sources/surfaces/types";
-import type { CopilotSignInRecord, CopilotSignInState } from "../../../daemon/types";
+import type { CopilotSignInRecord, CopilotSignInState, LoginProviderStatus } from "../../../daemon/types";
 import type { SurfaceState } from "../../services";
 import { formatAge } from "../../shell/ResourceStrip";
 import { Badge, Button, Disclosure } from "../../theme";
 import { usePopover } from "../../usePopover";
 import { CopilotSignInCheck } from "./CopilotSignInCheck";
+import { ProviderSignInCheck } from "./ProviderSignInCheck";
 import { clearSavedChoice, readSavedChoice, saveChoice } from "./modelChoice";
 
 const LIVE_NOTE =
@@ -174,6 +175,7 @@ export function ModelPicker({
   provenance,
   validate,
   copilotSignIn,
+  ompSignIn,
   onRetry,
   refreshing = false,
   onChoiceChange,
@@ -185,6 +187,7 @@ export function ModelPicker({
   provenance: Provenance;
   validate?: ModelCatalogSource["validate"];
   copilotSignIn?: Pick<ModelCatalogSource, "checkCopilotSignIn" | "copilotSignInStatus">;
+  ompSignIn?: Pick<ModelCatalogSource, "checkSignIn" | "loginProvider">;
   onRetry?: () => void;
   /** True while the catalog is being read again: the retry buttons show pending until it is. */
   refreshing?: boolean;
@@ -208,6 +211,7 @@ export function ModelPicker({
   const [check, setCheck] = useState<Check | null>(null);
   const [retries, setRetries] = useState(0);
   const [signIn, setSignIn] = useState<CopilotSignInRecord | null>(null);
+  const [ompProviders, setOmpProviders] = useState<LoginProviderStatus[]>([]);
   // A manual check the person asked for; its result is shown until it clears itself.
   const [asked, setAsked] = useState(false);
 
@@ -328,6 +332,25 @@ export function ModelPicker({
       current = false;
     };
   }, [live, readSignIn, signInStatus]);
+
+  const ompCheckSignIn = ompSignIn?.checkSignIn;
+  const ompLoginProvider = ompSignIn?.loginProvider;
+  const readOmpSignIn = popover.open && provider?.id === "omp";
+  useEffect(() => {
+    if (!live || !readOmpSignIn || !ompCheckSignIn) return;
+    let current = true;
+    void ompCheckSignIn().then(
+      (response) => {
+        if (current) setOmpProviders(response.providers);
+      },
+      () => {
+        // Non-fatal: the panel's Refresh button surfaces errors on demand.
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [live, readOmpSignIn, ompCheckSignIn]);
 
   let noProviderLabel = "No launchable providers";
   if (providers.length === 0) noProviderLabel = "Not available";
@@ -598,6 +621,25 @@ export function ModelPicker({
             status={copilotSignIn.copilotSignInStatus}
             known={signIn}
             onRecord={setSignIn}
+          />
+        )}
+        {provider?.id === "omp" && ompCheckSignIn && ompLoginProvider && (
+          <ProviderSignInCheck
+            providers={ompProviders}
+            onRefresh={async () => {
+              const response = await ompCheckSignIn();
+              const hadNewAuth = response.providers.some(
+                (p) => p.authenticated && !ompProviders.some((prev) => prev.id === p.id && prev.authenticated),
+              );
+              setOmpProviders(response.providers);
+              if (hadNewAuth) onRetry?.();
+              return response;
+            }}
+            onLogin={async (providerId) => {
+              const response = await ompLoginProvider(providerId);
+              if (response.state === "authenticated") onRetry?.();
+              return response;
+            }}
           />
         )}
         <Disclosure summary="Technical details">

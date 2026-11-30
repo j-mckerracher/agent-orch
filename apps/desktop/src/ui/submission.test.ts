@@ -21,6 +21,8 @@ describe("buildSubmission agent identifiers", () => {
   });
 
   it.each([
+    ["omp", "omp"],
+    ["OMP", "omp"],
     ["codex", "codex"],
     ["Codex", "codex"],
     ["CLAUDE-CODE", "claude-code"],
@@ -51,7 +53,7 @@ describe("buildSubmission agent identifiers", () => {
       objective: "Implement the task",
       agent: "Pi",
     });
-    expect(result).toEqual({ ok: false, errors: ["Agent must be codex, claude-code or github-copilot."] });
+    expect(result).toEqual({ ok: false, errors: ["Agent must be omp, codex, claude-code or github-copilot."] });
   });
 });
 

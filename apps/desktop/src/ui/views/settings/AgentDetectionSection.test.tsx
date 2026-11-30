@@ -70,7 +70,7 @@ describe("Agent detection section (Settings)", () => {
     services.connection.start();
     await until(() => services.connection.getSnapshot().status === "connected", "connected");
     page(services);
-    expect(await screen.findByText(/Codex: installed/)).toBeInTheDocument();
+    expect(await screen.findByText(/Codex \(retired\): installed/)).toBeInTheDocument();
     const section = within(screen.getByRole("region", { name: "Agent detection" }));
     expect(section.queryByText(/placeholder/i)).not.toBeInTheDocument();
     expect(section.queryByText(/simulated/i)).not.toBeInTheDocument();

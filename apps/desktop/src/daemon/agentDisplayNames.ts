@@ -7,15 +7,15 @@
  * label the daemon did not name.
  */
 const AGENT_DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
-  ["codex", "Codex"],
-  ["claude-code", "Claude Code"],
-  ["github-copilot", "GitHub Copilot"],
-  ["pi", "Pi"],
+  ["omp", "OMP"],
+  ["codex", "Codex (retired)"],
+  ["claude-code", "Claude Code (retired)"],
+  ["github-copilot", "GitHub Copilot (retired)"],
+  ["pi", "Pi (retired)"],
 ]);
 
-/** Agent ids a project default can name: the ones the daemon can run a task on, in display order. */
-export const TASK_AGENT_IDS: readonly string[] = ["codex", "claude-code", "github-copilot"];
-
+/** Agent ids a project default can name: the bundled OMP harness. */
+export const TASK_AGENT_IDS: readonly string[] = ["omp"];
 /** The label a user reads for an agent or provider wire id. */
 export function agentDisplayName(id: string): string {
   return AGENT_DISPLAY_NAMES.get(id) ?? id;
