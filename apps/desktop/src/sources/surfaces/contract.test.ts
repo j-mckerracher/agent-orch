@@ -228,8 +228,8 @@ describe.each([fixtureHarness, derivedHarness])("D9-D16 contract: $kind adapters
   // `watch` (D13 polling) exists on the live adapter only; the read methods must match.
   it("exposes the same adapter methods as the other adapter set", () => {
     const fixture = createFixtureSurfaces();
-    // `watch` (D13), `cancel`, `interrupt`, `steer` and `validate` are optional: only the live adapters have a daemon to ask.
-    const optional = new Set(["watch", "cancel", "interrupt", "steer", "validate"]);
+    // `watch` (D13), `cancel`, `interrupt`, `steer`, `validate`, `checkSignIn`, and `loginProvider` are optional: only the live adapters have a daemon to ask.
+    const optional = new Set(["watch", "cancel", "interrupt", "steer", "validate", "checkSignIn", "loginProvider"]);
     const shape = (s: SurfaceSources) =>
       Object.fromEntries(
         Object.entries(s).map(([name, source]) => [
