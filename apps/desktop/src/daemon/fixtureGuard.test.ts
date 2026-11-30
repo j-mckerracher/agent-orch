@@ -182,6 +182,8 @@ const NO_ID_METHODS = new Set<string>([
   "workstreamsCreate",
   "agentsCatalog",
   "agentsCopilotSignInCheck",
+  "agentsPstackStatus",
+  "agentsPstackInstall",
   "actionsPending",
   "settingsGet",
   "settingsSet",

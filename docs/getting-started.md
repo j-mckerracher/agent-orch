@@ -1,6 +1,6 @@
 # Getting started
 
-This page takes you from a fresh install to a first chat and a first task. You need MCAO [installed](install.md) and at least one signed-in agent CLI.
+This page takes you from a fresh install to a first chat and a first task. You need MCAO [installed](install.md), at least one signed-in agent CLI, and the [`pstack` workflow agent plugin](install.md#install-the-pstack-plugin) (which you can also install from **Settings > Agents**).
 
 ## 1. Open the app
 

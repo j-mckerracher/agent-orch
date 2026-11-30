@@ -921,6 +921,18 @@ export interface HarnessCheckRecord {
   checked_at_ms: number | null;
 }
 
+/** Pstack plugin installer state (DPES-1126). */
+export type PstackInstallState = "idle" | "installing" | "installed" | "failed";
+
+/** `agents.pstack_status` and `agents.pstack_install` result. `reason` is daemon-authored text, shown verbatim. */
+export interface PstackStatusRecord {
+  installed: boolean;
+  state: PstackInstallState;
+  installer: "claude" | "copilot" | "codex" | null;
+  reason: string | null;
+  updated_at_ms: number | null;
+}
+
 /** Project targets require the `project_conversations` capability. */
 export type ConversationWireTarget =
   | { kind: "global" }
