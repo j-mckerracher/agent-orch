@@ -278,8 +278,8 @@ describe("Agent dispatch defaults", () => {
     const user = userEvent.setup();
     page(services, "agents");
     await screen.findByLabelText("Default provider");
-    await user.click(screen.getByText("Per-provider overrides"));
-    const overrides = screen.getByText("Per-provider overrides").closest("details")!;
+    await user.click(await screen.findByText("Per-provider overrides"));
+    const overrides = (await screen.findByText("Per-provider overrides")).closest("details")!;
     expect(within(overrides).getByLabelText("GitHub Copilot model")).toBeDisabled();
     await waitFor(
       () => {
