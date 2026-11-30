@@ -118,8 +118,12 @@ describe("fixture mode", () => {
     await user.click(stop);
     expect(within(panel).getByRole("button", { name: /Stop running/ })).toBeEnabled();
     expect(within(panel).getByRole("button", { name: /Stop queued/ })).toBeEnabled();
-    expect(within(panel).getByRole("button", { name: /Stop all active/ })).toBeEnabled();
-
+    const stopAll = within(panel).getByRole("button", { name: /Stop all in queue/ });
+    expect(stopAll).toBeEnabled();
+    await user.click(stopAll);
+    expect(within(panel).getByRole("button", { name: "Confirm stop" })).toHaveFocus();
+    await user.click(within(panel).getByRole("button", { name: "Cancel" }));
+    expect(within(panel).getByRole("button", { name: /Stop all in queue/ })).toHaveFocus();
     const queue = within(panel).getByRole("button", { name: "Queue settings" });
     expect(queue).toBeEnabled();
     await user.click(queue);

@@ -349,6 +349,20 @@ export function ActivityPanel() {
   const [pauseOverride, setPauseOverride] = useState<{ paused: boolean; nonce: number } | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const [stopConfirmScope, setStopConfirmScope] = useState<BulkStopScope | null>(null);
+  const lastStopScopeRef = useRef<BulkStopScope | null>(null);
+  const stopConfirmId = useId();
+  const stopScopeBaseId = useId();
+  useEffect(() => {
+    if (!stopMenuOpen) return;
+    if (stopConfirmScope !== null) {
+      lastStopScopeRef.current = stopConfirmScope;
+      document.getElementById(stopConfirmId)?.focus();
+    } else if (lastStopScopeRef.current !== null) {
+      const prior = lastStopScopeRef.current;
+      lastStopScopeRef.current = null;
+      document.getElementById(`${stopScopeBaseId}-${prior}`)?.focus();
+    }
+  }, [stopMenuOpen, stopConfirmScope, stopConfirmId, stopScopeBaseId]);
   const [bulkStopping, setBulkStopping] = useState(false);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const [noticeFocus, setNoticeFocus] = useState(0);
@@ -763,14 +777,16 @@ export function ActivityPanel() {
                 expanded={stopMenuOpen}
                 onClick={() => {
                   setStopMenuOpen((value) => !value);
+                  lastStopScopeRef.current = null;
                   setStopConfirmScope(null);
                 }}
               />
               {stopMenuOpen && stopMenuReason === null && (
-                <div className="activity-stop-menu" role="region" aria-label="Stop tasks">
+                <div className="activity-stop-menu" role="region" aria-label="Stop displayed queue tasks">
                   {stopConfirmScope === null ? (
                     <>
                       <Button
+                        id={`${stopScopeBaseId}-running`}
                         variant="secondary"
                         disabled={bulkStopping || cancellableRunning.length === 0}
                         onClick={() => setStopConfirmScope("running")}
@@ -778,6 +794,7 @@ export function ActivityPanel() {
                         Stop running ({cancellableRunning.length})
                       </Button>
                       <Button
+                        id={`${stopScopeBaseId}-queued`}
                         variant="secondary"
                         disabled={bulkStopping || cancellableQueued.length === 0}
                         onClick={() => setStopConfirmScope("queued")}
@@ -785,21 +802,28 @@ export function ActivityPanel() {
                         Stop queued ({cancellableQueued.length})
                       </Button>
                       <Button
+                        id={`${stopScopeBaseId}-all`}
                         variant="danger"
                         disabled={bulkStopping || cancellableAll.length === 0}
                         onClick={() => setStopConfirmScope("all")}
                       >
-                        Stop all active ({cancellableAll.length})
+                        Stop all in queue ({cancellableAll.length})
                       </Button>
                     </>
                   ) : (
                     <div className="activity-stop-confirm">
                       <p className="activity-note">
-                        Stop {scopeTasks(stopConfirmScope).length} {stopConfirmScope === "all" ? "active" : stopConfirmScope}{" "}
+                        Stop {scopeTasks(stopConfirmScope).length}{" "}
+                        {stopConfirmScope === "all" ? "displayed queue" : stopConfirmScope}{" "}
                         {scopeTasks(stopConfirmScope).length === 1 ? "task" : "tasks"}?
                       </p>
                       <div className="activity-row-actions">
-                        <Button variant="danger" pending={bulkStopping} onClick={() => void runBulkStop(stopConfirmScope)}>
+                        <Button
+                          id={stopConfirmId}
+                          variant="danger"
+                          pending={bulkStopping}
+                          onClick={() => void runBulkStop(stopConfirmScope)}
+                        >
                           Confirm stop
                         </Button>
                         <Button variant="quiet" disabled={bulkStopping} onClick={() => setStopConfirmScope(null)}>
