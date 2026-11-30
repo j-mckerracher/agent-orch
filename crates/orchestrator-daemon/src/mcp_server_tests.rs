@@ -1433,12 +1433,12 @@ fn cutover_02_scoped_conversation_reads_without_granting_authority() {
 #[test]
 fn pending_attention_returns_questions_approvals_and_proposals_for_global_only() {
     let (_dir, store) = seeded();
-    let secret = "sk-secret123456789012345678901234";
+    let fixture_token = format!("{}{}", "sk-test", "0123456789abcdef0123456789");
     store
         .raise_question(
             "q-1",
             "t1",
-            &format!("Should we deploy from {SECRET_ROOT} with {secret}?"),
+            &format!("Should we deploy from {SECRET_ROOT} with {fixture_token}?"),
             &["Ship to staging".into(), "Hold until Monday".into()],
             None,
             orchestrator_store::QuestionRaiser::Worker,
@@ -1477,7 +1477,7 @@ fn pending_attention_returns_questions_approvals_and_proposals_for_global_only()
     let q_text = questions[0]["question"].as_str().unwrap();
     assert!(q_text.contains("Should we deploy from"), "{q_text}");
     assert!(!q_text.contains(SECRET_ROOT), "path leaked: {q_text}");
-    assert!(!q_text.contains(secret), "token leaked: {q_text}");
+    assert!(!q_text.contains(&fixture_token), "token leaked: {q_text}");
     assert_eq!(
         questions[0]["options"],
         json!(["Ship to staging", "Hold until Monday"])
