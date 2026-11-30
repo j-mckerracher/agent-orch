@@ -10,8 +10,10 @@ use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+use orchestrator_agents::cli_compat::Executable;
 use orchestrator_agents::{
-    AgentAdapter, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord, COPILOT_AGENT,
+    AgentAdapter, AgentCapabilities, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
+    COPILOT_AGENT,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
@@ -145,6 +147,9 @@ pub(crate) struct DaemonApi {
     slot_gate: SlotGate,
     /// The last measured storage report, served until it is stale (see `storage_rpc`).
     usage_cache: Mutex<Option<StorageUsageReport>>,
+    /// Cached Copilot capability detection keyed by executable identity, so a
+    /// slow `copilot --version` probe does not flip Copilot to not launchable.
+    copilot_detected: Mutex<Option<(Executable, AgentCapabilities)>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -457,6 +462,7 @@ impl DaemonApi {
             slot_gate,
             retention,
             usage_cache: Mutex::new(None),
+            copilot_detected: Mutex::new(None),
         };
         api.reconcile_actions();
         Ok(api)
@@ -1615,18 +1621,41 @@ impl DaemonApi {
         if let Some(program) = &self.config.copilot_program {
             copilot = copilot.with_program(program);
         }
+        let copilot_executable = copilot
+            .locate()
+            .and_then(|path| Executable::read(&path).ok());
+        let cached_copilot = copilot_executable.as_ref().and_then(|executable| {
+            self.copilot_detected
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .filter(|(cached, _)| cached == executable)
+                .map(|(_, caps)| caps.clone())
+        });
         let limit = self.config.probe_timeout;
         let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat) =
             runtime.block_on(async {
                 tokio::join!(
                     probe(limit, codex.detect()),
                     probe(limit, claude.detect()),
-                    probe(limit, copilot.detect()),
+                    async {
+                        if let Some(caps) = cached_copilot {
+                            Ok(caps)
+                        } else {
+                            probe(limit, copilot.detect()).await
+                        }
+                    },
                     conversation_agent::check_chat_provider(&self.config, "codex"),
                     conversation_agent::check_chat_provider(&self.config, "claude-code"),
                     conversation_agent::check_chat_provider(&self.config, COPILOT_AGENT),
                 )
             });
+        if let (Some(executable), Ok(caps)) = (copilot_executable, &copilot) {
+            *self
+                .copilot_detected
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some((executable, caps.clone()));
+        }
         let sign_in = self.config.copilot_sign_in.snapshot();
         Ok(json!([
             with_chat_compatibility(agent_entry("codex", true, codex), "codex", codex_chat),

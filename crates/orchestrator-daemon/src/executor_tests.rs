@@ -3559,6 +3559,92 @@ fn capabilities_probe_is_bounded_and_kills_a_wedged_agent_by_pid() {
     }
 }
 
+#[test]
+fn copilot_capabilities_reuse_cached_detection_for_unchanged_executable() {
+    let fixture = Fixture::new();
+    let gate = fixture.marker("copilot.slow");
+    let calls = fixture.marker("copilot.calls");
+    let copilot = fixture.script(
+        "copilot-transient-slow",
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then\n  echo call >> '{calls}'\n  if [ -f '{gate}' ]; then sleep 3; fi\n  echo 'GitHub Copilot CLI 1.0.109.'\nfi\n",
+            calls = calls.display(),
+            gate = gate.display(),
+        ),
+    );
+    let api = fixture.api_with(&succeeding_agent(&fixture), |config| {
+        config.copilot_program = Some(copilot.clone());
+        config.probe_timeout = Duration::from_secs(2);
+    });
+
+    let first = api.dispatch("agents.capabilities", json!({})).unwrap();
+    let first_copilot = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"] == COPILOT_AGENT)
+        .unwrap();
+    assert_eq!(first_copilot["installed"], true);
+    assert_eq!(first_copilot["launchable"], true);
+
+    // A subsequent call against the same binary must serve the cached detection
+    // instead of re-spawning `copilot --version` under the 1.5 s probe budget.
+    fs::write(&gate, "slow").unwrap();
+    let second = api.dispatch("agents.capabilities", json!({})).unwrap();
+    let second_copilot = second
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"] == COPILOT_AGENT)
+        .unwrap();
+    assert_eq!(second_copilot["installed"], true);
+    assert_eq!(second_copilot["launchable"], true);
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap().lines().count(),
+        1,
+        "an unchanged Copilot executable must not re-run --version on every capabilities poll"
+    );
+
+    // Replacing the binary at the same path invalidates the cache and triggers a fresh probe.
+    fs::remove_file(&gate).unwrap();
+    let replacement = fixture.script(
+        "copilot-transient-slow-replaced",
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then\n  echo call >> '{calls}'\n  echo 'GitHub Copilot CLI 1.0.110.'\nfi\n",
+            calls = calls.display(),
+        ),
+    );
+    fs::rename(&replacement, &copilot).unwrap();
+    let third = api.dispatch("agents.capabilities", json!({})).unwrap();
+    let third_copilot = third
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"] == COPILOT_AGENT)
+        .unwrap();
+    assert_eq!(third_copilot["installed"], true);
+    assert_eq!(third_copilot["launchable"], true);
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap().lines().count(),
+        2,
+        "replacing the Copilot executable must invalidate the cached detection and re-probe"
+    );
+
+    // Removing the binary invalidates the cache and reports unavailable.
+    fs::remove_file(&copilot).unwrap();
+    let fourth = api.dispatch("agents.capabilities", json!({})).unwrap();
+    let fourth_copilot = fourth
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"] == COPILOT_AGENT)
+        .unwrap();
+    assert_eq!(fourth_copilot["installed"], false);
+    assert_eq!(fourth_copilot["launchable"], false);
+    assert_eq!(fourth_copilot["capabilities"], Value::Null);
+    api.shutdown();
+}
+
 fn queue_snapshot(api: &DaemonApi) -> Value {
     api.dispatch("queue.snapshot", json!({})).unwrap()
 }
