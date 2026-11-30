@@ -5,6 +5,13 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.73](https://github.com/mc-innersource/motif-mcao/compare/v0.1.72...v0.1.73) (2026-11-30)
+
+
+### Features
+
+* **agents:** DPES-1234 - Replace agent backends with bundled OMP RPC backend ([f841d55](https://github.com/mc-innersource/motif-mcao/commit/f841d5519434928d56a3f970c4280e8a74b587f5))
+
 ## [0.1.72](https://github.com/mc-innersource/motif-mcao/compare/v0.1.71...v0.1.72) (2026-11-30)
 
 
