@@ -52,7 +52,6 @@ import { useActionDecisions } from "./useActionDecisions";
 import { useMonitoring, type MonitoringModel } from "./useMonitoring";
 import { useRetained } from "./useRetained";
 import { WakeLabel, WakeLines, WakeRecords, type WakeRuntime } from "./WakeNotice";
-import { WorkPauseControl } from "./WorkPauseControl";
 import "./workspace.css";
 
 const globalOption = (live: boolean): TargetOption => ({
@@ -860,7 +859,6 @@ function Conversation({
           globalUnseen={monitoring.supported ? unseenFor(monitoring.state, GLOBAL_TARGET) : 0}
         />
         {!live && <Badge tone="placeholder">PLACEHOLDER DATA (D10)</Badge>}
-        <WorkPauseControl />
         <ConversationActions
           option={option}
           live={live}

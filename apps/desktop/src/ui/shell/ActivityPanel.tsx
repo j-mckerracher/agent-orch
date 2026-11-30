@@ -29,16 +29,18 @@
  * children of `.activity-sections`: Execution queue, Attention, Agent slots, then System Usage (`ResourceStrip`,
  * expanded). The other sections and every queue row start collapsed. This component renders no landmark.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
 import { stallText } from "../format";
-import type { DaemonError } from "../../daemon/errors";
+import { asDaemonError, type DaemonError } from "../../daemon/errors";
+import { notOk, observation } from "../../sources/surfaces/result";
 import type {
   ActivitySnapshot,
   AttentionItem,
   Measured,
   Provenance,
   QueueEntry,
+  SettingsSnapshot,
   SurfaceReceipt,
   SurfaceResult,
   UsageSummary,
@@ -46,13 +48,14 @@ import type {
 } from "../../sources/surfaces/types";
 import { heldSets } from "../../sources/surfaces/holds";
 import { basename, canCancel, decisionCountText, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
-import { useGate, useServices, useStore } from "../services";
+import { useGate, useServices, useStore, useSurface } from "../services";
 import { Badge, Button, Disclosure, EmptyState, Pill, type Tone } from "../theme";
 import { ErrorNotice, SimulatedReceipts } from "../widgets";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
 import { formatAge, ResourceStrip } from "./ResourceStrip";
 import { useQuestions } from "../views/review/useQuestions";
+import { useRetained } from "../views/workspace/useRetained";
 import "./ActivityPanel.css";
 
 type Loaded<T> = { status: "loading" } | SurfaceResult<T>;
@@ -269,12 +272,35 @@ function AttentionRow({ item }: { item: AttentionItem }) {
   );
 }
 
-function ReasonButton({ label, reason, onClick, disabled }: { label: string; reason: string | null; onClick?: () => void; disabled?: boolean }) {
+function ReasonButton({
+  label,
+  reason,
+  onClick,
+  disabled,
+  pending,
+  variant = "secondary",
+  expanded,
+}: {
+  label: string;
+  reason: string | null;
+  onClick?: () => void;
+  disabled?: boolean;
+  pending?: boolean;
+  variant?: "primary" | "secondary";
+  expanded?: boolean;
+}) {
   const id = useId();
   const blocked = reason !== null;
   return (
     <div className="activity-control">
-      <Button variant="secondary" disabled={blocked || disabled} aria-describedby={blocked ? id : undefined} onClick={onClick}>
+      <Button
+        variant={variant}
+        pending={pending}
+        disabled={blocked || disabled}
+        aria-describedby={blocked ? id : undefined}
+        aria-expanded={expanded}
+        onClick={onClick}
+      >
         {label}
       </Button>
       {blocked && (
@@ -286,6 +312,18 @@ function ReasonButton({ label, reason, onClick, disabled }: { label: string; rea
   );
 }
 
+const WORK_PAUSE_POLL_MS = 5_000;
+
+type WorkPauseState = "running" | "paused" | "unknown";
+
+function workPauseStateOf(workPaused: boolean | undefined): WorkPauseState {
+  if (workPaused === true) return "paused";
+  if (workPaused === false) return "running";
+  return "unknown";
+}
+
+type BulkStopScope = "running" | "queued" | "all";
+
 function formatBudget(usage: Loaded<UsageSummary>): { text: string; fixture: boolean } | null {
   if (usage.status === "loading") return { text: "Budget: loading…", fixture: false };
   const fixture = usage.provenance.kind === "fixture";
@@ -296,7 +334,7 @@ function formatBudget(usage: Loaded<UsageSummary>): { text: string; fixture: boo
 }
 
 export function ActivityPanel() {
-  const { surfaces, data, connection: connectionStore } = useServices();
+  const { surfaces, data, connection: connectionStore, router } = useServices();
   const connection = useStore(connectionStore);
   const appData = useStore(data);
   const gate = useGate();
@@ -305,6 +343,27 @@ export function ActivityPanel() {
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeFailed, setNoticeFailed] = useState(false);
   const [error, setError] = useState<DaemonError | null>(null);
+  const [errorAction, setErrorAction] = useState("Stopping the task");
+  const [pauseNonce, setPauseNonce] = useState(0);
+  const [pausePending, setPausePending] = useState(false);
+  const [pauseOverride, setPauseOverride] = useState<{ paused: boolean; nonce: number } | null>(null);
+  const [stopMenuOpen, setStopMenuOpen] = useState(false);
+  const [stopConfirmScope, setStopConfirmScope] = useState<BulkStopScope | null>(null);
+  const lastStopScopeRef = useRef<BulkStopScope | null>(null);
+  const stopConfirmId = useId();
+  const stopScopeBaseId = useId();
+  useEffect(() => {
+    if (!stopMenuOpen) return;
+    if (stopConfirmScope !== null) {
+      lastStopScopeRef.current = stopConfirmScope;
+      document.getElementById(stopConfirmId)?.focus();
+    } else if (lastStopScopeRef.current !== null) {
+      const prior = lastStopScopeRef.current;
+      lastStopScopeRef.current = null;
+      document.getElementById(`${stopScopeBaseId}-${prior}`)?.focus();
+    }
+  }, [stopMenuOpen, stopConfirmScope, stopConfirmId, stopScopeBaseId]);
+  const [bulkStopping, setBulkStopping] = useState(false);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const [noticeFocus, setNoticeFocus] = useState(0);
   const announce = (text: string, failed = false) => {
@@ -325,12 +384,71 @@ export function ActivityPanel() {
     appData.approvals.data,
   ]);
   const usage = useRefreshing(() => surfaces.usage.usage(), surfaces.usage.provenance, [surfaces.usage, ...connectionDeps]);
+  const settingsSource = surfaces.settings;
+  const settingsLive = settingsSource.provenance.kind === "daemon";
+  const settingsSupported = !settingsLive || gate.can("settings");
+  const settingsLoaded = useSurface(
+    () =>
+      !fixture && settingsSupported
+        ? settingsSource.get()
+        : Promise.resolve(
+            notOk<SettingsSnapshot>(settingsSource.provenance, "unsupported", "This daemon has no settings.", observation(Date.now())),
+          ),
+    `activity-work-pause#${pauseNonce}`,
+    settingsSource.provenance,
+    !fixture && settingsSupported ? { pollMs: WORK_PAUSE_POLL_MS } : undefined,
+  );
+  const settingsResult = useRetained(settingsLoaded, "activity-work-pause");
+  useEffect(() => {
+    if (pauseOverride !== null && settingsLoaded.status !== "loading" && pauseNonce >= pauseOverride.nonce) {
+      setPauseOverride(null);
+    }
+  }, [pauseOverride, settingsLoaded, pauseNonce]);
+  const snapshot: ActivitySnapshot | null = activity.status === "ok" ? activity.data : null;
+  const settingsReadFailed = !fixture && settingsSupported && settingsLoaded.status !== "loading" && settingsLoaded.status !== "ok";
+  const daemonSupportsWorkPause =
+    !fixture && settingsSupported && !settingsReadFailed && settingsResult.status === "ok" && typeof settingsResult.data.workPaused === "boolean";
+  const serverWorkPaused = daemonSupportsWorkPause && settingsResult.status === "ok" ? settingsResult.data.workPaused : undefined;
+  const liveWorkPaused = settingsReadFailed ? undefined : (pauseOverride?.paused ?? serverWorkPaused);
+  const workPauseState: WorkPauseState = fixture
+    ? snapshot?.dispatchPaused.status === "ok"
+      ? snapshot.dispatchPaused.value
+        ? "paused"
+        : "running"
+      : "unknown"
+    : workPauseStateOf(liveWorkPaused);
+  const canTogglePause = fixture || (gate.connected && gate.can("settings") && gate.connection.approver && daemonSupportsWorkPause);
+  const toggleWorkPause = useCallback(async () => {
+    setError(null);
+    if (fixture) {
+      const receipt = await source.simulatePauseDispatch();
+      setReceipts((all) => [...all, receipt]);
+      return;
+    }
+    if (pausePending || !canTogglePause || workPauseState === "unknown") return;
+    const nextPaused = workPauseState !== "paused";
+    setPausePending(true);
+    setErrorAction(nextPaused ? "Pausing new dispatch" : "Resuming dispatch");
+    try {
+      const receipt = await settingsSource.setGroups({ workPaused: nextPaused });
+      const nextNonce = pauseNonce + 1;
+      setPauseOverride({
+        paused: typeof receipt.snapshot.workPaused === "boolean" ? receipt.snapshot.workPaused : nextPaused,
+        nonce: nextNonce,
+      });
+      setPauseNonce(nextNonce);
+      announce(nextPaused ? "Work paused: orchestrators stopped assigning new work." : "Work resumed: orchestrators may assign work.");
+    } catch (thrown) {
+      setError(asDaemonError(thrown));
+    } finally {
+      setPausePending(false);
+    }
+  }, [fixture, source, pausePending, canTogglePause, workPauseState, settingsSource, pauseNonce]);
   // Open on every load, not remembered; nothing outside the panel closes it (see the header comment).
   const [open, setOpen] = useState(true);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cardId = useId();
 
-  const snapshot: ActivitySnapshot | null = activity.status === "ok" ? activity.data : null;
   const running = snapshot?.running ?? [];
   const queued = snapshot?.queued ?? [];
   const attention = snapshot?.attention ?? [];
@@ -352,6 +470,7 @@ export function ActivityPanel() {
     describedBy: stopNoteId,
     onStop: async (taskId) => {
       setError(null);
+      setErrorAction("Stopping the task");
       setNotice(null);
       if (fixture) {
         const receipt = await source.simulateStop(taskId);
@@ -372,6 +491,52 @@ export function ActivityPanel() {
       );
       return true;
     },
+  };
+  const cancellableRunning = running.filter((entry) => canCancel(entry.state));
+  const cancellableQueued = queued.filter((entry) => canCancel(entry.state));
+  const cancellableAll = [...cancellableRunning, ...cancellableQueued];
+  const scopeTasks = (scope: BulkStopScope): QueueEntry[] =>
+    scope === "running" ? cancellableRunning : scope === "queued" ? cancellableQueued : cancellableAll;
+  const runBulkStop = async (scope: BulkStopScope) => {
+    const targets = scopeTasks(scope);
+    if (targets.length === 0) {
+      setStopConfirmScope(null);
+      return;
+    }
+    setBulkStopping(true);
+    setError(null);
+    setErrorAction("Stopping tasks");
+    setNotice(null);
+    try {
+      if (fixture) {
+        for (const entry of targets) {
+          const receipt = await source.simulateStop(entry.taskId);
+          setReceipts((all) => [...all, receipt]);
+        }
+        setStopConfirmScope(null);
+        setStopMenuOpen(false);
+        return;
+      }
+      let stopped = 0;
+      let lastError: DaemonError | null = null;
+      for (const entry of targets) {
+        if (isFixtureId(entry.taskId)) continue;
+        const result = await data.cancelTask(entry.taskId);
+        if (result.ok) stopped += 1;
+        else lastError = result.error;
+      }
+      if (lastError) setError(lastError);
+      if (stopped > 0) {
+        announce(
+          `Stop requested for ${stopped} ${stopped === 1 ? "task" : "tasks"}. This is not proof that any process has stopped.`,
+          lastError !== null,
+        );
+      }
+      setStopConfirmScope(null);
+      setStopMenuOpen(false);
+    } finally {
+      setBulkStopping(false);
+    }
   };
 
   // The badge uses the same pending-decision count (approvals plus proposed actions) as the Review nav and top
@@ -401,9 +566,28 @@ export function ActivityPanel() {
 
   const pauseReason = fixture
     ? null
-    : snapshot?.dispatchPaused.status === "ok"
-      ? "Not available: pausing dispatch is not wired to the daemon yet."
-      : (snapshot ? "Not supported yet." : "Not available: the daemon has no global dispatch pause.");
+    : !gate.connected
+      ? "Connect to the daemon to pause or resume dispatch."
+      : !gate.can("settings")
+        ? "Not supported yet."
+        : !gate.connection.approver
+          ? "Only an approver session can pause or resume dispatch."
+          : settingsReadFailed
+            ? "Work status could not be read from the daemon."
+            : !daemonSupportsWorkPause && settingsResult.status === "ok"
+              ? "Not supported yet."
+              : workPauseState === "unknown"
+                ? "Loading work status…"
+                : null;
+  const stopMenuReason = fixture
+    ? cancellableAll.length === 0
+      ? "No running or queued tasks to stop."
+      : null
+    : !gate.can("tasks")
+      ? "Stopping tasks needs a live daemon connection."
+      : cancellableAll.length === 0
+        ? "No running or queued tasks to stop."
+        : null;
   const slotsReason = !snapshot
     ? "no activity source answered."
     : snapshot.slots.status === "ok"
@@ -468,7 +652,7 @@ export function ActivityPanel() {
             {notice}
           </p>
         )}
-        {error && <ErrorNotice error={error} action="Stopping the task" />}
+        {error && <ErrorNotice error={error} action={errorAction} />}
         {receipts.length > 0 && <SimulatedReceipts label="Simulated activity actions" receipts={receipts} />}
 
         <div className="activity-sections">
@@ -560,9 +744,20 @@ export function ActivityPanel() {
             ) : (
               <p data-testid="activity-slots-value">Slots: not available{slotsReason ? ` (${slotsReason})` : ""}</p>
             )}
-            {snapshot?.dispatchPaused.status === "ok" && (
-              <p>New dispatch: {snapshot.dispatchPaused.value ? "paused" : "running"}</p>
-            )}
+            <div className="activity-work-status" data-work-state={workPauseState}>
+              <Pill
+                tone={workPauseState === "paused" ? "warn" : workPauseState === "running" ? "ok" : "neutral"}
+                role="status"
+                aria-live="polite"
+                aria-label={`Work status: ${workPauseState}`}
+              >
+                {workPauseState === "paused"
+                  ? "Work paused"
+                  : workPauseState === "running"
+                    ? "Work running"
+                    : "Work status unknown"}
+              </Pill>
+            </div>
             {budget && (
               <p data-testid="activity-budget">
                 {budget.text} {budget.fixture && <Placeholder id="D12" />}
@@ -570,17 +765,79 @@ export function ActivityPanel() {
             )}
             <div className="activity-controls">
               <ReasonButton
-                label="Pause new dispatch"
+                label={workPauseState === "paused" ? "Resume dispatch" : "Pause new dispatch"}
+                variant={workPauseState === "paused" ? "primary" : "secondary"}
+                pending={pausePending}
                 reason={pauseReason}
-                onClick={async () => {
-                  const receipt = await source.simulatePauseDispatch();
-                  setReceipts((all) => [...all, receipt]);
+                onClick={() => void toggleWorkPause()}
+              />
+              <ReasonButton
+                label="Stop menu"
+                reason={stopMenuReason}
+                expanded={stopMenuOpen}
+                onClick={() => {
+                  setStopMenuOpen((value) => !value);
+                  lastStopScopeRef.current = null;
+                  setStopConfirmScope(null);
                 }}
               />
-              <ReasonButton label="Stop menu" reason="Not supported yet." />
+              {stopMenuOpen && stopMenuReason === null && (
+                <div className="activity-stop-menu" role="region" aria-label="Stop displayed queue tasks">
+                  {stopConfirmScope === null ? (
+                    <>
+                      <Button
+                        id={`${stopScopeBaseId}-running`}
+                        variant="secondary"
+                        disabled={bulkStopping || cancellableRunning.length === 0}
+                        onClick={() => setStopConfirmScope("running")}
+                      >
+                        Stop running ({cancellableRunning.length})
+                      </Button>
+                      <Button
+                        id={`${stopScopeBaseId}-queued`}
+                        variant="secondary"
+                        disabled={bulkStopping || cancellableQueued.length === 0}
+                        onClick={() => setStopConfirmScope("queued")}
+                      >
+                        Stop queued ({cancellableQueued.length})
+                      </Button>
+                      <Button
+                        id={`${stopScopeBaseId}-all`}
+                        variant="danger"
+                        disabled={bulkStopping || cancellableAll.length === 0}
+                        onClick={() => setStopConfirmScope("all")}
+                      >
+                        Stop all in queue ({cancellableAll.length})
+                      </Button>
+                    </>
+                  ) : (
+                    <div className="activity-stop-confirm">
+                      <p className="activity-note">
+                        Stop {scopeTasks(stopConfirmScope).length}{" "}
+                        {stopConfirmScope === "all" ? "displayed queue" : stopConfirmScope}{" "}
+                        {scopeTasks(stopConfirmScope).length === 1 ? "task" : "tasks"}?
+                      </p>
+                      <div className="activity-row-actions">
+                        <Button
+                          id={stopConfirmId}
+                          variant="danger"
+                          pending={bulkStopping}
+                          onClick={() => void runBulkStop(stopConfirmScope)}
+                        >
+                          Confirm stop
+                        </Button>
+                        <Button variant="quiet" disabled={bulkStopping} onClick={() => setStopConfirmScope(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <ReasonButton
                 label="Queue settings"
-                reason={fixture ? "Not available: queue settings are not simulated." : "Not supported yet."}
+                reason={null}
+                onClick={() => router.navigate({ name: "global", view: "settings", settingsPage: "limits" })}
               />
             </div>
           </Disclosure>

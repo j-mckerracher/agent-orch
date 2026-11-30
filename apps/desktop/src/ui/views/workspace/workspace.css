@@ -557,17 +557,3 @@
 .ws-routed-in-head h3 {
   margin: 0;
 }
-
-.ws-work-pause {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.ws-work-pause-btn {
-  min-height: 28px;
-  padding: 3px 10px;
-  font-size: 12px;
-}
