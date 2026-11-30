@@ -1512,3 +1512,39 @@ fn every_profile_is_admitted_as_a_provisional_decision_on_the_base() {
         );
     }
 }
+
+#[test]
+fn tasks_list_returns_newest_created_tasks_first() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    // Submit in an order whose generated ids are not ordered by creation time.
+    let first = api
+        .dispatch("tasks.submit", submit_params("order-first", "First task"))
+        .unwrap()["contract"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = api
+        .dispatch("tasks.submit", submit_params("order-second", "Second task"))
+        .unwrap()["contract"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let third = api
+        .dispatch("tasks.submit", submit_params("order-third", "Third task"))
+        .unwrap()["contract"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let listed: Vec<String> = api
+        .dispatch("tasks.list", Value::Null)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["contract"]["id"].as_str().unwrap().to_owned())
+        .collect();
+
+    assert_eq!(listed, vec![third, second, first]);
+}
