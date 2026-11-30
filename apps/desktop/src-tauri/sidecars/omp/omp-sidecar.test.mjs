@@ -36,6 +36,8 @@ test("the pin, upstream SHA256SUMS.txt, LICENSE, and scan record agree on omp", 
     assert.equal(listed.get(entry.archive), entry.archiveSha256, `${platform} asset hash matches upstream SHA256SUMS.txt`);
     assert.equal(record.platforms[platform]?.binary_sha256, entry.binarySha256, `${platform} binary hash recorded`);
   }
+  assert.equal(record.trivy.scope, "mcao-checkout-only", "scan record explicitly declares trivy scan scope");
+  assert.equal(typeof record.trivy.upstream_source_scanned, "boolean", "scan record declares whether upstream source was scanned");
   assert.equal(record.trivy.official_command_exit, 0, "trivy gate exited 0");
   assert.equal(record.trivy.results.HIGH, 0);
   assert.equal(record.trivy.results.CRITICAL, 0);

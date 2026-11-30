@@ -12,6 +12,8 @@ Scan record and packaging rules for **OMP** (`can1357/oh-my-pi`, MIT), the singl
 
 Staged path: `Contents/Resources/omp/omp` in the macOS `.app` bundle and `omp/omp.exe` in the Windows install folder. Staged as a Tauri bundle resource rather than `externalBin` so Tauri does not re-sign the binary and strip its upstream JIT entitlements (`com.apple.security.cs.allow-jit`, `com.apple.security.cs.allow-unsigned-executable-memory`, `com.apple.security.cs.disable-library-validation`).
 
+Trust policy: macOS `darwin-arm64` is verified by SHA-256, Developer ID signature (`VTLHGQC72S`), and required JIT entitlements. Windows `win-x64` upstream release assets are not Authenticode-signed, so staging verifies the pinned SHA-256 and fails closed on any tampered/invalid Authenticode status (requiring `Valid` + pinned signer only when `signerSubject` is set in `omp-pin.json`).
+
 ## Scan record
 
 <!-- scan-record:begin -->
@@ -35,6 +37,8 @@ Staged path: `Contents/Resources/omp/omp` in the macOS `.app` bundle and `omp/om
   },
   "trivy": {
     "version": "0.76.2",
+    "scope": "mcao-checkout-only",
+    "upstream_source_scanned": false,
     "scanned_at": "2026-11-30T15:30:00Z",
     "official_command_exit": 0,
     "results": {
@@ -52,5 +56,5 @@ Staged path: `Contents/Resources/omp/omp` in the macOS `.app` bundle and `omp/om
 
 1. Download `SHA256SUMS.txt` and `LICENSE` from the target `can1357/oh-my-pi` release tag into `apps/desktop/src-tauri/sidecars/omp/`.
 2. Update `apps/desktop/src-tauri/sidecars/omp/omp-pin.json` with the new version, tag, `checksumsSha256`, `licenseSha256`, and per-platform `archiveSha256` / `binarySha256`.
-3. Update the `scan-record` JSON block above after running `trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 .`.
+3. Update the `scan-record` JSON block above after running `trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 .` (note: this scans the MCAO checkout only; upstream OMP source/dependency scanning is tracked separately as `upstream_source_scanned`).
 4. Verify with `node --test apps/desktop/src-tauri/sidecars/omp/omp-sidecar.test.mjs` and `node apps/desktop/scripts/prepare-omp-sidecar.mjs --dest <empty dir>`.

@@ -22,8 +22,7 @@
       "triple": "x86_64-pc-windows-msvc",
       "archive": "omp-windows-x64.exe",
       "archiveSha256": "844fab3ddbb4666d7a4b69d778f4bc7f268267102738ee2030561561815ac23f",
-      "binarySha256": "844fab3ddbb4666d7a4b69d778f4bc7f268267102738ee2030561561815ac23f",
-      "signerSubject": "Can Boluk"
+      "binarySha256": "844fab3ddbb4666d7a4b69d778f4bc7f268267102738ee2030561561815ac23f"
     }
   }
 }

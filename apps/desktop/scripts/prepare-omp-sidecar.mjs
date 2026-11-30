@@ -48,20 +48,27 @@ function verifyOmpSignature(binary, entry) {
     return `codesign verified; team ${entry.signerTeamId}; JIT entitlements present`;
   }
   if (win) {
+    // Clear PSModulePath so Windows PowerShell does not load an incompatible PowerShell 7 security module.
+    const psEnv = { ...process.env, MCAO_OMP: binary };
+    delete psEnv.PSModulePath;
     const script =
       "$s = Get-AuthenticodeSignature -LiteralPath $env:MCAO_OMP; " +
       "[pscustomobject]@{ Status = [string]$s.Status; Subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress";
     const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
       encoding: "utf8",
-      env: { ...process.env, MCAO_OMP: binary },
+      env: psEnv,
     });
     if (result.status !== 0) fail(`Get-AuthenticodeSignature failed: ${result.stderr.trim()}`);
     const { Status, Subject } = JSON.parse(result.stdout);
-    if (Status !== "Valid" && Status !== "NotSigned") {
+    if (entry.signerSubject) {
+      if (Status !== "Valid") {
+        fail(`bundled omp.exe Authenticode status is ${Status}, expected Valid`);
+      }
+      if (!Subject.includes(entry.signerSubject)) {
+        fail(`bundled omp.exe signed by "${Subject}", expected "${entry.signerSubject}"`);
+      }
+    } else if (Status !== "Valid" && Status !== "NotSigned") {
       fail(`bundled omp.exe Authenticode status is ${Status}`);
-    }
-    if (Status === "Valid" && entry.signerSubject && !Subject.includes(entry.signerSubject)) {
-      fail(`bundled omp.exe signed by "${Subject}", expected "${entry.signerSubject}"`);
     }
     return `Authenticode ${Status}${Subject ? `; signer ${Subject}` : ""}`;
   }
@@ -90,11 +97,22 @@ const staged = join(destDir, `omp${exe}`);
 copyFileSync(rawBinary, staged);
 if (!win) chmodSync(staged, 0o755);
 
-const sigSummary = verifyOmpSignature(staged, entry);
+let sigSummary;
+try {
+  sigSummary = verifyOmpSignature(staged, entry);
+} catch (error) {
+  rmSync(staged, { force: true });
+  throw error;
+}
 
+// Minimal environment so release signing/notarization secrets never reach the version probe.
+const probeEnv = { OMP_NO_UPDATE_CHECK: "1" };
+for (const key of win ? ["SystemRoot", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "PATH"] : ["PATH", "HOME", "TMPDIR"]) {
+  if (process.env[key]) probeEnv[key] = process.env[key];
+}
 const version = spawnSync(staged, ["--version"], {
   encoding: "utf8",
-  env: { ...process.env, OMP_NO_UPDATE_CHECK: "1" },
+  env: probeEnv,
 });
 const reported = (version.stdout || "").trim();
 if (version.status !== 0 || !reported.includes(pin.version)) {
