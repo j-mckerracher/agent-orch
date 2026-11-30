@@ -1074,7 +1074,7 @@ function Conversation({
       <p role="status" aria-live="polite" className="ws-visually-hidden">
         {announced > 0 ? `${NEW_UPDATE_TEXT}${announced % 2 === 0 ? "\u00a0" : ""}` : ""}
       </p>
-      <ActionStatus action={questions.action} />
+      {questions.action.state.phase !== "idle" && <ActionStatus action={questions.action} />}
       <div aria-live="polite" className="ws-feedback">
         {notice && <p role="status">{notice}</p>}
         {error && (
