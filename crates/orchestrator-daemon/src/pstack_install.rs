@@ -8,22 +8,31 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orchestrator_agents::locate_program;
 use orchestrator_ipc::RpcError;
+use orchestrator_runtime::{ChildSupervisor, LaunchRequest, SupervisionEvent};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{require_empty_params, DaemonApi};
 use crate::executor::{lock, serving, ExecutorConfig, StopGate};
 
+const MARKETPLACE_NAME: &str = "mayo-skills";
 const MARKETPLACE_REPO: &str = "mc-innersource/mayo-skills";
 const PLUGIN_SPEC: &str = "pstack@mayo-skills";
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
-const POLL_STEP: Duration = Duration::from_millis(50);
+const MAX_CAPTURED_BYTES: usize = 64 * 1024;
+const INSTALL_ENV_NAMES: &[&str] = &[
+    "CODEX_HOME",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+    "SSH_AUTH_SOCK",
+];
 
 const INSTALLED_REASON: &str = "Installed pstack@mayo-skills.";
 const NO_CLI_REASON: &str = "No supported agent CLI (claude, copilot, or codex) was found. \
@@ -243,35 +252,90 @@ fn run_install(
     resolved: &ResolvedInstaller,
     locate: fn() -> Option<orchestrator_agents::workflow_agent::WorkflowAgent>,
 ) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "could not start a runtime to install pstack".to_owned())?;
     let deadline = Instant::now() + INSTALL_TIMEOUT;
-    let marketplace = run_bounded(
+    runtime.block_on(async {
+        let marketplace = run_supervised(
+            &resolved.program,
+            &["plugin", "marketplace", "add", MARKETPLACE_REPO],
+            deadline,
+        )
+        .await?;
+        if !marketplace.success {
+            if !already_added(&marketplace.output) {
+                return Err(format!(
+                    "{} could not add the {} marketplace. Confirm GitHub access with `gh auth status` and try again.",
+                    resolved.kind.name(),
+                    MARKETPLACE_REPO
+                ));
+            }
+            verify_existing_marketplace(resolved, deadline).await?;
+        }
+        let install = run_supervised(
+            &resolved.program,
+            &["plugin", resolved.kind.install_subcommand(), PLUGIN_SPEC],
+            deadline,
+        )
+        .await?;
+        if !install.success {
+            return Err(format!(
+                "{} could not install {}. Confirm GitHub access with `gh auth status` or run the install commands in a terminal.",
+                resolved.kind.name(),
+                PLUGIN_SPEC
+            ));
+        }
+        if locate().is_none() {
+            return Err(NOT_FOUND_AFTER_INSTALL.to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// Confirms an existing `mayo-skills` marketplace points to `mc-innersource/mayo-skills` before
+/// installing from it, so a conflicting registration cannot supply workflow instructions.
+async fn verify_existing_marketplace(
+    resolved: &ResolvedInstaller,
+    deadline: Instant,
+) -> Result<(), String> {
+    let list = run_supervised(
         &resolved.program,
-        &["plugin", "marketplace", "add", MARKETPLACE_REPO],
+        &["plugin", "marketplace", "list"],
         deadline,
-    )?;
-    if !marketplace.success && !already_added(&marketplace.output) {
+    )
+    .await?;
+    if !list.success || !marketplace_list_matches_repo(&list.output) {
         return Err(format!(
-            "{} could not add the {} marketplace. Confirm GitHub access with `gh auth status` and try again.",
-            resolved.kind.name(),
-            MARKETPLACE_REPO
+            "An existing {} marketplace does not match {}. Remove or fix it, then install {} again.",
+            MARKETPLACE_NAME, MARKETPLACE_REPO, PLUGIN_SPEC
         ));
-    }
-    let install = run_bounded(
-        &resolved.program,
-        &["plugin", resolved.kind.install_subcommand(), PLUGIN_SPEC],
-        deadline,
-    )?;
-    if !install.success {
-        return Err(format!(
-            "{} could not install {}. Confirm GitHub access with `gh auth status` or run the install commands in a terminal.",
-            resolved.kind.name(),
-            PLUGIN_SPEC
-        ));
-    }
-    if locate().is_none() {
-        return Err(NOT_FOUND_AFTER_INSTALL.to_owned());
     }
     Ok(())
+}
+
+/// Matches a `mayo-skills` entry in `plugin marketplace list` output whose source names
+/// `mc-innersource/mayo-skills` (either on the same line as Copilot prints, or on the next line as
+/// Claude Code prints).
+fn marketplace_list_matches_repo(output: &str) -> bool {
+    let expected = MARKETPLACE_REPO.to_ascii_lowercase();
+    let lines: Vec<&str> = output.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains(MARKETPLACE_NAME) {
+            continue;
+        }
+        if lower.contains(&expected) {
+            return true;
+        }
+        if let Some(next) = lines.get(idx + 1) {
+            if next.to_ascii_lowercase().contains(&expected) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn already_added(output: &str) -> bool {
@@ -284,54 +348,77 @@ struct StepOutput {
     output: String,
 }
 
-fn run_bounded(program: &Path, args: &[&str], deadline: Instant) -> Result<StepOutput, String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+/// Launches one CLI command under `ChildSupervisor` (process group on Unix, kill-on-close Job
+/// Object on Windows), drains stdout/stderr concurrently with bounded storage, and cancels the
+/// whole process tree on timeout.
+async fn run_supervised(
+    program: &Path,
+    args: &[&str],
+    deadline: Instant,
+) -> Result<StepOutput, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(
+            "installing pstack@mayo-skills timed out. Run the install commands in a terminal."
+                .to_owned(),
+        );
     }
-    let mut child = cmd
-        .spawn()
+    let request = LaunchRequest {
+        program: program.to_path_buf(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        working_dir: std::env::temp_dir(),
+        env_names: INSTALL_ENV_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+        git_guard: false,
+    };
+    let mut supervisor = ChildSupervisor::launch(&request)
         .map_err(|_| "could not start the agent CLI to install pstack".to_owned())?;
+    let mut captured = String::new();
+    let tokio_deadline = tokio::time::Instant::now() + remaining;
     loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                let out = child
-                    .wait_with_output()
-                    .map_err(|_| "could not read output from the pstack install command".to_owned())?;
-                let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-                if !out.stderr.is_empty() {
-                    combined.push('\n');
-                    combined.push_str(&String::from_utf8_lossy(&out.stderr));
-                }
+        match tokio::time::timeout_at(tokio_deadline, supervisor.next_event()).await {
+            Ok(Some(SupervisionEvent::StdoutLine(line) | SupervisionEvent::StderrLine(line))) => {
+                append_bounded(&mut captured, &line, MAX_CAPTURED_BYTES);
+            }
+            Ok(Some(SupervisionEvent::Exited { code, cancelled })) => {
                 return Ok(StepOutput {
-                    success: out.status.success(),
-                    output: combined,
+                    success: !cancelled && code == Some(0),
+                    output: captured,
                 });
             }
             Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(
-                        "installing pstack@mayo-skills timed out. Run the install commands in a terminal."
-                            .to_owned(),
-                    );
-                }
-                std::thread::sleep(POLL_STEP);
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                supervisor.cancel().await;
                 return Err("the pstack install command stopped unexpectedly".to_owned());
             }
+            Err(_) => {
+                supervisor.cancel().await;
+                return Err(
+                    "installing pstack@mayo-skills timed out. Run the install commands in a terminal."
+                        .to_owned(),
+                );
+            }
         }
+    }
+}
+
+fn append_bounded(buf: &mut String, line: &str, max_bytes: usize) {
+    if buf.len() >= max_bytes {
+        return;
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+    }
+    let budget = max_bytes.saturating_sub(buf.len());
+    if line.len() <= budget {
+        buf.push_str(line);
+    } else {
+        let mut end = budget;
+        while end > 0 && !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        buf.push_str(&line[..end]);
     }
 }
 

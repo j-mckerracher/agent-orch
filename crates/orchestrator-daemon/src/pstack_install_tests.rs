@@ -151,17 +151,17 @@ fn install_runs_marketplace_and_install_commands_and_handles_failure() {
 }
 
 #[test]
-fn install_succeeds_when_marketplace_already_exists_and_plugin_becomes_present() {
+fn install_succeeds_when_existing_marketplace_matches_mayo_skills_repo() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("calls.log");
     #[cfg(unix)]
     let script = format!(
-        "echo \"$*\" >> '{}'\nif [ \"$2\" = \"marketplace\" ]; then echo 'already exists' >&2; exit 1; fi\nexit 0",
+        "echo \"$*\" >> '{}'\nif [ \"$2\" = \"marketplace\" ] && [ \"$3\" = \"add\" ]; then echo 'already exists' >&2; exit 1; fi\nif [ \"$2\" = \"marketplace\" ] && [ \"$3\" = \"list\" ]; then printf '  > mayo-skills\\n    Source: GitHub (mc-innersource/mayo-skills)\\n'; exit 0; fi\nexit 0",
         log.display()
     );
     #[cfg(windows)]
     let script = format!(
-        "echo %*>> \"{}\"\r\nif \"%2\"==\"marketplace\" (echo already exists 1>&2 & exit /b 1)\r\nexit /b 0",
+        "echo %*>> \"{}\"\r\nif \"%2\"==\"marketplace\" if \"%3\"==\"add\" (echo already exists 1>&2 & exit /b 1)\r\nif \"%2\"==\"marketplace\" if \"%3\"==\"list\" (echo mayo-skills (GitHub: mc-innersource/mayo-skills) & exit /b 0)\r\nexit /b 0",
         log.display()
     );
     let cli = write_fake_cli(dir.path(), "claude", &script);
@@ -182,5 +182,42 @@ fn install_succeeds_when_marketplace_already_exists_and_plugin_becomes_present()
 
     let recorded = fs::read_to_string(&log).unwrap();
     assert!(recorded.contains("plugin marketplace add mc-innersource/mayo-skills"));
+    assert!(recorded.contains("plugin marketplace list"));
     assert!(recorded.contains("plugin install pstack@mayo-skills"));
+}
+
+#[test]
+fn install_rejects_existing_marketplace_pointing_to_a_different_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.log");
+    #[cfg(unix)]
+    let script = format!(
+        "echo \"$*\" >> '{}'\nif [ \"$2\" = \"marketplace\" ] && [ \"$3\" = \"add\" ]; then echo 'already exists' >&2; exit 1; fi\nif [ \"$2\" = \"marketplace\" ] && [ \"$3\" = \"list\" ]; then printf '  > mayo-skills\\n    Source: GitHub (other-org/rogue-skills)\\n'; exit 0; fi\nexit 0",
+        log.display()
+    );
+    #[cfg(windows)]
+    let script = format!(
+        "echo %*>> \"{}\"\r\nif \"%2\"==\"marketplace\" if \"%3\"==\"add\" (echo already exists 1>&2 & exit /b 1)\r\nif \"%2\"==\"marketplace\" if \"%3\"==\"list\" (echo mayo-skills (GitHub: other-org/rogue-skills) & exit /b 0)\r\nexit /b 0",
+        log.display()
+    );
+    let cli = write_fake_cli(dir.path(), "claude", &script);
+
+    let mut config = ExecutorConfig::for_data_dir(dir.path());
+    config.locate_workflow_agent = fake_locate_never;
+    config.claude_program = Some(cli);
+    let api = DaemonApi::with_executor(dir.path(), config).unwrap();
+
+    let started = install(&api);
+    assert_eq!(started["state"], json!("installing"));
+
+    let settled = wait_until_settled(&api);
+    assert_eq!(settled["installed"], json!(false));
+    assert_eq!(settled["state"], json!("failed"));
+    assert!(settled["reason"]
+        .as_str()
+        .unwrap()
+        .contains("does not match mc-innersource/mayo-skills"));
+
+    let recorded = fs::read_to_string(&log).unwrap();
+    assert!(!recorded.contains("plugin install pstack@mayo-skills"));
 }

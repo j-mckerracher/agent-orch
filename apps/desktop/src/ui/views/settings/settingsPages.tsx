@@ -63,6 +63,7 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "agents", label: "Workflow agent plugin (pstack)", keywords: "pstack mayo-skills plugin prerequisite install" },
   { page: "agents", label: "Installed adapters", keywords: "inventory resume interactive capabilities" },
   { page: "agents", label: "Work classes" },
+  { page: "limits", label: "Current machine load", keywords: "agent slots cpu memory gpu disk usage" },
   { page: "limits", label: "Machine load limits", keywords: "cpu memory disk busy percent" },
   { page: "limits", label: "Checks on running work", keywords: "supervision interval wake stuck" },
   { page: "limits", label: "Automatic replies", keywords: "wake replies per hour per day token budget" },

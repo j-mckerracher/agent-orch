@@ -51,14 +51,14 @@ describe("PstackPluginSection", () => {
     expect(screen.queryByRole("button", { name: /Install pstack plugin/i })).not.toBeInTheDocument();
   });
 
-  it("shows manual commands and installs when clicked, polling until installed", async () => {
+  it("shows manual commands for the detected installer and installs when clicked", async () => {
     const user = userEvent.setup();
     const fake = new FakeDaemon();
     let phase: "idle" | "installing" | "installed" = "idle";
     fake.stub("agents.pstack_status", (): PstackStatusRecord => ({
       installed: phase === "installed",
       state: phase,
-      installer: "claude",
+      installer: "codex",
       reason: phase === "installed" ? "Installed pstack@mayo-skills." : null,
       updated_at_ms: null,
     }));
@@ -70,7 +70,7 @@ describe("PstackPluginSection", () => {
       return {
         installed: false,
         state: "installing",
-        installer: "claude",
+        installer: "codex",
         reason: null,
         updated_at_ms: null,
       };
@@ -78,11 +78,33 @@ describe("PstackPluginSection", () => {
 
     await mountWithDaemon(fake);
     expect(await screen.findByText("Not installed")).toBeInTheDocument();
-    expect(screen.getByText(/claude plugin install pstack@mayo-skills/)).toBeInTheDocument();
+    expect(screen.getByText(/codex plugin marketplace add mc-innersource\/mayo-skills/)).toBeInTheDocument();
+    expect(screen.getByText(/codex plugin add pstack@mayo-skills/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Install pstack plugin" }));
     expect(await screen.findByText("Installed")).toBeInTheDocument();
     expect(fake.callsTo("agents.pstack_install")).toHaveLength(1);
+  });
+
+  it("refreshes status after a manual terminal install or polling error", async () => {
+    const user = userEvent.setup();
+    const fake = new FakeDaemon();
+    let installed = false;
+    fake.stub("agents.pstack_status", (): PstackStatusRecord => ({
+      installed,
+      state: installed ? "installed" : "idle",
+      installer: "copilot",
+      reason: null,
+      updated_at_ms: null,
+    }));
+
+    await mountWithDaemon(fake);
+    expect(await screen.findByText("Not installed")).toBeInTheDocument();
+    expect(screen.getByText(/copilot plugin install pstack@mayo-skills/)).toBeInTheDocument();
+
+    installed = true;
+    await user.click(screen.getByRole("button", { name: "Refresh status" }));
+    expect(await screen.findByText("Installed")).toBeInTheDocument();
   });
 
   it("displays daemon failure reason and disables install when no CLI is found", async () => {

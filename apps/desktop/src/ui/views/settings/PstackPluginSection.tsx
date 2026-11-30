@@ -12,10 +12,14 @@ import type { SettingsModel } from "./useSettings";
 
 const POLL_INTERVAL_MS = 2000;
 
-const MANUAL_INSTALL_COMMANDS = [
-  "claude plugin marketplace add mc-innersource/mayo-skills",
-  "claude plugin install pstack@mayo-skills",
-].join("\n");
+function manualInstallCommands(installer: PstackStatusRecord["installer"]): string {
+  const cli = installer ?? "claude";
+  const subcommand = cli === "codex" ? "add" : "install";
+  return [
+    `${cli} plugin marketplace add mc-innersource/mayo-skills`,
+    `${cli} plugin ${subcommand} pstack@mayo-skills`,
+  ].join("\n");
+}
 
 function statusBadge(record: PstackStatusRecord): { tone: Tone; text: string } {
   if (record.state === "installing") return { tone: "info", text: "Installing…" };
@@ -82,12 +86,20 @@ export function PstackPluginSection({
   const locked = snap.approver === false;
   const installing = busy || record?.state === "installing";
   const canInstall = !locked && !installing && record !== null && !record.installed && record.installer !== null;
+  const commands = manualInstallCommands(record?.installer ?? null);
 
   return (
     <section aria-labelledby={headingId} className="settings-section" data-testid="pstack-plugin-section">
       <div className="settings-row">
         <h3 id={headingId}>Workflow agent plugin (pstack)</h3>
         {badge && <Pill tone={badge.tone}>{badge.text}</Pill>}
+        <Button
+          type="button"
+          disabled={busy}
+          onClick={() => void track(() => connection.api().agentsPstackStatus(), "Checking pstack workflow agent plugin")}
+        >
+          Refresh status
+        </Button>
       </div>
 
       {record?.installed ? (
@@ -100,7 +112,7 @@ export function PstackPluginSection({
             Task attempts cannot start until <code>pstack@mayo-skills</code> is installed. Install it here or run these commands in a terminal:
           </p>
           <pre className="settings-code">
-            <code>{MANUAL_INSTALL_COMMANDS}</code>
+            <code>{commands}</code>
           </pre>
           {record && !record.installed && (
             <div className="settings-actions">

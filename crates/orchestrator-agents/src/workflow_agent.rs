@@ -27,15 +27,23 @@ pub struct WorkflowAgent {
 /// The installed pstack plugin, or `None` when it is not installed.
 pub fn locate() -> Option<WorkflowAgent> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    locate_in(Path::new(&home))
+    let codex_home = std::env::var_os("CODEX_HOME").filter(|value| !value.is_empty());
+    locate_with(Path::new(&home), codex_home.as_deref().map(Path::new))
+}
+#[cfg(test)]
+fn locate_in(home: &Path) -> Option<WorkflowAgent> {
+    locate_with(home, None)
 }
 
-fn locate_in(home: &Path) -> Option<WorkflowAgent> {
+fn locate_with(home: &Path, codex_home: Option<&Path>) -> Option<WorkflowAgent> {
+    let codex_cache = codex_home
+        .map(|root| root.join("plugins/cache/mayo-skills/pstack"))
+        .unwrap_or_else(|| home.join(CODEX_CACHE_DIR));
     installed_dirs(home)
         .into_iter()
-        .chain(cached_dirs(home, CLAUDE_CACHE_DIR))
+        .chain(cached_dirs_in(&home.join(CLAUDE_CACHE_DIR)))
         .chain(std::iter::once(home.join(COPILOT_INSTALLED_DIR)))
-        .chain(cached_dirs(home, CODEX_CACHE_DIR))
+        .chain(cached_dirs_in(&codex_cache))
         .find_map(|dir| plugin_at(&dir))
 }
 
@@ -57,9 +65,9 @@ fn installed_dirs(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Cached pstack versions under `rel_dir`, highest first. Compared numerically, so 0.10.0 beats 0.9.0.
-fn cached_dirs(home: &Path, rel_dir: &str) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(home.join(rel_dir)) else {
+/// Cached pstack versions under `cache_dir`, highest first. Compared numerically, so 0.10.0 beats 0.9.0.
+fn cached_dirs_in(cache_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
         return Vec::new();
     };
     let mut versions: Vec<(Vec<u64>, PathBuf)> = entries
@@ -191,6 +199,19 @@ mod tests {
         assert_eq!(
             locate_in(codex_home.path()).unwrap().plugin_dir,
             codex_cache.join("0.4.0")
+        );
+
+        let empty_home = tempfile::tempdir().unwrap();
+        let custom_codex = tempfile::tempdir().unwrap();
+        let custom_cache = custom_codex
+            .path()
+            .join("plugins/cache/mayo-skills/pstack");
+        write_plugin(&custom_cache.join("0.5.0"));
+        assert_eq!(
+            locate_with(empty_home.path(), Some(custom_codex.path()))
+                .unwrap()
+                .plugin_dir,
+            custom_cache.join("0.5.0")
         );
     }
 
