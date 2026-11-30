@@ -1849,8 +1849,8 @@ fn a_held_pending_receipt_waits_out_its_cooldown_before_the_host_is_read_again()
     assert!(pr.api.create_pull_request(TASK, &approval).is_err());
     assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
     write_sink_config(&pr, true, true);
-
-    pr.api.pr_create_pending();
+    let config = siem_export::load_config(pr._data.path()).unwrap().unwrap();
+    let _exporter = Exporter::new(pr.api.store.clone(), config).unwrap();
     let host_reads = |p: &Pr| {
         p.github
             .calls()
@@ -1864,6 +1864,21 @@ fn a_held_pending_receipt_waits_out_its_cooldown_before_the_host_is_read_again()
             })
             .count()
     };
+
+    // The hold begins during the first host lookup: an unreadable `required` makes the commit check refuse.
+    let before = host_reads(&pr);
+    let config_path = pr._data.path().join(CONFIG_FILE);
+    pr.github.on_next_find_by_branch(move || {
+        fs::write(&config_path, r#"{"enabled": true, "required": "maybe"}"#)
+            .expect("hold the sink");
+    });
+    pr.api.pr_create_pending();
+    // The first tick reads the host twice, a find and a view, and then holds at the commit point.
+    assert_eq!(host_reads(&pr), before + 2);
+    assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
+
+    // Release before the later ticks, so the outer sink guard passes and only the cooldown can suppress them.
+    write_sink_config(&pr, true, true);
     let first = host_reads(&pr);
     pr.api.pr_create_pending();
     pr.api.pr_create_pending();
