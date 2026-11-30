@@ -1558,6 +1558,17 @@ impl DaemonApi {
         let autonomous = approver == AUTONOMOUS_ACTOR;
         // No user watched a grant's or the orchestrator's own approval: it runs unattended.
         let unattended = autonomous || grant_id.is_some();
+        if unattended {
+            if self
+                .store
+                .orchestrator_settings()
+                .map_err(map_store_error)?
+                .work_paused
+            {
+                // Leave the approved proposal deferred until work resumes.
+                return Ok(());
+            }
+        }
         if autonomous {
             if let Some(code) = self.autonomous_refusal(proposal)? {
                 return self.fail_autonomous(proposal, code);

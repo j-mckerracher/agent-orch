@@ -124,6 +124,7 @@ impl Fixture {
             copilot_sign_in: Default::default(),
             compatibility: Default::default(),
             limits: WorkerLimits::default(),
+            work_pause_gate: Arc::default(),
             treehouse_pools: Vec::new(),
             admission: Default::default(),
             poll: Duration::from_millis(25),
@@ -1092,6 +1093,62 @@ fn opening_the_load_gate_starts_a_queued_task_without_waiting_for_the_poll() {
 
     wait_state(&api, &queued, "Running");
     fs::write(&release, "go").unwrap();
+    wait_state(&api, &queued, "Succeeded");
+    api.shutdown();
+}
+
+#[test]
+fn work_paused_holds_queued_tasks_refuses_force_start_and_resumes_promptly_on_unpause() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    // Long poll interval proves resuming via settings.set wakes the executor immediately.
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), |config| {
+        config.poll = Duration::from_secs(60);
+    });
+    let running = fixture.submit(&api, "pause-running", 0);
+    wait_state(&api, &running, "Running");
+
+    // Pause work via settings.set.
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "pause-1", "work_paused": true}),
+    )
+    .unwrap();
+
+    let queued = fixture.submit(&api, "pause-queued", 0);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(task(&api, &queued)["state"], "Queued");
+    assert_eq!(task(&api, &running)["state"], "Running");
+
+    // queue.snapshot reports work_paused detail and tasks.force_start is refused while paused.
+    let snap = api.dispatch("queue.snapshot", Value::Null).unwrap();
+    let entry = snap["queued"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["task_id"] == queued)
+        .unwrap();
+    assert_eq!(entry["waiting_detail"], "work_paused");
+    assert_eq!(
+        api.dispatch(
+            "tasks.force_start",
+            json!({"task_id": queued, "idempotency_key": "force-while-paused"}),
+        ),
+        Err(RpcError::Conflict)
+    );
+
+    // The already-running task finishes while work stays paused; the queued task still waits.
+    fs::write(&release, "go").unwrap();
+    wait_state(&api, &running, "Succeeded");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(task(&api, &queued)["state"], "Queued");
+
+    // Resume work via settings.set: executor wakes promptly without waiting for the 60s poll.
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "resume-1", "work_paused": false}),
+    )
+    .unwrap();
     wait_state(&api, &queued, "Succeeded");
     api.shutdown();
 }

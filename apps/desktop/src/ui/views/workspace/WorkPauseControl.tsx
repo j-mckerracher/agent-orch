@@ -32,7 +32,7 @@ export function WorkPauseControl() {
   const [nonce, setNonce] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<DaemonError | null>(null);
-  const [overridePaused, setOverridePaused] = useState<boolean | null>(null);
+  const [overrideState, setOverrideState] = useState<{ paused: boolean; nonce: number } | null>(null);
 
   const loaded = useSurface(
     () =>
@@ -44,13 +44,19 @@ export function WorkPauseControl() {
     supported ? { pollMs: WORK_PAUSE_POLL_MS } : undefined,
   );
   const result = useRetained(loaded, "workspace-work-pause");
-  const serverPaused = supported && result.status === "ok" ? result.data.workPaused : undefined;
 
+  // Clear the optimistic override as soon as a fresh (non-retained) read settles for or after the mutation's refresh,
+  // even if another client changed the value back or the read failed.
   useEffect(() => {
-    if (overridePaused !== null && serverPaused === overridePaused) setOverridePaused(null);
-  }, [overridePaused, serverPaused]);
+    if (overrideState !== null && loaded.status !== "loading" && nonce >= overrideState.nonce) {
+      setOverrideState(null);
+    }
+  }, [overrideState, loaded, nonce]);
 
-  const effectivePaused = overridePaused ?? serverPaused;
+  const readFailed = supported && loaded.status !== "loading" && loaded.status !== "ok";
+  const unsupportedByDaemon = supported && !readFailed && result.status === "ok" && result.data.workPaused === undefined;
+  const serverPaused = supported && !readFailed && result.status === "ok" ? result.data.workPaused : undefined;
+  const effectivePaused = readFailed ? undefined : (overrideState?.paused ?? serverPaused);
   const state = workAssignmentStateOf(effectivePaused);
 
   const toggle = useCallback(async () => {
@@ -60,39 +66,47 @@ export function WorkPauseControl() {
     setError(null);
     try {
       const receipt = await source.setGroups({ workPaused: nextPaused });
-      if (typeof receipt.snapshot.workPaused === "boolean") setOverridePaused(receipt.snapshot.workPaused);
-      else setOverridePaused(nextPaused);
-      setNonce((value) => value + 1);
+      const nextNonce = nonce + 1;
+      setOverrideState({
+        paused: typeof receipt.snapshot.workPaused === "boolean" ? receipt.snapshot.workPaused : nextPaused,
+        nonce: nextNonce,
+      });
+      setNonce(nextNonce);
     } catch (thrown) {
       setError(asDaemonError(thrown));
     } finally {
       setPending(false);
     }
-  }, [pending, canChange, state, source]);
+  }, [pending, canChange, state, source, nonce]);
 
-  if (!supported || state === "unknown") return null;
+  if (!supported || unsupportedByDaemon || (!readFailed && result.status === "loading" && overrideState === null)) {
+    return null;
+  }
 
   const paused = state === "paused";
+  const unknown = state === "unknown";
   const label = paused ? "Resume Work" : "Pause Work";
-  const statusText = paused ? "Work paused" : "Work running";
+  const statusText = unknown ? "Work status unknown" : paused ? "Work paused" : "Work running";
+  const statusLabel = unknown ? "Work status: unknown" : paused ? "Work status: paused" : "Work status: running";
+  const statusTone = unknown ? "neutral" : paused ? "warn" : "ok";
+  const buttonDisabled = !canChange || unknown;
+  const disabledTitle = unknown
+    ? "Work status could not be read from the daemon."
+    : canChange
+      ? undefined
+      : "Only an approver session connected to the daemon can change this.";
 
   return (
     <div className="ws-work-pause" data-work-state={state}>
-      <Pill
-        tone={paused ? "warn" : "ok"}
-        role="status"
-        aria-live="polite"
-        aria-label={paused ? "Work status: paused" : "Work status: running"}
-      >
+      <Pill tone={statusTone} role="status" aria-live="polite" aria-label={statusLabel}>
         {statusText}
       </Pill>
       <Button
         variant={paused ? "primary" : "secondary"}
         className="ws-work-pause-btn"
         pending={pending}
-        disabled={!canChange}
-        aria-pressed={paused}
-        title={canChange ? undefined : "Only an approver session connected to the daemon can change this."}
+        disabled={buttonDisabled}
+        title={disabledTitle}
         onClick={() => void toggle()}
       >
         {label}

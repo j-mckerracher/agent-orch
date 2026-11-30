@@ -103,6 +103,13 @@ struct Touched {
     workstreams: BTreeSet<String>,
 }
 
+/// Result of attempting to match a single pending proposal against standing grants.
+enum TryDecision {
+    Approved,
+    NotMatched,
+    Paused,
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -172,6 +179,15 @@ impl DaemonApi {
         wake.notify_all();
         let _ = handle.thread.join();
     }
+    /// Wakes the matcher thread immediately (for example after work resumes).
+    pub(super) fn poke_grant_matcher(&self) {
+        if let Some(handle) = lock(&self.grant_matcher).as_ref() {
+            let (flag, wake) = &*handle.stop;
+            lock(flag).poked = true;
+            wake.notify_all();
+        }
+    }
+
 
     /// One pass at `now_ms`.
     ///
@@ -216,7 +232,7 @@ impl DaemonApi {
             // A proposal whose try failed on the store stays untried and is tried again, up to
             // `MAX_TRY_FAILURES` times in a row; then it is marked tried so it cannot starve
             // newer ones, and falls back to the user's card.
-            let Ok(approved) = self.try_match(&proposal, sequence, &grants, now_ms) else {
+            let Ok(decision) = self.try_match(&proposal, sequence, &grants, now_ms) else {
                 self.config.diagnostics.warn(LOG, "grant_try_failed", &[]);
                 if lock(&self.grant_try_state).failed_for_good(&proposal.id) {
                     self.config.diagnostics.warn(LOG, "grant_try_given_up", &[]);
@@ -226,9 +242,13 @@ impl DaemonApi {
                 }
                 continue;
             };
+            if matches!(decision, TryDecision::Paused) {
+                // Leave the proposal untried so it remains eligible once work resumes.
+                return report;
+            }
             lock(&self.grant_try_state).failures.remove(&proposal.id);
             report.tried += 1;
-            report.approved += usize::from(approved);
+            report.approved += usize::from(matches!(decision, TryDecision::Approved));
             if self.store.mark_grant_tried(&proposal.id).is_err() {
                 self.config.diagnostics.warn(LOG, "grant_mark_failed", &[]);
             }
@@ -237,7 +257,8 @@ impl DaemonApi {
     }
 
     fn reconcile_grant_approvals(&self, now_ms: u64, report: &mut MatchReport) {
-        let approved = match self.store.approved_by_grant() {
+        // Reconcile both grant-approved and autonomous-approved proposals left approved after a crash or pause.
+        let approved = match self.store.approved_action_proposals() {
             Ok(approved) => approved,
             Err(_) => {
                 self.config
@@ -246,8 +267,15 @@ impl DaemonApi {
                 return;
             }
         };
-        for (proposal, _grant_id) in approved {
+        for proposal in approved {
             let held = lock(&self.idempotency_gate);
+            if self
+                .store
+                .orchestrator_settings()
+                .is_ok_and(|settings| settings.work_paused)
+            {
+                return;
+            }
             // Read again under the gate: a run that finished since the list was read is done.
             let current = match self.store.action_proposal(&proposal.id) {
                 Ok(Some(current)) if current.state == ProposalState::Approved => current,
@@ -259,6 +287,15 @@ impl DaemonApi {
                     continue;
                 }
             };
+            let approver = self
+                .store
+                .proposal_approver(&current.id)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if approver != super::authority::AUTONOMOUS_ACTOR && !approver.starts_with("grant:") {
+                continue;
+            }
             match self.execute_locked_at(&held, &current, now_ms) {
                 Ok(()) => report.reconciled += 1,
                 Err(_) => self
@@ -277,7 +314,7 @@ impl DaemonApi {
         creation_sequence: i64,
         grants: &[StandingGrant],
         now_ms: u64,
-    ) -> Result<bool, ()> {
+    ) -> Result<TryDecision, ()> {
         if lock(&self.grant_try_state).forced_error(&proposal.id) {
             return Err(());
         }
@@ -285,7 +322,7 @@ impl DaemonApi {
             || proposal.denial.is_some()
             || proposal.depends_on.is_some()
         {
-            return Ok(false);
+            return Ok(TryDecision::NotMatched);
         }
         // Only a turn whose level may propose actions carries a proposal a grant may approve.
         let turn = self
@@ -296,21 +333,21 @@ impl DaemonApi {
             .and_then(|turn| turn.permission_level)
             .is_some_and(super::conversation_runtime::level_may_propose_actions)
         {
-            return Ok(false);
+            return Ok(TryDecision::NotMatched);
         }
         if check_kind(proposal.kind).is_err() {
-            return Ok(false);
+            return Ok(TryDecision::NotMatched);
         }
         let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
-            return Ok(false);
+            return Ok(TryDecision::NotMatched);
         };
         let policy = self.unattended_policy().map_err(|_| ())?;
         if !delivery_stays_in_the_envelope(&action, policy) || needs_the_user_card(&action, policy)
         {
-            return Ok(false);
+            return Ok(TryDecision::NotMatched);
         }
         let Some(touched) = self.touched(&action)? else {
-            return Ok(false);
+            return Ok(TryDecision::NotMatched);
         };
         let mut candidates = Vec::new();
         for grant in grants {
@@ -331,11 +368,19 @@ impl DaemonApi {
             )
         });
         let Some(first) = candidates.first() else {
-            return Ok(false);
+            return Ok(TryDecision::NotMatched);
         };
 
         // Claim and run under one hold of the gate, as a user approval does.
         let held = lock(&self.idempotency_gate);
+        if self
+            .store
+            .orchestrator_settings()
+            .map_err(|_| ())?
+            .work_paused
+        {
+            return Ok(TryDecision::Paused);
+        }
         // The re-check an approval makes, before any use is spent. A refusal ends the card as it
         // would for a user: `failed` with `action_denied`, and no grant approved it.
         let denial = match self.recheck_task_denial(proposal).map_err(|_| ())? {
@@ -348,7 +393,9 @@ impl DaemonApi {
                 .store
                 .deny_action_proposal(&proposal.id, denial.as_str(), &actor)
             {
-                Ok(_) | Err(ResolveError::NotPending(_) | ResolveError::NotFound) => Ok(false),
+                Ok(_) | Err(ResolveError::NotPending(_) | ResolveError::NotFound) => {
+                    Ok(TryDecision::NotMatched)
+                }
                 Err(_) => Err(()),
             };
         }
@@ -366,16 +413,16 @@ impl DaemonApi {
                             .diagnostics
                             .warn(LOG, "grant_execute_failed", &[]);
                     }
-                    return Ok(true);
+                    return Ok(TryDecision::Approved);
                 }
                 // This grant cannot take the use. The next one may.
                 Err(GrantClaimError::Grant(_)) => continue,
                 Err(GrantClaimError::Proposal(ResolveError::Store(_))) => return Err(()),
                 // A user decided first, or the proposal changed: nothing to approve.
-                Err(_) => return Ok(false),
+                Err(_) => return Ok(TryDecision::NotMatched),
             }
         }
-        Ok(false)
+        Ok(TryDecision::NotMatched)
     }
 
     /// What `action` writes, as project codes and workstream ids. `None` for an action no grant

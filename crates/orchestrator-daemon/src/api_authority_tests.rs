@@ -955,6 +955,19 @@ fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_i
     let code = project_code(ALPHA);
     let target = ConversationTarget::Global;
 
+    // Create a matching standing grant BEFORE the proposal so its proposal floor covers the card.
+    call(
+        &api,
+        "grants.create",
+        json!({
+            "scope": {"kind": "project", "id": code},
+            "kinds": ["task.propose"],
+            "token_budget": 5000,
+            "idempotency_key": "pause-grant-1",
+        }),
+    )
+    .unwrap();
+
     api.store
         .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
             autonomous_actions: Some(true),
@@ -984,18 +997,28 @@ fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_i
     assert_eq!(api.run_autonomous("pause-turn-1", &ids, now_ms), 0);
     assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
 
-    // 3. Standing-grant matching also stops while work is paused.
+    // 3. Standing-grant matching also stops while work is paused, leaving the card untried.
     let report = api.grant_matcher_tick(now_ms);
     assert_eq!(report.approved, 0);
+    assert_eq!(report.tried, 0);
     assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
 
-    // 4. Restart-time autonomous refusal fails with work_paused.
+    // 4. An already-approved autonomous proposal is deferred (not failed) while paused,
+    // and executes once work resumes.
     let approved = api
         .store
         .approve_action_proposal(&ids[0], AUTONOMOUS_ACTOR)
         .unwrap();
-    assert_eq!(
-        api.autonomous_refusal(&approved).unwrap(),
-        Some("work_paused")
-    );
+    api.reconcile_actions();
+    assert_eq!(proposal(&api, &approved.id).state, ProposalState::Approved);
+
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            work_paused: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let resumed = api.grant_matcher_tick(now_ms);
+    assert_eq!(resumed.reconciled, 1);
+    assert_eq!(proposal(&api, &approved.id).state, ProposalState::Executed);
 }

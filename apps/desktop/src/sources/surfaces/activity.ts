@@ -194,6 +194,9 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
         case "dispatch_blocked":
           return wait("unknown", "Restart gate blocking launches", "The daemon's restart gate is blocking all launches.",
             "Check the daemon log for recovery_gate_blocked and resolve the reported recovery issue. The daemon checks again automatically; do not resubmit the task.");
+        case "work_paused":
+          return wait("unknown", "Work paused", "Work assignment is paused by the user.",
+            "Resume work from the Workspace header when you are ready for agents to start queued tasks.");
         case "not_queued":
           return wait("unknown", "No longer queued", "The daemon no longer lists this task as queued.",
             "Refresh task status to see its current state.");

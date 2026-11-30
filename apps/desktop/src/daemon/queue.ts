@@ -27,7 +27,7 @@ export interface QueueQueuedEntry {
   /** `dependency | global_cap | project_cap | approval | decision | load | other`; kept a string so new values degrade. */
   waiting_reason: string;
   waiting_on: string | null;
-  /** For `other`: `worktree_owned | dispatch_pending | dispatch_blocked | not_queued`. */
+  /** For `other`: `worktree_owned | dispatch_pending | dispatch_blocked | work_paused | not_queued`. */
   waiting_detail: string | null;
   /** Sent with `waiting_reason: "load"` only (DPES-1105): the meter that holds new starts back. */
   load?: QueueLoadWait;

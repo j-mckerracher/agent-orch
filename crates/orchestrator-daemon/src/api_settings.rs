@@ -632,7 +632,14 @@ impl DaemonApi {
                     };
                     fields.push(("orchestrator_rules", change));
                 }
-                let saved = self.store.update_orchestrator_settings(&patch);
+                let saved = {
+                    let _pause = self
+                        .config
+                        .work_pause_gate
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    self.store.update_orchestrator_settings(&patch)
+                };
                 // The default agent may have changed: its cached selection goes, and a wake
                 // pause on the old agent lifts.
                 if saved.is_ok() && request.dispatch_defaults.is_some() {
@@ -643,6 +650,7 @@ impl DaemonApi {
                 }
                 if saved.is_ok() && request.work_paused == Some(false) {
                     self.wake_executor();
+                    self.poke_grant_matcher();
                 }
                 self.finish(saved, request.load.is_some(), &fields)
             },

@@ -74,19 +74,19 @@ describe("Workspace Pause Work control", () => {
     const status = await screen.findByRole("status", { name: "Work status: running" });
     expect(status).toHaveTextContent("Work running");
     const pauseButton = screen.getByRole("button", { name: "Pause Work" });
-    expect(pauseButton).toHaveAttribute("aria-pressed", "false");
+    expect(pauseButton).not.toHaveAttribute("aria-pressed");
 
     await user.click(pauseButton);
 
     await waitFor(() => expect(screen.getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
     const resumeButton = screen.getByRole("button", { name: "Resume Work" });
-    expect(resumeButton).toHaveAttribute("aria-pressed", "true");
+    expect(resumeButton).not.toHaveAttribute("aria-pressed");
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({ work_paused: true });
 
     await user.click(resumeButton);
 
     await waitFor(() => expect(screen.getByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running"));
-    expect(screen.getByRole("button", { name: "Pause Work" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Pause Work" })).not.toHaveAttribute("aria-pressed");
     expect(fake.callsTo("settings.set")[1]?.params).toMatchObject({ work_paused: false });
   });
 
@@ -96,6 +96,18 @@ describe("Workspace Pause Work control", () => {
 
     const status = await screen.findByRole("status", { name: "Work status: paused" });
     expect(status).toHaveTextContent("Work paused");
-    expect(screen.getByRole("button", { name: "Resume Work" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Resume Work" })).not.toHaveAttribute("aria-pressed");
+  });
+
+  it("shows unknown status and disables the button when settings.get fails", async () => {
+    const fake = populate(new FakeDaemon());
+    stubConversation(fake, "completed");
+    fake.stub("monitoring.get", { authority: "none", mode: "on", paused: [], unseen: [], epoch: "e1" });
+    fake.failNext("settings.get", { code: -32603, message: "internal" }, 5);
+    await mountWorkspace(fake);
+
+    const status = await screen.findByRole("status", { name: "Work status: unknown" });
+    expect(status).toHaveTextContent("Work status unknown");
+    expect(screen.getByRole("button", { name: "Pause Work" })).toBeDisabled();
   });
 });

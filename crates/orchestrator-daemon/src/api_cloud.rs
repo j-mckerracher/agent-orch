@@ -697,21 +697,35 @@ impl DaemonApi {
         }
         // The fast refusal, in the protocol's order. The claim below decides the room again, under the lock.
         self.cloud_run_room()?;
-        // Held until this call returns, on every path. The run room and the upload bound are decided under one
-        // lock, so a refused take holds nothing and two paths cannot both take the last free run slot.
-        let _claim = UploadClaim::take_upload(
-            &self.config.cloud_uploads,
-            &self.store,
-            self.config.cloud_caps.max_concurrent,
-            task_id,
-        )
-        .map_err(LaunchFailure::into_rpc)?;
+        // Held until this call returns, on every path. The run room, upload bound, and work_paused are decided
+        // together under the pause and uploads locks so a concurrent pause stops new cloud runs while replays still succeed.
+        let _claim = {
+            let _pause = self
+                .config
+                .work_pause_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self
+                .store
+                .orchestrator_settings()
+                .map_err(map_store_error)?
+                .work_paused
+            {
+                return Err(RpcError::Conflict);
+            }
+            UploadClaim::take_upload(
+                &self.config.cloud_uploads,
+                &self.store,
+                self.config.cloud_caps.max_concurrent,
+                task_id,
+            )
+            .map_err(LaunchFailure::into_rpc)?
+        };
         // A worker may have started the run between the first check and the claim: decide on the record now.
         let task = self.task_for_submit(task_id)?;
         if let Some(receipt) = self.replay_or_refuse(&task, supplied)? {
             return Ok(receipt);
         }
-        // The stored id is the one the run uses. A caller's id that differs from it is refused, never replaced.
         let candidate = supplied.map_or_else(submit::new_request_id, str::to_owned);
         let request_uuid = self
             .store
@@ -983,12 +997,23 @@ pub(super) fn start_cloud_upload(
     task_id: &str,
     spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
 ) -> Result<Option<JoinHandle<()>>, LaunchFailure> {
-    let claim = UploadClaim::take_upload(
-        &config.cloud_uploads,
-        store,
-        config.cloud_caps.max_concurrent,
-        task_id,
-    )?;
+    let claim = {
+        let _pause = config
+            .work_pause_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match store.orchestrator_settings() {
+            Ok(settings) if settings.work_paused => return Ok(None),
+            Ok(_) => {}
+            Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
+        }
+        UploadClaim::take_upload(
+            &config.cloud_uploads,
+            store,
+            config.cloud_caps.max_concurrent,
+            task_id,
+        )?
+    };
     let worker_store = Arc::clone(store);
     let worker_config = config.clone();
     let work = Box::new(move || {

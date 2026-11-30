@@ -256,6 +256,7 @@ fn withheld_start_authorization_waits_for_approval() {
             SchedulerLimits::default(),
             None,
             false,
+            false,
             StartGate::Open,
             &deny_held,
         )
@@ -283,6 +284,7 @@ fn restart_gate_marks_startable_tasks_as_blocked() {
             SchedulerLimits::default(),
             None,
             true,
+            false,
             StartGate::Open,
             &|_: &str, _: &str| true,
         )
@@ -392,6 +394,7 @@ fn build(reading: &super::queue::Reading, cursor: Option<&str>, dispatch_blocked
             SchedulerLimits::default(),
             cursor,
             dispatch_blocked,
+            false,
             StartGate::Open,
             &|_: &str, _: &str| true,
         )
