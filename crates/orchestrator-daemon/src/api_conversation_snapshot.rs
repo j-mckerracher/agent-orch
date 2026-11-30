@@ -68,8 +68,11 @@ const RANK_PROJECTS: u8 = 2;
 const RANK_MODELS: u8 = RANK_PROJECTS;
 const RANK_WORKSTREAMS: u8 = 3;
 const RANK_OPEN_TASKS: u8 = 4;
-/// Proposals of this conversation, cut first when the snapshot is full.
-const RANK_PROPOSALS: u8 = 5;
+/// Proposals of this conversation, kept ahead of the project and task lists so the agent sees
+/// denied or rejected proposals even when many projects are registered.
+const RANK_PROPOSALS: u8 = 1;
+/// Coordinator reports, cut after open tasks so they cannot crowd out projects or preferences.
+const RANK_COORDINATOR_REPORTS: u8 = 5;
 /// Scout reports, cut after every list above.
 const RANK_REPORTS: u8 = 6;
 /// Pull requests listed in the snapshot (DPES-1105 phase 4c), cut with the reports.
@@ -450,7 +453,7 @@ fn coordinators(store: &SqliteStore) -> Vec<Block> {
                 .to_owned(),
             total: report_lines.len(),
             items: report_lines,
-            rank: RANK_PROPOSALS,
+            rank: RANK_COORDINATOR_REPORTS,
         });
     }
     blocks
@@ -2996,5 +2999,64 @@ mod tests {
             &open_load(),
         );
         assert!(!coord.contains("pending_attention"), "{coord}");
+    }
+
+    #[test]
+    fn denied_proposals_survive_when_projects_and_preferences_fill_the_snapshot() {
+        let (_directory, store) = store();
+        for i in 0..150 {
+            make_project(
+                &store,
+                &format!("/work/repo-{i:03}"),
+                &format!("/work/repo-{i:03}"),
+                json!({}),
+            );
+        }
+        let pref_text = "word ".repeat(35);
+        let pref_entries: Vec<(String, String)> = (0..10)
+            .map(|i| (format!("pref-{i:02}"), pref_text.clone()))
+            .collect();
+        let pref_refs: Vec<(&str, &str)> = pref_entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        set_memory(&store, MemoryKind::Preference, &MemoryScope::Global, &pref_refs);
+        for i in 0..20 {
+            make_task_in(
+                &store,
+                "/work/repo-000",
+                &format!("t-{i:02}"),
+                &format!("open task {i} {}", "x".repeat(70)),
+            );
+        }
+        let code = crate::api::project_code("/work/repo-000");
+        let target = ConversationTarget::Global;
+        store
+            .begin_conversation_turn(&target, "t1", "verify merges", "test-runtime", "1.0.0")
+            .unwrap();
+        let raw = format!(
+            "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [\
+             {{\"kind\": \"task.propose\", \"project\": \"{code}\", \"title\": \"Verify cloud merges\", \"objective\": \"Verify merges\", \"agent\": \"codex\", \"delivery\": \"ReportOnly\"}}\
+            ]}}\n```"
+        );
+        let block = parse_block(&raw, BlockScope::Global)
+            .unwrap()
+            .checked_with(|action| match action {
+                orchestrator_core::orchestrator_action::Action::TaskPropose(propose) => {
+                    orchestrator_core::task_envelope::check_task(propose, &chat_task_envelope())
+                        .err()
+                }
+                _ => None,
+            });
+        store
+            .complete_conversation_turn("t1", TurnBlock::Accepted(block))
+            .unwrap();
+
+        let snapshot = build_snapshot(&store, &target, true, &open_load());
+        assert!(
+            snapshot.contains("action_denied: execution_target_missing"),
+            "denied proposal was crowded out of snapshot:\n{snapshot}"
+        );
+        assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES, "{}", snapshot.len());
     }
 }

@@ -252,6 +252,36 @@ impl SqliteStore {
         })
     }
 
+    /// Proposals of one conversation filtered by optional state, newest first, at most `limit`.
+    pub fn action_proposals_by_state(
+        &self,
+        target: &ConversationTarget,
+        state: Option<ProposalState>,
+        limit: usize,
+    ) -> Result<Vec<ActionProposal>, StoreError> {
+        let Some(state) = state else {
+            return self.action_proposals(target, limit);
+        };
+        let scope = target.id();
+        let state = state.as_str().to_owned();
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows = sqlx::query(concat!(
+                "SELECT ",
+                proposal_columns!(),
+                " FROM action_proposals WHERE scope = ? AND state = ? ORDER BY rowid DESC LIMIT ?"
+            ))
+            .bind(scope)
+            .bind(state)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.into_iter()
+                .map(decode_proposal)
+                .collect::<Result<Vec<_>, _>>()
+        })
+    }
+
     /// Tasks the GLOBAL conversation proposed against `workstream_id` that have executed,
     /// newest first, at most `limit`. Derived from the proposal ledger: nothing is stored.
     /// A history clear of the global conversation deletes these rows.

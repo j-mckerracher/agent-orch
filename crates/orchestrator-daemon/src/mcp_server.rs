@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use orchestrator_core::task::{AttemptState, SessionState, TaskState};
 use orchestrator_diagnostics::redact;
 use orchestrator_store::{
-    ConversationTarget, HoldSubject, SqliteStore, Store, StoreError, TaskDurableEvent, TaskReport,
-    WorkstreamTask,
+    ConversationTarget, HoldSubject, ProposalState, SqliteStore, Store, StoreError,
+    TaskDurableEvent, TaskReport, WorkstreamTask,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
@@ -589,6 +589,10 @@ impl Turn<'_> {
                 only_keys(arguments, &["kind", "offset", "limit"])?;
                 self.pending_attention(arguments)?
             }
+            "recent_proposals" => {
+                only_keys(arguments, &["state", "limit"])?;
+                self.recent_proposals(arguments)?
+            }
             _ => return Err(Fail::Invalid),
         };
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
@@ -1135,6 +1139,68 @@ impl Turn<'_> {
         }))
     }
 
+    /// Recent action proposals of this conversation with their outcome, error code, denial key,
+    /// and the actor that made the last state transition. Bounded and redacted.
+    fn recent_proposals(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
+        let state_filter = match arguments.get("state") {
+            None => None,
+            Some(value) => Some(parse_proposal_state(
+                value.as_str().ok_or(Fail::Invalid)?,
+            )?),
+        };
+        let limit = match arguments.get("limit") {
+            None => DEFAULT_PROPOSAL_LIMIT,
+            Some(value) => {
+                let n = value.as_u64().ok_or(Fail::Invalid)?;
+                if n == 0 {
+                    return Err(Fail::Invalid);
+                }
+                usize::try_from(n)
+                    .map_err(|_| Fail::Invalid)?
+                    .min(MAX_PROPOSAL_LIMIT)
+            }
+        };
+        let store = &*self.view.store;
+        let proposals = store
+            .action_proposals_by_state(self.target, state_filter, limit)
+            .map_err(Fail::from_store)?;
+        let mut rows = Vec::new();
+        for proposal in proposals {
+            let state_str = proposal.state.as_str();
+            let decided_by = if proposal.state == ProposalState::Pending {
+                None
+            } else {
+                store
+                    .action_proposal_events(&proposal.id)
+                    .map_err(Fail::from_store)?
+                    .into_iter()
+                    .rev()
+                    .find(|event| event.to_state == proposal.state)
+                    .map(|event| event.actor)
+            };
+            let (task_id, workstream_id) = proposal_target_ids(&proposal.params_json);
+            let result_ref = proposal
+                .result_ref
+                .as_deref()
+                .map(safe_result_ref);
+            rows.push(json!({
+                "proposal_id": proposal.id,
+                "kind": proposal.kind.as_str(),
+                "state": state_str,
+                "result_ref": result_ref,
+                "error_code": proposal.error_code,
+                "denial": proposal.denial,
+                "decided_by": decided_by,
+                "task_id": task_id,
+                "workstream_id": workstream_id,
+                "summary": proposal_summary(&proposal.params_json),
+                "created_at": proposal.created_at,
+                "updated_at": proposal.updated_at,
+            }));
+        }
+        Ok(cut_list("proposals", rows))
+    }
+
     fn resolve_project_code(&self, code: &str) -> Result<String, Fail> {
         let projects = self.view.store.list_projects().map_err(Fail::from_store)?;
         projects
@@ -1165,6 +1231,31 @@ const TASK_STATE_TAGS: [&str; 9] = [
     "failed",
     "cancelled",
 ];
+
+const DEFAULT_PROPOSAL_LIMIT: usize = 20;
+const MAX_PROPOSAL_LIMIT: usize = 50;
+const PROPOSAL_STATE_TAGS: [&str; 7] = [
+    "pending",
+    "approved",
+    "executed",
+    "failed",
+    "rejected",
+    "superseded",
+    "expired",
+];
+
+fn parse_proposal_state(value: &str) -> Result<ProposalState, Fail> {
+    match value {
+        "pending" => Ok(ProposalState::Pending),
+        "approved" => Ok(ProposalState::Approved),
+        "executed" => Ok(ProposalState::Executed),
+        "failed" => Ok(ProposalState::Failed),
+        "rejected" => Ok(ProposalState::Rejected),
+        "superseded" => Ok(ProposalState::Superseded),
+        "expired" => Ok(ProposalState::Expired),
+        _ => Err(Fail::Invalid),
+    }
+}
 
 fn list_state(value: &str) -> Result<&'static str, Fail> {
     TASK_STATE_TAGS
@@ -1324,6 +1415,18 @@ fn tools() -> Value {
                     "kind": {"type": "string", "enum": ["all", "questions", "approvals", "proposals"]},
                     "offset": {"type": "integer", "minimum": 0},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "recent_proposals",
+            "description": "List recent action proposals in this conversation with state, error_code, denial reason, result_ref, and who decided them. Filter by state. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "state": {"type": "string", "enum": PROPOSAL_STATE_TAGS},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50}
                 },
                 "additionalProperties": false
             }
@@ -1509,6 +1612,37 @@ fn proposal_summary(params_json: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extracts structured `task_id` and `workstream_id` targets from canonical proposal params so
+/// long digest-based IDs (such as `task-<64 hex>`) survive without being masked as tokens.
+fn proposal_target_ids(params_json: &str) -> (Option<String>, Option<String>) {
+    let Ok(params) = serde_json::from_str::<Value>(params_json) else {
+        return (None, None);
+    };
+    let Some(obj) = params.as_object() else {
+        return (None, None);
+    };
+    let safe_id = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(['/', '\\']))
+            .map(|s| field(s, 128))
+    };
+    (safe_id("task_id"), safe_id("workstream_id"))
+}
+
+/// Redacts credential-shaped values in `result_ref` (such as a `memory.set` key like `sk-...`)
+/// while preserving ordinary record IDs (`task-...`, `workstream-...`, `question-...`, etc.).
+fn safe_result_ref(result_ref: &str) -> String {
+    let clean = sanitize(result_ref);
+    if let Some((kind, key)) = clean.split_once(':') {
+        if matches!(kind, "preference" | "learning" | "standing_brief" | "commitment") {
+            return format!("{kind}:{}", redact_text(key));
+        }
+    }
+    clean
 }
 
 /// `text` cut to `max_bytes` on a character boundary, and whether it was cut.

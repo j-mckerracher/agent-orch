@@ -167,6 +167,8 @@ const DENIAL_TEXT: Readonly<Record<string, string>> = {
     "This task asks for a delivery the app does not allow from chat. Nothing was created. Ask the orchestrator for local review or a report only.",
   autonomy_not_authorized: "This task asks for more autonomy than chat may request. Nothing was created.",
   verification_not_authorized: "This task asks for verification commands, which chat may not request. Nothing was created.",
+  execution_not_authorized: "This task asks for cloud execution, which is not allowed for this task. Nothing was created.",
+  execution_target_missing: "This task did not specify whether to run locally or in the cloud. Nothing was created.",
   contract_invalid: "The task text is not valid. Nothing was created. Ask the orchestrator to propose again.",
   shared_preferences_read_only:
     "Shared preferences are read-only here. Report it to the global conversation, or set it in Settings.",
