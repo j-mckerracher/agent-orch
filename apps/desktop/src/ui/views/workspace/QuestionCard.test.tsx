@@ -36,7 +36,7 @@ function makeModel(overrides: Partial<QuestionsModel> = {}): QuestionsModel {
     fixture: false,
     blocked: null,
     busy: null,
-    action: { state: { kind: "idle" }, pending: false, run: vi.fn(), retry: vi.fn(), clear: vi.fn() },
+    action: { state: { phase: "idle" }, pending: false, run: vi.fn(), retry: vi.fn(), clear: vi.fn() },
     announcement: "",
     answer: vi.fn(async () => true),
     defer: vi.fn(async () => true),

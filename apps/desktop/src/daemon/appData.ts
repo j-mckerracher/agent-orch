@@ -275,6 +275,11 @@ export class AppData extends Store<AppDataSnapshot> {
   private async loadQuestions(): Promise<void> {
     const generation = ++this.questionsLoads;
     const stale = () => this.questionsLoads !== generation;
+    const snap = this.connection.getSnapshot();
+    if (!snap.approver || !snap.capabilities.includes("holds")) {
+      this.update({ questions: { status: "ready", data: [], error: null } });
+      return;
+    }
     const previous = this.getSnapshot().questions;
     this.update({ questions: { ...previous, status: "loading", error: null } });
     try {

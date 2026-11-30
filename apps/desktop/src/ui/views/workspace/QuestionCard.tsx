@@ -49,7 +49,7 @@ export function QuestionCard({ question, questions, answeredText = null, onAnswe
   };
 
   const pill = settled
-    ? { tone: "good" as const, text: "Answered" }
+    ? { tone: "ok" as const, text: "Answered" }
     : deferred
       ? { tone: "neutral" as const, text: `Deferred until ${question.deferredUntil}` }
       : { tone: "warn" as const, text: "Needs your decision" };

@@ -847,7 +847,7 @@ fn conversation_scoped_decision_ask_lists_and_delivers_answer_to_conversation() 
             {"label": "Hold off", "description": "Wait for the current PR to merge"}
         ],
         "recommended": 0,
-        "key": "dpes-1038-followup"
+        "key": "followup"
     })
     .to_string();
     let ids = propose(&api, "t-conv", &action);
