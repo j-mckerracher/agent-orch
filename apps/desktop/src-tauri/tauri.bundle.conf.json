@@ -6,7 +6,8 @@
       "binaries/treehouse"
     ],
     "resources": {
-      "resources/codeburn/": "codeburn/"
+      "resources/codeburn/": "codeburn/",
+      "resources/omp/": "omp/"
     }
   }
 }

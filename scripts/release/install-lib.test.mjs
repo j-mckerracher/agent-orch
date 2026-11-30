@@ -402,3 +402,11 @@ test("Windows: the same-version rerun is labeled and is not an upgrade pass", ()
   assert.ok(steps.items.some((s) => s.verdict === "PASS" && /SAME-VERSION rerun; NOT an upgrade/.test(s.name)));
   assert.ok(steps.items.some((s) => s.verdict === "UNPROVEN" && /upgrade from a previous release \(N-1 to N\)/.test(s.name)));
 });
+
+test("Windows: missing omp/omp.exe fails the install check", () => {
+  const machine = windowsMachine();
+  const steps = quiet(() => runWindows(windowsCtx(machine, {
+    exists: (path) => machine.exists(path) && !/[\\/]omp[\\/]omp\.exe$/.test(path),
+  })));
+  assert.ok(steps.items.some((s) => s.verdict === "FAIL" && /omp\/omp\.exe is missing/.test(s.detail)));
+});

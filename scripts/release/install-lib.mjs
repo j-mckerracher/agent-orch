@@ -342,7 +342,11 @@ export const runWindows = (ctx) => {
     const result = run(prepared[label].installer, ["/S", `/D=${installDir}`]);
     steps.check(`${label}: silent per-user install with no elevation prompt`, result.code === 0 ? [] : [`installer exited ${result.code}`], installDir);
     const missing = ["MCAO", "orchestrator-daemon", "treehouse", "uninstall"].filter((f) => !ctx.exists(exe(f)));
-    steps.check(`${label}: the app, the daemon sidecar, treehouse and the uninstaller are installed`, missing.map((f) => `${f}.exe is missing`));
+    const ompMissing = !ctx.exists(join(installDir, "omp", "omp.exe"));
+    steps.check(
+      `${label}: the app, the daemon sidecar, treehouse, omp and the uninstaller are installed`,
+      [...missing.map((f) => `${f}.exe is missing`), ...(ompMissing ? ["omp/omp.exe is missing"] : [])],
+    );
     const version = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-Item -LiteralPath '${exe("MCAO")}').VersionInfo.ProductVersion`]).out.trim();
     steps.check(`${label}: installed product version`, version.startsWith(prepared[label].info.version) ? [] : [`ProductVersion is '${version}', expected ${prepared[label].info.version}`], version);
     if (prepared[label].info.signed) {
