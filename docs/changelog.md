@@ -5,6 +5,23 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.71](https://github.com/mc-innersource/motif-mcao/compare/v0.1.70...v0.1.71) (2026-11-30)
+
+
+### Features
+
+* **daemon:** DPES-1220 - Route conversation decisions and prompt usage ([91829d7](https://github.com/mc-innersource/motif-mcao/commit/91829d7f8c448769b0cf0e5316148b5169533983))
+* **decisions:** DPES-1220 - Surface orchestrator decisions inline in chat ([62c6229](https://github.com/mc-innersource/motif-mcao/commit/62c622981d303c7348881ad11c4d46de4e72de86))
+* **desktop:** DPES-1220 - Render inline decision cards and count questions ([687db9e](https://github.com/mc-innersource/motif-mcao/commit/687db9e7167db0d902b3fdab5eafd3e19d78d966))
+* **store:** DPES-1220 - Support conversation-scoped decision questions ([ed51e2c](https://github.com/mc-innersource/motif-mcao/commit/ed51e2c5bdf09003160b378fa09e34aa9d945771))
+
+
+### Bug Fixes
+
+* **decisions:** DPES-1220 - Address Copilot review findings on PR 1237 ([2c4ccc1](https://github.com/mc-innersource/motif-mcao/commit/2c4ccc1325267e13fc697408dd668ec854487e2b))
+* **desktop:** DPES-1220 - Fix tsc -b types, non-approver guard, and gitleaks key ([80d27a9](https://github.com/mc-innersource/motif-mcao/commit/80d27a9aa0f4ac91eff06d47ecc771602ec65b78))
+* **desktop:** DPES-1220 - Hide idle question ActionStatus to keep composer pinned ([805c99f](https://github.com/mc-innersource/motif-mcao/commit/805c99fd08c4e96c081f21b1488c64145e1bedde))
+
 ## [0.1.70](https://github.com/mc-innersource/motif-mcao/compare/v0.1.69...v0.1.70) (2026-11-30)
 
 

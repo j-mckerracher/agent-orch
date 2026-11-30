@@ -510,14 +510,23 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("What happens", HOLD_EFFECT),
         field("Task id", text(x.task_id)),
       ];
-    case "decision.ask":
+    case "decision.ask": {
+      const optionLabels = Array.isArray(x.options)
+        ? x.options.map((opt) => (typeof opt === "object" && opt !== null && "label" in opt ? text(opt.label) : text(opt)))
+        : [];
+      const taskId = text(x.task_id);
       return [
-        field("Task title", p.target?.taskTitle ?? "(not available)"),
-        field("Task state now", p.target?.taskState ?? "(not available)"),
+        ...(taskId !== ""
+          ? [
+              field("Task title", p.target?.taskTitle ?? "(not available)"),
+              field("Task state now", p.target?.taskState ?? "(not available)"),
+            ]
+          : []),
         field("Question", linesOf(text(x.question))),
-        field("Options", Array.isArray(x.options) ? x.options.map(text) : []),
-        field("Task id", text(x.task_id)),
+        field("Options", optionLabels),
+        ...(taskId !== "" ? [field("Task id", taskId)] : []),
       ];
+    }
     case "task.message":
       return [
         field("Task title", p.target?.taskTitle ?? "(not available)"),

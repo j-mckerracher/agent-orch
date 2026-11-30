@@ -11,8 +11,9 @@ The macOS and Windows installers are not code-signed, so the OS warns on first l
 ## Quick start
 
 1. Install and sign in to at least one agent CLI: `codex`, `claude`, or `copilot`.
-2. Download the installer from the [releases page](https://github.com/mc-innersource/motif-mcao/releases) and install it ([details](docs/install.md)).
-3. Open MCAO and talk to an agent in the Orchestrator Workspace ([first run](docs/getting-started.md)).
+2. Install the `pstack` workflow agent plugin from `mc-innersource/mayo-skills` ([instructions](docs/install.md#install-the-pstack-plugin)), or install it from **Settings > Agents** after opening MCAO.
+3. Download the installer from the [releases page](https://github.com/mc-innersource/motif-mcao/releases) and install it ([details](docs/install.md)).
+4. Open MCAO and talk to an agent in the Orchestrator Workspace ([first run](docs/getting-started.md)).
 
 Supported platforms: macOS (Apple Silicon) and Windows (x64).
 

@@ -6,8 +6,34 @@ Install MCAO from a prebuilt installer. To build it yourself, see [Build from so
 
 - Supported platforms: macOS on Apple Silicon (arm64 only) and Windows x64.
 - Install and sign in to the agent CLIs you want to use: `codex`, `claude`, `copilot`.
+- Install the `pstack` workflow agent plugin from `mc-innersource/mayo-skills` ([Install the pstack plugin](#install-the-pstack-plugin)). Task attempts refuse to start without it.
 - MCAO finds the CLIs on `PATH`. To use another location, see [Configuration](configuration.md#agent-programs).
 - To receive [updates in the app](#update-the-app), install the GitHub CLI (`gh`) and sign in with an account that can read this repository.
+
+## Install the pstack plugin
+
+Every task attempt runs with `pstack:workflow-agent` from [`mc-innersource/mayo-skills`](https://github.com/mc-innersource/mayo-skills). That repository is private, so sign in with `gh auth login` and run `gh auth setup-git` first. You can also click **Install pstack plugin** in **Settings > Agents** inside MCAO.
+
+With Claude Code:
+
+```sh
+claude plugin marketplace add mc-innersource/mayo-skills
+claude plugin install pstack@mayo-skills
+```
+
+With GitHub Copilot CLI:
+
+```sh
+copilot plugin marketplace add mc-innersource/mayo-skills
+copilot plugin install pstack@mayo-skills
+```
+
+With Codex CLI:
+
+```sh
+codex plugin marketplace add mc-innersource/mayo-skills
+codex plugin add pstack@mayo-skills
+```
 
 ## Download
 

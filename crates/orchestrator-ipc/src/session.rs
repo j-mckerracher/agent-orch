@@ -513,6 +513,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "agents.check_copilot_sign_in"
         | "agents.harness_check"
         | "agents.harness_check_status"
+        | "agents.pstack_status"
+        | "agents.pstack_install"
         | "usage.summary"
         | "usage.localTools"
         | "usage.localTools.setEnabled"

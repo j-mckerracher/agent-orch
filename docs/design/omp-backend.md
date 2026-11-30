@@ -121,7 +121,7 @@ Composer modes (`modes.rs`) expose one `omp` table with:
 
 - `permission` group (`restricted`, `extended`, `auto`, `full`)
 - `work` group (`default`, `plan`)
-- Profile format: `omp:<level>:v1` (retired profiles resolve to `None`).
+- Profile format: `omp:<level>:v1` for `work=default` and `omp:<level>+plan:v1` for `work=plan`, matching `modes::resolve` so `choices_of_profile` reconstructs the work mode (retired profiles resolve to `None`).
 
 ## 5. Daemon RPC Shapes
 
@@ -163,7 +163,7 @@ Reports OMP binary provenance and version alongside existing capability flags:
     ]
   },
   "efforts": {
-    "state": "supported_per_model",
+    "state": "unsupported",
     "detail": "thinking levels are reported per model",
     "items": []
   },
@@ -206,14 +206,20 @@ Request:
 { "provider": "anthropic" }
 ```
 
-Runs OMP RPC `login` for the requested provider, streaming or returning the authorization URL and device/user code to the UI, and completing when OMP finishes authentication. OMP stores credentials in its own `agent.db`; MCAO stores no credentials.
+Runs OMP RPC `login` for the requested provider and returns a `LoginResponse`:
+
+- When authentication completes without a device challenge (or is already active), returns `state: "authenticated"` with `verification_url: null` and `user_code: null`.
+- When OMP requests a device-code or browser challenge, returns immediately with `state: "pending"`, `verification_url`, and `user_code` while the login flow finishes in the background. The UI displays the URL and code and polls `agents.check_sign_in` for the requested provider until `authenticated: true` (or retries on timeout/failure).
+- On immediate failure, returns `state: "failed"` with a sanitized `detail`.
+
+OMP stores credentials in its own `agent.db`; MCAO stores no credentials.
 
 Response:
 
 ```json
 {
   "provider": "anthropic",
-  "state": "authenticated",
+  "state": "pending",
   "verification_url": "https://...",
   "user_code": "ABCD-1234",
   "detail": null
@@ -234,7 +240,7 @@ No SQLite schema migration is required because agent columns have no `CHECK` con
 
 Applies to:
 
-- `DispatchDefaults` (`crates/orchestrator-store/src/sqlite_settings.rs`)
+- `DispatchDefaults` (`crates/orchestrator-store/src/sqlite_settings.rs`): `default_agent` normalizes to `"omp"`. Because `providers` is keyed by agent id, merging multiple legacy entries into `"omp"` uses deterministic precedence: if an `"omp"` entry already exists, keep it; otherwise take the entry matching the original pre-normalized `default_agent` (keeping its `(model, effort)` pair together, with `model` mapped per the table above and `effort` cleared if `model` maps to `None`); if that entry is absent, fall back to the first non-empty legacy entry in canonical order (`codex`, `claude-code`, `github-copilot`, `pi`) and drop remaining legacy keys.
 - `project_defaults.agent`
 - Orchestrator records
 - `TASK_AGENTS` (`orchestrator_action.rs`)

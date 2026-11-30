@@ -1,0 +1,188 @@
+/* Inline decision question card under an orchestrator reply (DPES-1220). Token variables only. */
+.ws-question-card {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--warn-border, var(--control-border));
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.ws-question-card-settled {
+  border-color: var(--control-border);
+}
+
+.ws-question-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-question-head h3 {
+  margin: 0;
+  font: 600 14px/1.35 var(--font-sans);
+}
+
+.ws-question-options {
+  display: grid;
+  gap: 6px;
+}
+
+.ws-question-option {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ws-question-option:hover:not(:disabled) {
+  border-color: var(--focus);
+  background: var(--hover, var(--panel));
+}
+
+.ws-question-option:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.ws-question-option:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.ws-question-option-recommended {
+  border-color: var(--focus);
+}
+
+.ws-question-option-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-question-option-index {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ws-question-option-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ws-question-option-desc {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+  padding-left: 18px;
+}
+
+.ws-question-option-pending {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ws-question-custom {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ws-question-custom input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.ws-question-defer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.ws-question-defer input {
+  padding: 4px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.ws-question-defer-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ws-question-resolved {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ws-question-resolved strong {
+  color: var(--ink);
+}
+
+.ws-question-group {
+  display: grid;
+  gap: 6px;
+}
+
+.ws-question-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ws-question-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  padding: 4px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ws-question-tab-active {
+  border-color: var(--focus);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ws-question-tab-done {
+  opacity: 0.75;
+}
+
+.ws-question-tab-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

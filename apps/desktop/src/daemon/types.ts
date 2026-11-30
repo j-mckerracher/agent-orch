@@ -948,6 +948,18 @@ export interface HarnessCheckRecord {
   checked_at_ms: number | null;
 }
 
+/** Pstack plugin installer state (DPES-1126). */
+export type PstackInstallState = "idle" | "installing" | "installed" | "failed";
+
+/** `agents.pstack_status` and `agents.pstack_install` result. `reason` is daemon-authored text, shown verbatim. */
+export interface PstackStatusRecord {
+  installed: boolean;
+  state: PstackInstallState;
+  installer: "claude" | "copilot" | "codex" | null;
+  reason: string | null;
+  updated_at_ms: number | null;
+}
+
 /** Project targets require the `project_conversations` capability. */
 export type ConversationWireTarget =
   | { kind: "global" }
@@ -1502,15 +1514,24 @@ export interface HoldsListWire {
   holds: HoldWire[];
 }
 
-/** One question for the user, bound to a task (capability `holds`). Kinds and states stay strings so a new value degrades. */
+/** One option on a decision question: either a plain label or an object with a one-line description. */
+export type QuestionOptionWire = string | { label: string; description?: string | null };
+
+/** One question for the user, bound to a task or conversation (capability `holds`). Kinds and states stay strings so a new value degrades. */
 export interface QuestionWire {
   id: string;
-  task_id: string;
+  task_id: string | null;
   task_title: string;
   /** A `p-xxxxxxxx` project code, or "". */
   project: string;
+  /** Conversation scope (`conversation:global`, `conversation:workstream:...`, `conversation:project:...`), or null. */
+  scope?: string | null;
+  /** Conversation turn id that raised the question via `decision.ask`, or null. */
+  turn_id?: string | null;
   question: string;
-  options: string[];
+  options: QuestionOptionWire[];
+  /** Optional 0-based index into `options` marking the recommended choice. */
+  recommended?: number | null;
   key: string | null;
   /** `orchestrator` or `worker`. */
   raised_by: string;

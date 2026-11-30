@@ -114,6 +114,10 @@ impl ApproverSecret {
 /// `storage.cleanup` (DPES-1220) removes history and worktree folders the user chose to clear
 /// under the retention settings, so only the user's app may start it. The other storage methods
 /// only read or preview, and stay open to a token-only session.
+///
+/// `agents.pstack_install` (DPES-1126) installs the `pstack@mayo-skills` plugin on the user's
+/// machine through a local agent CLI, so only the user's app may start it. `agents.pstack_status`
+/// is read-only and stays open to a token-only session.
 #[rustfmt::skip]
 pub const USER_ONLY_METHODS: &[&str] = &[
     "actions.resolve",
@@ -159,6 +163,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "cli_permissions.grant",
     "cli_permissions.revoke",
     "storage.cleanup",
+    "agents.pstack_install",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

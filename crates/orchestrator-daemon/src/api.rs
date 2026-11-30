@@ -140,6 +140,8 @@ pub(crate) struct DaemonApi {
     stop_gate: StopGate,
     /// Harness checks (DPES-696): one record per harness, and the run in flight for each.
     harness_checks: Arc<harness_check::HarnessChecks>,
+    /// Background installer for the required `pstack@mayo-skills` workflow agent plugin (DPES-1126).
+    pstack_installer: Arc<pstack_install::PstackInstaller>,
     /// The retention passes: the thread that runs them, and the cleanup a `storage.cleanup`
     /// request runs (see `retention`).
     retention: Arc<RetentionService>,
@@ -458,6 +460,7 @@ impl DaemonApi {
             landing: landing::LandingState::default(),
             stop_gate,
             harness_checks: Arc::default(),
+            pstack_installer: Arc::default(),
             base_resolver,
             slot_gate,
             retention,
@@ -633,6 +636,8 @@ impl RpcHandler for DaemonApi {
             "agents.login" => self.omp_login(params),
             "agents.harness_check" => self.harness_check(params),
             "agents.harness_check_status" => self.harness_check_status(params),
+            "agents.pstack_status" => self.pstack_status(params),
+            "agents.pstack_install" => self.pstack_install(params),
             "sessions.list" => self.list_sessions(params),
             "sessions.get" => self.get_session(params),
             "sessions.events" => self.session_events(params),
@@ -3276,7 +3281,8 @@ pub(crate) mod wake_events;
 
 #[path = "harness_check.rs"]
 pub(crate) mod harness_check;
-
+#[path = "pstack_install.rs"]
+pub(crate) mod pstack_install;
 #[cfg(test)]
 #[path = "api_treehouse_projects_tests.rs"]
 mod treehouse_projects_tests;
