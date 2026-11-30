@@ -13,9 +13,12 @@
 //! user's words for the worker, in the same store transaction, and the answer or reconcile here
 //! wakes the scheduler so the worker resumes with them.
 
+use orchestrator_agents::modes::ModeRequest;
+use orchestrator_core::permission::PermissionLevel;
+use orchestrator_core::question::QuestionOption;
 use orchestrator_store::{
-    ClosingKind, CoordinatorFact, DecisionQuestion, NewCoordinatorFact, QuestionError,
-    QuestionRaiser,
+    ClosingKind, ConversationError, ConversationTarget, CoordinatorFact, DecisionQuestion,
+    NewCoordinatorFact, QuestionError, QuestionRaiser, MAX_CONVERSATION_MESSAGE_BYTES,
 };
 
 use super::holds::hold_end_ms;
@@ -75,6 +78,7 @@ impl DaemonApi {
                     .answer_question(&request.question_id, &request.answer)
                     .map_err(map_question_error)?;
                 self.record_question_fact(&question, CoordinatorFact::QuestionAnswered);
+                self.deliver_conversation_answer(&question, &request.answer);
                 self.wake_resumes();
                 Ok(json!({"question": self.question_wire(&question, self.holds_now_ms())}))
             },
@@ -135,21 +139,28 @@ impl DaemonApi {
 
     /// The question write an approved `decision.ask` runs. The caller holds the idempotency
     /// gate; `question_id` derives from its key, so a rerun finds the question it raised.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn ask_inner(
         &self,
         question_id: &str,
-        task_id: &str,
+        task_id: Option<&str>,
+        scope: Option<&str>,
+        turn_id: Option<&str>,
         question: &str,
-        options: &[String],
+        options: &[QuestionOption],
+        recommended: Option<usize>,
         key: Option<&str>,
     ) -> Result<DecisionQuestion, RpcError> {
         let raised = self
             .store
-            .raise_question(
+            .raise_question_detailed(
                 question_id,
                 task_id,
+                scope,
+                turn_id,
                 question,
                 options,
+                recommended,
                 key,
                 QuestionRaiser::Orchestrator,
             )
@@ -158,13 +169,60 @@ impl DaemonApi {
         Ok(raised)
     }
 
+    /// For a conversation-scoped question (`task_id` is `None`), posts the user's decision back
+    /// into that conversation so the orchestrator immediately acts on it. Errors are logged and
+    /// never fail `decisions.answer`, because the answer is already durably committed.
+    fn deliver_conversation_answer(&self, question: &DecisionQuestion, answer: &str) {
+        if question.task_id.is_some() {
+            return;
+        }
+        let Some(scope) = question.scope.as_deref() else {
+            return;
+        };
+        let Some(target) = super::wake::target_of(scope) else {
+            return;
+        };
+        let mut text = format!("Decision for \"{}\": {}", question.question, answer);
+        if text.len() > MAX_CONVERSATION_MESSAGE_BYTES {
+            let mut end = MAX_CONVERSATION_MESSAGE_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
+        let key = format!("question-answer:{}", question.id);
+        let turn_id = idempotency::stable_id("conversation-turn", &key);
+        let mode = ModeRequest::Legacy(PermissionLevel::Auto);
+        match self
+            .conversations
+            .start(&target, &turn_id, &text, None, mode.clone(), true)
+        {
+            Ok(_) => {}
+            Err(ConversationError::TurnRunning { .. }) => {
+                let queued_id = idempotency::stable_id("conversation-queued", &key);
+                if let Err(error) = self
+                    .conversations
+                    .enqueue(&target, &queued_id, &key, &text, None, &mode, true)
+                {
+                    internal("decisions", &error);
+                }
+            }
+            Err(error) => {
+                internal("decisions", &error);
+            }
+        }
+    }
+
     /// Writes the parent-channel fact for a question on a coordinator's task (DPES-1108 phase
     /// 7). The id derives from the question and the fact, so a replay writes it once. The
     /// question itself is already committed, so a failed write is logged, never returned: the
     /// user's answer stands, and the fact is only lost from the report list. A worker's question
     /// gets its raised fact from the task's wait event instead.
     fn record_question_fact(&self, question: &DecisionQuestion, fact: CoordinatorFact) {
-        let owner = match self.store.task_supervisor(&question.task_id) {
+        let Some(task_id) = question.task_id.as_deref() else {
+            return;
+        };
+        let owner = match self.store.task_supervisor(task_id) {
             Ok(Some((target, _))) => target,
             Ok(None) => return,
             Err(error) => {
@@ -176,7 +234,7 @@ impl DaemonApi {
             id: idempotency::stable_id("fact", &format!("{}:{}", question.id, fact.as_str())),
             target: owner,
             fact,
-            task_id: question.task_id.clone(),
+            task_id: task_id.to_owned(),
             key: question.key.clone(),
         }]);
         if let Err(error) = recorded {
@@ -186,15 +244,31 @@ impl DaemonApi {
 
     fn question_wire(&self, question: &DecisionQuestion, now_ms: i64) -> Value {
         // A task that cannot be read still lists its question: the user may need to reconcile it.
-        let (task_title, project) = self.store.get(&question.task_id).map_or_else(
-            |_| (String::new(), String::new()),
-            |task| {
-                (
-                    report_title(&task.contract.objective),
-                    super::actions::project_code(&task.contract.project_id),
-                )
-            },
-        );
+        let (task_title, project) = match question.task_id.as_deref() {
+            Some(task_id) => self.store.get(task_id).map_or_else(
+                |_| (String::new(), String::new()),
+                |task| {
+                    (
+                        report_title(&task.contract.objective),
+                        super::actions::project_code(&task.contract.project_id),
+                    )
+                },
+            ),
+            None => {
+                let project = question
+                    .scope
+                    .as_deref()
+                    .and_then(super::wake::target_of)
+                    .and_then(|target| match target {
+                        ConversationTarget::Project(project_id) => {
+                            Some(super::actions::project_code(&project_id))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                (String::new(), project)
+            }
+        };
         let state = match question.closing.as_ref().map(|closing| closing.kind) {
             None => "open",
             Some(ClosingKind::Answer) => "answered",
@@ -205,8 +279,11 @@ impl DaemonApi {
             "task_id": question.task_id,
             "task_title": task_title,
             "project": project,
+            "scope": question.scope,
+            "turn_id": question.turn_id,
             "question": question.question,
             "options": question.options,
+            "recommended": question.recommended,
             "key": question.key,
             "raised_by": question.raised_by.as_str(),
             "state": state,

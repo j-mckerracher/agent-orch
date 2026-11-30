@@ -1014,7 +1014,7 @@ impl Turn<'_> {
         // Batch-resolve project ids once for only the bounded slice of tasks.
         let task_ids: Vec<String> = questions_slice
             .iter()
-            .map(|q| q.task_id.clone())
+            .filter_map(|q| q.task_id.clone())
             .chain(approvals_slice.iter().map(|a| a.action.task_id().to_owned()))
             .collect();
         let task_projects = store
@@ -1040,15 +1040,22 @@ impl Turn<'_> {
                 let options: Vec<String> = q
                     .options
                     .iter()
-                    .map(|opt| cut(redact_text(&sanitize(opt)), MAX_OPTION_BYTES).0)
+                    .map(|opt| cut(redact_text(&sanitize(opt.label())), MAX_OPTION_BYTES).0)
                     .collect();
+                let project = q
+                    .task_id
+                    .as_deref()
+                    .map(&project_for_task)
+                    .unwrap_or(Value::Null);
                 json!({
                     "question_id": q.id,
                     "task_id": q.task_id,
-                    "project": project_for_task(&q.task_id),
+                    "scope": q.scope,
+                    "project": project,
                     "question": question_text,
                     "question_truncated": question_truncated,
                     "options": options,
+                    "recommended": q.recommended,
                     "raised_by": q.raised_by.as_str(),
                     "created_at": q.created_at,
                     "deferred_until": deferred_until,

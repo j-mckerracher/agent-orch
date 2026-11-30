@@ -4572,7 +4572,7 @@ fn a_worker_that_needs_a_decision_waits_at_no_cost_and_resumes_its_own_session_w
     let verbs: Vec<_> = events.iter().map(|event| event.verb.as_str()).collect();
     assert_eq!(verbs, ["working", "needs-decision", "done"]);
     let question = store.open_questions().unwrap().pop().unwrap();
-    assert_eq!(question.task_id, task_id);
+    assert_eq!(question.task_id.as_deref(), Some(task_id.as_str()));
     assert_eq!(
         question.raised_by,
         orchestrator_store::QuestionRaiser::Worker

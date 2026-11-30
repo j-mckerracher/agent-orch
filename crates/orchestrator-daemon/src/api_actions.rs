@@ -275,9 +275,12 @@ struct HoldParams {
 /// A `decision.ask`. The key seeds the question id, so a rerun finds the question it raised.
 #[derive(Serialize)]
 struct AskParams {
-    task_id: String,
+    task_id: Option<String>,
+    scope: String,
+    turn_id: String,
     question: String,
-    options: Vec<String>,
+    options: Vec<orchestrator_core::question::QuestionOption>,
+    recommended: Option<usize>,
     key: Option<String>,
     idempotency_key: String,
 }
@@ -482,9 +485,12 @@ impl Execution {
             Self::AskDecision(request) => api
                 .ask_inner(
                     &question_id(&request.idempotency_key),
-                    &request.task_id,
+                    request.task_id.as_deref(),
+                    Some(&request.scope),
+                    Some(&request.turn_id),
                     &request.question,
                     &request.options,
+                    request.recommended,
                     request.key.as_deref(),
                 )
                 .map(|question| format!("question:{}", question.id))
@@ -517,18 +523,29 @@ impl Execution {
                         let qid = question_id(&format!("conflict:{}", request.idempotency_key));
                         let existing_excerpt: String = existing.text.chars().take(120).collect();
                         let incoming_excerpt: String = request.text.chars().take(120).collect();
-                        let raised = api
-                        .ask_inner(
-                            &qid,
-                            &request.task_id,
-                            &format!(
-                                "Conflicting orders for task {} (from {}): existing \"{}\" vs incoming \"{}\". Reply with the instruction to apply.",
-                                request.task_id, request.scope, existing_excerpt, incoming_excerpt
+                        let conflict_options = vec![
+                            orchestrator_core::question::QuestionOption::simple(
+                                existing.text.clone(),
                             ),
-                            &[existing.text.clone(), request.text.clone()],
-                            Some("order-conflict"),
-                        )
-                        .map_err(ActionError::from)?;
+                            orchestrator_core::question::QuestionOption::simple(
+                                request.text.clone(),
+                            ),
+                        ];
+                        let raised = api
+                            .ask_inner(
+                                &qid,
+                                Some(&request.task_id),
+                                Some(&request.scope),
+                                None,
+                                &format!(
+                                    "Conflicting orders for task {} (from {}): existing \"{}\" vs incoming \"{}\". Reply with the instruction to apply.",
+                                    request.task_id, request.scope, existing_excerpt, incoming_excerpt
+                                ),
+                                &conflict_options,
+                                None,
+                                Some("order-conflict"),
+                            )
+                            .map_err(ActionError::from)?;
                         return Ok(format!("question:{}", raised.id));
                     }
                 }
@@ -1715,9 +1732,10 @@ impl DaemonApi {
             Execution::HoldDecision(request) => {
                 self.task_in_workstream(&request.task_id, workstream)?
             }
-            Execution::AskDecision(request) => {
-                self.task_in_workstream(&request.task_id, workstream)?
-            }
+            Execution::AskDecision(request) => match request.task_id.as_deref() {
+                Some(task_id) => self.task_in_workstream(task_id, workstream)?,
+                None => request.scope == format!("conversation:workstream:{workstream}"),
+            },
             Execution::MessageTask(request) => {
                 self.task_in_workstream(&request.task_id, workstream)?
             }
@@ -1764,7 +1782,10 @@ impl DaemonApi {
             Execution::Cancel(request) => self.task_in_project(&request.task_id, project)?,
             Execution::Retry(request) => self.task_in_project(&request.task_id, project)?,
             Execution::HoldDecision(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::AskDecision(request) => self.task_in_project(&request.task_id, project)?,
+            Execution::AskDecision(request) => match request.task_id.as_deref() {
+                Some(task_id) => self.task_in_project(task_id, project)?,
+                None => request.scope == format!("conversation:project:{project}"),
+            },
             Execution::MessageTask(request) => self.task_in_project(&request.task_id, project)?,
             Execution::Report(request) => {
                 request.target == CoordinatorTarget::Project(project.to_owned())
@@ -2037,8 +2058,11 @@ impl DaemonApi {
             }),
             Action::DecisionAsk(ask) => Execution::AskDecision(AskParams {
                 task_id: ask.task_id,
+                scope: proposal.scope.clone(),
+                turn_id: proposal.turn_id.clone(),
                 question: ask.question,
                 options: ask.options,
+                recommended: ask.recommended,
                 key: ask.key,
                 idempotency_key: key,
             }),
@@ -2518,7 +2542,10 @@ impl DaemonApi {
             Action::TaskRetry(retry) => &retry.task_id,
             Action::TaskRevise(revise) => &revise.task_id,
             Action::DecisionHold(hold) => &hold.task_id,
-            Action::DecisionAsk(ask) => &ask.task_id,
+            Action::DecisionAsk(ask) => match ask.task_id.as_deref() {
+                Some(task_id) => task_id,
+                None => return Value::Null,
+            },
             Action::TaskMessage(message) => &message.task_id,
             Action::WorkstreamLinkTask(link) => &link.task_id,
             _ => return Value::Null,
@@ -2670,7 +2697,10 @@ fn action_decision_summary(action: &Action) -> String {
         Action::WorkstreamUnlinkTask(a) => format!("{} <- {}", a.task_id, a.workstream_id),
         Action::WorkstreamPrioritize(a) => a.workstream_id.clone(),
         Action::DecisionHold(a) => format!("{} until {}", a.task_id, a.until),
-        Action::DecisionAsk(a) => format!("{} {}", a.task_id, a.question),
+        Action::DecisionAsk(a) => match a.task_id.as_deref() {
+            Some(task_id) => format!("{task_id} {}", a.question),
+            None => a.question.clone(),
+        },
         Action::TaskMessage(a) => a.task_id.clone(),
         Action::MemorySet(a) => format!("{} {}", a.document.as_str(), a.key),
         Action::CoordinatorRoute(a) => format!(

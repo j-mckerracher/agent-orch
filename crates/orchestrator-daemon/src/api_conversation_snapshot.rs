@@ -1155,7 +1155,7 @@ fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
                     .options
                     .iter()
                     .map(|opt| {
-                        let sanitized = sanitize(&opt.replace('\r', " "));
+                        let sanitized = sanitize(&opt.label().replace('\r', " "));
                         let redacted = orchestrator_diagnostics::redact(&sanitized);
                         redacted_field(&redacted, 60)
                     })
@@ -1163,10 +1163,13 @@ fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
                     .join("; ");
                 format!(" [options: {}]", truncate(&joined, TEXT_BYTES))
             };
+            let target_label = match question.task_id.as_deref() {
+                Some(task_id) => format!("on task {}", field(task_id, TEXT_BYTES)),
+                None => "in conversation".to_owned(),
+            };
             format!(
-                "- question {} on task {} '{}'{options}{deferred}",
+                "- question {} {target_label} '{}'{options}{deferred}",
                 field(&question.id, TEXT_BYTES),
-                field(&question.task_id, TEXT_BYTES),
                 redacted_field(&question.question, TASK_OBJECTIVE_BYTES),
             )
         })

@@ -835,3 +835,73 @@ fn cutover_09_close_auxiliary_firstmate_delivery_and_decision_gaps() {
         ));
     }
 }
+
+#[test]
+fn conversation_scoped_decision_ask_lists_and_delivers_answer_to_conversation() {
+    let (_directory, api) = new_api();
+    let action = json!({
+        "kind": "decision.ask",
+        "question": "Send the DPES-1038 follow-up task?",
+        "options": [
+            {"label": "Send follow-up", "description": "Queue the task on main"},
+            {"label": "Hold off", "description": "Wait for the current PR to merge"}
+        ],
+        "recommended": 0,
+        "key": "dpes-1038-followup"
+    })
+    .to_string();
+    let ids = propose(&api, "t-conv", &action);
+    let resolved = resolve(&api, &ids[0], "approve", "k-conv-1").unwrap();
+    assert_eq!(resolved["proposal"]["state"], "executed", "{resolved}");
+    let qid = resolved["proposal"]["result_ref"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("question:")
+        .unwrap()
+        .to_owned();
+
+    let questions = listed(&api);
+    assert_eq!(questions.len(), 1);
+    let q = &questions[0];
+    assert_eq!(q["id"], qid.as_str());
+    assert_eq!(q["task_id"], Value::Null);
+    assert_eq!(q["scope"], "conversation:global");
+    assert_eq!(q["turn_id"], "t-conv");
+    assert_eq!(q["recommended"], 0);
+    assert_eq!(
+        q["options"],
+        json!([
+            {"label": "Send follow-up", "description": "Queue the task on main"},
+            {"label": "Hold off", "description": "Wait for the current PR to merge"}
+        ])
+    );
+
+    let answered = call(
+        &api,
+        "decisions.answer",
+        json!({
+            "question_id": qid,
+            "answer": "Send follow-up",
+            "idempotency_key": "k-conv-answer-1"
+        }),
+    )
+    .unwrap();
+    assert_eq!(answered["question"]["state"], "answered");
+    assert!(listed(&api).is_empty());
+
+    // Answering a conversation-scoped question posts the user's decision into that conversation.
+    let page = api
+        .store
+        .conversation_page(&orchestrator_store::ConversationTarget::Global, 0, 50)
+        .unwrap();
+    assert!(
+        page.entries.iter().any(|entry| {
+            entry.kind == "user_message"
+                && entry
+                    .body
+                    .contains("Decision for \"Send the DPES-1038 follow-up task?\": Send follow-up")
+        }),
+        "expected decision message in conversation transcript, got: {:?}",
+        page.entries
+    );
+}
