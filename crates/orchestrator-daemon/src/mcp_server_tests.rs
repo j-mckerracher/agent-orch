@@ -1548,3 +1548,106 @@ fn pending_attention_returns_questions_approvals_and_proposals_for_global_only()
     let denied_proj = proj_client.tool("pending_attention", json!({}));
     assert_eq!(denied_proj["error"]["code"], json!(-32601));
 }
+
+#[test]
+fn recent_proposals_returns_denied_and_rejected_proposals_with_reasons_and_scope() {
+    let (_directory, store) = seeded();
+    let code = project_label(SECRET_ROOT)
+        .rsplit('(')
+        .next()
+        .unwrap()
+        .trim_end_matches(')')
+        .to_owned();
+    let fixture_token = format!("{}{}", "sk-test", "0123456789abcdef0123456789");
+    let raw = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [\
+         {{\"kind\": \"task.propose\", \"project\": \"{code}\", \"title\": \"Verify merges in {SECRET_ROOT} with {fixture_token}\", \"objective\": \"Verify merges\", \"agent\": \"codex\", \"delivery\": \"ReportOnly\"}},\
+         {{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"title\": \"Run local check\", \"objective\": \"Run check\", \"agent\": \"codex\", \"delivery\": \"ReportOnly\"}}\
+        ]}}\n```"
+    );
+    let block = orchestrator_core::orchestrator_action::parse_block(
+        &raw,
+        orchestrator_core::orchestrator_action::BlockScope::Global,
+    )
+    .unwrap()
+    .checked_with(|action| match action {
+        orchestrator_core::orchestrator_action::Action::TaskPropose(propose) => {
+            orchestrator_core::task_envelope::check_task(
+                propose,
+                &orchestrator_core::task_envelope::chat_task_envelope(),
+            )
+            .err()
+        }
+        _ => None,
+    });
+    store
+        .complete_conversation_turn(TURN, orchestrator_store::TurnBlock::Accepted(block))
+        .unwrap();
+
+    // Reject the second proposal as user so we can verify rejected actor + state.
+    let proposals = store.action_proposals(&ConversationTarget::Global, 10).unwrap();
+    let pending = proposals
+        .iter()
+        .find(|p| p.state == orchestrator_store::ProposalState::Pending)
+        .unwrap();
+    store.reject_action_proposal(&pending.id, "user").unwrap();
+
+    // Also add a proposal in a project coordinator conversation to verify scope isolation.
+    store.restore_coordinator(SECRET_ROOT).unwrap();
+    let project_target = ConversationTarget::Project(SECRET_ROOT.into());
+    store
+        .begin_conversation_turn_as(
+            &project_target,
+            "turn-proj-only",
+            "proj work",
+            "test-runtime",
+            "1.0.0",
+            TurnTrigger::User,
+        )
+        .unwrap();
+    let proj_raw = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [\
+         {{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"title\": \"Project-only proposal\", \"objective\": \"Scoped work\", \"agent\": \"codex\", \"delivery\": \"ReportOnly\"}}\
+        ]}}\n```"
+    );
+    let proj_block = orchestrator_core::orchestrator_action::parse_block(
+        &proj_raw,
+        orchestrator_core::orchestrator_action::BlockScope::Project(SECRET_ROOT),
+    )
+    .unwrap();
+    store
+        .complete_conversation_turn("turn-proj-only", orchestrator_store::TurnBlock::Accepted(proj_block))
+        .unwrap();
+
+    let global_server = start(&store, ConversationTarget::Global);
+    let mut global_client = authed(&global_server);
+    let body = global_client.body("recent_proposals", json!({}));
+    assert_eq!(body["truncated"], json!(false));
+    let rows = body["proposals"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+
+    let denied = rows.iter().find(|r| r["state"] == "failed").unwrap();
+    assert_eq!(denied["kind"], "task.propose");
+    assert_eq!(denied["error_code"], "action_denied");
+    assert_eq!(denied["denial"], "execution_target_missing");
+    assert_eq!(denied["decided_by"], "agent");
+    let summary = denied["summary"].as_str().unwrap();
+    assert!(summary.contains("Verify merges"), "{summary}");
+    assert!(!summary.contains(SECRET_ROOT), "path leaked: {summary}");
+    assert!(!summary.contains(&fixture_token), "token leaked: {summary}");
+
+    let rejected = rows.iter().find(|r| r["state"] == "rejected").unwrap();
+    assert_eq!(rejected["decided_by"], "user");
+    assert_eq!(rejected["denial"], Value::Null);
+
+    let failed_only = global_client.body("recent_proposals", json!({"state": "failed"}));
+    assert_eq!(failed_only["proposals"].as_array().unwrap().len(), 1);
+
+    // Project coordinator only sees its own conversation's proposals.
+    let proj_server = start(&store, project_target);
+    let mut proj_client = authed(&proj_server);
+    let proj_body = proj_client.body("recent_proposals", json!({}));
+    let proj_rows = proj_body["proposals"].as_array().unwrap();
+    assert_eq!(proj_rows.len(), 1, "{proj_rows:?}");
+    assert_eq!(proj_rows[0]["summary"], "Project-only proposal");
+}
