@@ -1118,15 +1118,16 @@ fn approvals(store: &SqliteStore) -> Block {
 /// The newest scout reports, relayed or not: the task id, an 80 byte title and whether the user
 /// has had it relayed, never any report text (DPES-1105 phase 4a). A report's text reaches a turn
 /// through the user's relay or the read-only `task_report` tool.
-/// Questions open for the user (DPES-1108 phase 3), oldest first: the question and task ids
-/// and the question cut to 80 bytes, redacted. Each holds its task back until the user answers.
+/// Questions open for the user (DPES-1108 phase 3), oldest first: the question and task ids,
+/// the question cut to 80 bytes, and bounded options, redacted. Each holds its task back until
+/// the user answers.
 fn questions(store: &SqliteStore) -> Block {
     const HEAD: &str = "Questions waiting for the user";
     let Ok(open) = store.open_questions() else {
         return Block::unavailable(HEAD);
     };
     let now = i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX);
-    let items: Vec<String> = open
+    let mut items: Vec<String> = open
         .iter()
         .map(|question| {
             let deferred = match &question.deferred_until {
@@ -1135,19 +1136,37 @@ fn questions(store: &SqliteStore) -> Block {
                 }
                 _ => String::new(),
             };
+            let options = if question.options.is_empty() {
+                String::new()
+            } else {
+                let joined = question
+                    .options
+                    .iter()
+                    .map(|opt| redacted_field(opt, 60))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!(" [options: {}]", truncate(&joined, TEXT_BYTES))
+            };
             format!(
-                "- question {} on task {} '{}'{deferred}",
+                "- question {} on task {} '{}'{options}{deferred}",
                 field(&question.id, TEXT_BYTES),
                 field(&question.task_id, TEXT_BYTES),
                 redacted_field(&question.question, TASK_OBJECTIVE_BYTES),
             )
         })
         .collect();
+    let total = items.len();
+    if !items.is_empty() {
+        items.push(
+            "Full text and options: the pending_attention tool, when the read-only tools are listed."
+                .to_owned(),
+        );
+    }
     Block {
-        head: format!("{HEAD}: {}", items.len()),
-        total: items.len(),
+        head: format!("{HEAD}: {total}"),
+        total,
         items,
-        rank: RANK_REPORTS,
+        rank: RANK_PROJECTS,
     }
 }
 
