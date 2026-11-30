@@ -68,6 +68,8 @@ fn main() {
     let argument = args.get(start + 3).map(String::as_str);
     if adapter == "pi" {
         pi(scenario, variant, argument);
+    } else if adapter == "omp" {
+        omp(scenario, variant, argument);
     } else {
         stream(adapter, scenario, variant, argument);
     }
@@ -322,6 +324,114 @@ fn pi(scenario: &str, variant: &str, argument: Option<&str>) {
             );
             writeln!(out, "not JSON").unwrap();
             event(&mut out, r#"{"type":"agent_settled","aborted":false}"#);
+        }
+        "unexpected_eof" => {
+            response(&mut out, &id, &command, "{}");
+            event(
+                &mut out,
+                r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"partial"}}"#,
+            );
+        }
+        _ => process::exit(64),
+    }
+    out.flush().unwrap();
+}
+
+fn omp(scenario: &str, variant: &str, argument: Option<&str>) {
+    let stdin = std::io::stdin();
+    let mut command_line = String::new();
+    stdin
+        .lock()
+        .read_line(&mut command_line)
+        .expect("read OMP RPC command");
+    let id = field(&command_line, "id");
+    let command = field(&command_line, "type");
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    match scenario {
+        "framing" if variant == "oversized" => {
+            let padding = "a".repeat(16 * 1024 * 1024 + 1);
+            writeln!(
+                out,
+                r#"{{"type":"response","id":"{id}","command":"{command}","success":true,"data":{{"padding":"{padding}"}}}}"#
+            )
+            .unwrap();
+        }
+        "framing" if variant == "crlf" => {
+            let mut crlf = CrLf(&mut out);
+            response(&mut crlf, &id, &command, r#"{"marker":"complete"}"#);
+            event(&mut crlf, r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
+        }
+        "framing" => {
+            let line = format!(
+                r#"{{"type":"response","id":"{id}","command":"{command}","success":true,"data":{{"marker":"complete"}}}}"#
+            );
+            write_split(&mut out, &line);
+            event(&mut out, r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
+        }
+        "launch" => {
+            if argument != Some(LAUNCH_ARGUMENT) {
+                process::exit(64);
+            }
+            eprintln!("diagnostic: stderr is not protocol");
+            response(&mut out, &id, &command, "{}");
+            event(
+                &mut out,
+                r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ready"}}"#,
+            );
+            event(&mut out, r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
+        }
+        "approvals" => {
+            response(&mut out, &id, &command, "{}");
+            event(
+                &mut out,
+                r#"{"type":"extension_ui_request","id":"u1","method":"confirm","title":"Allow?"}"#,
+            );
+            // Headless rpc mode must auto-cancel dialogs; wait for the reply line so deadlock would be caught.
+            let mut reply = String::new();
+            stdin.lock().read_line(&mut reply).expect("read auto-cancel reply");
+            if !reply.contains(r#""cancelled":true"#) {
+                process::exit(65);
+            }
+            event(&mut out, r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
+        }
+        "completed" => {
+            response(&mut out, &id, &command, "{}");
+            event(&mut out, r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
+        }
+        "cancellation" | "interruption" => {
+            if variant == "tree" {
+                spawn_descendant();
+            }
+            response(&mut out, &id, &command, "{}");
+            event(
+                &mut out,
+                r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ready"}}"#,
+            );
+            out.flush().unwrap();
+            sleep_forever();
+        }
+        "errors" if variant == "aborted" => {
+            response(&mut out, &id, &command, "{}");
+            event(&mut out, r#"{"type":"agent_end","isTerminal":true,"aborted":true}"#);
+        }
+        "errors" if variant == "nonzero" => {
+            response(&mut out, &id, &command, "{}");
+            event(
+                &mut out,
+                r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"done"}}"#,
+            );
+            event(&mut out, r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
+            process::exit(7);
+        }
+        "errors" => {
+            response(&mut out, &id, &command, "{}");
+            event(
+                &mut out,
+                r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"partial"}}"#,
+            );
+            writeln!(out, "not JSON").unwrap();
+            event(&mut out, r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
         }
         "unexpected_eof" => {
             response(&mut out, &id, &command, "{}");
