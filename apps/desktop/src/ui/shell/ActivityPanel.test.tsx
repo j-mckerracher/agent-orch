@@ -149,6 +149,18 @@ describe("live mode", () => {
     expect(within(panel).getByText("Priority not reported")).toBeInTheDocument();
   });
 
+  it("marks the Attention block as waiting when at least 1 item needs the user and clears it at 0", async () => {
+    const fake = liveDaemon();
+    const { panel } = await mountPanel(fake);
+    await waitFor(() =>
+      expect(within(panel).getByTestId("activity-attention")).toHaveClass("activity-group-attention-waiting"),
+    );
+    fake.approvals = [mkApproval("a2", "t2", "approved")];
+    act(() => fake.emit(mkEvent(1, "t1", null, "ApprovalResolved")));
+    await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("0"));
+    expect(within(panel).getByTestId("activity-attention")).not.toHaveClass("activity-group-attention-waiting");
+  });
+
   it("marks a stalled running task in the activity panel and no other running task", async () => {
     const fake = new FakeDaemon();
     fake.projects = [{ id: REPO }];
