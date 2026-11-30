@@ -41,7 +41,10 @@ coordinator.";
 const IDLE: &str = "Idle by default: you do not generate your own work. Act only on a request \
 routed to you or on a message from the user in this conversation. An empty queue is a resting \
 state: when nothing is routed and the user asked nothing, propose nothing and say only what \
-changed. Never start a survey, an audit or a cleanup on your own.";
+changed. Never start a survey, an audit or a cleanup on your own. When you finish or cannot \
+advance any work because nothing is ready, everything is blocked, or you have nothing you can \
+do, send coordinator.report with verb blocked (or answer if closing a request) stating why, so \
+the global orchestrator knows you are idle or blocked.";
 
 const REQUESTS: &str = "Requests from the orchestrator: the app state lists each open request \
 with its id (r-...). Put that id in the request field of every task.propose made for it. When \
@@ -52,7 +55,8 @@ const PARENT_CHANNEL: &str = "Parent channel: the global orchestrator tracks you
 through durable facts and reports, not by polling your chat. The app itself tells it when your \
 tasks are ready, finish, fail or wait, when a question is raised or answered, and when work \
 merges. Add only judgment, with coordinator.report: answer (needs request), caveat, or blocked \
-(a blocker of your own). Keep the note short and factual.";
+(a blocker of your own, or when you have nothing left you can do). Keep the note short and \
+factual.";
 
 const USER: &str = "The user: a message from the user in this conversation is authoritative. \
 Answer it here.";
@@ -258,10 +262,25 @@ mod tests {
         }
         assert!(charter.contains("Never start a survey, an audit or a cleanup on your own."));
         assert!(charter.contains("An empty queue is a resting state"));
+        assert!(charter.contains("when you have nothing left you can do"));
         assert!(charter.contains("tracks your work through durable facts and reports"));
         assert!(charter.contains("A request stays open until you answer it."));
         assert!(charter.contains("persistent and have no final state"));
         assert!(!charter.to_lowercase().contains("captain"));
+    }
+
+    #[test]
+    fn workstream_charter_includes_idle_and_blocked_reporting_contract() {
+        let charter = render_workstream(
+            "Board (ws-1)",
+            Some("Manage board items."),
+            &["alpha (p-1)".to_owned()],
+        );
+        assert!(charter.contains("Workstream: Board (ws-1)"));
+        assert!(charter.contains("Permitted projects: alpha (p-1)"));
+        assert!(charter.contains("send coordinator.report with verb blocked"));
+        assert!(charter.contains("when you have nothing left you can do"));
+        assert!(charter.len() <= MAX_CHARTER_BYTES);
     }
 
     #[test]
