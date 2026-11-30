@@ -1712,8 +1712,9 @@ task.revise.";
 /// A coordinator woken for work the global orchestrator routed to it (DPES-1108 phase 7).
 const PROCEDURE_ROUTED: &str = "Procedure, work routed to you: read the open request in the app \
 state. If it fits your scope, use task.propose for the tasks it needs, each with the request \
-id in request. If it does not fit, cannot be done, or leaves you with nothing you can start, \
-send coordinator.report with verb answer (or blocked if you are blocked outside the request) and \
+id in request. If it does not fit or is impossible to fulfil, send coordinator.report with verb \
+answer and the request id. If work is temporarily blocked or nothing is ready to start, use \
+verb blocked instead to keep the request open, and \
 say why. Do only what the request names; do not widen it.";
 
 /// The global orchestrator woken for a coordinator's report (DPES-1108 phase 7).
