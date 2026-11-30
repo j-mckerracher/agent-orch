@@ -71,6 +71,8 @@ const RANK_OPEN_TASKS: u8 = 4;
 /// Proposals of this conversation, kept ahead of the project and task lists so the agent sees
 /// denied or rejected proposals even when many projects are registered.
 const RANK_PROPOSALS: u8 = 1;
+/// Coordinator reports, cut after open tasks so they cannot crowd out projects or preferences.
+const RANK_COORDINATOR_REPORTS: u8 = 5;
 /// Scout reports, cut after every list above.
 const RANK_REPORTS: u8 = 6;
 /// Pull requests listed in the snapshot (DPES-1105 phase 4c), cut with the reports.
@@ -451,7 +453,7 @@ fn coordinators(store: &SqliteStore) -> Vec<Block> {
                 .to_owned(),
             total: report_lines.len(),
             items: report_lines,
-            rank: RANK_PROPOSALS,
+            rank: RANK_COORDINATOR_REPORTS,
         });
     }
     blocks

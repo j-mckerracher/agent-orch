@@ -1144,10 +1144,9 @@ impl Turn<'_> {
     fn recent_proposals(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
         let state_filter = match arguments.get("state") {
             None => None,
-            Some(value) => match value.as_str() {
-                Some(s) if PROPOSAL_STATE_TAGS.contains(&s) => Some(s),
-                _ => return Err(Fail::Invalid),
-            },
+            Some(value) => Some(parse_proposal_state(
+                value.as_str().ok_or(Fail::Invalid)?,
+            )?),
         };
         let limit = match arguments.get("limit") {
             None => DEFAULT_PROPOSAL_LIMIT,
@@ -1162,25 +1161,12 @@ impl Turn<'_> {
             }
         };
         let store = &*self.view.store;
-        // Read up to MAX_LISTED when filtering by state so recent matches are not missed behind
-        // newer proposals in other states.
-        let fetch = if state_filter.is_some() {
-            MAX_LISTED
-        } else {
-            limit
-        };
         let proposals = store
-            .action_proposals(self.target, fetch)
+            .action_proposals_by_state(self.target, state_filter, limit)
             .map_err(Fail::from_store)?;
         let mut rows = Vec::new();
         for proposal in proposals {
             let state_str = proposal.state.as_str();
-            if state_filter.is_some_and(|wanted| state_str != wanted) {
-                continue;
-            }
-            if rows.len() >= limit {
-                break;
-            }
             let decided_by = if proposal.state == ProposalState::Pending {
                 None
             } else {
@@ -1192,14 +1178,21 @@ impl Turn<'_> {
                     .find(|event| event.to_state == proposal.state)
                     .map(|event| event.actor)
             };
+            let (task_id, workstream_id) = proposal_target_ids(&proposal.params_json);
+            let result_ref = proposal
+                .result_ref
+                .as_deref()
+                .map(safe_result_ref);
             rows.push(json!({
                 "proposal_id": proposal.id,
                 "kind": proposal.kind.as_str(),
                 "state": state_str,
-                "result_ref": proposal.result_ref,
+                "result_ref": result_ref,
                 "error_code": proposal.error_code,
                 "denial": proposal.denial,
                 "decided_by": decided_by,
+                "task_id": task_id,
+                "workstream_id": workstream_id,
                 "summary": proposal_summary(&proposal.params_json),
                 "created_at": proposal.created_at,
                 "updated_at": proposal.updated_at,
@@ -1250,6 +1243,19 @@ const PROPOSAL_STATE_TAGS: [&str; 7] = [
     "superseded",
     "expired",
 ];
+
+fn parse_proposal_state(value: &str) -> Result<ProposalState, Fail> {
+    match value {
+        "pending" => Ok(ProposalState::Pending),
+        "approved" => Ok(ProposalState::Approved),
+        "executed" => Ok(ProposalState::Executed),
+        "failed" => Ok(ProposalState::Failed),
+        "rejected" => Ok(ProposalState::Rejected),
+        "superseded" => Ok(ProposalState::Superseded),
+        "expired" => Ok(ProposalState::Expired),
+        _ => Err(Fail::Invalid),
+    }
+}
 
 fn list_state(value: &str) -> Result<&'static str, Fail> {
     TASK_STATE_TAGS
@@ -1606,6 +1612,37 @@ fn proposal_summary(params_json: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extracts structured `task_id` and `workstream_id` targets from canonical proposal params so
+/// long digest-based IDs (such as `task-<64 hex>`) survive without being masked as tokens.
+fn proposal_target_ids(params_json: &str) -> (Option<String>, Option<String>) {
+    let Ok(params) = serde_json::from_str::<Value>(params_json) else {
+        return (None, None);
+    };
+    let Some(obj) = params.as_object() else {
+        return (None, None);
+    };
+    let safe_id = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(['/', '\\']))
+            .map(|s| field(s, 128))
+    };
+    (safe_id("task_id"), safe_id("workstream_id"))
+}
+
+/// Redacts credential-shaped values in `result_ref` (such as a `memory.set` key like `sk-...`)
+/// while preserving ordinary record IDs (`task-...`, `workstream-...`, `question-...`, etc.).
+fn safe_result_ref(result_ref: &str) -> String {
+    let clean = sanitize(result_ref);
+    if let Some((kind, key)) = clean.split_once(':') {
+        if matches!(kind, "preference" | "learning" | "standing_brief" | "commitment") {
+            return format!("{kind}:{}", redact_text(key));
+        }
+    }
+    clean
 }
 
 /// `text` cut to `max_bytes` on a character boundary, and whether it was cut.

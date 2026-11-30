@@ -1649,3 +1649,126 @@ fn recent_proposals_returns_denied_and_rejected_proposals_with_reasons_and_scope
     assert_eq!(proj_rows[0]["kind"], "task.cancel");
     assert_eq!(proj_rows[0]["summary"], "t1");
 }
+
+#[test]
+fn recent_proposals_filters_in_sql_redacts_memory_result_ref_and_keeps_long_task_id() {
+    let (_directory, store) = seeded();
+    let code = project_label(SECRET_ROOT)
+        .rsplit('(')
+        .next()
+        .unwrap()
+        .trim_end_matches(')')
+        .to_owned();
+    let long_task_id = format!("task-{}", "a1b2c3d4".repeat(8));
+    let secret_key = format!("{}{}", "sk-test", "0123456789abcdef01234567");
+
+    // Turn 1: one denied proposal, one rejected task.cancel with a 64-hex task_id, and one
+    // executed memory.set whose key looks like a credential.
+    let raw = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [\
+         {{\"kind\": \"task.propose\", \"project\": \"{code}\", \"objective\": \"Old denied\", \"agent\": \"codex\", \"delivery\": \"ReportOnly\"}},\
+         {{\"kind\": \"task.cancel\", \"task_id\": \"{long_task_id}\"}},\
+         {{\"kind\": \"memory.set\", \"document\": \"shared\", \"key\": \"{secret_key}\", \"text\": \"note\"}}\
+        ]}}\n```"
+    );
+    let block = orchestrator_core::orchestrator_action::parse_block(
+        &raw,
+        orchestrator_core::orchestrator_action::BlockScope::Global,
+    )
+    .unwrap()
+    .checked_with(|action| match action {
+        orchestrator_core::orchestrator_action::Action::TaskPropose(propose) => {
+            orchestrator_core::task_envelope::check_task(
+                propose,
+                &orchestrator_core::task_envelope::chat_task_envelope(),
+            )
+            .err()
+        }
+        _ => None,
+    });
+    store
+        .complete_conversation_turn(TURN, orchestrator_store::TurnBlock::Accepted(block))
+        .unwrap();
+    let initial = store.action_proposals(&ConversationTarget::Global, 10).unwrap();
+    let cancel = initial
+        .iter()
+        .find(|p| p.kind == orchestrator_core::orchestrator_action::ActionKind::TaskCancel)
+        .unwrap();
+    store.reject_action_proposal(&cancel.id, "user").unwrap();
+    let mem = initial
+        .iter()
+        .find(|p| p.kind == orchestrator_core::orchestrator_action::ActionKind::MemorySet)
+        .unwrap();
+    store.approve_action_proposal(&mem.id, "user").unwrap();
+    let mem_ref = format!("preference:{secret_key}");
+    store
+        .record_action_outcome(
+            &mem.id,
+            orchestrator_store::ActionOutcome::Executed {
+                result_ref: &mem_ref,
+            },
+            "user",
+        )
+        .unwrap();
+
+    // Add 205 newer executed proposals so the old denied proposal is beyond MAX_LISTED (200).
+    for i in 0..205 {
+        let turn_id = format!("turn-fill-{i:03}");
+        store
+            .begin_conversation_turn_as(
+                &ConversationTarget::Global,
+                &turn_id,
+                "fill",
+                "test-runtime",
+                "1.0.0",
+                TurnTrigger::User,
+            )
+            .unwrap();
+        let fill_raw = format!(
+            "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [\
+             {{\"kind\": \"task.cancel\", \"task_id\": \"t-fill-{i:03}\"}}\
+            ]}}\n```"
+        );
+        let fill_block = orchestrator_core::orchestrator_action::parse_block(
+            &fill_raw,
+            orchestrator_core::orchestrator_action::BlockScope::Global,
+        )
+        .unwrap();
+        store
+            .complete_conversation_turn(&turn_id, orchestrator_store::TurnBlock::Accepted(fill_block))
+            .unwrap();
+        let newest = store.action_proposals(&ConversationTarget::Global, 1).unwrap();
+        store.approve_action_proposal(&newest[0].id, "user").unwrap();
+        store
+            .record_action_outcome(
+                &newest[0].id,
+                orchestrator_store::ActionOutcome::Executed {
+                    result_ref: "ok",
+                },
+                "user",
+            )
+            .unwrap();
+    }
+
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+
+    // State filter runs in SQL before LIMIT, so the old denied proposal is still returned.
+    let failed = client.body("recent_proposals", json!({"state": "failed"}));
+    let failed_rows = failed["proposals"].as_array().unwrap();
+    assert_eq!(failed_rows.len(), 1, "{failed_rows:?}");
+    assert_eq!(failed_rows[0]["denial"], "execution_target_missing");
+
+    // Long digest-based task_id is preserved as a structured field even when summary redacts it.
+    let rejected = client.body("recent_proposals", json!({"state": "rejected"}));
+    let rejected_rows = rejected["proposals"].as_array().unwrap();
+    assert_eq!(rejected_rows.len(), 1, "{rejected_rows:?}");
+    assert_eq!(rejected_rows[0]["task_id"], long_task_id);
+
+    // Credential-shaped memory result_ref is redacted.
+    assert_eq!(
+        safe_result_ref(&mem_ref),
+        "preference:[REDACTED]"
+    );
+    assert_eq!(safe_result_ref(&long_task_id), long_task_id);
+}

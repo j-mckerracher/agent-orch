@@ -556,7 +556,7 @@ describe("task card copy", () => {
     ],
     ["autonomy_not_authorized", "This task asks for more autonomy than chat may request. Nothing was created."],
     ["verification_not_authorized", "This task asks for verification commands, which chat may not request. Nothing was created."],
-    ["execution_not_authorized", "This task asks for cloud execution, which is not enabled for this project. Nothing was created."],
+    ["execution_not_authorized", "This task asks for cloud execution, which is not allowed for this task. Nothing was created."],
     ["execution_target_missing", "This task did not specify whether to run locally or in the cloud. Nothing was created."],
     ["contract_invalid", "The task text is not valid. Nothing was created. Ask the orchestrator to propose again."],
     ["a_key_from_a_newer_daemon", "The app refused this task. Nothing was created."],
