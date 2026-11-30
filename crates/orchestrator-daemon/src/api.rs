@@ -1801,7 +1801,7 @@ impl DaemonApi {
         let archived = self.store.archived_task_ids().map_err(map_store_error)?;
         let tasks: Vec<_> = self
             .store
-            .list()
+            .list_newest_first()
             .map_err(map_store_error)?
             .into_iter()
             .filter(|task| !archived.contains(&task.contract.id))
