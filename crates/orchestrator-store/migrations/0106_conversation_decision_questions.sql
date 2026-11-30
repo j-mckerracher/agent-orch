@@ -26,3 +26,11 @@ WHEN (NEW.subject_kind = 'approval' AND NOT EXISTS (
       AND NOT EXISTS (
         SELECT 1 FROM conversations WHERE id = NEW.subject_id))
 BEGIN SELECT RAISE(ABORT, 'a hold needs an open decision'); END;
+
+DROP TRIGGER decision_holds_fixed;
+
+CREATE TRIGGER decision_holds_fixed
+BEFORE UPDATE OF id, subject_kind, subject_id, until_date, until_ms, set_by, created_at,
+    question, options_json, question_key, question_scope, question_turn_id, recommended_option
+ON decision_holds
+BEGIN SELECT RAISE(ABORT, 'a decision hold changes only by release'); END;

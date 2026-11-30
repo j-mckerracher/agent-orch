@@ -28,6 +28,7 @@ import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
 import { Badge, Bubble, Button, CopyButton, EmptyState, Markdown } from "../../theme";
 import { PullRequestLinks } from "./PullRequestLinks";
+import { ActionStatus } from "../../action";
 import { ErrorNotice, Notice } from "../../widgets";
 import { useWorkstreamsVersion } from "../workstreams/model";
 import { ActionCard } from "./ActionCard";
@@ -1073,6 +1074,7 @@ function Conversation({
       <p role="status" aria-live="polite" className="ws-visually-hidden">
         {announced > 0 ? `${NEW_UPDATE_TEXT}${announced % 2 === 0 ? "\u00a0" : ""}` : ""}
       </p>
+      <ActionStatus action={questions.action} />
       <div aria-live="polite" className="ws-feedback">
         {notice && <p role="status">{notice}</p>}
         {error && (

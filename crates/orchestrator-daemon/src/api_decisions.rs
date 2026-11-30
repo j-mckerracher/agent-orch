@@ -65,6 +65,17 @@ impl DaemonApi {
     /// `decisions.answer`: closes a question with the user's words, stored as sent.
     pub(super) fn decisions_answer(&self, params: Value) -> Result<Value, RpcError> {
         let request: AnswerParams = parse_params(params)?;
+        // Prepare the default conversation runtime outside the idempotency gate if answering a
+        // conversation-scoped question so the follow-up turn does not fail on a cold cache.
+        if self
+            .store
+            .decision_question(&request.question_id)
+            .ok()
+            .flatten()
+            .is_some_and(|q| q.task_id.is_none() && q.scope.is_some())
+        {
+            let _ = self.conversations.prepare(None);
+        }
         let key = request.idempotency_key.clone();
         idempotency::run(
             &self.store,
@@ -192,7 +203,7 @@ impl DaemonApi {
         }
         let key = format!("question-answer:{}", question.id);
         let turn_id = idempotency::stable_id("conversation-turn", &key);
-        let mode = ModeRequest::Legacy(PermissionLevel::Auto);
+        let mode = ModeRequest::Legacy(PermissionLevel::Restricted);
         match self
             .conversations
             .start(&target, &turn_id, &text, None, mode.clone(), true)

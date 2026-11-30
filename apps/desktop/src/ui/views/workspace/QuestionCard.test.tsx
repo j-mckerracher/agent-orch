@@ -89,9 +89,9 @@ describe("QuestionCard", () => {
         questions={makeModel()}
       />,
     );
-    expect(screen.getByRole("tablist", { name: "Decisions waiting on you" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Decisions waiting on you" })).toBeTruthy();
     expect(screen.getByRole("heading", { level: 3, name: "First decision?" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: /Second decision\?/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Second decision\?/ }));
     expect(screen.getByRole("heading", { level: 3, name: "Second decision?" })).toBeTruthy();
   });
 });

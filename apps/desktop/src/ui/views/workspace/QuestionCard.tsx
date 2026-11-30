@@ -191,12 +191,13 @@ export function QuestionGroup({
   questions: QuestionsModel;
   onAnswered?: (questionId: string, answer: string) => void;
 }) {
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   if (items.length === 0) return null;
   if (items.length === 1) {
     const only = items[0]!;
     return (
       <QuestionCard
+        key={only.question.id}
         question={only.question}
         questions={questions}
         answeredText={only.answeredText}
@@ -204,21 +205,20 @@ export function QuestionGroup({
       />
     );
   }
-  const safeIndex = Math.min(activeIndex, items.length - 1);
-  const current = items[safeIndex]!;
+  const current = items.find((item) => item.question.id === selectedId) ?? items[0]!;
   return (
     <div className="ws-question-group" data-testid="question-group">
-      <div className="ws-question-tabs" role="tablist" aria-label="Decisions waiting on you">
+      <div className="ws-question-tabs" role="group" aria-label="Decisions waiting on you">
         {items.map((item, index) => {
           const done = item.answeredText !== null || item.question.state !== "open";
+          const active = item.question.id === current.question.id;
           return (
             <button
               key={item.question.id}
               type="button"
-              role="tab"
-              aria-selected={index === safeIndex}
-              className={`ws-question-tab${index === safeIndex ? " ws-question-tab-active" : ""}${done ? " ws-question-tab-done" : ""}`}
-              onClick={() => setActiveIndex(index)}
+              aria-pressed={active}
+              className={`ws-question-tab${active ? " ws-question-tab-active" : ""}${done ? " ws-question-tab-done" : ""}`}
+              onClick={() => setSelectedId(item.question.id)}
             >
               <span aria-hidden="true">{done ? "✓" : `${index + 1}.`}</span>{" "}
               <span className="ws-question-tab-text">{item.question.question}</span>
@@ -233,10 +233,10 @@ export function QuestionGroup({
         answeredText={current.answeredText}
         onAnswered={(qid, answer) => {
           onAnswered?.(qid, answer);
-          const nextOpen = items.findIndex(
-            (it, idx) => idx !== safeIndex && it.answeredText === null && it.question.state === "open",
+          const nextOpen = items.find(
+            (it) => it.question.id !== qid && it.answeredText === null && it.question.state === "open",
           );
-          if (nextOpen !== -1) setActiveIndex(nextOpen);
+          if (nextOpen) setSelectedId(nextOpen.question.id);
         }}
       />
     </div>

@@ -1165,7 +1165,16 @@ fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
             };
             let target_label = match question.task_id.as_deref() {
                 Some(task_id) => format!("on task {}", field(task_id, TEXT_BYTES)),
-                None => "in conversation".to_owned(),
+                None => match question.scope.as_deref().and_then(super::wake::target_of) {
+                    Some(ConversationTarget::Global) => "in global conversation".to_owned(),
+                    Some(ConversationTarget::Workstream(ws)) => {
+                        format!("in workstream {}", field(&ws, TEXT_BYTES))
+                    }
+                    Some(ConversationTarget::Project(project_id)) => {
+                        format!("in project {}", project_label(&project_id))
+                    }
+                    None => "in conversation".to_owned(),
+                },
             };
             format!(
                 "- question {} {target_label} '{}'{options}{deferred}",

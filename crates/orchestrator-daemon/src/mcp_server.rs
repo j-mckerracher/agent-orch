@@ -1047,10 +1047,17 @@ impl Turn<'_> {
                     .as_deref()
                     .map(&project_for_task)
                     .unwrap_or(Value::Null);
+                let safe_scope = q.scope.as_deref().map(|scope| {
+                    if let Some(project_id) = scope.strip_prefix("conversation:project:") {
+                        format!("conversation:project:{}", project_label(project_id))
+                    } else {
+                        scope.to_owned()
+                    }
+                });
                 json!({
                     "question_id": q.id,
                     "task_id": q.task_id,
-                    "scope": q.scope,
+                    "scope": safe_scope,
                     "project": project,
                     "question": question_text,
                     "question_truncated": question_truncated,
