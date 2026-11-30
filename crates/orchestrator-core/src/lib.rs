@@ -14,6 +14,7 @@
 //! terminal states are checked, not mutated by agents. See `docs/security.md`
 //! for the threat model these contracts implement.
 
+pub mod agent_migration;
 pub mod approval;
 pub mod assignment_profile;
 pub mod assignment_reassessment;
