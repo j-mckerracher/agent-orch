@@ -110,8 +110,14 @@ fn a_raised_question_is_open_listed_and_holds_its_task() {
 
     let question = ask(&store, "q1", None);
     assert!(question.is_open());
-    assert_eq!(question.task_id, "t1");
-    assert_eq!(question.options, ["SQLite", "Postgres"]);
+    assert_eq!(question.task_id.as_deref(), Some("t1"));
+    assert_eq!(
+        question.options,
+        [
+            orchestrator_core::question::QuestionOption::simple("SQLite"),
+            orchestrator_core::question::QuestionOption::simple("Postgres"),
+        ]
+    );
     assert_eq!(question.raised_by, QuestionRaiser::Orchestrator);
     assert_eq!(store.open_questions().unwrap(), vec![question.clone()]);
     assert!(store.tasks_with_open_questions().unwrap().contains("t1"));
@@ -471,4 +477,56 @@ fn migration_0064_applies_to_a_0063_style_database_and_keeps_every_row() {
          VALUES ('h2', 'proposal', 'pr1', '2026-11-18', 1795046399999, 'user')",
         &[],
     );
+}
+
+#[test]
+fn conversation_scoped_question_stores_options_and_does_not_hold_tasks() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    let _ = store
+        .conversation_page(&orchestrator_store::ConversationTarget::Global, 0, 10)
+        .unwrap();
+    sql(
+        &path,
+        "INSERT OR IGNORE INTO conversations (id, target_kind) VALUES ('conversation:global', 'global')",
+        &[],
+    );
+    let options = vec![
+        orchestrator_core::question::QuestionOption {
+            label: "Send DPES-1038 follow-up".to_owned(),
+            description: Some("Queue the follow-up task now".to_owned()),
+        },
+        orchestrator_core::question::QuestionOption::simple("Wait"),
+    ];
+    let raised = store
+        .raise_question_detailed(
+            "q-conv-1",
+            None,
+            Some("conversation:global"),
+            Some("turn-42"),
+            "Send the DPES-1038 follow-up task?",
+            &options,
+            Some(0),
+            Some("dpes-1038"),
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    assert!(raised.is_open());
+    assert_eq!(raised.task_id, None);
+    assert_eq!(raised.scope.as_deref(), Some("conversation:global"));
+    assert_eq!(raised.turn_id.as_deref(), Some("turn-42"));
+    assert_eq!(raised.recommended, Some(0));
+    assert_eq!(raised.options, options);
+    assert!(store.tasks_with_open_questions().unwrap().is_empty());
+    assert_eq!(store.open_questions().unwrap(), vec![raised.clone()]);
+
+    let answered = store
+        .answer_question("q-conv-1", "Send DPES-1038 follow-up")
+        .unwrap();
+    assert!(!answered.is_open());
+    assert_eq!(
+        answered.closing.as_ref().map(|c| c.text.as_str()),
+        Some("Send DPES-1038 follow-up")
+    );
+    assert!(store.open_questions().unwrap().is_empty());
 }
