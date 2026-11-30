@@ -79,19 +79,23 @@ describe("the wording", () => {
   });
 
   it("names each agent's own Full consequences", () => {
+    expect(FULL_AGENT_TEXT.omp).toContain("--approval-mode yolo");
+    expect(FULL_AGENT_TEXT.omp).toContain("do not OS-sandbox");
     expect(FULL_AGENT_TEXT.codex).toContain("--sandbox danger-full-access");
     expect(FULL_AGENT_TEXT["claude-code"]).toContain("skips its permission checks");
     expect(FULL_AGENT_TEXT["github-copilot"]).toContain("No OS sandbox is applied");
   });
 
   it("names one agent when the message names it, and every agent that could answer when the daemon routes it", () => {
+    expect(agentTexts(FULL_AGENT_TEXT, "omp").map((entry) => entry.agent)).toEqual(["omp"]);
     expect(agentTexts(FULL_AGENT_TEXT, "codex").map((entry) => entry.agent)).toEqual(["codex"]);
     expect(agentTexts(FULL_AGENT_TEXT, undefined).map((entry) => entry.agent)).toEqual([
+      "omp",
       "codex",
       "claude-code",
       "github-copilot",
     ]);
-    expect(agentTexts(FULL_AGENT_TEXT, "not-an-agent").map((entry) => entry.agent)).toHaveLength(3);
+    expect(agentTexts(FULL_AGENT_TEXT, "not-an-agent").map((entry) => entry.agent)).toHaveLength(4);
   });
 });
 

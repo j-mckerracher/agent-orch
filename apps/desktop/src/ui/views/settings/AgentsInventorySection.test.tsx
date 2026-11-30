@@ -20,6 +20,7 @@ const CODEX = {
     model_selection: false,
   },
 };
+const OMP = { ...CODEX, agent: "omp" };
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -65,7 +66,7 @@ describe("Settings > Agents inventory", () => {
     const codex = within(table).getByRole("row", { name: /Codex/ });
     expect(within(codex).getByText("Installed and launchable")).toBeInTheDocument();
     expect(within(codex).getByText("installed: yes; launchable: yes")).toBeInTheDocument();
-    const capabilities = within(codex).getByRole("list", { name: "Codex capabilities" });
+    const capabilities = within(codex).getByRole("list", { name: "Codex (retired) capabilities" });
     for (const flag of ["Streaming: Yes", "Interactive input: No", "Session resumption: Yes", "Model selection: No"]) {
       expect(within(capabilities).getByText(flag)).toBeInTheDocument();
     }
@@ -113,23 +114,23 @@ describe("Settings > Agents inventory", () => {
 
   it("offers a harness test only on installed adapters, and its status read starts no run", async () => {
     const fake = new FakeDaemon();
-    fake.stub("agents.capabilities", [CODEX, { agent: "pi", installed: false, launchable: false, capabilities: null }]);
+    fake.stub("agents.capabilities", [OMP, { agent: "pi", installed: false, launchable: false, capabilities: null }]);
     await settings(fake);
     const table = within(await screen.findByTestId("agents-inventory")).getByRole("table", { name: "Adapter inventory" });
     expect(await within(table).findByRole("button", { name: "Test harness" })).toBeInTheDocument();
     expect(within(table).getAllByRole("button", { name: "Test harness" })).toHaveLength(1);
-    expect(within(table).getByRole("row", { name: /Codex/ })).toContainElement(within(table).getByRole("button", { name: "Test harness" }));
-    expect(fake.callsTo("agents.harness_check_status").map((call) => call.params)).toEqual([{ agent: "codex" }]);
+    expect(within(table).getByRole("row", { name: /OMP/ })).toContainElement(within(table).getByRole("button", { name: "Test harness" }));
+    expect(fake.callsTo("agents.harness_check_status").map((call) => call.params)).toEqual([{ agent: "omp" }]);
     expect(fake.callsTo("agents.harness_check")).toHaveLength(0);
   });
 
   it("offers no harness test for an installed adapter that runs no tasks", async () => {
     const fake = new FakeDaemon();
-    fake.stub("agents.capabilities", [CODEX, { agent: "pi", installed: true, launchable: true, capabilities: null }]);
+    fake.stub("agents.capabilities", [OMP, { agent: "pi", installed: true, launchable: true, capabilities: null }]);
     await settings(fake);
     const table = within(await screen.findByTestId("agents-inventory")).getByRole("table", { name: "Adapter inventory" });
     expect(await within(table).findByRole("button", { name: "Test harness" })).toBeInTheDocument();
     expect(within(table).getAllByRole("button", { name: "Test harness" })).toHaveLength(1);
-    expect(fake.callsTo("agents.harness_check_status").map((call) => call.params)).toEqual([{ agent: "codex" }]);
+    expect(fake.callsTo("agents.harness_check_status").map((call) => call.params)).toEqual([{ agent: "omp" }]);
   });
 });

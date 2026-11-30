@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use orchestrator_agents::{
     AgentLaunchRequest, ClaudeCodeStreamAdapter, CodexAppServerAdapter, CopilotAcpAdapter,
-    InteractiveAgentHandle, Result,
+    InteractiveAgentHandle, OmpAdapter, Result,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -376,5 +376,100 @@ impl Planning for CodexAppServer {
 impl Handshaking for CodexAppServer {
     fn write_child_exiting_before_answer(&self, dir: &Path) {
         std::fs::write(dir.join("scenario.txt"), "silent\n").expect("scenario.txt");
+    }
+}
+
+const OMP_SESSION_ID: &str = "01950000-0000-7000-8000-0000000000aa";
+static OMP_FAKE: LazyLock<(TempDir, PathBuf)> = LazyLock::new(|| {
+    compile_fake(
+        "fake_omp_child",
+        include_str!("../fixtures/omp/fake_omp_child.rs"),
+    )
+});
+
+/// Bundled OMP RPC v2 interactive adapter (`--mode rpc-ui`).
+pub struct Omp;
+
+#[async_trait]
+impl Provider for Omp {
+    fn program(&self) -> PathBuf {
+        OMP_FAKE.1.clone()
+    }
+
+    fn session_id(&self) -> Uuid {
+        Uuid::parse_str(OMP_SESSION_ID).expect("omp session uuid")
+    }
+
+    fn handshake_lines(&self) -> usize {
+        2
+    }
+
+    fn write_script(&self, dir: &Path, turns: &[Vec<String>]) {
+        let mut blocks = Vec::new();
+        for frames in turns {
+            blocks.push(frames.join("\n"));
+        }
+        std::fs::write(dir.join("script.jsonl"), blocks.join("\n---\n")).expect("script.jsonl");
+    }
+
+    async fn launch(&self, request: AgentLaunchRequest) -> Result<Box<dyn InteractiveAgentHandle>> {
+        OmpAdapter::with_program(request.program.clone())
+            .spawn_interactive(request)
+            .await
+            .map(boxed)
+    }
+
+    fn text(&self, text: &str) -> String {
+        json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "text_delta",
+                "delta": text,
+            },
+        })
+        .to_string()
+    }
+
+    fn turn_succeeded(&self, _turn: usize) -> String {
+        json!({ "type": "agent_end", "isTerminal": true, "aborted": false }).to_string()
+    }
+
+    fn turn_failed(&self, _turn: usize) -> String {
+        json!({ "type": "agent_end", "isTerminal": true, "aborted": true }).to_string()
+    }
+
+    fn approval_request(&self) -> String {
+        json!({
+            "type": "extension_ui_request",
+            "id": "ui-confirm-1",
+            "method": "confirm",
+            "title": "Run shell command",
+            "message": "Run `cargo test`?",
+        })
+        .to_string()
+    }
+
+    fn unknown_notification(&self) -> String {
+        json!({ "type": "future_omp_event", "payload": 1 }).to_string()
+    }
+}
+
+impl Planning for Omp {
+    fn plan(&self, plan: &str) -> String {
+        json!({
+            "type": "extension_ui_request",
+            "id": "ui-plan-1",
+            "method": "confirm",
+            "kind": "plan",
+            "title": "Approve execution plan",
+            "message": plan,
+        })
+        .to_string()
+    }
+}
+
+impl Handshaking for Omp {
+    fn write_child_exiting_before_answer(&self, dir: &Path) {
+        std::fs::write(dir.join("silent"), "").expect("silent marker");
     }
 }

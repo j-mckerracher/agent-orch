@@ -78,6 +78,8 @@ import type {
   CoordinatorClearResult,
   CoordinatorSetScopeResult,
   CopilotSignInRecord,
+  CheckSignInResponse,
+  LoginResponse,
   HarnessCheckRecord,
   LoadLimitsWire,
   SettingsWire,
@@ -1139,6 +1141,16 @@ export class DaemonApi {
    */
   agentsCopilotSignInCheck(force = false): Promise<CopilotSignInRecord> {
     return this.session.request("agents.check_copilot_sign_in", { force });
+  }
+
+  /** DPES-1234. Read OMP provider sign-in statuses (`get_login_providers`). */
+  agentsCheckSignIn(provider?: string): Promise<CheckSignInResponse> {
+    return this.session.request("agents.check_sign_in", provider ? { provider } : {});
+  }
+
+  /** DPES-1234. Start OMP interactive provider login flow; OMP stores credentials in its agent.db. */
+  agentsLogin(provider: string): Promise<LoginResponse> {
+    return this.session.request("agents.login", { provider });
   }
 
   /** DPES-696. Starts one harness check in the background; spends agent usage, so call it only on a user press. */

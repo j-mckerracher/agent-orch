@@ -69,3 +69,19 @@ adapter_suite!(
     pi_rpc_cancellation_tree => CancellationTree,
     pi_rpc_error_result => ErrorResult,
 );
+
+adapter_suite!(
+    harness::Adapter::Omp,
+    omp_framing => Framing,
+    omp_launch => Launch,
+    omp_cancellation => Cancellation,
+    omp_errors => Errors,
+    omp_unexpected_eof => UnexpectedEof,
+    omp_unsupported_features => UnsupportedFeatures,
+    omp_interruption => Interruption,
+    omp_approvals => Approvals,
+    omp_crlf_framing => CrlfFraming,
+    omp_cancel_after_exit => CancelAfterExit,
+    omp_cancellation_tree => CancellationTree,
+    omp_error_result => ErrorResult,
+);

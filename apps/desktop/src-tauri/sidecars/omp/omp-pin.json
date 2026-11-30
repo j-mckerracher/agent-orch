@@ -1,0 +1,28 @@
+{
+  "name": "omp",
+  "version": "19.4.0",
+  "source": "https://github.com/can1357/oh-my-pi",
+  "tag": "v19.4.0",
+  "license": "MIT",
+  "distBase": "https://github.com/can1357/oh-my-pi/releases/download/v19.4.0/",
+  "checksums": "SHA256SUMS.txt",
+  "checksumsSha256": "c5bd434a9143a7459aca110e4437c857f52400e38a66712ecb38cc98c8f878b6",
+  "licenseFile": "LICENSE",
+  "licenseSha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63",
+  "platforms": {
+    "darwin-arm64": {
+      "triple": "aarch64-apple-darwin",
+      "archive": "omp-darwin-arm64",
+      "archiveSha256": "67b2cce774bd353c4d402a6ea1710ca3050603feeec60c2ac54ad453514bea62",
+      "binarySha256": "67b2cce774bd353c4d402a6ea1710ca3050603feeec60c2ac54ad453514bea62",
+      "signerTeamId": "VTLHGQC72S",
+      "signerSubject": "Developer ID Application: Can Boluk (VTLHGQC72S)"
+    },
+    "win-x64": {
+      "triple": "x86_64-pc-windows-msvc",
+      "archive": "omp-windows-x64.exe",
+      "archiveSha256": "844fab3ddbb4666d7a4b69d778f4bc7f268267102738ee2030561561815ac23f",
+      "binarySha256": "844fab3ddbb4666d7a4b69d778f4bc7f268267102738ee2030561561815ac23f"
+    }
+  }
+}

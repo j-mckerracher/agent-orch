@@ -4,3 +4,4 @@ node_modules/
 gen/
 src-tauri/binaries/
 src-tauri/resources/codeburn/
+src-tauri/resources/omp/

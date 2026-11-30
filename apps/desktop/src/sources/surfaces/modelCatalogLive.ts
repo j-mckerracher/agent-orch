@@ -197,5 +197,9 @@ export function createLiveModels(
           }
         );
       }),
+
+    // DPES-1234: OMP provider sign-in status and interactive login flow.
+    checkSignIn: (provider) => connection.api().agentsCheckSignIn(provider),
+    loginProvider: (provider) => connection.api().agentsLogin(provider),
   };
 }

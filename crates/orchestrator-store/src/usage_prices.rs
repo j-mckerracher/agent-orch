@@ -121,7 +121,12 @@ pub fn price_table_info() -> PriceTableInfo {
 /// `[context]` tag and a trailing `-YYYYMMDD` date dropped, and dots in Claude
 /// version numbers turned into dashes (`claude-opus-4.8` is `claude-opus-4-8`).
 fn canonical_model(model: &str) -> String {
-    let mut id = model.trim().to_ascii_lowercase();
+    let trimmed = model.trim();
+    let without_provider = trimmed
+        .split_once('/')
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let mut id = without_provider.to_ascii_lowercase();
     if let Some(open) = id.find('[') {
         id.truncate(open);
     }

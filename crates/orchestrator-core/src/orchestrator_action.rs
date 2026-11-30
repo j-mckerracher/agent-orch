@@ -48,7 +48,7 @@ pub const MAX_ADDED_INTENT_BYTES: usize = 2 * 1024;
 pub const MAX_PULL_REQUEST_NUMBER: u64 = 999_999;
 /// Agents a chat proposal may name. Mirrors `canonicalAgentId` in
 /// `apps/desktop/src/ui/submission.ts`.
-pub const TASK_AGENTS: [&str; 3] = ["codex", "claude-code", "github-copilot"];
+pub const TASK_AGENTS: [&str; 4] = ["omp", "codex", "claude-code", "github-copilot"];
 /// Wire names of the kinds no grant may ever cover. Names, not [`ActionKind`]
 /// values, so a kind that is planned but not parsed yet is already refused.
 /// `delivery.merge` is not here: only a merge grant covers it (see `standing_grant`), and

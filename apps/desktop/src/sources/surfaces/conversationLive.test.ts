@@ -221,14 +221,14 @@ describe("mapEntries", () => {
     const entries = mapEntries([wire(1, "t1", "user_message", "hi"), refused]);
     expect(entries[1]).toMatchObject({ kind: "status", errorCode: "version_mismatch" });
     expect(entries[1]!.text).toBe(
-      "Codex 0.169.0 is not a supported version yet. Set AGENT_ORCH_CONVERSATION_PINS=codex@0.169.0 and restart the daemon to try it. No reply was produced.",
+      "Codex (retired) 0.169.0 is not a supported version yet. Set AGENT_ORCH_CONVERSATION_PINS=codex@0.169.0 and restart the daemon to try it. No reply was produced.",
     );
   });
 
   it("uses the agent's display name for a refused Claude Code version", () => {
     const refused = { ...wire(2, "t1", "turn_failed", "", "version_mismatch"), runtime: { name: "claude-code", version: "2.2.0" } };
     const entries = mapEntries([wire(1, "t1", "user_message", "hi"), refused]);
-    expect(entries[1]!.text).toMatch(/^Claude Code 2\.2\.0 is not a supported version yet\. Set AGENT_ORCH_CONVERSATION_PINS=claude-code@2\.2\.0 /);
+    expect(entries[1]!.text).toMatch(/^Claude Code \(retired\) 2\.2\.0 is not a supported version yet\. Set AGENT_ORCH_CONVERSATION_PINS=claude-code@2\.2\.0 /);
   });
 
   it("keeps the generic unsupported-version text when the daemon names no runtime", () => {
@@ -677,7 +677,7 @@ describe("unverified-version warning (DPES-1106)", () => {
   it("says a version has not been verified, in plain words, and names the agent and version", () => {
     const warned = new Set<string>();
     expect(unverifiedWarning(turn(false), warned)).toBe(
-      "Codex 0.169.0 has not been verified with MCAO. Replies may fail.",
+      "Codex (retired) 0.169.0 has not been verified with MCAO. Replies may fail.",
     );
   });
 
@@ -686,7 +686,7 @@ describe("unverified-version warning (DPES-1106)", () => {
     expect(unverifiedWarning(turn(false), warned)).toBeDefined();
     expect(unverifiedWarning(turn(false), warned)).toBeUndefined();
     expect(unverifiedWarning(turn(false, "codex", "0.170.0"), warned)).toBeDefined();
-    expect(unverifiedWarning(turn(false, "claude-code", "2.2.0"), warned)).toMatch(/^Claude Code 2\.2\.0 /);
+    expect(unverifiedWarning(turn(false, "claude-code", "2.2.0"), warned)).toMatch(/^Claude Code \(retired\) 2\.2\.0 /);
   });
 
   it("is never shown for a verified turn, or for a daemon that does not say", () => {
@@ -732,8 +732,8 @@ describe("unverified-version warning (DPES-1106)", () => {
     const first = await s.conversation.send({ kind: "global" }, "one");
     const second = await s.conversation.send({ kind: "global" }, "two");
     expect(first.simulated).toBe(false);
-    expect(first.notice).toMatch(/Recorded by the daemon\. .*Codex 0\.169\.0 has not been verified with MCAO\. Replies may fail\./);
-    expect(first.warning).toBe("Codex 0.169.0 has not been verified with MCAO. Replies may fail.");
+    expect(first.notice).toMatch(/Recorded by the daemon\. .*Codex \(retired\) 0\.169\.0 has not been verified with MCAO\. Replies may fail\./);
+    expect(first.warning).toBe("Codex (retired) 0.169.0 has not been verified with MCAO. Replies may fail.");
     expect(second.notice).not.toMatch(/has not been verified/);
     expect(second.warning).toBeUndefined();
   });

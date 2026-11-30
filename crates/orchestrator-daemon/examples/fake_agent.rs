@@ -355,6 +355,9 @@ fn main() {
         ["debug", "models"] => println!(
             r#"{{"models":[{{"slug":"fake-model","display_name":"Fake model","visibility":"list","default_reasoning_level":"low","supported_reasoning_levels":[{{"effort":"low"}},{{"effort":"high"}}]}}]}}"#
         ),
+        ["models", "--json"] => println!(
+            r#"[{{"selector":"anthropic/claude-sonnet-4-5","name":"Claude Sonnet 4.5","thinking":["low","medium","high"],"defaultThinking":"medium"}},{{"selector":"openai-codex/gpt-5","name":"GPT-5","thinking":["low","high"]}}]"#
+        ),
         ["auth", "status"] => println!(r#"{{"loggedIn":true}}"#),
         ["exec", "--help"] => print_help(CODEX_EXEC_FLAGS),
         ["--help", ..] => {
@@ -367,6 +370,7 @@ fn main() {
             turn(&args, &prompt, Dialect::Codex);
         }
         _ if args.iter().any(|arg| arg == "--acp") => acp(),
+        _ if args.iter().any(|arg| arg == "rpc" || arg == "rpc-ui") => omp_rpc(&args),
         _ if args.iter().any(|arg| arg == "-p") => {
             let at = args.iter().position(|arg| arg == "-p").unwrap_or(0);
             let prompt = args.get(at + 1).cloned().unwrap_or_default();
@@ -376,6 +380,130 @@ fn main() {
         _ => {
             eprintln!("fake_agent: unsupported arguments");
             std::process::exit(2);
+        }
+    }
+}
+
+/// Deterministic OMP RPC v2 personality (`--mode rpc` / `--mode rpc-ui`).
+fn omp_rpc(args: &[String]) {
+    if let Some(path) = std::env::var_os("FAKE_AGENT_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "omp_rpc args={args:?}");
+        }
+    }
+    if let Some(path) = std::env::var_os("FAKE_AGENT_PID_FILE") {
+        let _ = std::fs::write(path, std::process::id().to_string());
+    }
+    emit(
+        r#"{"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2],"maxFrameBytes":1048576}"#,
+    );
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let id = frame["id"].as_str().unwrap_or_default();
+        match frame["type"].as_str() {
+            Some("negotiate_protocol") => emit(
+                &json!({
+                    "type": "response",
+                    "id": id,
+                    "command": "negotiate_protocol",
+                    "success": true,
+                    "data": { "protocolVersion": 2 }
+                })
+                .to_string(),
+            ),
+            Some("get_state") => emit(
+                &json!({
+                    "type": "response",
+                    "id": id,
+                    "command": "get_state",
+                    "success": true,
+                    "data": {
+                        "sessionId": SESSION_ID,
+                        "model": "anthropic/claude-sonnet-4-5",
+                        "thinkingLevels": ["low", "medium", "high"],
+                        "isStreaming": false
+                    }
+                })
+                .to_string(),
+            ),
+            Some("get_login_providers") => emit(
+                &json!({
+                    "type": "response",
+                    "id": id,
+                    "command": "get_login_providers",
+                    "success": true,
+                    "data": {
+                        "providers": [
+                            {"id": "anthropic", "name": "Anthropic", "available": true, "authenticated": true},
+                            {"id": "openai-codex", "name": "OpenAI Codex", "available": true, "authenticated": false}
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+            Some("login") => {
+                let provider = frame["provider"].as_str().unwrap_or("anthropic");
+                emit(
+                    &json!({
+                        "type": "response",
+                        "id": id,
+                        "command": "login",
+                        "success": true,
+                        "data": {
+                            "provider": provider,
+                            "verificationUrl": "https://example.test/device",
+                            "userCode": "FAKE-1234"
+                        }
+                    })
+                    .to_string(),
+                );
+            }
+            Some("get_session_stats") => emit(
+                &json!({
+                    "type": "response",
+                    "id": id,
+                    "command": "get_session_stats",
+                    "success": true,
+                    "data": {
+                        "tokens": { "input": 100, "output": 20, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0 },
+                        "cost": 0.001
+                    }
+                })
+                .to_string(),
+            ),
+            Some("prompt") => {
+                let message = frame["message"].as_str().unwrap_or_default();
+                emit(
+                    &json!({
+                        "type": "response",
+                        "id": id,
+                        "command": "prompt",
+                        "success": true,
+                        "data": {}
+                    })
+                    .to_string(),
+                );
+                let reply = format!("omp reply to: {}", turn_message(message).trim());
+                emit(
+                    &json!({
+                        "type": "message_update",
+                        "assistantMessageEvent": {
+                            "type": "text_delta",
+                            "delta": reply
+                        }
+                    })
+                    .to_string(),
+                );
+                emit(r#"{"type":"agent_end","isTerminal":true,"aborted":false}"#);
+            }
+            _ => {}
         }
     }
 }

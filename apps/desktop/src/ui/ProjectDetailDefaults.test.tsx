@@ -144,9 +144,9 @@ describe("project defaults section", () => {
     const agent = await screen.findByRole("combobox", { name: "Agent" });
     expect(agent).toHaveValue("");
     expect(within(agent).getByRole("option", { name: "Machine default" })).toHaveValue("");
-    await user.selectOptions(agent, "claude-code");
+    await user.selectOptions(agent, "omp");
     await user.click(saveButton());
-    await waitFor(() => expect(set).toHaveBeenLastCalledWith(PROJECT, expect.objectContaining({ agent: "claude-code" })));
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(PROJECT, expect.objectContaining({ agent: "omp" })));
     await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "");
     await user.click(saveButton());
     await waitFor(() => expect(set).toHaveBeenLastCalledWith(PROJECT, expect.objectContaining({ agent: null })));
@@ -291,7 +291,7 @@ describe("effective policy in the New task form", () => {
     await openNewTask(user);
     expect(
       await screen.findByText(
-        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Claude Code (from this project's defaults).",
+        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Claude Code (retired) (from this project's defaults).",
       ),
     ).toBeInTheDocument();
   });
