@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../../../daemon/errors";
-import type { ActionProposal } from "../../../sources/surfaces/types";
+import type { ActionProposal, QuestionItem } from "../../../sources/surfaces/types";
 import {
   actionPhrase,
   approvedByText,
   cardTitle,
+  discussDraft,
   doneOnItsOwnText,
   failureText,
   fieldsOf,
@@ -13,6 +14,7 @@ import {
   openWorkstreamId,
   outcomeAnnouncement,
   overrideLines,
+  questionDraft,
   requestErrorText,
   viewOf,
 } from "./actionCardModel";
@@ -858,5 +860,83 @@ describe("coordinator route and report card copy", () => {
     expect(failureText(failedWith(route, "not_found"))).toMatch(/no active coordinator/);
     expect(failureText(failedWith(report, "conflict"))).toMatch(/already answered/);
     expect(viewOf(route, null, { ...LIVE, approver: false }).approve).toMatchObject({ enabled: false, reason: APPROVER_REQUIRED_NOTICE });
+  });
+});
+
+describe("Ask about this drafts", () => {
+  const question = (over: Partial<QuestionItem> = {}): QuestionItem => ({
+    id: "question-1",
+    taskId: null,
+    taskTitle: "",
+    scope: "conversation:global",
+    turnId: null,
+    question: "Which branch should the fix go on?",
+    options: [],
+    recommended: null,
+    deferredUntil: null,
+    state: "open",
+    askedAt: at,
+    ...over,
+  });
+
+  it("quotes a global proposal's card with its heading, subject and id", () => {
+    expect(discussDraft(create, NAMES)).toBe('About your pending card "Create workstream: Post-MVP work" (proposal proposal-1): ');
+  });
+
+  it("quotes a project proposal's card by the project it routes to", () => {
+    const route = proposal({ id: "proposal-7", kind: "coordinator.route", params: { project: "alpha", work: "Fix the login redirect" } });
+    expect(discussDraft(route, NAMES)).toBe(
+      'About your pending card "Route work to the project coordinator: alpha" (proposal proposal-7): ',
+    );
+  });
+
+  it("names a workstream update by its workstream's title", () => {
+    const update = proposal({ id: "proposal-8", kind: "workstream.update", params: { workstream_id: "ws-1" } });
+    expect(discussDraft(update, NAMES)).toBe('About your pending card "Update workstream: Alpha stream" (proposal proposal-8): ');
+  });
+
+  it.each(["approved", "executed", "rejected", "failed", "superseded", "expired"])("says the card is %s", (state) => {
+    expect(discussDraft(proposal({ state }), NAMES)).toBe(
+      `About your ${state} card "Create workstream: Post-MVP work" (proposal proposal-1): `,
+    );
+  });
+
+  it("drops the state word for a state this app version does not know", () => {
+    expect(discussDraft(proposal({ state: "archived" }), NAMES)).toBe(
+      'About your card "Create workstream: Post-MVP work" (proposal proposal-1): ',
+    );
+  });
+
+  it("quotes only the heading when the card has no subject", () => {
+    expect(discussDraft(proposal({ params: { title: "", summary: "" } }), NAMES)).toBe(
+      'About your pending card "Create workstream" (proposal proposal-1): ',
+    );
+  });
+
+  it("quotes a question with its id", () => {
+    expect(questionDraft(question())).toBe('About your question "Which branch should the fix go on?" (question question-1): ');
+  });
+
+  it("keeps a question of exactly 120 characters whole", () => {
+    const exact = "a".repeat(120);
+    expect(questionDraft(question({ question: exact }))).toBe(`About your question "${exact}" (question question-1): `);
+  });
+
+  it("cuts a longer question to 119 characters and an ellipsis", () => {
+    expect(questionDraft(question({ question: `${"a".repeat(119)} ${"b".repeat(10)}` }))).toBe(
+      `About your question "${"a".repeat(119)}…" (question question-1): `,
+    );
+  });
+
+  it("cuts a question by code point so an emoji is never split", () => {
+    expect(questionDraft(question({ question: "😀".repeat(121) }))).toBe(
+      `About your question "${"😀".repeat(119)}…" (question question-1): `,
+    );
+  });
+
+  it("puts a question with line breaks on one line", () => {
+    expect(questionDraft(question({ question: "Which branch?\n\n  Main or dev?" }))).toBe(
+      'About your question "Which branch? Main or dev?" (question question-1): ',
+    );
   });
 });

@@ -4,7 +4,7 @@
  * guesses an outcome.
  */
 import { APPROVER_REQUIRED_NOTICE, presentError, type DaemonError } from "../../../daemon/errors";
-import type { ActionProposal } from "../../../sources/surfaces/types";
+import type { ActionProposal, QuestionItem } from "../../../sources/surfaces/types";
 import { parseInstant } from "../../../sources/surfaces/instant";
 import type { Tone } from "../../theme";
 import { formatHoldDay } from "../review/holdDates";
@@ -399,6 +399,38 @@ export function actionPhrase(p: ActionProposal, names: WorkstreamNames): string 
   const heading = headingOf(p.kind, p.params);
   if (heading === null) return `action ${p.kind}`;
   return `${heading.toLowerCase()} ${subjectOf(p, names)}`.trim();
+}
+
+/** The heading and subject that name a proposal's card. The row title and the Ask about this draft both read them, so they agree. */
+export function proposalHeadline(p: ActionProposal, names: WorkstreamNames): { heading: string; subject: string; phrase: string } {
+  const heading = cardTitle(p.kind, p.params).replace(/^Proposed: /, "");
+  const phrase = actionPhrase(p, names);
+  return { heading, subject: phrase.slice(heading.length).trim(), phrase };
+}
+
+/**
+ * The opening of an Ask about this draft for a proposal. It quotes the card so the agent knows which one is meant. The
+ * state word tells the agent whether the card is still waiting for a decision.
+ */
+export function discussDraft(p: ActionProposal, names: WorkstreamNames): string {
+  const { heading, subject } = proposalHeadline(p, names);
+  const label = subject === "" ? heading : `${heading}: ${subject}`;
+  const state = stateOf(p);
+  const card = state === "unknown" ? "card" : `${state} card`;
+  return `About your ${card} "${label}" (proposal ${p.id}): `;
+}
+
+const QUOTED_QUESTION_CHARS = 120;
+
+/**
+ * The opening of an Ask about this draft for a question. The quote is one line, so a question with line breaks cannot
+ * split the draft, and it is cut to the length Review shows for a proposal's work.
+ */
+export function questionDraft(q: QuestionItem): string {
+  const line = q.question.trim().replace(/\s+/g, " ");
+  const chars = Array.from(line);
+  const quoted = chars.length <= QUOTED_QUESTION_CHARS ? line : `${chars.slice(0, QUOTED_QUESTION_CHARS - 1).join("").trimEnd()}…`;
+  return `About your question "${quoted}" (question ${q.id}): `;
 }
 
 /**

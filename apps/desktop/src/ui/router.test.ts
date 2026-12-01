@@ -133,6 +133,25 @@ describe("hash synchronization", () => {
 });
 
 
+describe("workspace proposal route", () => {
+  it("round-trips a proposal id through the hash", () => {
+    const route: Route = { name: "global", view: "workspace", proposalId: "proposal 1/a" };
+    expect(formatRoute(route)).toBe("#/workspace?proposal=proposal%201%2Fa");
+    expect(parseRoute(formatRoute(route))).toEqual(route);
+  });
+
+  it("ignores a proposal id on every other global view", () => {
+    for (const view of GLOBAL_VIEWS.filter((name) => name !== "workspace")) {
+      expect(formatRoute({ name: "global", view, proposalId: "proposal-1" }), view).toBe(`#/${view}`);
+    }
+    expect(parseRoute("#/review?proposal=proposal-1")).toEqual({ name: "global", view: "review" });
+  });
+
+  it("opens the plain workspace for an empty proposal parameter", () => {
+    expect(parseRoute("#/workspace?proposal=")).toEqual({ name: "global", view: "workspace" });
+  });
+});
+
 describe("non-canonical browser history", () => {
   it.each([
     ["#/project/fixture:project-alpha", "#/project/fixture%3Aproject-alpha"],
