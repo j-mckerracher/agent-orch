@@ -15,3 +15,7 @@ paths:
     ignore:
       - 'unknown permission scope "copilot-requests"'
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/nightly-ci-runtime-budget.lock.yml:
+    ignore:
+      - 'unknown permission scope "copilot-requests"'
+      - 'unexpected key "queue" for "concurrency" section'
