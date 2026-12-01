@@ -205,7 +205,19 @@ pub(crate) fn build_snapshot_from(
     blocks.push(workstreams(store, actions));
     blocks.extend(tasks(store));
     blocks.push(approvals(store));
+    if let Some(routed) = orchestrator_questions(store, target) {
+        blocks.push(routed);
+    }
     blocks.push(questions(store, target));
+    if let Ok(settings) = store.orchestrator_settings() {
+        // The setting applies to questions raised from now on; each listed question names the stance
+        // it was raised under and the rule that goes with it.
+        blocks.push(Block::text(format!(
+            "Question stance for new worker questions: {} ({})",
+            settings.question_stance.as_str(),
+            stance_rule(settings.question_stance)
+        )));
+    }
     blocks.push(reports(store));
     if actions {
         let provider = match store.orchestrator_settings() {
@@ -1196,6 +1208,111 @@ fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
     }
 }
 
+/// The rule an orchestrator follows for a question raised under `stance`, in one short phrase.
+const fn stance_rule(stance: orchestrator_core::question::QuestionStance) -> &'static str {
+    use orchestrator_core::question::QuestionStance;
+    match stance {
+        QuestionStance::AlwaysDecide => "answer it; escalating to the user is refused",
+        QuestionStance::DecideWhenConfident => "answer if you have the context, else escalate",
+        QuestionStance::EscalateUncertain => {
+            "answer only a plain factual question; escalate every judgment call, even one you could decide"
+        }
+        QuestionStance::AlwaysAskUser => "escalate it; the user answers",
+    }
+}
+
+/// Longest routed question the snapshot shows, in bytes. The full text is one `pending_attention`
+/// read away for the global orchestrator.
+const ROUTED_QUESTION_BYTES: usize = 400;
+/// Most routed questions the snapshot lists.
+const MAX_ROUTED_QUESTIONS: usize = 10;
+
+/// Open worker questions held by this orchestrator tier. A question held for a dispatching
+/// orchestrator that no longer has one is held by Global.
+fn orchestrator_questions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
+    use orchestrator_core::question::QuestionRouting;
+    use orchestrator_store::CoordinatorTarget;
+
+    const HEAD: &str = "Questions routed to you (answer with decision.answer or escalate with decision.escalate; use the id in brackets)";
+    let supervisor = |question: &orchestrator_store::DecisionQuestion| {
+        question
+            .task_id
+            .as_deref()
+            .map(|task_id| store.task_supervisor(task_id))
+    };
+    let mut held = Vec::new();
+    match target {
+        ConversationTarget::Global => {
+            let Ok(global) = store.open_questions_for_routing(QuestionRouting::GlobalOrchestrator)
+            else {
+                return Some(Block::unavailable("Questions routed to you"));
+            };
+            held.extend(global);
+            let Ok(dispatching) =
+                store.open_questions_for_routing(QuestionRouting::DispatchingOrchestrator)
+            else {
+                return Some(Block::unavailable("Questions routed to you"));
+            };
+            held.extend(
+                dispatching
+                    .into_iter()
+                    .filter(|question| matches!(supervisor(question), Some(Ok(None)) | None)),
+            );
+            held.sort_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        ConversationTarget::Project(_) | ConversationTarget::Workstream(_) => {
+            let Ok(dispatching) =
+                store.open_questions_for_routing(QuestionRouting::DispatchingOrchestrator)
+            else {
+                return Some(Block::unavailable("Questions routed to you"));
+            };
+            held.extend(dispatching.into_iter().filter(|question| {
+                match (target, supervisor(question)) {
+                    (
+                        ConversationTarget::Project(project_id),
+                        Some(Ok(Some((CoordinatorTarget::Project(p), _)))),
+                    ) => &p == project_id,
+                    (
+                        ConversationTarget::Workstream(workstream_id),
+                        Some(Ok(Some((CoordinatorTarget::Workstream(w), _)))),
+                    ) => &w == workstream_id,
+                    _ => false,
+                }
+            }));
+        }
+    }
+    if held.is_empty() {
+        return None;
+    }
+    let total = held.len();
+    let items: Vec<String> = held
+        .iter()
+        .take(MAX_ROUTED_QUESTIONS)
+        .map(|question| {
+            format!(
+                "- question [id {}] on task {} (stance {}: {}) '{}'",
+                field(&question.id, TEXT_BYTES),
+                field(question.task_id.as_deref().unwrap_or(""), TEXT_BYTES),
+                question.stance.as_str(),
+                stance_rule(question.stance),
+                redacted_field(&question.question, ROUTED_QUESTION_BYTES),
+            )
+        })
+        .collect();
+    Some(Block {
+        head: format!("{HEAD}: {total}"),
+        total,
+        items,
+        // With the proposals, so a question a worker waits on is not the first thing a long
+        // snapshot drops.
+        rank: RANK_PROPOSALS,
+    })
+}
+
 fn reports(store: &SqliteStore) -> Block {
     let Ok(unrelayed) = newest_unrelayed_reports(store, REPORT_UNRELAYED_LINES) else {
         return Block::unavailable("Scout reports");
@@ -1718,7 +1835,7 @@ mod tests {
         ));
         assert!(
             wake.starts_with(
-                "Run at once: task.retry, decision.ask, task.message, coordinator.route, at most 5"
+                "Run at once: task.retry, decision.ask, decision.answer, decision.escalate, task.message, coordinator.route, at most 5"
             ),
             "{wake}"
         );
@@ -1760,7 +1877,7 @@ mod tests {
         ));
         assert!(
             coordinator_wake.starts_with(
-                "Run at once: task.retry, decision.ask, task.message, coordinator.report, \
+                "Run at once: task.retry, decision.ask, decision.answer, decision.escalate, task.message, coordinator.report, \
                  task.propose with an open request, at most 5"
             ),
             "{coordinator_wake}"
@@ -1802,7 +1919,7 @@ mod tests {
                 "objective.revise, task.propose, task.cancel, task.retry, workstream.link_task, ",
                 "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
                 "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
-                "decision.hold, decision.ask, task.message, memory.set, coordinator.route\n"
+                "decision.hold, decision.ask, decision.answer, decision.escalate, task.message, memory.set, coordinator.route\n"
             )),
             "{actions}"
         );
@@ -3003,7 +3120,10 @@ mod tests {
             .unwrap();
         let global = snapshot_for_global(&store);
         assert!(global.contains("pending_attention"), "{global}");
-        assert!(!global.contains("hunter2"), "short credential leaked: {global}");
+        assert!(
+            !global.contains("hunter2"),
+            "short credential leaked: {global}"
+        );
         let coord = build_snapshot(
             &store,
             &ConversationTarget::Project("alpha".into()),
@@ -3032,7 +3152,12 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        set_memory(&store, MemoryKind::Preference, &MemoryScope::Global, &pref_refs);
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &pref_refs,
+        );
         for i in 0..20 {
             make_task_in(
                 &store,

@@ -248,6 +248,30 @@ impl DaemonApi {
                 Some(project) => project,
                 None => return Ok(false),
             },
+            Action::DecisionAnswer(answer) => {
+                let Ok(Some(question)) = self.store.decision_question(&answer.question_id) else {
+                    return Ok(false);
+                };
+                let Some(task_id) = question.task_id.as_deref() else {
+                    return Ok(false);
+                };
+                match self.task_project(task_id)? {
+                    Some(project) => project,
+                    None => return Ok(false),
+                }
+            }
+            Action::DecisionEscalate(escalate) => {
+                let Ok(Some(question)) = self.store.decision_question(&escalate.question_id) else {
+                    return Ok(false);
+                };
+                let Some(task_id) = question.task_id.as_deref() else {
+                    return Ok(false);
+                };
+                match self.task_project(task_id)? {
+                    Some(project) => project,
+                    None => return Ok(false),
+                }
+            }
             other => match other.target_task() {
                 Some(task_id) => match self.task_project(task_id)? {
                     Some(project) => project,

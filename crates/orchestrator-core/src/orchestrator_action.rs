@@ -249,6 +249,8 @@ pub enum ActionKind {
     WorkstreamPrioritize,
     DecisionHold,
     DecisionAsk,
+    DecisionAnswer,
+    DecisionEscalate,
     TaskMessage,
     MemorySet,
     CoordinatorRoute,
@@ -257,7 +259,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -277,6 +279,8 @@ impl ActionKind {
         Self::WorkstreamPrioritize,
         Self::DecisionHold,
         Self::DecisionAsk,
+        Self::DecisionAnswer,
+        Self::DecisionEscalate,
         Self::TaskMessage,
         Self::MemorySet,
         Self::CoordinatorRoute,
@@ -305,6 +309,8 @@ impl ActionKind {
             Self::WorkstreamPrioritize => "workstream.prioritize",
             Self::DecisionHold => "decision.hold",
             Self::DecisionAsk => "decision.ask",
+            Self::DecisionAnswer => "decision.answer",
+            Self::DecisionEscalate => "decision.escalate",
             Self::TaskMessage => "task.message",
             Self::MemorySet => "memory.set",
             Self::CoordinatorRoute => "coordinator.route",
@@ -329,6 +335,8 @@ impl ActionKind {
             Self::TaskRetry
                 | Self::TaskMessage
                 | Self::DecisionAsk
+                | Self::DecisionAnswer
+                | Self::DecisionEscalate
                 | Self::CoordinatorRoute
                 | Self::CoordinatorReport
         )
@@ -359,6 +367,8 @@ impl ActionKind {
             | Self::WorkstreamUnlinkTask
             | Self::WorkstreamPrioritize
             | Self::DecisionAsk
+            | Self::DecisionAnswer
+            | Self::DecisionEscalate
             | Self::TaskMessage
             | Self::MemorySet
             | Self::CoordinatorRoute
@@ -424,6 +434,10 @@ pub enum Action {
     DecisionHold(HoldDecision),
     #[serde(rename = "decision.ask")]
     DecisionAsk(AskDecision),
+    #[serde(rename = "decision.answer")]
+    DecisionAnswer(AnswerDecision),
+    #[serde(rename = "decision.escalate")]
+    DecisionEscalate(EscalateDecision),
     #[serde(rename = "task.message")]
     TaskMessage(MessageTask),
     #[serde(rename = "memory.set")]
@@ -763,6 +777,23 @@ pub struct AskDecision {
     /// with the same key finds the open one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+}
+
+/// `decision.answer`. Orchestrator answers an open worker question routed to it and logs the decision.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerDecision {
+    pub question_id: String,
+    pub answer: String,
+    pub reason: String,
+}
+
+/// `decision.escalate`. Orchestrator escalates an open worker question it cannot answer to the next tier.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EscalateDecision {
+    pub question_id: String,
+    pub reason: String,
 }
 
 /// `task.message` (DPES-1108 phase 4). Text for a task whose worker is waiting. The daemon
@@ -1322,6 +1353,22 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             )
             .map_err(|field| BlockError::InvalidField(field.as_str()))
         }
+        Action::DecisionAnswer(answer) => {
+            if !(1..=128).contains(&answer.question_id.chars().count()) {
+                return Err(BlockError::InvalidField("question_id"));
+            }
+            crate::question::check_reply(&answer.answer)
+                .map_err(|_| BlockError::InvalidField("answer"))?;
+            crate::question::check_reply(&answer.reason)
+                .map_err(|_| BlockError::InvalidField("reason"))
+        }
+        Action::DecisionEscalate(escalate) => {
+            if !(1..=128).contains(&escalate.question_id.chars().count()) {
+                return Err(BlockError::InvalidField("question_id"));
+            }
+            crate::question::check_reply(&escalate.reason)
+                .map_err(|_| BlockError::InvalidField("reason"))
+        }
         Action::TaskMessage(message) => {
             check(validate_id("task_id", &message.task_id), "task_id")?;
             crate::question::check_reply(&message.text)
@@ -1609,6 +1656,8 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         | Action::DeliveryMerge(_)
         | Action::DecisionHold(_)
         | Action::DecisionAsk(_)
+        | Action::DecisionAnswer(_)
+        | Action::DecisionEscalate(_)
         | Action::TaskMessage(_)
         | Action::CoordinatorReport(_) => true,
         // Which document a conversation may write is a denial, not a parse error, so the
@@ -1642,6 +1691,8 @@ fn project_scope(action: &Action, project: &str) -> bool {
         | Action::DeliveryMerge(_)
         | Action::DecisionHold(_)
         | Action::DecisionAsk(_)
+        | Action::DecisionAnswer(_)
+        | Action::DecisionEscalate(_)
         | Action::TaskMessage(_)
         | Action::CoordinatorReport(_)
         | Action::TaskArchive(_)
@@ -1694,6 +1745,8 @@ impl Action {
             Self::WorkstreamPrioritize(_) => ActionKind::WorkstreamPrioritize,
             Self::DecisionHold(_) => ActionKind::DecisionHold,
             Self::DecisionAsk(_) => ActionKind::DecisionAsk,
+            Self::DecisionAnswer(_) => ActionKind::DecisionAnswer,
+            Self::DecisionEscalate(_) => ActionKind::DecisionEscalate,
             Self::TaskMessage(_) => ActionKind::TaskMessage,
             Self::MemorySet(_) => ActionKind::MemorySet,
             Self::CoordinatorRoute(_) => ActionKind::CoordinatorRoute,
@@ -1876,6 +1929,10 @@ impl Action {
                         format!("decision.ask:{target}:{}", hex(&digest))
                     }
                 }
+            }
+            Self::DecisionAnswer(answer) => format!("decision.answer:{}", answer.question_id),
+            Self::DecisionEscalate(escalate) => {
+                format!("decision.escalate:{}", escalate.question_id)
             }
             // A newer message to the same task replaces one the user has not approved yet.
             Self::TaskMessage(message) => format!("task.message:{}", message.task_id),
@@ -2181,6 +2238,8 @@ mod tests {
                 | "task.retry"
                 | "workstream.link_task"
                 | "decision.ask"
+                | "decision.answer"
+                | "decision.escalate"
                 | "task.message"
                 // A preference narrows to the user's word in `Action::authority`.
                 | "memory.set"
@@ -2771,7 +2830,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_twenty_three_kinds() {
+    fn the_action_kind_list_names_all_twenty_five_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -2795,6 +2854,8 @@ mod tests {
                 "workstream.prioritize",
                 "decision.hold",
                 "decision.ask",
+                "decision.answer",
+                "decision.escalate",
                 "task.message",
                 "memory.set",
                 "coordinator.route",

@@ -634,3 +634,37 @@ fn the_unattended_worker_and_auto_pr_settings_round_trip_apply_live_and_survive_
         json!({"max_concurrent_workers": 3, "max_workers_per_project": 2})
     );
 }
+
+#[test]
+fn question_stance_defaults_to_always_ask_user_and_round_trips_all_levels() {
+    let (_directory, api) = new_api();
+    assert_eq!(get(&api)["question_stance"], "always_ask_user");
+    for (index, stance) in [
+        "always_decide",
+        "escalate_uncertain",
+        "decide_when_confident",
+        "always_ask_user",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let saved = api
+            .dispatch(
+                "settings.set",
+                json!({
+                    "idempotency_key": format!("stance-{index}"),
+                    "question_stance": stance,
+                }),
+            )
+            .unwrap();
+        assert_eq!(saved["question_stance"], *stance);
+        assert_eq!(get(&api)["question_stance"], *stance);
+    }
+    assert_eq!(
+        api.dispatch(
+            "settings.set",
+            json!({"idempotency_key": "stance-bad", "question_stance": "nope"}),
+        ),
+        Err(RpcError::InvalidParams)
+    );
+}

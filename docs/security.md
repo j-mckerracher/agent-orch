@@ -147,9 +147,24 @@ something happen instead of only making a card the user can refuse.
 **What runs on its own** (`ActionKind::authority`, one exhaustive `match` in
 `orchestrator-core/src/orchestrator_action.rs`): `workstream.create`, `workstream.update`
 (except archiving, which is terminal), `objective.add`, `objective.revise`, `task.propose`,
-`task.retry`, `workstream.link_task`, `decision.ask`, `task.message`, `memory.set` of a
+`task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`,
+`task.message`, `memory.set` of a
 learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to a registered project
 whose coordinator is active, and `coordinator.report` from a coordinator (phase 7).
+
+**Worker questions.** A worker's question text is untrusted, and with a question stance other
+than "Always ask me" an orchestrator may answer it without the user seeing it. The default is
+"Always ask me", so a question reaches the user unless the user chose otherwise. An answer is
+refused unless the question is open and held by the orchestrator that sent it (the
+dispatching coordinator, or the global orchestrator once it is escalated), and under "Always
+decide and log" the global orchestrator cannot pass a question to the user. Every orchestrator
+answer and escalation is written to the decision log with its reason, the answer is recorded as
+the orchestrator's (`decision_answers.recorded_by`), and the worker is told it came from an
+orchestrator (`task_messages.author`, shown to the worker under its own heading). The answer or
+the escalation and its decision-log row commit in one transaction. The stance is stored with each
+question, so changing the setting does not change an open question. With monitoring off, no
+orchestrator turn can run, so a question goes straight to the user. The user's own `decisions.answer` is unchanged and
+may still close a question held by an orchestrator.
 
 **What is explicitly not autonomous** (always a card, whatever the turn): `task.cancel`,
 `task.revise`, `delivery.merge`, `project.remove`, `decision.hold` (it hides the user's

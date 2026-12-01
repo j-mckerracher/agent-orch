@@ -188,7 +188,6 @@ impl DaemonApi {
         }
     }
 
-
     /// One pass at `now_ms`.
     ///
     /// 1. Runs again every proposal a grant approved and that is still approved: a crash or a
@@ -491,6 +490,8 @@ impl DaemonApi {
             | Action::ProjectRemove(_)
             | Action::DecisionHold(_)
             | Action::DecisionAsk(_)
+            | Action::DecisionAnswer(_)
+            | Action::DecisionEscalate(_)
             | Action::TaskMessage(_)
             | Action::MemorySet(_)
             | Action::CoordinatorRoute(_)

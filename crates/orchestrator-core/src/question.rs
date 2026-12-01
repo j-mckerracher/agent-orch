@@ -9,6 +9,120 @@
 use crate::orchestrator_action::is_disallowed_objective_char;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// How orchestrators handle questions raised by workers, from always deciding
+/// themselves and logging the decision to always escalating to the user review queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionStance {
+    /// Always answer worker questions themselves and log the decision; never escalate to the user.
+    AlwaysDecide,
+    /// Answer when the orchestrator has the context; escalate to Global, then the user when unsure.
+    DecideWhenConfident,
+    /// Answer only straightforward factual questions; escalate judgment calls to Global and the user.
+    EscalateUncertain,
+    /// Send all worker questions straight to the user review queue without orchestrator interception.
+    /// The default: a question reaches the user exactly as it did before routing existed.
+    #[default]
+    AlwaysAskUser,
+}
+
+impl QuestionStance {
+    pub const ALL: [Self; 4] = [
+        Self::AlwaysDecide,
+        Self::DecideWhenConfident,
+        Self::EscalateUncertain,
+        Self::AlwaysAskUser,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AlwaysDecide => "always_decide",
+            Self::DecideWhenConfident => "decide_when_confident",
+            Self::EscalateUncertain => "escalate_uncertain",
+            Self::AlwaysAskUser => "always_ask_user",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "always_decide" => Some(Self::AlwaysDecide),
+            "decide_when_confident" => Some(Self::DecideWhenConfident),
+            "escalate_uncertain" => Some(Self::EscalateUncertain),
+            "always_ask_user" => Some(Self::AlwaysAskUser),
+            _ => None,
+        }
+    }
+}
+
+/// Which tier currently owns an open decision question.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionRouting {
+    /// Held for the dispatching project or workstream coordinator.
+    DispatchingOrchestrator,
+    /// Held for the global orchestrator (either dispatched by Global or escalated from a coordinator).
+    GlobalOrchestrator,
+    /// Surfaced on the user's Review & Decisions page.
+    #[default]
+    User,
+}
+
+impl QuestionRouting {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DispatchingOrchestrator => "dispatching_orchestrator",
+            Self::GlobalOrchestrator => "global_orchestrator",
+            Self::User => "user",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "dispatching_orchestrator" => Some(Self::DispatchingOrchestrator),
+            "global_orchestrator" => Some(Self::GlobalOrchestrator),
+            "user" => Some(Self::User),
+            _ => None,
+        }
+    }
+}
+
+/// Initial routing tier when a worker raises a question.
+pub const fn initial_question_routing(
+    stance: QuestionStance,
+    has_dispatching_coordinator: bool,
+) -> QuestionRouting {
+    match stance {
+        QuestionStance::AlwaysAskUser => QuestionRouting::User,
+        QuestionStance::AlwaysDecide
+        | QuestionStance::DecideWhenConfident
+        | QuestionStance::EscalateUncertain => {
+            if has_dispatching_coordinator {
+                QuestionRouting::DispatchingOrchestrator
+            } else {
+                QuestionRouting::GlobalOrchestrator
+            }
+        }
+    }
+}
+
+/// Next routing tier when the current owner escalates a question.
+/// Under `AlwaysDecide`, the global orchestrator cannot escalate to the user.
+pub const fn escalate_question_routing(
+    current: QuestionRouting,
+    stance: QuestionStance,
+) -> Result<QuestionRouting, &'static str> {
+    match current {
+        QuestionRouting::DispatchingOrchestrator => Ok(QuestionRouting::GlobalOrchestrator),
+        QuestionRouting::GlobalOrchestrator => match stance {
+            QuestionStance::AlwaysDecide => Err("always_decide_forbids_user_escalation"),
+            QuestionStance::DecideWhenConfident
+            | QuestionStance::EscalateUncertain
+            | QuestionStance::AlwaysAskUser => Ok(QuestionRouting::User),
+        },
+        QuestionRouting::User => Err("already_at_user"),
+    }
+}
+
 /// Longest question, in bytes.
 pub const MAX_QUESTION_BYTES: usize = 1024;
 /// Most options one question offers.
@@ -148,8 +262,8 @@ pub fn check_question_detailed(
         return Err(QuestionField::Question);
     }
     let valid_option = |option: &QuestionOption| {
-        let label_ok = is_text(&option.label, MAX_OPTION_BYTES)
-            && !option.label.contains(['\n', '\r']);
+        let label_ok =
+            is_text(&option.label, MAX_OPTION_BYTES) && !option.label.contains(['\n', '\r']);
         let desc_ok = option.description.as_deref().is_none_or(|desc| {
             is_text(desc, MAX_OPTION_DESCRIPTION_BYTES) && !desc.contains(['\n', '\r'])
         });
@@ -158,8 +272,7 @@ pub fn check_question_detailed(
     if options.len() > MAX_OPTIONS || !options.iter().all(valid_option) {
         return Err(QuestionField::Options);
     }
-    if serde_json::to_string(options)
-        .map_or(true, |encoded| encoded.len() > MAX_OPTIONS_JSON_BYTES)
+    if serde_json::to_string(options).map_or(true, |encoded| encoded.len() > MAX_OPTIONS_JSON_BYTES)
     {
         return Err(QuestionField::Options);
     }
@@ -290,5 +403,76 @@ mod tests {
         );
         let decoded: Vec<QuestionOption> = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, options);
+    }
+
+    #[test]
+    fn question_stance_and_routing_round_trip() {
+        assert_eq!(QuestionStance::default(), QuestionStance::AlwaysAskUser);
+        for stance in QuestionStance::ALL {
+            assert_eq!(QuestionStance::parse(stance.as_str()), Some(stance));
+        }
+        assert_eq!(QuestionStance::parse("unknown"), None);
+        for routing in [
+            QuestionRouting::DispatchingOrchestrator,
+            QuestionRouting::GlobalOrchestrator,
+            QuestionRouting::User,
+        ] {
+            assert_eq!(QuestionRouting::parse(routing.as_str()), Some(routing));
+        }
+        assert_eq!(QuestionRouting::parse("nope"), None);
+    }
+
+    #[test]
+    fn initial_routing_follows_stance_and_coordinator_presence() {
+        for stance in [
+            QuestionStance::AlwaysDecide,
+            QuestionStance::DecideWhenConfident,
+            QuestionStance::EscalateUncertain,
+        ] {
+            assert_eq!(
+                initial_question_routing(stance, true),
+                QuestionRouting::DispatchingOrchestrator
+            );
+            assert_eq!(
+                initial_question_routing(stance, false),
+                QuestionRouting::GlobalOrchestrator
+            );
+        }
+        assert_eq!(
+            initial_question_routing(QuestionStance::AlwaysAskUser, true),
+            QuestionRouting::User
+        );
+        assert_eq!(
+            initial_question_routing(QuestionStance::AlwaysAskUser, false),
+            QuestionRouting::User
+        );
+    }
+
+    #[test]
+    fn escalation_walks_dispatching_to_global_to_user_unless_always_decide() {
+        assert_eq!(
+            escalate_question_routing(
+                QuestionRouting::DispatchingOrchestrator,
+                QuestionStance::AlwaysDecide
+            ),
+            Ok(QuestionRouting::GlobalOrchestrator)
+        );
+        assert!(escalate_question_routing(
+            QuestionRouting::GlobalOrchestrator,
+            QuestionStance::AlwaysDecide
+        )
+        .is_err());
+        assert_eq!(
+            escalate_question_routing(
+                QuestionRouting::GlobalOrchestrator,
+                QuestionStance::DecideWhenConfident
+            ),
+            Ok(QuestionRouting::User)
+        );
+        assert!(escalate_question_routing(
+            QuestionRouting::User,
+            QuestionStance::DecideWhenConfident
+        )
+        .is_err());
     }
 }

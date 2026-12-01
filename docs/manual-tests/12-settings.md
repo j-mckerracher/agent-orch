@@ -36,6 +36,7 @@ How the settings save:
 | Checks on running work | `Checks on running work` | TC-ST-11 |
 | Automatic replies | `Automatic replies` | TC-ST-12 |
 | The three Autonomy switches | `Let the orchestrator act on its own`, `Propose tasks that end in a pull request`, `Read-only task tools in chat` | TC-ST-13 |
+| How orchestrators handle worker questions | `How orchestrators handle worker questions` | TC-ST-27 |
 | Standing approvals: add, limits, revoke, each grant kind, unattended merges | `Standing approvals` | TC-ST-14, TC-ST-15 |
 | Add repository | `Add repository` | TC-ST-16 |
 | Home directory | `Home directory` | TC-ST-17 |
@@ -52,6 +53,7 @@ How the settings save:
 | Group sent by **Agents** | `dispatchDefaults`, `dispatch_defaults` | TC-ST-07, TC-ST-08 |
 | Group sent by **Limits** | `load`, `supervision`, `wakeLimits`, `wake_limits` | TC-ST-10, TC-ST-11, TC-ST-12 |
 | Groups sent by **Agent Permissions** | `autonomousActions`, `autonomous_actions`, `chatPrDelivery`, `chat_pr_delivery`, `mcpEnabled`, `mcp` | TC-ST-13 |
+| Question stance sent by **Agent Permissions** | `questionStance`, `question_stance` | TC-ST-27 |
 | Group sent by **Repositories** | `homeDirectory`, `home_directory` | TC-ST-17 |
 | Group sent by **Storage** | `retention` | TC-ST-23, TC-ST-24 |
 | Storage report, preview and cleanup | `storage.usage`, `storage.usage.refresh`, `storage.preview`, `storage.cleanup` | TC-ST-23, TC-ST-24, TC-ST-25 |
@@ -987,3 +989,33 @@ Purpose: the two lists under **Orchestrator** add, remove and restore entries fo
 
 - A standing brief entry or commitment that the orchestrator wrote shows "the orchestrator" as its writer. Writing one from a chat needs a chat turn, which this runner does not run.
 - A text longer than 280 bytes is refused. Record the message you see, because the exact wording is not fixed by the source this test cites.
+
+## TC-ST-27 Question stance: four choices, saved on click, kept after a restart
+
+Purpose: the setting that decides who answers a worker's question saves when you click it, starts on **Always ask me**, and keeps its value after a restart.
+**Source:** `docs/settings.md` "How orchestrators handle worker questions"; `apps/desktop/src/ui/views/settings/AutonomySection.tsx` (`QuestionStanceRow`). The default is in `crates/orchestrator-store/migrations/0107_question_routing_and_stance.sql`.
+**Real agent:** none. Cost: low.
+**Preconditions:** Setup sections 6 and 9 done. No worker question is open.
+
+1. Click **Settings** in the sidebar, then **Agent Permissions**. Find **How orchestrators handle worker questions** below **Default worker permission**. Read the four choices and the line under the heading.
+2. Click **Always decide and log**. Read the result line and the line under the heading.
+3. Click **Decide when confident**. Read the result line.
+4. Click **Escalate judgment calls**, then **Always ask me**. Read the line under the heading after each.
+5. Click **Always decide and log**. Quit the app. Wait two minutes and check that `pgrep -fl orchestrator-daemon` prints nothing. Start the app as `00-setup.md` section 4 says. Do not run section 9, because it deletes the data folder. Open **Settings > Agent Permissions** and read the choice.
+6. Look for a button named **Save changes** on the Agent Permissions page.
+
+**Expected:**
+
+- Step 1: the choices read, in order, "Always ask me", "Escalate judgment calls", "Decide when confident", "Always decide and log". **Always ask me** is selected. The line under the heading reads "Worker questions go straight to Review & Decisions, without an orchestrator answering first."
+- Step 2: the result line reads "Saved. Questions workers raise from now on follow this setting; questions already open stay where they are." **Always decide and log** is selected. The line under the heading reads "Orchestrators answer worker questions themselves, log every decision, and never escalate to Review & Decisions."
+- Step 3: the same result line shows. **Decide when confident** is selected.
+- Step 4: the line under the heading changes with each choice. **Always ask me** is selected last.
+- Step 5: after the restart, **Always decide and log** is selected. The page reads the value from the daemon's settings.
+- Step 6: no such button. The choice saves on click.
+
+**Reset:** Click **Always ask me**, its default. The result line shows.
+
+**Known limitations:**
+
+- This test does not check what a stance does to a question. It needs a worker that raises a question and an orchestrator turn, so a real agent. `crates/orchestrator-daemon/src/api_decisions_tests.rs` (`worker_questions_route_to_dispatching_then_global_then_user_and_respect_stance`) checks the routing against a real store.
+- The choices are disabled when the app is not connected or is not the approver, as the switches above are.

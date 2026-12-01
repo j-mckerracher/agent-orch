@@ -145,6 +145,8 @@ enum Execution {
     PrioritizeWorkstream(PrioritizeWorkstreamParams),
     HoldDecision(HoldParams),
     AskDecision(AskParams),
+    AnswerDecision(AnswerDecisionParams),
+    EscalateDecision(EscalateDecisionParams),
     MessageTask(MessageParams),
     SetMemory(MemoryParams),
     Route(RouteParams),
@@ -285,6 +287,25 @@ struct AskParams {
     idempotency_key: String,
 }
 
+/// A `decision.answer`: orchestrator answers a worker question routed to it and logs the decision.
+#[derive(Serialize)]
+struct AnswerDecisionParams {
+    question_id: String,
+    answer: String,
+    reason: String,
+    scope: String,
+    idempotency_key: String,
+}
+
+/// A `decision.escalate`: orchestrator escalates a worker question to the next tier.
+#[derive(Serialize)]
+struct EscalateDecisionParams {
+    question_id: String,
+    reason: String,
+    scope: String,
+    idempotency_key: String,
+}
+
 /// A `task.message` (DPES-1108 phase 4). The key names the queued message, so a rerun queues
 /// nothing twice.
 #[derive(Serialize)]
@@ -359,6 +380,8 @@ impl Execution {
             Self::PrioritizeWorkstream(_) => "workstreams.prioritize",
             Self::HoldDecision(_) => "holds.set",
             Self::AskDecision(_) => "decisions.ask",
+            Self::AnswerDecision(_) => "decisions.answer_as_orchestrator",
+            Self::EscalateDecision(_) => "decisions.escalate",
             Self::MessageTask(_) => "tasks.message",
             Self::SetMemory(_) => "memory.set",
             Self::Route(_) => "coordinator.route",
@@ -394,6 +417,8 @@ impl Execution {
             Self::PrioritizeWorkstream(request) => serde_json::to_value(request),
             Self::HoldDecision(request) => serde_json::to_value(request),
             Self::AskDecision(request) => serde_json::to_value(request),
+            Self::AnswerDecision(request) => serde_json::to_value(request),
+            Self::EscalateDecision(request) => serde_json::to_value(request),
             Self::MessageTask(request) => serde_json::to_value(request),
             Self::SetMemory(request) => serde_json::to_value(request),
             Self::Route(request) => serde_json::to_value(request),
@@ -495,6 +520,19 @@ impl Execution {
                 )
                 .map(|question| format!("question:{}", question.id))
                 .map_err(ActionError::from),
+            Self::AnswerDecision(request) => api.orchestrator_answer_question(
+                &request.question_id,
+                &request.answer,
+                &request.reason,
+                &request.scope,
+                &request.idempotency_key,
+            ),
+            Self::EscalateDecision(request) => api.orchestrator_escalate_question(
+                &request.question_id,
+                &request.reason,
+                &request.scope,
+                &request.idempotency_key,
+            ),
             Self::MessageTask(request) => {
                 let task = api.store.get(&request.task_id)?;
                 if task.state == TaskState::Running
@@ -690,6 +728,21 @@ impl Execution {
                     .store
                     .decision_question(&id)?
                     .map(|question| format!("question:{}", question.id)));
+            }
+            // The change and its decision-log row commit together, so the row says the action ran.
+            Self::AnswerDecision(request) => {
+                return api.routed_decision_result(
+                    &request.question_id,
+                    "answered_question",
+                    &request.idempotency_key,
+                );
+            }
+            Self::EscalateDecision(request) => {
+                return api.routed_decision_result(
+                    &request.question_id,
+                    "escalated_question",
+                    &request.idempotency_key,
+                );
             }
             Self::MessageTask(request) => {
                 return Ok(api
@@ -1736,6 +1789,8 @@ impl DaemonApi {
                 Some(task_id) => self.task_in_workstream(task_id, workstream)?,
                 None => request.scope == format!("conversation:workstream:{workstream}"),
             },
+            // The owning orchestrator tier of a routed question is checked against the store when it runs.
+            Execution::AnswerDecision(_) | Execution::EscalateDecision(_) => true,
             Execution::MessageTask(request) => {
                 self.task_in_workstream(&request.task_id, workstream)?
             }
@@ -1786,6 +1841,7 @@ impl DaemonApi {
                 Some(task_id) => self.task_in_project(task_id, project)?,
                 None => request.scope == format!("conversation:project:{project}"),
             },
+            Execution::AnswerDecision(_) | Execution::EscalateDecision(_) => true,
             Execution::MessageTask(request) => self.task_in_project(&request.task_id, project)?,
             Execution::Report(request) => {
                 request.target == CoordinatorTarget::Project(project.to_owned())
@@ -2066,6 +2122,21 @@ impl DaemonApi {
                 key: ask.key,
                 idempotency_key: key,
             }),
+            Action::DecisionAnswer(answer) => Execution::AnswerDecision(AnswerDecisionParams {
+                question_id: answer.question_id,
+                answer: answer.answer,
+                reason: answer.reason,
+                scope: proposal.scope.clone(),
+                idempotency_key: key,
+            }),
+            Action::DecisionEscalate(escalate) => {
+                Execution::EscalateDecision(EscalateDecisionParams {
+                    question_id: escalate.question_id,
+                    reason: escalate.reason,
+                    scope: proposal.scope.clone(),
+                    idempotency_key: key,
+                })
+            }
             Action::TaskMessage(message) => Execution::MessageTask(MessageParams {
                 task_id: message.task_id,
                 text: message.text,
@@ -2701,6 +2772,8 @@ fn action_decision_summary(action: &Action) -> String {
             Some(task_id) => format!("{task_id} {}", a.question),
             None => a.question.clone(),
         },
+        Action::DecisionAnswer(a) => format!("{} {}", a.question_id, a.answer),
+        Action::DecisionEscalate(a) => format!("{} {}", a.question_id, a.reason),
         Action::TaskMessage(a) => a.task_id.clone(),
         Action::MemorySet(a) => format!("{} {}", a.document.as_str(), a.key),
         Action::CoordinatorRoute(a) => format!(

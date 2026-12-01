@@ -35,6 +35,8 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "task.revise": { heading: "Revise task", done: "Revision started" },
   "decision.hold": { heading: "Hold decision", done: "Held" },
   "decision.ask": { heading: "Ask for your decision", done: "Asked" },
+  "decision.answer": { heading: "Answer a worker's question", done: "Answered" },
+  "decision.escalate": { heading: "Pass a worker's question up", done: "Passed up" },
   "task.message": { heading: "Message the waiting worker", done: "Sent" },
   // The heading names the document: see `MEMORY_HEADINGS`.
   "memory.set": { heading: "Save a preference", done: "Saved" },
@@ -97,6 +99,19 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     conflict: "The task has already finished, so it cannot be revised. Ask the orchestrator to create a new task instead. Nothing was changed.",
     invalid:
       "The app could not revise this task: the request is outside this conversation, or the task text would be too long. Nothing was changed.",
+  },
+  "decision.answer": {
+    not_found: "The question is gone. Nothing was changed.",
+    conflict: "The question is already closed, so it cannot be answered. Nothing was changed.",
+    forbidden: "This conversation does not hold that question now. Nothing was changed.",
+    invalid: "The app could not read this answer. Nothing was changed.",
+  },
+  "decision.escalate": {
+    not_found: "The question is gone. Nothing was changed.",
+    conflict: "The question is closed or has already moved. Nothing was changed.",
+    forbidden:
+      "This conversation does not hold that question, or the stance it was raised under does not let it go to you. Nothing was changed.",
+    invalid: "The app could not read this request. Nothing was changed.",
   },
   "decision.hold": {
     not_found: "The task is gone, or it has no decision waiting. Nothing was changed.",
@@ -182,6 +197,10 @@ const MEMORY_DENIAL_FALLBACK = "The app refused this entry. Nothing was saved.";
 const REVISE_EFFECT =
   "The current attempt stops. Its work is kept. A new task starts with the old objective plus this instruction.";
 const HOLD_EFFECT = "It stays in Review and Decisions, marked Held, and comes back on that day.";
+const ANSWER_EFFECT =
+  "The worker gets this as the orchestrator's answer, not as yours, and the question closes. The answer and its reason are kept in the decision log.";
+const ESCALATE_EFFECT =
+  "The question moves to the next level: the global orchestrator, then you. A question raised while \"Always decide and log\" was set never reaches you.";
 const MERGE_WARNING = "Approving merges exactly this commit on GitHub and cannot be undone from here.";
 const ROUTE_EFFECT =
   "The project coordinator gets this work as a routed request and reports back here. Its tasks wake the coordinator, not this conversation.";
@@ -326,6 +345,7 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   ) {
     return shorten(p.target?.taskTitle || text(p.params.task_id));
   }
+  if (p.kind === "decision.answer" || p.kind === "decision.escalate") return text(p.params.question_id);
   if (p.kind === "project.remove") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "memory.set") return shorten(text(p.params.key));
   if (p.kind === "project.remove" || p.kind === "coordinator.route") return shorten(p.target?.projectName || text(p.params.project));
@@ -527,6 +547,19 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         ...(taskId !== "" ? [field("Task id", taskId)] : []),
       ];
     }
+    case "decision.answer":
+      return [
+        field("Question id", text(x.question_id)),
+        field("Answer", linesOf(text(x.answer))),
+        field("Reason", linesOf(text(x.reason))),
+        field("What happens", ANSWER_EFFECT),
+      ];
+    case "decision.escalate":
+      return [
+        field("Question id", text(x.question_id)),
+        field("Reason", linesOf(text(x.reason))),
+        field("What happens", ESCALATE_EFFECT),
+      ];
     case "task.message":
       return [
         field("Task title", p.target?.taskTitle ?? "(not available)"),
@@ -707,6 +740,10 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
       return `Held the decision for “${subjectOf(p, names)}” until ${formatHoldDay(text(p.params.until), true)}.`;
     case "decision.ask":
       return `Asked you about “${subjectOf(p, names)}”. Answer it under Needs your decision in Review & Decisions.`;
+    case "decision.answer":
+      return `Answered question ${subjectOf(p, names)} for the waiting worker, in the orchestrator's words, not yours. It continues with the answer.`;
+    case "decision.escalate":
+      return `Passed question ${subjectOf(p, names)} up to the next level. It reaches you only if the levels above cannot answer it.`;
     case "task.message":
       return `Sent the message to the waiting worker of “${subjectOf(p, names)}”. It continues with it.`;
     case "project.remove":

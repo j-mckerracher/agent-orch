@@ -125,6 +125,24 @@ describe("approval card copy", () => {
     expect(openTaskId(message)).toBe("task-9");
   });
 
+  it("shows a decision.answer and a decision.escalate as cards the user can approve, not as unknown actions", () => {
+    const answer = proposal({
+      kind: "decision.answer",
+      params: { question_id: "worker-abc", answer: "Use port 8080.", reason: "It matches the service config." },
+    });
+    expect(cardTitle("decision.answer", {})).toBe("Proposed: Answer a worker's question");
+    expect(viewOf(answer, null, LIVE).approve.enabled).toBe(true);
+    expect(fieldsOf(answer, NAMES, null).map((entry) => entry.label)).toEqual(["Question id", "Answer", "Reason", "What happens"]);
+    expect(fieldsOf(answer, NAMES, null)[1]).toEqual({ label: "Answer", value: ["Use port 8080."] });
+    const escalate = proposal({
+      kind: "decision.escalate",
+      params: { question_id: "worker-abc", reason: "A product call." },
+    });
+    expect(cardTitle("decision.escalate", {})).toBe("Proposed: Pass a worker's question up");
+    expect(viewOf(escalate, null, LIVE).approve.enabled).toBe(true);
+    expect(fieldsOf(escalate, NAMES, null).map((entry) => entry.label)).toEqual(["Question id", "Reason", "What happens"]);
+  });
+
   it("names each kind's heading, fields and button action", () => {
     expect(cardTitle("workstream.create", {})).toBe("Proposed: Create workstream");
     expect(actionPhrase(create, NAMES)).toBe("create workstream Post-MVP work");

@@ -106,6 +106,37 @@
   font-weight: 600;
 }
 
+/* The question stance: one fieldset of radios, one choice per line, the label weight of a switch. */
+.settings-stance {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.settings-stance legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.settings-stance-options {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-stance-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.settings-stance-option input {
+  width: auto;
+}
+
 /* One Save bar closes a page. */
 .settings-savebar {
   display: grid;

@@ -70,6 +70,9 @@ pub struct TaskWakeFacts {
     /// The user's words the task was started from, on one line, cut to 160 bytes. `None` for a
     /// task the user did not start, such as one a coordinator started for a routed request.
     pub request_text: Option<String>,
+    /// Who holds the task's newest open worker question: an orchestrator while a question stance
+    /// routes it, the user otherwise. `None` when the task has no open question.
+    pub question_routing: Option<orchestrator_core::question::QuestionRouting>,
 }
 
 /// Longest failure reason a wake fact carries, in bytes.
@@ -292,7 +295,10 @@ impl SqliteStore {
                               ORDER BY s.sequence DESC LIMIT 1) \
                             AND e.verb IN ('needs-decision', 'blocked') \
                           ORDER BY e.line_no DESC LIMIT 1) AS wait_note, \
-                          (SELECT o.request_text FROM task_origins o WHERE o.task_id = t.id) AS request_text \
+                          (SELECT o.request_text FROM task_origins o WHERE o.task_id = t.id) AS request_text, \
+                          (SELECT h.routing FROM decision_holds h WHERE h.subject_kind = 'question' \
+                            AND h.state = 'active' AND h.subject_id = t.id \
+                          ORDER BY h.rowid DESC LIMIT 1) AS question_routing \
                  FROM tasks t LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
                  LEFT JOIN projects p ON p.id = t.project_id \
                  LEFT JOIN attempts latest ON latest.task_id = t.id \
@@ -346,6 +352,11 @@ impl SqliteStore {
                         .try_get::<Option<String>, _>("request_text")?
                         .map(|text| cut_bytes(one_line(&text), REQUEST_BYTES))
                         .filter(|text| !text.is_empty()),
+                    question_routing: row
+                        .try_get::<Option<String>, _>("question_routing")?
+                        .and_then(|routing| {
+                            orchestrator_core::question::QuestionRouting::parse(&routing)
+                        }),
                 })
             })
             .transpose()

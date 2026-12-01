@@ -1093,6 +1093,8 @@ export type ActionKindWire =
   | "task.revise"
   | "decision.hold"
   | "decision.ask"
+  | "decision.answer"
+  | "decision.escalate"
   | "task.message"
   | "memory.set"
   | "project.remove"
@@ -1214,6 +1216,13 @@ export interface LoadHoldWire {
 }
 
 /** `settings.get` and `settings.set` result. `feed` is `disabled_by_environment` only for a test daemon. */
+/** How orchestrators handle worker questions: from always deciding and logging to always asking the user. */
+export type QuestionStance =
+  | "always_decide"
+  | "decide_when_confident"
+  | "escalate_uncertain"
+  | "always_ask_user";
+
 export interface SettingsWire {
   load: LoadLimitsWire;
   gate: { state: "open" | "closed"; hold: LoadHoldWire | null; meters: LoadMeterWire[] };
@@ -1234,6 +1243,8 @@ export interface SettingsWire {
   orchestrator_rules?: string | null;
   /** Record retention: how long each kind of record is kept (DPES-1220). Absent from an older daemon. */
   retention?: RetentionSettings;
+  /** How orchestrators handle worker questions. Absent from an older daemon. */
+  question_stance?: QuestionStance;
   /** Whether autonomous actions and standing approvals may start a pull-request task without an approval card. Absent from an older daemon. */
   unattended_pr_tasks?: boolean;
   /** Whether they may start a Full-permission task without an approval card. Absent from an older daemon. */
@@ -1293,6 +1304,8 @@ export interface SettingsPatchWire {
   orchestrator_rules?: string | null;
   /** Record retention, always the whole group (DPES-1220): every field is sent. */
   retention?: RetentionSettings;
+  /** How orchestrators handle worker questions. */
+  question_stance?: QuestionStance;
   unattended_pr_tasks?: boolean;
   unattended_full_permission?: boolean;
   default_task_permission?: "restricted" | "auto" | "full";

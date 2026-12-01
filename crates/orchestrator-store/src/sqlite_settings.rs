@@ -22,6 +22,7 @@ use orchestrator_core::orchestrator_action::UnattendedTaskPolicy;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::policy_layers::PolicyDefaults;
 use orchestrator_core::project_mode::ProjectMode;
+use orchestrator_core::question::QuestionStance;
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_core::rules::{validate_rules, RulesError};
 use orchestrator_core::scheduler::SchedulerLimits;
@@ -70,6 +71,9 @@ pub struct OrchestratorSettings {
     pub auto_create_pull_requests: bool,
     /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
     pub work_paused: bool,
+    /// Migration 0107: how orchestrators handle worker questions (from always deciding and
+    /// logging to always asking the user).
+    pub question_stance: QuestionStance,
 }
 
 /// The most workers running at once, machine-wide and per project (migration 0101). Each is 1 to 64.
@@ -139,10 +143,7 @@ impl DispatchDefaults {
             normalize_agent_id, normalize_model_selection, OMP_AGENT_ID,
         };
         let mut needs_reselect = false;
-        let default_agent = self
-            .default_agent
-            .as_deref()
-            .map(normalize_agent_id);
+        let default_agent = self.default_agent.as_deref().map(normalize_agent_id);
         let mut providers = BTreeMap::new();
         if let Some(omp_sel) = self.providers.get(OMP_AGENT_ID) {
             providers.insert(OMP_AGENT_ID.to_owned(), omp_sel.clone());
@@ -279,6 +280,8 @@ pub struct SettingsPatch {
     pub auto_create_pull_requests: Option<bool>,
     /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
     pub work_paused: Option<bool>,
+    /// Migration 0107: how orchestrators handle worker questions.
+    pub question_stance: Option<QuestionStance>,
 }
 
 impl SettingsPatch {
@@ -307,7 +310,7 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     home_directory, dispatch_defaults, default_mode, default_checks_json, autonomous_actions, \
     orchestrator_rules, unattended_pr_tasks, unattended_full_permission, \
     default_task_permission, max_concurrent_workers, max_workers_per_project, \
-    auto_create_pull_requests, work_paused";
+    auto_create_pull_requests, work_paused, question_stance";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -544,6 +547,9 @@ impl SqliteStore {
             if let Some(value) = patch.work_paused {
                 named.push(("work_paused", Bound::Integer(i64::from(value))));
             }
+            if let Some(stance) = patch.question_stance {
+                named.push(("question_stance", Bound::Text(stance.as_str())));
+            }
 
             // Set only the columns the patch names. A write must never touch a column it was
             // not given, the wake cursor above all.
@@ -736,6 +742,8 @@ pub(crate) async fn read_settings(
             stored
         }
     };
+    let question_stance_raw: String = row.try_get("question_stance")?;
+    let question_stance = QuestionStance::parse(&question_stance_raw).ok_or_else(damaged)?;
     Ok(OrchestratorSettings {
         load,
         supervision,
@@ -760,6 +768,7 @@ pub(crate) async fn read_settings(
         },
         auto_create_pull_requests: row.try_get::<i64, _>("auto_create_pull_requests")? != 0,
         work_paused: row.try_get::<i64, _>("work_paused")? != 0,
+        question_stance,
     })
 }
 

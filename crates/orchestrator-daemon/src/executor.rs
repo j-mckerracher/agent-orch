@@ -1922,6 +1922,7 @@ fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_co
     Reply {
         kind: match reply.kind {
             orchestrator_store::ReplyKind::Answer => ReplyKind::Answer,
+            orchestrator_store::ReplyKind::OrchestratorAnswer => ReplyKind::OrchestratorAnswer,
             orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
             orchestrator_store::ReplyKind::Message => ReplyKind::Message,
             orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
@@ -2668,8 +2669,9 @@ async fn spawn_omp(
             source: orchestrator_agents::OmpSource::Override,
         }
     } else {
-        orchestrator_agents::omp::locate_omp()
-            .ok_or_else(|| LaunchFailure::Other("the bundled omp executable was not found".into()))?
+        orchestrator_agents::omp::locate_omp().ok_or_else(|| {
+            LaunchFailure::Other("the bundled omp executable was not found".into())
+        })?
     };
     let resolved_mode = orchestrator_agents::modes::resolve(
         orchestrator_agents::OMP_AGENT,

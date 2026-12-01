@@ -131,6 +131,21 @@ A task in the home directory runs in that folder itself, not in a separate workt
 - "Let the orchestrator propose tasks that end in a pull request": you still approve each task.
 - "Give the orchestrator chat read-only task tools": applies from the next chat message.
 
+## How orchestrators handle worker questions
+
+Under **Agent Permissions**, choose what happens when a worker stops to ask a question. The choice saves when you click it and applies to questions raised from then on. Questions that are already open stay where they are.
+
+- **Always ask me** (the default): the question goes straight to **Review & Decisions**, as it always has.
+- **Escalate judgment calls**: the orchestrator that dispatched the task answers a straightforward factual question and passes a judgment call up to the global orchestrator, then to you.
+- **Decide when confident**: the dispatching orchestrator answers when it has the context and passes the question up when it does not. Only a question neither can answer reaches you.
+- **Always decide and log**: the orchestrators answer every worker question and never pass one to you.
+
+A question is held by one level at a time: the orchestrator that dispatched the task (a project or workstream coordinator), then the global orchestrator, then you. A question that is not yours does not appear in **Review & Decisions** or in the "need you" count, and its task still waits for the answer. Every answer an orchestrator gives is recorded with its reason, and the worker is told the answer came from an orchestrator, not from you.
+
+A question follows the choice that was set when the worker raised it, so changing the setting later does not change the rules for a question that is already open. If monitoring is off, no orchestrator turn runs, so every question goes straight to you. If a question's coordinator is gone (its task was taken out of a workstream, or the project's coordinator was removed), the global orchestrator holds it.
+
+A task with no coordinator goes to the global orchestrator first. Orchestrators answer with `decision.answer` and pass a question up with `decision.escalate`; both are acts on existing work, so they run on their own when "Let the orchestrator act on its own" is on, and otherwise wait for your approval like any other action.
+
 ## Checks on running work
 
 The orchestrator wakes automatically to check progress while work is active. Each extra work unit halves the interval, down to the fastest interval. As work finishes, the interval grows again; with no work, no timer is armed. At the defaults, 1, 2, 3, 4 and 5 work units give intervals of 10 minutes, 5 minutes, 2 minutes 30 seconds, 75 seconds and 60 seconds. Global counts running tasks plus active workstreams; each workstream counts its own running tasks.
