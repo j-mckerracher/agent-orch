@@ -5,6 +5,23 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.80](https://github.com/mc-innersource/motif-mcao/compare/v0.1.79...v0.1.80) (2026-12-01)
+
+
+### Documentation
+
+* **readme:** DPES-1237 - List the new settings sections in the docs index ([1df81ee](https://github.com/mc-innersource/motif-mcao/commit/1df81ee20bef5a0ba2c04e0baf32cda284003e7f))
+* **readme:** DPES-1237 - State when the without-asking switches still leave a card ([b9dd29e](https://github.com/mc-innersource/motif-mcao/commit/b9dd29e12d53b224035286c9e1e5b3b9d7ffbfca))
+* **readme:** DPES-1237 - Turn the README into a setup walkthrough ([eb5ce21](https://github.com/mc-innersource/motif-mcao/commit/eb5ce218424df33f26eb255e3cf86d0d260eb728))
+* **readme:** DPES-1237 - Turn the README into a setup walkthrough ([95895e5](https://github.com/mc-innersource/motif-mcao/commit/95895e573e6058621d3d60eb3e102a838c3d0c10))
+* **release:** DPES-1106 - Clarify GH_CROSS_REPO_TOKEN scope and fallback ([29d12ee](https://github.com/mc-innersource/motif-mcao/commit/29d12ee26986a85cb59a8eebf585dbf042a46116))
+
+
+### CI
+
+* **release:** DPES-1106 - Use GH_CROSS_REPO_TOKEN for release-please PRs ([48ec840](https://github.com/mc-innersource/motif-mcao/commit/48ec8400923f6edbd08c1a565adc9a3a6df7f80b))
+* **release:** DPES-1106 - Use GH_CROSS_REPO_TOKEN for release-please PRs ([74ac85d](https://github.com/mc-innersource/motif-mcao/commit/74ac85dfc2b306a49ecf1c83666d1cb756111b00))
+
 ## [0.1.79](https://github.com/mc-innersource/motif-mcao/compare/v0.1.78...v0.1.79) (2026-12-01)
 
 
