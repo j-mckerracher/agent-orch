@@ -23,10 +23,10 @@ and publish jobs are described in [release-ci.md](release-ci.md).
 6. Check the release page. It lists the installers and `SHA256SUMS`, and it is a prerelease while any
    installer is unsigned.
 
-The release pull request looks unfinished before you merge it, and that is expected. Its runs are
-created by the token that release-please uses, so `CI` and `Lint` show as awaiting approval until
-someone approves them. `PR Validate` is skipped on it, because release-please generates its branch
-name and body and they do not match the pull request template.
+`PR Validate` is skipped on the release pull request, because release-please generates its branch
+name and body and they do not match the pull request template. `release-please.yml` authenticates
+with `GH_CROSS_REPO_TOKEN` (falling back to `github.token` when unset) so pull request checks run
+automatically instead of waiting for manual approval.
 
 ## Versioning
 
