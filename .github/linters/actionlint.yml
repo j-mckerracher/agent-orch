@@ -11,3 +11,7 @@ paths:
     ignore:
       - 'unknown permission scope "copilot-requests"'
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/nightly-test-quality-review.lock.yml:
+    ignore:
+      - 'unknown permission scope "copilot-requests"'
+      - 'unexpected key "queue" for "concurrency" section'
