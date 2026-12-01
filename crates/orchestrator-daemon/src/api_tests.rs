@@ -964,6 +964,26 @@ fn update_idle_is_refused_while_a_task_runs_and_leaves_the_daemon_serving() {
 }
 
 #[test]
+fn update_idle_is_refused_while_a_sign_in_waits_on_the_browser_but_not_after_it_fails() {
+    let (_directory, api) = new_api();
+    let pending = LoginResponse {
+        provider: "anthropic".to_owned(),
+        state: LoginFlowState::Pending,
+        verification_url: Some("https://auth.example.test/authorize".to_owned()),
+        user_code: None,
+        detail: None,
+    };
+    lock_omp_logins(&api.omp_logins).insert("anthropic".to_owned(), Some(pending));
+    assert!(!api.try_begin_idle_shutdown());
+
+    lock_omp_logins(&api.omp_logins).insert(
+        "anthropic".to_owned(),
+        Some(login_failure("anthropic", "boom")),
+    );
+    assert!(api.try_begin_idle_shutdown());
+}
+
+#[test]
 fn update_idle_is_refused_while_a_request_or_pass_holds_the_gate_then_accepted() {
     let (_directory, api) = new_api();
     let working = serving(&api.stop_gate).expect("gate is open");

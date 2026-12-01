@@ -200,6 +200,7 @@ export function createLiveModels(
 
     // DPES-1234: OMP provider sign-in status and interactive login flow.
     checkSignIn: (provider) => connection.api().agentsCheckSignIn(provider),
-    loginProvider: (provider) => connection.api().agentsLogin(provider),
+    // A login waits up to 60 s for OMP, so it runs on a connection of its own.
+    loginProvider: (provider) => connection.onSeparateConnection((api) => api.agentsLogin(provider)),
   };
 }

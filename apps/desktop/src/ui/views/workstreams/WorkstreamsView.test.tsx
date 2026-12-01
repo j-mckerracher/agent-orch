@@ -880,10 +880,10 @@ describe("live mutations", () => {
       const { user } = await mountPlan(fake);
       const form = await open(user, "Reassign", "Reassign task");
       await user.selectOptions(within(form).getByLabelText("Task to reassign"), "a4");
-      expect(within(form).getByRole("option", { name: "Codex (retired) (current)" })).toBeDisabled();
+      expect(within(form).getByRole("option", { name: "Codex (current)" })).toBeDisabled();
       await user.selectOptions(within(form).getByLabelText("Agent"), "claude-code");
       await user.click(within(form).getByRole("button", { name: "Reassign task" }));
-      expect(await screen.findByText(/Reassign task a4 to Claude Code \(retired\): recorded by the daemon/)).toBeInTheDocument();
+      expect(await screen.findByText(/Reassign task a4 to Claude Code: recorded by the daemon/)).toBeInTheDocument();
       const [call] = paramsOf(fake, "workstreams.reassign_task");
       expect(call).toMatchObject({ workstream_id: "ws-a", task_id: "a4", agent: "claude-code" });
       expect(call).not.toHaveProperty("model_selection");

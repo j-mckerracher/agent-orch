@@ -166,7 +166,7 @@ describe("saved model choice across a remount, live (DPES-1105)", () => {
     await waitLive(before);
     await pickTarget(first.user, /Global orchestrator/);
     await first.user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    await first.user.selectOptions(await screen.findByRole("combobox", { name: "Provider" }), "claude-code");
+    await first.user.selectOptions(await screen.findByRole("combobox", { name: "Harness" }), "claude-code");
     first.view.unmount();
 
     const after = track(build({ fake }));
@@ -215,7 +215,7 @@ describe("saved model choice across a remount, live (DPES-1105)", () => {
     const { user } = await mountView(services, false);
     await waitLive(services);
     await pickTarget(user, /Global orchestrator/);
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · unavailable/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · unavailable/ })).toBeInTheDocument();
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hello");
     const send = screen.getByRole("button", { name: "Send message to Global orchestrator" });
     expect(send).toBeDisabled();
@@ -629,7 +629,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const model = await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model).toBeEnabled());
     expect(within(model).getAllByRole("option").map((o) => o.textContent)).toEqual(["Default model", "GPT A", "GPT B"]);
-    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · default model · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Codex · default model · default effort/ })).toBeInTheDocument();
     // With no model chosen, Codex's per-model levels are not known yet: the effort control says why.
     expect(screen.getByRole("combobox", { name: "Effort" })).toBeDisabled();
     expect(screen.getByText("Effort levels are listed per model. Choose a model to see its levels.")).toBeInTheDocument();
@@ -731,7 +731,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({ selection: { agent: "codex", model: "gpt-a" } });
     expect(window.localStorage.getItem(CHOICE_PREFERENCE_KEY)).toBe(JSON.stringify({ agent: "codex", model: "gpt-a" }));
-    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · GPT A/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Codex · GPT A/ })).toBeInTheDocument();
   });
 
   it("sends a project coordinator message with the saved model, effort and the agent's default modes", async () => {
@@ -745,7 +745,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitLive(services);
     await screen.findByRole("heading", { name: /alpha coordinator/ });
     // The picker label arrives with the catalog read, which a slow runner can finish after the heading.
-    expect(await screen.findByRole("button", { name: /^Model settings: Codex \(retired\) · GPT A · high/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Model settings: Codex · GPT A · high/ })).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Message alpha coordinator" }), "a note");
     expect(screen.queryByText(/Coordinator notes take no model/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
@@ -799,7 +799,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(fake.callsTo("conversations.send")).toHaveLength(0);
   });
 
-  it("disables a non-launchable provider and never defaults to it", async () => {
+  it("does not list an agent outside the harness table, and never defaults to a non-launchable one", async () => {
     const fake = liveDaemon();
     const caps = (agent: string, launchable: boolean) => ({
       agent,
@@ -817,14 +817,11 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitLive(services);
     await screen.findByRole("heading", { name: /alpha coordinator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const provider = await screen.findByRole("combobox", { name: "Provider" });
-    const pi = within(provider).getByRole("option", { name: /Pi \(retired\) \(not launchable\)/ });
-    expect(pi).toBeDisabled();
-    expect(within(provider).getByRole("option", { name: "Codex (retired)" })).toBeEnabled();
+    const provider = await screen.findByRole("combobox", { name: "Harness" });
+    expect(within(provider).queryByRole("option", { name: /^Pi/ })).toBeNull();
+    expect(within(provider).getByRole("option", { name: "Codex" })).toBeEnabled();
     await waitFor(() => expect(provider).toHaveValue("codex"));
-    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · default model/ })).toBeInTheDocument();
-    await user.selectOptions(provider, "pi");
-    expect(provider).toHaveValue("codex");
+    expect(screen.getByRole("button", { name: /^Model settings: Codex · default model/ })).toBeInTheDocument();
   });
 
   it("lists GitHub Copilot by its display name, disables it when its CLI is not installed, and never defaults to it", async () => {
@@ -845,11 +842,11 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitLive(services);
     await screen.findByRole("heading", { name: /alpha coordinator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const provider = await screen.findByRole("combobox", { name: "Provider" });
-    const copilot = within(provider).getByRole("option", { name: /GitHub Copilot \(retired\) \(not launchable\)/ });
+    const provider = await screen.findByRole("combobox", { name: "Harness" });
+    const copilot = within(provider).getByRole("option", { name: /GitHub Copilot \(not launchable\)/ });
     expect(copilot).toBeDisabled();
     await waitFor(() => expect(provider).toHaveValue("codex"));
-    expect(screen.getByRole("button", { name: /^Model settings: Codex \(retired\) · default model/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Codex · default model/ })).toBeInTheDocument();
   });
 
   it("does not offer model settings when no provider is launchable", async () => {
@@ -865,7 +862,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await screen.findByRole("heading", { name: /alpha coordinator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
 
-    const provider = await screen.findByRole("combobox", { name: "Provider" });
+    const provider = await screen.findByRole("combobox", { name: "Harness" });
     expect(provider).toBeDisabled();
     expect(provider).toHaveValue("");
     expect(within(provider).getByRole("option", { name: "No launchable providers" })).toBeInTheDocument();
@@ -915,14 +912,14 @@ describe("workspace view, live (daemon-derived) mode", () => {
     ]);
     expect(screen.getByText(/Aliases documented by Claude Code/)).toBeInTheDocument();
     expect(model).toHaveAccessibleDescription(/availability depends on your account/);
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · default model · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · default model · default effort/ })).toBeInTheDocument();
     await user.selectOptions(model, "sonnet");
     await waitFor(() => {
       const last = fake.callsTo("agents.validate_selection").at(-1)!.params as Record<string, unknown>;
       expect(last).toEqual({ agent: "claude-code", model: "sonnet" });
     });
     expect(await screen.findByText("The daemon accepts this choice.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · Sonnet \(alias\) · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · Sonnet \(alias\) · default effort/ })).toBeInTheDocument();
   });
 
   it("shows a provider with no model list as a disabled Default model, with its reason under the control", async () => {
@@ -948,7 +945,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const reason = screen.getByText("The CLI cannot enumerate the models available to the account.");
     expect(reason.tagName).toBe("P");
     expect(model).toHaveAccessibleDescription(/cannot enumerate the models available to the account/);
-    expect(screen.getByRole("button", { name: /^Model settings: Claude Code \(retired\) · default model · default effort/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Model settings: Claude Code · default model · default effort/ })).toBeInTheDocument();
   });
 
   it("keeps the model menu honest when the daemon has no catalog method", async () => {
@@ -1090,7 +1087,7 @@ describe("workspace view, fixture mode", () => {
     const trigger = screen.getByRole("button", { name: /^Model settings/ });
     expect(within(trigger).getByText("PLACEHOLDER (D14)")).toBeInTheDocument();
     await user.click(trigger);
-    expect(screen.getByRole("combobox", { name: "Provider" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "Harness" })).toBeEnabled();
     expect(screen.getByText(/never sent anywhere/)).toBeInTheDocument();
   });
 
@@ -1425,7 +1422,7 @@ describe("composer keys", () => {
     const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(box, "plan it");
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const provider = await screen.findByRole("combobox", { name: "Provider" });
+    const provider = await screen.findByRole("combobox", { name: "Harness" });
     provider.focus();
     await user.keyboard("{Enter}");
     expect(provider).toHaveFocus();
@@ -1839,7 +1836,7 @@ describe("workspace header and composer, redesigned", () => {
     expect(chip).not.toHaveAccessibleName(/Auto/);
     await user.click(chip);
     const panel = chip.closest(".ws-model-root")!.querySelector<HTMLElement>(".ws-model-panel")!;
-    for (const name of ["Provider", "Model", "Effort"]) {
+    for (const name of ["Harness", "Provider", "Model", "Effort"]) {
       expect(within(panel).getByRole("combobox", { name })).toBeInTheDocument();
     }
     expect(within(panel).queryByRole("combobox", { name: "Permission level" })).toBeNull();

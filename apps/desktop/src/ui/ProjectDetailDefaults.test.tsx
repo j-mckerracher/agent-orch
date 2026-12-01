@@ -291,7 +291,7 @@ describe("effective policy in the New task form", () => {
     await openNewTask(user);
     expect(
       await screen.findByText(
-        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Claude Code (retired) (from this project's defaults).",
+        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Claude Code (from this project's defaults).",
       ),
     ).toBeInTheDocument();
   });

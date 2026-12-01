@@ -12,7 +12,7 @@ pub mod modes;
 pub mod transport;
 pub mod usage;
 
-pub use adapter::{OmpAdapter, OmpHandle};
+pub use adapter::{LoginProgress, OmpAdapter, OmpHandle};
 pub use args::{build_argv, AUTO_V1_CONFIG_YAML, RESTRICTED_TOOLS};
 pub use catalog::{
     build_omp_catalog, filter_models_by_providers, parse_login_providers, parse_omp_models,
@@ -102,6 +102,9 @@ pub struct LoginProviderStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckSignInResponse {
     pub providers: Vec<LoginProviderStatus>,
+    /// Sign-ins this daemon started that are pending, or failed after their browser step.
+    #[serde(default)]
+    pub logins: Vec<LoginResponse>,
 }
 
 /// State of an interactive provider login flow (`agents.login`).

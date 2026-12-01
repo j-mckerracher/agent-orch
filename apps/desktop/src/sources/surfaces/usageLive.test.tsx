@@ -412,7 +412,7 @@ describe("usage pill with the live adapter", () => {
     await user.click(warning);
     expect(screen.getByLabelText("More information about usage").closest("details")).toHaveAttribute("open");
     const details = screen.getByRole("region", { name: "Daily token warnings" });
-    expect(details).toHaveTextContent("Codex (retired): threshold exceeded, 21 output tokens recorded; daily output tokens warning threshold 20.");
+    expect(details).toHaveTextContent("Codex: threshold exceeded, 21 output tokens recorded; daily output tokens warning threshold 20.");
     expect(details).toHaveTextContent("Missing usage may mean the actual total is higher");
     expect(details.textContent).not.toMatch(/\$/);
     const calls = fake.callsTo("usage.summary").length;
@@ -456,8 +456,8 @@ describe("usage pill with the live adapter", () => {
     expect(info).toHaveTextContent("America/Denver");
     expect(info).toHaveTextContent("Estimated, not reported: unknown");
     expect(info).toHaveTextContent("Budget: unsupported");
-    expect(info).toHaveTextContent("Claude Code (retired): provider-reported");
-    expect(info).toHaveTextContent("Codex (retired): tokens-only");
+    expect(info).toHaveTextContent("Claude Code: provider-reported");
+    expect(info).toHaveTextContent("Codex: tokens-only");
     expect(info).not.toHaveTextContent("placeholder");
   });
 
@@ -482,7 +482,7 @@ describe("usage pill with the live adapter", () => {
     const info = screen.getByTestId("top-usage-info");
     expect(info).toHaveTextContent("Reported usage since");
     expect(info).toHaveTextContent("is unknown");
-    expect(info).toHaveTextContent("Codex (retired): no usage reported");
+    expect(info).toHaveTextContent("Codex: no usage reported");
     expect(info.textContent).not.toMatch(/\$/);
   });
 

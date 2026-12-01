@@ -276,7 +276,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 **Real agent:** Sonnet (alias), medium. Cost: low.
 **Preconditions:** The switch **Let the orchestrator act on its own** is off. Add a coordinator for `manual-test-project`: open the target picker, choose **Add coordinator…**, and click **Add** next to `manual-test-project` in the **Add a coordinator** dialog.
 
-1. Choose `manual-test-project` in the target picker. The header reads "Talking to: manual-test-project". Open the **Model settings** chip and set **Provider** to `Claude Code`, **Model** to `Sonnet (alias)` and **Effort** to `medium`. The chip reads `Claude Code · Sonnet (alias) · medium`.
+1. Choose `manual-test-project` in the target picker. The header reads "Talking to: manual-test-project". Open the **Model settings** chip and set **Harness** to `Claude Code`, **Model** to `Sonnet (alias)` and **Effort** to `medium`. The chip reads `Claude Code · Sonnet (alias) · medium`.
 2. Send the standard task message.
 
 **Expected:** A card "Proposed: Create task" for `manual-test-project` appears under the reply, with **Approve** and **Reject**. Nothing runs until you approve. A message that names another project, or a `workstream.create`, is not accepted: see TC-C-04 in `09-coordinators.md`.

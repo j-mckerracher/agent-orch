@@ -192,9 +192,20 @@ Response:
       "available": true,
       "authenticated": true
     }
+  ],
+  "logins": [
+    {
+      "provider": "openai-codex",
+      "state": "failed",
+      "verification_url": null,
+      "user_code": null,
+      "detail": "The sign-in was not finished within 10 minutes."
+    }
   ]
 }
 ```
+
+`logins` lists each sign-in this daemon started that is still `pending`, or that failed after its browser page was returned. A failed entry stays until the next `agents.login` for that provider. An older daemon omits the field.
 
 `agents.check_copilot_sign_in` remains as a deprecated alias in PR2 (delegating to `provider: "github-copilot"`) and is removed in PR4.
 
@@ -209,7 +220,7 @@ Request:
 Runs OMP RPC `login` for the requested provider and returns a `LoginResponse`:
 
 - When authentication completes without a device challenge (or is already active), returns `state: "authenticated"` with `verification_url: null` and `user_code: null`.
-- When OMP requests a device-code or browser challenge, returns immediately with `state: "pending"`, `verification_url`, and `user_code` while the login flow finishes in the background. The UI displays the URL and code and polls `agents.check_sign_in` for the requested provider until `authenticated: true` (or retries on timeout/failure).
+- When OMP opens a browser page, returns within 60 s with `state: "pending"`, the https `verification_url`, and OMP's instructions in `detail`. The OMP child keeps running for up to 10 minutes until the browser callback finishes the login. The user presses Refresh, which reads `agents.check_sign_in`: the provider turns `authenticated: true`, or `logins` reports the failure. A second request while a flow is pending returns the same pending response. OMP refuses providers that need a prompt before the browser step, such as `github-copilot`, over RPC; their failure detail says so.
 - On immediate failure, returns `state: "failed"` with a sanitized `detail`.
 
 OMP stores credentials in its own `agent.db`; MCAO stores no credentials.
@@ -246,4 +257,4 @@ Applies to:
 - `TASK_AGENTS` (`orchestrator_action.rs`)
 - `AGENT_ORCH_CONVERSATION_*` environment variables
 
-Historical rows (`tasks.contract_json.agent`, `sessions.adapter`, `conversation_turns`) are not rewritten. Resuming a session whose `sessions.adapter` is a legacy backend returns a clear refusal from `resume_refusal`. Desktop UI `agentDisplayNames.ts` labels legacy ids with `(retired)`.
+Historical rows (`tasks.contract_json.agent`, `sessions.adapter`, `conversation_turns`) are not rewritten. Resuming a session whose `sessions.adapter` is a legacy backend returns a clear refusal from `resume_refusal`. Desktop UI `agentDisplayNames.ts` marks only the legacy `pi` id with `(retired)`; the other legacy ids show their plain names.

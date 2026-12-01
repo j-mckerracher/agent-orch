@@ -656,6 +656,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "cli_permissions.revoke",
             "storage.cleanup",
             "agents.pstack_install",
+            "agents.login",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
@@ -720,6 +721,10 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
     for method in ["storage.usage", "storage.usage.refresh", "storage.preview"] {
         assert!(!USER_ONLY_METHODS.contains(&method), "{method}");
         assert_eq!(method_capability(method), Some(Capability::Settings));
+    }
+    // Both share the agents capability; the pin above is what makes `agents.login` user-only.
+    for method in ["agents.check_sign_in", "agents.login"] {
+        assert_eq!(method_capability(method), Some(Capability::Agents), "{method}");
     }
     for &method in USER_ONLY_METHODS {
         assert!(
