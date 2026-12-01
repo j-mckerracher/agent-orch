@@ -7,7 +7,7 @@ import { populate } from "../../../sources/surfaces/testkit";
 import { createFixtureSources } from "../../../sources/fixtures";
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { FakeDaemon } from "../../../test/fakeDaemon";
-import { CODEX_CATALOG, stubConversation } from "../../../test/m724Stubs";
+import { CODEX_CATALOG, stubConversation, stubValidate } from "../../../test/m724Stubs";
 import type { DraftStorage } from "../../drafts";
 import { ServicesProvider, type Services } from "../../services";
 import { CHOICE_PREFERENCE_KEY } from "./modelChoice";
@@ -357,6 +357,48 @@ describe("chat modes in the composer, live daemon", () => {
     await sendFromGlobal(user, "restored");
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({ mode: { permission: "read-only", work: "standard" } });
+  });
+});
+
+/** The params of the latest `conversations.set_composer` the desktop sent. */
+function lastComposer(fake: FakeDaemon) {
+  const calls = fake.callsTo("conversations.set_composer");
+  return calls[calls.length - 1]?.params;
+}
+
+describe("composer selection sent to the daemon, live daemon", () => {
+  it("tells the daemon the composer selection on load, and again when the user changes the mode", async () => {
+    const fake = codexDaemon();
+    fake.stub("conversations.set_composer", { ok: true, scope: "conversation:global" });
+    restoreCodex();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await pickGlobal(user);
+    await waitFor(() =>
+      expect(lastComposer(fake)).toMatchObject({
+        target: { kind: "global" },
+        selection: { agent: "codex" },
+        mode: { permission: "auto", work: "standard" },
+      }),
+    );
+    await chooseMode(user, "Permission", "Read only");
+    await waitFor(() => expect(lastComposer(fake)).toMatchObject({ selection: { agent: "codex" }, mode: { permission: "read-only", work: "standard" } }));
+    expect(lastComposer(fake)).not.toHaveProperty("permission");
+  });
+
+  it("sends the model the user picks as the composer selection", async () => {
+    const fake = codexDaemon();
+    stubValidate(fake, [CODEX_CATALOG]);
+    fake.stub("conversations.set_composer", { ok: true, scope: "conversation:global" });
+    restoreCodex();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await pickGlobal(user);
+    await user.click(await screen.findByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Model" }), "gpt-b");
+    await waitFor(() => expect(lastComposer(fake)).toMatchObject({ selection: { agent: "codex", model: "gpt-b" } }));
   });
 });
 

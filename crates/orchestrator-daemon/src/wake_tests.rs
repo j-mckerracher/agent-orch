@@ -20,7 +20,7 @@ use orchestrator_store::{ConversationUsageReceipt, ReceiptOutcome, TurnTrigger};
 use super::super::conversation_agent::build_prompt;
 use super::super::conversation_runtime::{
     Choice, ConversationRuntime, ConversationService, ReplySink, RuntimeFailure, RuntimeIdentity,
-    TurnControl, TurnRequest, WorkstreamDirectory,
+    TurnControl, TurnRequest, WorkstreamDirectory, UNAVAILABLE_RUNTIME_NAME,
 };
 use super::super::load::tests::{at, cpu};
 use super::super::*;
@@ -60,6 +60,8 @@ struct Probe {
     prepared: Mutex<Vec<Option<Choice>>>,
     /// Each answered turn also records one thinking entry and one tool call.
     activity: AtomicBool,
+    /// While set, the agent is missing: `identity` and `permission` report no selected agent.
+    absent: AtomicBool,
 }
 
 impl Probe {
@@ -77,6 +79,7 @@ impl Probe {
             unsettled: AtomicBool::new(false),
             prepared: Mutex::new(Vec::new()),
             activity: AtomicBool::new(false),
+            absent: AtomicBool::new(false),
         })
     }
 
@@ -110,10 +113,19 @@ impl ConversationRuntime for Probe {
         _choice: Option<&Choice>,
         mode: &ModeRequest,
     ) -> Result<Option<ResolvedMode>, RuntimeFailure> {
+        if self.absent.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         Ok(modes::resolve("codex", mode))
     }
 
     fn identity(&self, _choice: Option<&Choice>) -> RuntimeIdentity {
+        if self.absent.load(Ordering::SeqCst) {
+            return RuntimeIdentity {
+                name: UNAVAILABLE_RUNTIME_NAME.into(),
+                version: "none".into(),
+            };
+        }
         self.identity.clone()
     }
 
@@ -413,6 +425,14 @@ fn user_send(f: &Fixture, key: &str) -> Result<Value, RpcError> {
         "conversations.send",
         json!({"target": global(), "text": "hello", "idempotency_key": key}),
     )
+}
+
+/// Stores the global conversation's composer selection (`conversations.set_composer`).
+fn set_composer(f: &Fixture, mut params: Value) -> Value {
+    params["target"] = global();
+    f.api
+        .dispatch("conversations.set_composer", params)
+        .unwrap()
 }
 
 fn running_turn(f: &Fixture) -> Option<orchestrator_store::ConversationTurn> {
@@ -871,6 +891,8 @@ fn conversations_clear_cancels_a_running_wake_turn_first() {
 #[test]
 fn a_wake_turn_always_runs_at_restricted() {
     let f = fixture();
+    // The composer is Restricted, so the wake runs there.
+    set_composer(&f, json!({"permission": "restricted"}));
     // The user's last choice was Full.
     f.api
         .conversations
@@ -896,6 +918,120 @@ fn a_wake_turn_always_runs_at_restricted() {
     assert!(seen.actions, "a block becomes proposals that need the user");
     let turn = running_turn(&f).unwrap();
     assert_eq!(turn.trigger, TurnTrigger::Wake);
+}
+
+#[test]
+fn a_wake_after_a_restricted_user_turn_runs_at_the_stored_composer_selection() {
+    let f = fixture();
+    user_send(&f, "u-1").unwrap();
+    assert_eq!(f.probe.last().level, PermissionLevel::Restricted);
+    f.probe.finish(0, "hi");
+    set_composer(&f, json!({"permission": "full"}));
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+
+    start_batch(&f);
+
+    assert!(f.probe.last().wake);
+    assert_eq!(f.probe.last().level, PermissionLevel::Full);
+}
+
+#[test]
+fn a_wake_sends_the_stored_agent_model_effort_and_permission_to_the_runtime() {
+    let f = fixture();
+    let stored = set_composer(
+        &f,
+        json!({
+            "selection": {"agent": "codex", "model": "gpt-5", "effort": "high"},
+            "permission": "full",
+        }),
+    );
+    assert_eq!(stored, json!({"ok": true, "scope": GLOBAL_SCOPE}));
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+
+    start_batch(&f);
+
+    let choice = Choice {
+        agent: "codex".into(),
+        model: Some("gpt-5".into()),
+        effort: Some("high".into()),
+    };
+    assert_eq!(*f.probe.prepared.lock().unwrap(), [Some(choice)]);
+    assert_eq!(f.probe.last().level, PermissionLevel::Full);
+}
+
+#[test]
+fn a_one_shot_wake_runs_at_the_stored_composer_level() {
+    let f = fixture();
+    set_composer(&f, json!({"permission": "full"}));
+    work_check(&f);
+
+    assert_eq!(start_batch(&f).started, 1);
+
+    assert!(f.probe.last().wake);
+    assert_eq!(f.probe.last().level, PermissionLevel::Full);
+}
+
+#[test]
+fn a_wake_without_a_stored_selection_runs_at_the_newest_user_turns_level() {
+    let f = fixture();
+    f.api
+        .conversations
+        .start(
+            &ConversationTarget::Global,
+            "u-1",
+            "hello",
+            None,
+            ModeRequest::Legacy(PermissionLevel::Full),
+            true,
+        )
+        .unwrap();
+    f.probe.finish(0, "hi");
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+
+    start_batch(&f);
+
+    assert_eq!(f.probe.last().level, PermissionLevel::Full);
+}
+
+#[test]
+fn a_wake_without_a_selection_or_user_turn_runs_at_the_daemon_default() {
+    let f = fixture();
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+
+    start_batch(&f);
+
+    assert_eq!(f.probe.last().level, PermissionLevel::Restricted);
+}
+
+#[test]
+fn a_wake_whose_stored_agent_is_unavailable_is_skipped_with_a_notice() {
+    let f = fixture();
+    set_composer(
+        &f,
+        json!({"selection": {"agent": "codex"}, "permission": "restricted"}),
+    );
+    f.probe.absent.store(true, Ordering::SeqCst);
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+
+    let report = start_batch(&f);
+
+    assert_eq!((report.started, report.skipped), (0, 1));
+    assert_eq!(
+        f.probe.started(),
+        0,
+        "no turn runs at another agent or level"
+    );
+    let failed = &records_of(&f, WakeKind::TaskFailed)[0];
+    assert_eq!(failed.state, WakeState::Skipped);
+    assert_eq!(failed.skip_reason, Some(SkipReason::AgentUnavailable));
+    let notices = records_of(&f, WakeKind::AgentFailing);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].notice.starts_with("Skipped automatic check: "));
 }
 
 #[test]

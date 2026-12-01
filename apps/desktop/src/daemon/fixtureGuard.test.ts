@@ -112,6 +112,7 @@ const ROWS: Row[] = [
   row("conversationsInterrupt", "conversations.interrupt", (a) => a.conversationsInterrupt({ kind: "global" }, FX, "k"), (a) => a.conversationsInterrupt({ kind: "global" }, "turn-1", "k")),
   row("conversationsSteer", "conversations.steer", (a) => a.conversationsSteer({ kind: "global" }, FX, "hi", "k"), (a) => a.conversationsSteer({ kind: "global" }, "turn-1", "hi", "k")),
   row("conversationsClear", "conversations.clear", (a) => a.conversationsClear({ kind: "workstream", workstream_id: FX }, "k"), (a) => a.conversationsClear({ kind: "workstream", workstream_id: "ws-1" }, "k")),
+  row("conversationsSetComposer", "conversations.set_composer", (a) => a.conversationsSetComposer({ kind: "workstream", workstream_id: FX }), (a) => a.conversationsSetComposer({ kind: "global" })),
   row("monitoringAck", "monitoring.ack", (a) => a.monitoringAck({ kind: "workstream", workstream_id: FX }, "k"), (a) => a.monitoringAck({ kind: "workstream", workstream_id: "ws-1" }, "k")),
   row("holdsSet", "holds.set", (a) => a.holdsSet("approval", FX, "2026-11-21", "k"), (a) => a.holdsSet("approval", REAL, "2026-11-21", "k")),
   row("holdsRelease", "holds.release", (a) => a.holdsRelease(FX, "k"), (a) => a.holdsRelease(REAL, "k")),

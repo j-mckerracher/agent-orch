@@ -151,6 +151,11 @@ describe("monitoring model", () => {
     expect(skipText("agent_failing")).not.toMatch(/does not know/);
   });
 
+  it("monitoring_model_agent_unavailable_skip_names_the_selected_agent", () => {
+    expect(skipText("agent_unavailable")).toBe("Skipped: the selected agent is unavailable");
+    expect(skipText("agent_unavailable")).not.toMatch(/does not know/);
+  });
+
   it("monitoring_model_wake_task_id_takes_the_daemon_id_then_the_task_event_then_the_coordinator_notice", () => {
     expect(wakeTaskId(record("a", 1, { taskId: "task-9", event: "coordinator_report", subject: "r-1", notice: "x" }))).toBe("task-9");
     expect(wakeTaskId(record("b", 1, { taskId: "", event: "task_failed", subject: "t-1" }))).toBe("t-1");

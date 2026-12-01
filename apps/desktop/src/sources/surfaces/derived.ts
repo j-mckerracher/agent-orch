@@ -193,6 +193,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     steer: (target, turnId, text, selection, permission, mode) =>
       liveConversation.steer(target, turnId, text, selection, permission, mode),
     resolve: (proposalId, decision, digest) => liveConversation.resolve(proposalId, decision, digest),
+    setComposer: (target, selection, permission, mode) => liveConversation.setComposer(target, selection, permission, mode),
     async clear(target: ConversationTarget): Promise<ClearReceipt> {
       if (target.kind !== "project") return liveConversation.clear(target);
       if (isFixtureLikeId(target.projectId)) {

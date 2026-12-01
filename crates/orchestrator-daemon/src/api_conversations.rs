@@ -162,7 +162,42 @@ struct ConversationClearParams {
     idempotency_key: String,
 }
 
+/// The composer's selection for one conversation (DPES-1108 phase 8). Stored, not run: a wake of
+/// the conversation runs at it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationSetComposerParams {
+    target: TargetParam,
+    selection: Option<SelectionParam>,
+    permission: Option<PermissionLevel>,
+    mode: Option<BTreeMap<String, String>>,
+}
+
 impl DaemonApi {
+    /// `conversations.set_composer` (DPES-1108 phase 8): stores the agent, model, effort and mode
+    /// the composer chose for one conversation. A wake of that conversation runs at them.
+    pub(super) fn conversations_set_composer(&self, params: Value) -> Result<Value, RpcError> {
+        let request: ConversationSetComposerParams = parse_params(params)?;
+        let target = request.target.to_store();
+        self.conversations.require_target(&target)?;
+        let choice = request
+            .selection
+            .as_ref()
+            .map(SelectionParam::to_choice)
+            .transpose()?;
+        let mode = match (request.permission, request.mode) {
+            (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
+            (Some(level), None) => ModeRequest::Legacy(level),
+            (None, Some(chosen)) => ModeRequest::Chosen(chosen),
+            // Neither field: Restricted, the level `conversations.send` defaults to.
+            (None, None) => ModeRequest::Legacy(PermissionLevel::Restricted),
+        };
+        self.conversations
+            .set_composer(&target, choice.as_ref(), &mode)
+            .map_err(map_conversation_error)?;
+        Ok(json!({ "ok": true, "scope": super::wake::scope_of(&target) }))
+    }
+
     /// `actions` is the session's negotiated `orchestrator_actions`. It is not
     /// part of the idempotency fingerprint: a replay returns the recorded turn.
     pub(super) fn conversations_send(

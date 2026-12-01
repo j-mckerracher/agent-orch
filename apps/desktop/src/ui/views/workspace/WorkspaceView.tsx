@@ -665,6 +665,19 @@ function Conversation({
   const modeOnWire = live && gate.can("chat_modes") ? (choice === null ? {} : effective) : undefined;
   const permissionOnWire = live && !gate.can("chat_modes") && gate.can("permission_levels") ? DEFAULT_PERMISSION_LEVEL : undefined;
   const choiceOnWire = choice ?? undefined;
+  // The daemon runs this conversation's automatic replies at the composer's selection, so it is told on load and on each
+  // change. Sent once the model catalog is in, since the picker only knows its choice then. A daemon without
+  // `conversations.set_composer` refuses it; the composer works the same, so the refusal is ignored.
+  const composerKey = JSON.stringify([choiceOnWire ?? null, permissionOnWire ?? null, modeOnWire ?? null]);
+  const lastSentComposer = useRef<string | null>(null);
+  useEffect(() => {
+    if (!live || modelCatalog.status !== "ok") return;
+    const sent = `${option.key}\n${composerKey}`;
+    if (lastSentComposer.current === sent) return;
+    lastSentComposer.current = sent;
+    surfaces.conversation.setComposer?.(target, choiceOnWire, permissionOnWire, modeOnWire)?.catch(() => undefined);
+    // The wire values are the ones `composerKey` holds, so the effect re-runs when they change.
+  }, [live, option.key, composerKey, modelCatalog.status]);
   // What the last reply ran in, from the daemon. A wake turn was not sent by the user, so it reports nothing (DPES-1105).
   const reportedMode = live && turn && turn.trigger !== "wake" ? (turn.mode ?? null) : null;
   const sentRecord = turn ? sentModes.current.get(turn.id) : undefined;

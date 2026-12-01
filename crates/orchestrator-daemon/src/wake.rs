@@ -109,7 +109,8 @@ pub(crate) fn target_of(scope: &str) -> Option<ConversationTarget> {
 }
 
 /// Where a wake turn runs. A session turn joins its conversation's live agent session, so the
-/// agent keeps the conversation it has. A one-shot turn is a fresh process at Restricted.
+/// agent keeps the conversation it has. A one-shot turn is a fresh process. Both run at the
+/// conversation's composer selection, but a turn that reads agent text runs at Restricted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WakeRoute {
     Session,
@@ -118,10 +119,10 @@ pub(crate) enum WakeRoute {
 
 /// The route of a wake of `kind`. A failure, a stall, a routed request and a coordinator report
 /// join the session. A worker wait, a delivery, a scout report, a candidate and a routine check
-/// run one-shot at Restricted. A worker wait is never in a session batch: its note is agent text,
-/// which a turn reads at Restricted only, so it would take the session from every other record in
-/// its batch. A notice-only kind never starts a turn, so its route is unused. The match has no
-/// wildcard arm: a new kind must choose its route here.
+/// run one-shot. A worker wait is never in a session batch: its note is agent text, which a turn
+/// reads at Restricted only, so it would take the session from every other record in its batch.
+/// A notice-only kind never starts a turn, so its route is unused. The match has no wildcard arm:
+/// a new kind must choose its route here.
 pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
     match kind {
         WakeKind::TaskFailed
@@ -1278,12 +1279,6 @@ impl WakeService {
         if matches!(self.load.start_gate(Instant::now()), StartGate::Closed(_)) {
             return Ok(());
         }
-        // A wake turn runs the daemon's default agent. A user message settles only the agent
-        // it names, so the default is settled here; until it is, nothing is claimed and the
-        // windows stay due, as with the load gate.
-        if self.conversations.prepare(None).is_err() {
-            return Ok(());
-        }
         // Repeated failures of the default agent hold the pending records; see `agent_pause`.
         if let Some(pause) = self.agent_pause(now)? {
             self.hold_for_agent(&pause, now)?;
@@ -1312,6 +1307,12 @@ impl WakeService {
             match self.store.running_conversation_turn(&target) {
                 Ok(None) => {}
                 Ok(Some(_)) | Err(_) => continue,
+            }
+            // A scope's agent is settled before its records are claimed. Until it is, the records
+            // wait with their windows still due.
+            let (choice, _) = self.conversations.wake_composer_selection(&target);
+            if self.conversations.prepare(choice.as_ref()).is_err() {
+                continue;
             }
             let ids = self.state().debounce.take(&scope);
             let queued: Vec<&WakeRecord> = ids.iter().filter_map(|id| pending.get(id)).collect();
@@ -1375,6 +1376,28 @@ impl WakeService {
             if let Admission::Paused { reason, .. } = admit(&settings.wake_limits, &usage) {
                 report.skipped +=
                     self.or_offer(self.skip(&ids, skip_reason(reason)), &scope, &ids, now)?;
+                continue;
+            }
+            // The conversation's selected agent cannot run the turn. Its records are skipped with a
+            // notice that says so, and no turn runs at another agent or level.
+            if let Some(reason) = self.conversations.wake_selection_unavailable(&target) {
+                let notice = NewWakeRecord {
+                    scope: scope.clone(),
+                    kind: WakeKind::AgentFailing,
+                    subject: "agent".to_owned(),
+                    dedupe_key: format!("agent_unavailable:{}", first.id),
+                    notice: format!("Skipped automatic check: {reason}"),
+                    needs_model: false,
+                    stalled_task_id: None,
+                    task_id: None,
+                };
+                self.or_offer(self.record(&settings, &[notice], now), &scope, &ids, now)?;
+                report.skipped += self.or_offer(
+                    self.skip(&ids, SkipReason::AgentUnavailable),
+                    &scope,
+                    &ids,
+                    now,
+                )?;
                 continue;
             }
             // The turn's evidence is the slot holder's: its report or its note, read when it took
