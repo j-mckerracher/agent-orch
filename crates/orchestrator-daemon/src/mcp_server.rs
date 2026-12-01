@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+use crate::api::project_root::{root_note, root_state};
 use crate::mcp_relay::{PORT_FLAG, RELAY_FLAG, SECRET_ENV};
 
 const POLL: Duration = Duration::from_millis(50);
@@ -754,7 +755,13 @@ impl Turn<'_> {
             .map_err(Fail::from_store)?
             .into_iter()
             .filter(|project| !archived.contains(&project.id))
-            .map(|project| json!({"project": project_label(&project.id)}))
+            .map(|project| {
+                let mut row = json!({"project": project_label(&project.id)});
+                if let Some(note) = root_note(root_state(&project)) {
+                    row["note"] = json!(note);
+                }
+                row
+            })
             .collect();
         Ok(cut_list("projects", rows))
     }
@@ -1279,6 +1286,7 @@ impl Turn<'_> {
                 "result_ref": result_ref,
                 "error_code": proposal.error_code,
                 "denial": proposal.denial,
+                "error_detail": proposal.error_detail.as_deref().map(|detail| field(&redact_text(detail), 300)),
                 "decided_by": decided_by,
                 "task_id": task_id,
                 "workstream_id": workstream_id,
@@ -1510,7 +1518,7 @@ fn tools() -> Value {
         },
         {
             "name": "recent_proposals",
-            "description": "List recent action proposals in this conversation with state, error_code, denial reason, result_ref, and who decided them. Filter by state. Read-only.",
+            "description": "List recent action proposals in this conversation with state, error_code, error_detail (why a failed action failed, in words to act on), denial reason, result_ref, and who decided them. Filter by state. Read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

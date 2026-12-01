@@ -44,6 +44,7 @@ use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
+use super::project_root::{root_denial, task_root_detail};
 use super::projects_defaults::{denial_of, revise_denial};
 use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
@@ -844,9 +845,9 @@ impl ReplySink {
                 let block = with_in_place_delivery(store, block);
                 let block = block.checked_with(|action| {
                     match action {
-                        Action::TaskPropose(propose) => {
-                            denial_of(store, propose).or_else(|| task_denial(store, propose))
-                        }
+                        Action::TaskPropose(propose) => root_denial(store, &propose.project)
+                            .or_else(|| denial_of(store, propose))
+                            .or_else(|| task_denial(store, propose)),
                         Action::TaskRevise(revise) => revise_denial(store, revise),
                         // A merge for a pull request the app has not read, at another head, or
                         // that would be refused now is stored already `failed`, never approvable.
@@ -868,6 +869,11 @@ impl ReplySink {
                         .map(orchestrator_core::task_envelope::Denial::Memory),
                         _ => None,
                     }
+                });
+                // The words for a refused task are written here, where its project is known.
+                let block = block.with_denial_details(|action| match action {
+                    Action::TaskPropose(propose) => task_root_detail(store, &propose.project),
+                    _ => None,
                 });
                 // Written last: each card shows, and binds, the level its task runs at.
                 TurnBlock::Accepted(with_default_task_permission(store, block))

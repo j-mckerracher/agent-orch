@@ -33,6 +33,7 @@ use orchestrator_core::task_envelope::{
 use orchestrator_git::{is_safe_branch_name, BranchPrefix};
 use orchestrator_store::{ProjectDefaultsRow, SqliteStore};
 
+use super::project_root::root_denial;
 use super::*;
 
 const LOG: &str = "projects";
@@ -473,6 +474,9 @@ impl DaemonApi {
         };
         match action {
             Action::TaskPropose(propose) => {
+                if let Some(denial) = root_denial(&self.store, &propose.project) {
+                    return Ok(Some(denial));
+                }
                 let Some(project_id) = project_id_for_code(&self.store, &propose.project) else {
                     return Ok(None);
                 };

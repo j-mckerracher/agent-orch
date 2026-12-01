@@ -32,6 +32,7 @@ use super::conversation_agent::sanitize;
 use super::conversation_runtime::Choice;
 use super::landing_api::landing_of;
 use super::load::LoadReading;
+use super::project_root::{root_note, root_state};
 use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 
 /// Largest snapshot, in bytes. Shares the command line with the preamble.
@@ -764,6 +765,9 @@ fn projects(store: &SqliteStore) -> Block {
                     if project.is_in_place() {
                         notes.push("runs in place: delivery ReportOnly".to_owned());
                     }
+                    if let Some(note) = root_note(root_state(project)) {
+                        notes.push(note.to_owned());
+                    }
                     let label = project_label(&project.id);
                     if notes.is_empty() {
                         format!("- {label}")
@@ -858,6 +862,11 @@ fn proposals(store: &SqliteStore, target: &ConversationTarget) -> Block {
                 .map(|proposal| {
                     let params = serde_json::from_str::<serde_json::Value>(&proposal.params_json)
                         .unwrap_or(serde_json::Value::Null);
+                    let detail = proposal
+                        .error_detail
+                        .as_deref()
+                        .map(|detail| redacted_field(detail, ERROR_DETAIL_BYTES))
+                        .filter(|detail| !detail.is_empty());
                     // The outcome lets the next turn say what was created (DPES-1105).
                     let state = format!(
                         "{}{}",
@@ -866,6 +875,7 @@ fn proposals(store: &SqliteStore, target: &ConversationTarget) -> Block {
                             proposal.result_ref.as_deref(),
                             proposal.error_code.as_deref(),
                             proposal.denial.as_deref(),
+                            detail.as_deref(),
                         ),
                     );
                     match proposal_detail(proposal.kind, &params) {
@@ -1054,20 +1064,29 @@ fn defang(text: &str) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
-/// What an executed proposal created (` -> workstream-…`) or why a failed one
-/// failed (` (stale_revision)`). A task the envelope refused also names its
-/// reason (` (action_denied: delivery_not_authorized)`). Empty while the
-/// proposal is still open.
+/// The most of a failure detail the snapshot shows, in bytes. A detail is for the orchestrator to act
+/// on in a line, not a page of text.
+const ERROR_DETAIL_BYTES: usize = 300;
+
+/// What an executed proposal created (` -> workstream-…`) or why a failed one failed (` (stale_revision)`).
+/// A failure with a detail says what to do about it (` (invalid: <detail>)`). A task the envelope
+/// refused also names its denial (` (action_denied: delivery_not_authorized)`, or with a detail,
+/// ` (action_denied: project_unavailable; <detail>)`). Empty while the proposal is still open.
 fn proposal_outcome(
     result_ref: Option<&str>,
     error_code: Option<&str>,
     denial: Option<&str>,
+    error_detail: Option<&str>,
 ) -> String {
-    match (result_ref, error_code, denial) {
-        (Some(result_ref), _, _) => format!(" -> {result_ref}"),
-        (None, Some(error_code), Some(denial)) => format!(" ({error_code}: {denial})"),
-        (None, Some(error_code), None) => format!(" ({error_code})"),
-        (None, None, _) => String::new(),
+    match (result_ref, error_code, denial, error_detail) {
+        (Some(result_ref), _, _, _) => format!(" -> {result_ref}"),
+        (None, Some(error_code), Some(denial), Some(detail)) => {
+            format!(" ({error_code}: {denial}; {detail})")
+        }
+        (None, Some(error_code), Some(denial), None) => format!(" ({error_code}: {denial})"),
+        (None, Some(error_code), None, Some(detail)) => format!(" ({error_code}: {detail})"),
+        (None, Some(error_code), None, None) => format!(" ({error_code})"),
+        (None, None, _, _) => String::new(),
     }
 }
 
@@ -3195,5 +3214,68 @@ mod tests {
             "denied proposal was crowded out of snapshot:\n{snapshot}"
         );
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES, "{}", snapshot.len());
+    }
+}
+
+#[cfg(test)]
+mod error_detail_tests {
+    use orchestrator_core::records::Project;
+
+    use super::*;
+
+    #[test]
+    fn a_failure_shows_its_detail_after_its_code_and_any_denial() {
+        assert_eq!(
+            proposal_outcome(None, Some("invalid"), None, Some("Fix it.")),
+            " (invalid: Fix it.)"
+        );
+        assert_eq!(
+            proposal_outcome(
+                None,
+                Some("action_denied"),
+                Some("project_unavailable"),
+                Some("Fix it.")
+            ),
+            " (action_denied: project_unavailable; Fix it.)"
+        );
+    }
+
+    #[test]
+    fn a_failure_without_a_detail_keeps_its_short_outcome() {
+        assert_eq!(
+            proposal_outcome(None, Some("invalid"), None, None),
+            " (invalid)"
+        );
+        assert_eq!(
+            proposal_outcome(
+                None,
+                Some("action_denied"),
+                Some("delivery_not_authorized"),
+                None
+            ),
+            " (action_denied: delivery_not_authorized)"
+        );
+        assert_eq!(
+            proposal_outcome(Some("workstream-1"), None, None, None),
+            " -> workstream-1"
+        );
+    }
+
+    #[test]
+    fn the_project_list_notes_a_gone_folder_without_its_path() {
+        let (directory, api) = super::super::actions_tests::new_api();
+        let gone = directory.path().join("gone").display().to_string();
+        api.store
+            .register_project(&Project {
+                id: gone.clone(),
+                root_path: gone.clone(),
+                settings: serde_json::json!({}),
+            })
+            .unwrap();
+
+        let text = projects(&api.store).items.join("\n");
+
+        assert!(text.contains("root missing: do not use"), "{text}");
+        assert!(!text.contains(&gone), "{text}");
     }
 }
