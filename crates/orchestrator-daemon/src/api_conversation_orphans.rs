@@ -7,31 +7,51 @@
 //!
 //! While a turn runs, its agent's launch identity (the same
 //! [`ProcessIdentity`] the task supervisor records: PID, process group and
-//! start time) is written to one small file in a registry directory. The next
-//! daemon reads the registry at startup, after it holds the data-directory
-//! lock, so no other daemon can own a listed agent. A listed process group is
-//! signaled only when the leader still exists and its observed identity
-//! equals the recorded one. A PID alone is never trusted: a reused PID has a
-//! different start time and is left alone.
+//! start time) and its run marker are written to one small file in a registry
+//! directory. The next daemon reads the registry at startup, after it holds the
+//! data-directory lock, so no other daemon can own a listed agent.
 //!
-//! A record is left in place, and nothing is signaled, when the identity
-//! cannot be proven. That happens when the leader has exited but a
-//! descendant keeps the group alive. Windows needs none of this: the
-//! supervisor puts the agent in a Job Object created with
-//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so the kernel ends the tree when the
-//! daemon dies.
+//! A record with a run marker ends every process carrying that marker, so
+//! descendants that left the agent's group are stopped too, and it does so even
+//! after the leader has exited. A record without one (written before markers)
+//! ends only a leader whose identity still verifies. A PID alone is never
+//! trusted: a reused PID has a different start time and is left alone.
+//!
+//! A record is left in place, and nothing is signaled, when a legacy identity
+//! cannot be proven. Windows needs none of this: the supervisor puts the agent
+//! in a Job Object created with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so the
+//! kernel ends the tree when the daemon dies.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use orchestrator_core::identity::plan_process_reconciliation;
-use orchestrator_runtime::reconcile::{
-    capture_process_identity, observe_process, ProcessClassification, ProcessIdentity,
-};
+use orchestrator_core::identity::ProcessObservation;
+use orchestrator_runtime::process_tree::{kill_tree, RunMarker};
+use orchestrator_runtime::reconcile::{capture_process_identity, observe_process, ProcessIdentity};
+use serde::{Deserialize, Serialize};
 
 use crate::executor::log_safe;
 
 const RECORD_EXTENSION: &str = "json";
 const MAX_RECORD_BYTES: u64 = 1024;
+/// SIGTERM grace for a turn's process tree before it is SIGKILLed.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// What a turn's record holds: the agent's launch identity and the run marker
+/// its processes carry.
+#[derive(Serialize, Deserialize)]
+struct RecordBody {
+    identity: ProcessIdentity,
+    run_marker: Option<String>,
+}
+
+/// Records written before run markers were stored hold the bare identity.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredRecord {
+    Current(RecordBody),
+    Legacy(ProcessIdentity),
+}
 
 /// The identity of a running agent, kept on disk until the turn ends. Dropping
 /// it removes the file; a daemon killed outright never drops it, which is what
@@ -44,14 +64,18 @@ impl AgentRecord {
     /// `None` when the identity cannot be captured (the process is already
     /// gone, or the platform has nothing to reap) or the file cannot be
     /// written. The turn runs either way; only the safety net is missing.
-    pub(crate) fn register(dir: &Path, pid: u32) -> Option<Self> {
+    pub(crate) fn register(dir: &Path, pid: u32, run_marker: Option<&RunMarker>) -> Option<Self> {
         if !cfg!(unix) {
             return None;
         }
         let identity = capture_process_identity(pid).ok()?;
         std::fs::create_dir_all(dir).ok()?;
         let path = dir.join(format!("{pid}.{RECORD_EXTENSION}"));
-        std::fs::write(&path, serde_json::to_vec(&identity).ok()?).ok()?;
+        let body = RecordBody {
+            identity,
+            run_marker: run_marker.map(|marker| marker.as_str().to_owned()),
+        };
+        std::fs::write(&path, serde_json::to_vec(&body).ok()?).ok()?;
         Some(Self { path })
     }
 }
@@ -62,8 +86,8 @@ impl Drop for AgentRecord {
     }
 }
 
-/// Kills the agents a previous daemon left running and clears the registry.
-/// Returns how many process groups were signaled.
+/// Ends the agents a turn left running and clears their records. Returns how
+/// many agents were signaled.
 pub(crate) fn reap(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -76,25 +100,18 @@ pub(crate) fn reap(dir: &Path) -> usize {
         }
         let keep = match read_record(&path) {
             None => false,
-            Some(identity) => {
-                match plan_process_reconciliation(identity, observe_process(identity))
-                    .classification
-                {
-                    ProcessClassification::Alive => {
-                        reaped += usize::from(kill_group(identity));
-                        false
-                    }
-                    ProcessClassification::Exited | ProcessClassification::IdentityMismatch => {
-                        false
-                    }
-                    ProcessClassification::Unknown => {
-                        eprintln!(
-                            "orchestrator-daemon: conversation agent {} could not be identified; \
+            Some((identity, marker)) => {
+                if marker.is_none() && observe_process(identity) == ProcessObservation::Unknown {
+                    eprintln!(
+                        "orchestrator-daemon: conversation agent {} could not be identified; \
                          left running",
-                            identity.pid
-                        );
-                        true
-                    }
+                        identity.pid
+                    );
+                    true
+                } else {
+                    let report = kill_tree(marker.as_ref(), Some(identity), STOP_GRACE);
+                    reaped += usize::from(report.signalled > 0);
+                    !report.survivors.is_empty()
                 }
             }
         };
@@ -105,7 +122,7 @@ pub(crate) fn reap(dir: &Path) -> usize {
     reaped
 }
 
-fn read_record(path: &Path) -> Option<ProcessIdentity> {
+fn read_record(path: &Path) -> Option<(ProcessIdentity, Option<RunMarker>)> {
     let too_large = std::fs::metadata(path).ok()?.len() > MAX_RECORD_BYTES;
     if too_large {
         eprintln!(
@@ -114,45 +131,24 @@ fn read_record(path: &Path) -> Option<ProcessIdentity> {
         );
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
-/// Signals the process group the recorded leader started. Only called for an
-/// identity that has just been observed alive and equal to the record.
-#[cfg(unix)]
-fn kill_group(identity: ProcessIdentity) -> bool {
-    let (Some(group), Ok(pid)) = (identity.process_group, i32::try_from(identity.pid)) else {
-        return false;
-    };
-    // The agent leads its own group (`process_group(0)`), and the daemon's
-    // own group, init and group 0 are never a target.
-    let own_group = unsafe { libc::getpgrp() };
-    let Ok(group) = i32::try_from(group) else {
-        return false;
-    };
-    if group != pid || pid <= 1 || group == own_group {
-        return false;
-    }
-    // SAFETY: signals only the group whose leader matched its recorded identity.
-    let signalled = unsafe { libc::kill(-group, libc::SIGKILL) } == 0;
-    if signalled {
-        eprintln!("orchestrator-daemon: killed orphaned conversation agent group {group}");
-    }
-    signalled
-}
-
-#[cfg(not(unix))]
-fn kill_group(_identity: ProcessIdentity) -> bool {
-    false
+    let stored: StoredRecord = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some(match stored {
+        StoredRecord::Current(body) => (
+            body.identity,
+            body.run_marker.as_deref().and_then(RunMarker::parse),
+        ),
+        StoredRecord::Legacy(identity) => (identity, None),
+    })
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use orchestrator_runtime::process_tree::RUN_MARKER_ENV;
     use orchestrator_runtime::supervisor::process_group_alive;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     /// A shell that leads its own process group and runs `script`.
     fn leader(script: &str) -> Child {
@@ -164,6 +160,19 @@ mod tests {
             .stderr(Stdio::null())
             .process_group(0);
         command.spawn().expect("spawn leader")
+    }
+
+    /// A shell that leads its own process group, carries `marker`, and runs `script`.
+    fn marked_leader(script: &str, marker: &RunMarker) -> Child {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", script])
+            .env(RUN_MARKER_ENV, marker.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        command.spawn().expect("spawn marked leader")
     }
 
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -182,7 +191,7 @@ mod tests {
     fn a_live_group_with_the_recorded_identity_is_killed_with_its_descendants() {
         let dir = tempfile::tempdir().unwrap();
         let mut child = leader("sleep 60 & wait");
-        std::mem::forget(AgentRecord::register(dir.path(), child.id()).expect("registered"));
+        std::mem::forget(AgentRecord::register(dir.path(), child.id(), None).expect("registered"));
         assert_eq!(records(dir.path()), 1);
 
         assert_eq!(reap(dir.path()), 1);
@@ -196,16 +205,40 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_record_ends_its_descendants_after_the_leader_has_exited() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = RunMarker::new_unique();
+        let mut child = marked_leader("sleep 60 & sleep 0.3", &marker);
+        std::mem::forget(
+            AgentRecord::register(dir.path(), child.id(), Some(&marker)).expect("registered"),
+        );
+        child.wait().unwrap();
+        assert!(
+            process_group_alive(child.id()),
+            "the marked descendant keeps the group"
+        );
+
+        assert_eq!(reap(dir.path()), 1);
+
+        wait_until("the marked descendant to disappear", || {
+            !process_group_alive(child.id())
+        });
+        assert_eq!(records(dir.path()), 0);
+    }
+
+    #[test]
     fn a_record_whose_start_time_differs_is_a_reused_pid_and_is_never_signalled() {
         let dir = tempfile::tempdir().unwrap();
         let mut child = leader("sleep 60");
-        let record = AgentRecord::register(dir.path(), child.id()).expect("registered");
+        let record = AgentRecord::register(dir.path(), child.id(), None).expect("registered");
         let path = record.path.clone();
         std::mem::forget(record);
-        let mut identity: ProcessIdentity =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        identity.start_time_micros = identity.start_time_micros.map(|micros| micros + 60_000_000);
-        std::fs::write(&path, serde_json::to_vec(&identity).unwrap()).unwrap();
+        let mut body: RecordBody = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        body.identity.start_time_micros = body
+            .identity
+            .start_time_micros
+            .map(|micros| micros + 60_000_000);
+        std::fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
 
         assert_eq!(reap(dir.path()), 0);
 
@@ -219,10 +252,29 @@ mod tests {
     }
 
     #[test]
+    fn a_record_in_the_bare_identity_form_written_before_markers_is_still_reaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = leader("sleep 60");
+        let identity = capture_process_identity(child.id()).unwrap();
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            dir.path().join(format!("{}.json", child.id())),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(reap(dir.path()), 1);
+
+        let status = child.wait().unwrap();
+        assert!(!status.success(), "{status:?}");
+        assert_eq!(records(dir.path()), 0);
+    }
+
+    #[test]
     fn a_record_for_a_process_that_is_gone_is_cleared_without_a_signal() {
         let dir = tempfile::tempdir().unwrap();
         let mut child = leader("sleep 60");
-        std::mem::forget(AgentRecord::register(dir.path(), child.id()).expect("registered"));
+        std::mem::forget(AgentRecord::register(dir.path(), child.id(), None).expect("registered"));
         child.kill().unwrap();
         child.wait().unwrap();
 
@@ -234,7 +286,7 @@ mod tests {
     fn a_group_whose_leader_is_gone_cannot_be_identified_so_it_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let mut child = leader("sleep 60 & sleep 0.3");
-        std::mem::forget(AgentRecord::register(dir.path(), child.id()).expect("registered"));
+        std::mem::forget(AgentRecord::register(dir.path(), child.id(), None).expect("registered"));
         child.wait().unwrap();
         assert!(
             process_group_alive(child.id()),
@@ -280,7 +332,7 @@ mod tests {
     fn a_record_is_removed_when_its_turn_ends() {
         let dir = tempfile::tempdir().unwrap();
         let mut child = leader("sleep 60");
-        let record = AgentRecord::register(dir.path(), child.id()).expect("registered");
+        let record = AgentRecord::register(dir.path(), child.id(), None).expect("registered");
         assert_eq!(records(dir.path()), 1);
         drop(record);
         assert_eq!(records(dir.path()), 0);

@@ -19,7 +19,7 @@ orchestrator-diagnostics = { path = "../orchestrator-diagnostics" }
 orchestrator-host-metrics = { path = "../orchestrator-host-metrics" }
 orchestrator-local-usage = { path = "../orchestrator-local-usage" }
 orchestrator-cloud = { path = "../orchestrator-cloud" }
-tokio = { version = "=1.54.1", features = ["rt", "time", "macros"] }
+tokio = { version = "=1.54.1", features = ["rt", "time", "macros", "signal"] }
 uuid = { version = "=1.18.1", features = ["v4"] }
 libc = "=0.2.191"
 serde = { version = "=1.0.229", features = ["derive"] }

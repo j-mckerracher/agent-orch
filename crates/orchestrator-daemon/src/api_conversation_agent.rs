@@ -779,6 +779,9 @@ impl ConversationRuntime for AgentRuntime {
     fn shutdown(&self) {
         self.closing.store(true, Ordering::Release);
         self.sessions.retire_all(SESSION_SHUTDOWN_HANDOFF);
+        // Turns still running on detached threads: end their agents' process trees
+        // now, so none outlives the daemon.
+        orphans::reap(&self.config.agents);
         self.versions.wait_idle(VERSION_SHUTDOWN_GRACE);
     }
 
@@ -2410,7 +2413,8 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
             return;
         }
     };
-    _record = orphans::AgentRecord::register(&turn.agents, handle.pid());
+    _record =
+        orphans::AgentRecord::register(&turn.agents, handle.pid(), handle.run_marker().as_ref());
     let mut state = PumpState::new();
     let ended = pump(
         &mut *handle,
@@ -3025,6 +3029,9 @@ mod tests {
     impl AgentHandle for Script {
         fn pid(&self) -> u32 {
             0
+        }
+        fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+            None
         }
         fn try_exited(&self) -> std::io::Result<bool> {
             Ok(self.events.is_empty())

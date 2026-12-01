@@ -185,6 +185,9 @@ pub struct VerificationRequest<'a> {
     /// Set for a cloud candidate only: its Git reads run under the review guard, and a repository
     /// whose shared `info/attributes` holds a rule is refused. Local tasks keep their own config.
     pub guarded: bool,
+    /// One environment variable added to every command after the allowlist, so the caller can
+    /// mark the command's processes. The name and value belong to the caller.
+    pub extra_env: Option<(&'a str, &'a str)>,
 }
 
 /// Overall outcome of one independent verification run.
@@ -359,6 +362,7 @@ pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> Veri
                 configured,
                 &request.policy.execution_trust,
                 request.cancel,
+                request.extra_env,
             ));
         }
     } else {
@@ -694,6 +698,7 @@ fn evaluate_command(
     configured: &ValidationCommand,
     trust_policy: &ExecutionTrustPolicy,
     cancel: Option<&AtomicBool>,
+    extra_env: Option<(&str, &str)>,
 ) -> CommandResult {
     let digest = match configured.command.digest(repository) {
         Ok(digest) => digest,
@@ -730,7 +735,7 @@ fn evaluate_command(
             detail: Some("timeout exceeds the one-hour verifier limit".into()),
         };
     }
-    let mut result = run_command(worktree_path, configured, cancel);
+    let mut result = run_command(worktree_path, configured, cancel, extra_env);
     result.digest = Some(digest);
     result.trust = TrustDecision::Trusted;
     result
@@ -778,6 +783,7 @@ fn run_command(
     worktree_path: &Path,
     configured: &ValidationCommand,
     cancel: Option<&AtomicBool>,
+    extra_env: Option<(&str, &str)>,
 ) -> CommandResult {
     let started = Instant::now();
     let mut command = Command::new(&configured.command.program);
@@ -788,6 +794,9 @@ fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     EnvPolicy::for_launch(TOOLCHAIN_ENV).apply(&mut command);
+    if let Some((name, value)) = extra_env {
+        command.env(name, value);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1162,6 +1171,7 @@ mod tests {
                 policy,
                 cancel: None,
                 guarded: true,
+                extra_env: None,
             },
         )
     }
@@ -1190,6 +1200,7 @@ mod tests {
                 policy: &policy,
                 cancel: None,
                 guarded: true,
+                extra_env: None,
             },
         );
 
@@ -1222,6 +1233,7 @@ mod tests {
                 policy: &policy,
                 cancel: None,
                 guarded: true,
+                extra_env: None,
             },
         );
 
@@ -1545,6 +1557,7 @@ mod tests {
                     policy: &policy,
                     cancel: Some(&cancel),
                     guarded: true,
+                    extra_env: None,
                 },
             )
         });
@@ -1582,6 +1595,7 @@ mod tests {
                 command,
                 timeout: Duration::from_secs(20),
             },
+            None,
             None,
         );
 
@@ -1647,6 +1661,7 @@ mod tests {
                 },
                 timeout: Duration::from_secs(45),
             },
+            None,
             None,
         );
         assert_eq!(result.status, CommandStatus::Passed, "{:?}", result.detail);

@@ -35,6 +35,7 @@ use orchestrator_agents::{
 };
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
+use orchestrator_runtime::process_tree::RunMarker;
 use orchestrator_store::{ConversationTarget, SessionHandoff, SqliteStore};
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -866,7 +867,8 @@ impl Session {
                 });
             }
         };
-        self.record = AgentRecord::register(&self.spec.agents, child.pid());
+        let run_marker = child.run_marker();
+        self.record = AgentRecord::register(&self.spec.agents, child.pid(), run_marker.as_ref());
         let _ = std::fs::write(dir.path().join(SESSION_PID_FILE), child.pid().to_string());
         if let Some(session) = child.copilot_session() {
             let _ = std::fs::write(dir.path().join(CLI_SESSION_FILE), &session);
@@ -1082,6 +1084,14 @@ impl Child {
             Self::Claude(handle) => handle.pid(),
             Self::Copilot(handle) => handle.pid(),
             Self::Codex(handle) => handle.pid(),
+        }
+    }
+
+    fn run_marker(&self) -> Option<RunMarker> {
+        match self {
+            Self::Claude(handle) => handle.run_marker(),
+            Self::Copilot(handle) => handle.run_marker(),
+            Self::Codex(handle) => handle.run_marker(),
         }
     }
 

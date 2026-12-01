@@ -170,6 +170,84 @@ fn session_identity_round_trips_after_reopen() {
 }
 
 #[test]
+fn run_marker_round_trips_with_its_identity_after_reopen() {
+    let directory = tempfile::tempdir().expect("unique SQLite directory");
+    let path = directory.path().join("store.sqlite");
+    let store = open_store(&directory);
+    add_session(&store, "task-1");
+    let identity = sample_identity();
+    store
+        .record_session_identity_with_marker(
+            "task-1",
+            "task-1-session",
+            &identity,
+            Some("mcao-1-2-3"),
+        )
+        .expect("record identity with marker");
+    drop(store);
+
+    let reopened = SqliteStore::new(&path).expect("reopen SQLite");
+    assert_eq!(
+        reopened
+            .session_process("task-1", "task-1-session")
+            .expect("load process"),
+        Some((identity, Some("mcao-1-2-3".to_owned())))
+    );
+}
+
+#[test]
+fn identity_recorded_without_a_run_marker_reads_back_with_none() {
+    let directory = tempfile::tempdir().expect("unique SQLite directory");
+    let store = open_store(&directory);
+    add_session(&store, "task-1");
+    let identity = sample_identity();
+    store
+        .record_session_identity("task-1", "task-1-session", &identity)
+        .expect("record identity");
+
+    assert_eq!(
+        store
+            .session_process("task-1", "task-1-session")
+            .expect("load process"),
+        Some((identity, None))
+    );
+}
+
+#[test]
+fn a_repeat_with_a_different_run_marker_is_refused_without_replacing_the_first() {
+    let directory = tempfile::tempdir().expect("unique SQLite directory");
+    let store = open_store(&directory);
+    add_session(&store, "task-1");
+    let identity = sample_identity();
+    store
+        .record_session_identity_with_marker(
+            "task-1",
+            "task-1-session",
+            &identity,
+            Some("mcao-1-2-3"),
+        )
+        .expect("record identity with marker");
+
+    assert!(store
+        .record_session_identity_with_marker(
+            "task-1",
+            "task-1-session",
+            &identity,
+            Some("mcao-9-9-9"),
+        )
+        .is_err());
+    assert!(store
+        .record_session_identity("task-1", "task-1-session", &identity)
+        .is_err());
+    assert_eq!(
+        store
+            .session_process("task-1", "task-1-session")
+            .expect("load process"),
+        Some((identity, Some("mcao-1-2-3".to_owned())))
+    );
+}
+
+#[test]
 fn identity_for_unknown_session_is_rejected() {
     let directory = tempfile::tempdir().expect("unique SQLite directory");
     let store = open_store(&directory);

@@ -71,7 +71,10 @@ use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
 };
-use orchestrator_runtime::reconcile::{capture_exact_process_identity, capture_process_identity};
+use orchestrator_runtime::process_tree::{kill_tree, KillReport, RunMarker, RUN_MARKER_ENV};
+use orchestrator_runtime::reconcile::{
+    capture_exact_process_identity, capture_process_identity, ProcessIdentity,
+};
 use orchestrator_store::{
     CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError, TaskRecord,
     UsageReceipt, UsageSource, WorkerQuestion,
@@ -89,6 +92,12 @@ const CODEX_AGENT: &str = "codex";
 
 /// How long shutdown waits for interrupted verification runs to unregister.
 const VERIFICATION_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+/// How long shutdown waits for supervisor threads after their processes are stopped.
+const SHUTDOWN_WORKER_WAIT: Duration = Duration::from_secs(5);
+/// SIGTERM grace for one session's process tree before it is SIGKILLed.
+const SESSION_STOP_GRACE: Duration = Duration::from_secs(3);
+/// SIGTERM grace for a finished verification's leftover descendants.
+const VERIFICATION_SWEEP_GRACE: Duration = Duration::from_secs(1);
 const CLAUDE_AGENT: &str = "claude-code";
 const BLOCKED_RETRY: Duration = Duration::from_secs(5);
 const LOG: &str = "executor";
@@ -882,8 +891,10 @@ impl Executor {
         lock(&self.inner.blocked).clone()
     }
 
-    /// Stops the scheduler thread. Running agents keep their own threads and
-    /// are reconciled by the next daemon start if this process exits first.
+    /// Stops the daemon's work. Sets `stop`, ends the process tree of every
+    /// unfinished session of a running task, interrupts verifications, and waits
+    /// for the supervisor threads. Stopped sessions keep their records: the next
+    /// start's reconcile gate records the interruption once their processes are gone.
     pub(crate) fn shutdown(&self) {
         let diag = &self.inner.config.diagnostics;
         match running_task_ids(&self.inner.store, diag, "shutdown") {
@@ -898,19 +909,37 @@ impl Executor {
                         ("task_ids", &task_ids),
                         (
                             "recovery",
-                            "agents are reconciled and their worktrees kept on the next daemon start",
+                            "agents are stopped before the daemon exits; the next start records the interruption and keeps their worktrees",
                         ),
                     ],
                 );
             }
         }
         self.inner.stop.store(true, Ordering::SeqCst);
+        self.inner.stop_running_agents();
         self.inner.request_pass();
         self.inner.interrupt_verifications();
         if let Some(handle) = lock(&self.scheduler).take() {
             let _ = handle.join();
         }
+        self.inner.wait_for_workers();
     }
+}
+
+/// Ends one session's process tree from its recorded identity and run marker.
+/// Returns `None` when the session recorded no process, so there was nothing to stop.
+fn stop_session_tree(
+    store: &SqliteStore,
+    task_id: &str,
+    session_id: &str,
+) -> Option<(ProcessIdentity, KillReport)> {
+    let Ok(Some((identity, marker))) = store.session_process(task_id, session_id) else {
+        return None;
+    };
+    // A stored marker that does not parse is treated as no marker: the leader rule applies.
+    let marker = marker.as_deref().and_then(RunMarker::parse);
+    let report = kill_tree(marker.as_ref(), Some(identity), SESSION_STOP_GRACE);
+    Some((identity, report))
 }
 
 /// Ids of local tasks recorded as Running, or `None` after logging why the store
@@ -975,16 +1004,19 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// A verification run registered in `Inner::verifying`. Dropping it removes the
-/// entry, so a run that panics cannot leave one behind.
+/// A verification run registered in `Inner::verifying`. Dropping it ends the
+/// run's leftover processes and then removes the entry, so a run that panics
+/// cannot leave either behind, and shutdown waiting on the entry waits for the kill.
 pub(crate) struct VerificationSlot<'a> {
     inner: &'a Inner,
     task_id: String,
     pub(crate) cancel: Arc<AtomicBool>,
+    run_marker: RunMarker,
 }
 
 impl Drop for VerificationSlot<'_> {
     fn drop(&mut self) {
+        kill_tree(Some(&self.run_marker), None, VERIFICATION_SWEEP_GRACE);
         lock(&self.inner.verifying).remove(&self.task_id);
     }
 }
@@ -1029,6 +1061,7 @@ impl Inner {
             inner: self,
             task_id: task_id.to_owned(),
             cancel,
+            run_marker: RunMarker::new_unique(),
         })
     }
 
@@ -1088,8 +1121,14 @@ impl Inner {
         attempt_id: &str,
         approved: Option<&str>,
     ) {
-        let outcome =
-            verify_attempt_bound(&self.store, task_id, attempt_id, approved, &slot.cancel);
+        let outcome = verify_attempt_bound(
+            &self.store,
+            task_id,
+            attempt_id,
+            approved,
+            &slot.cancel,
+            Some((RUN_MARKER_ENV, slot.run_marker.as_str())),
+        );
         drop(slot);
         let diag = &self.config.diagnostics;
         match outcome {
@@ -1148,6 +1187,84 @@ impl Inner {
         let deadline = Instant::now() + VERIFICATION_SHUTDOWN_WAIT;
         while !lock(&self.verifying).is_empty() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Ends the process tree of every unfinished session of every running task. The
+    /// sessions are stopped in parallel, so N tasks take about one kill pass, not N.
+    fn stop_running_agents(&self) {
+        let diag = &self.config.diagnostics;
+        let tasks = match self.store.list_local_tasks() {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                diag.error(
+                    LOG,
+                    "shutdown_agents_unlisted",
+                    &[
+                        ("error", &error.to_string()),
+                        (
+                            "recovery",
+                            "agent processes are not stopped by this shutdown; the next start stops the orphans it can prove",
+                        ),
+                    ],
+                );
+                return;
+            }
+        };
+        let sessions: Vec<(&str, &str)> = tasks
+            .iter()
+            .filter(|task| task.state == TaskState::Running)
+            .flat_map(|task| {
+                task.sessions
+                    .iter()
+                    .filter(|session| !session.state.is_terminal())
+                    .map(move |session| (task.contract.id.as_str(), session.id.as_str()))
+            })
+            .collect();
+        let store = self.store.as_ref();
+        let reports: Vec<KillReport> = thread::scope(|scope| {
+            let stops: Vec<_> = sessions
+                .iter()
+                .map(|&(task_id, session_id)| {
+                    scope.spawn(move || stop_session_tree(store, task_id, session_id))
+                })
+                .collect();
+            stops
+                .into_iter()
+                .filter_map(|stop| stop.join().ok().flatten())
+                .map(|(_, report)| report)
+                .collect()
+        });
+        let signalled: usize = reports.iter().map(|report| report.signalled).sum();
+        let survivors: Vec<String> = reports
+            .iter()
+            .flat_map(|report| report.survivors.iter().map(u32::to_string))
+            .collect();
+        diag.info(
+            LOG,
+            "shutdown_stopped_agents",
+            &[
+                ("sessions", &sessions.len().to_string()),
+                ("signalled", &signalled.to_string()),
+                ("survivors", &survivors.join(",")),
+            ],
+        );
+    }
+
+    /// Waits up to [`SHUTDOWN_WORKER_WAIT`] for supervisor threads to finish after
+    /// their processes were stopped, and reports any that are still running.
+    fn wait_for_workers(&self) {
+        let deadline = Instant::now() + SHUTDOWN_WORKER_WAIT;
+        while self.workers.load(Ordering::Acquire) != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let remaining = self.workers.load(Ordering::Acquire);
+        if remaining != 0 {
+            self.config.diagnostics.warn(
+                LOG,
+                "shutdown_workers_pending",
+                &[("workers", &remaining.to_string())],
+            );
         }
     }
 
@@ -2812,9 +2929,15 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    let run_marker = handle.run_marker();
     let identity = match capture_process_identity(handle.pid()) {
         Ok(identity) => store
-            .record_session_identity(&job.task_id, &job.session_id, &identity)
+            .record_session_identity_with_marker(
+                &job.task_id,
+                &job.session_id,
+                &identity,
+                run_marker.as_ref().map(RunMarker::as_str),
+            )
             .map_err(|error| format!("cannot persist process identity: {error}")),
         Err(error) => match handle.try_exited() {
             Ok(true) => {
@@ -2931,6 +3054,13 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let monitored = monitored.map_err(|reason| {
         format!("supervision failed, task stays Running for restart reconciliation: {reason}")
     })?;
+    // Shutdown stopped this agent, so its exit is not the agent's own outcome. The
+    // open records wait for the reconcile gate, which records the interruption.
+    if inner.stop.load(Ordering::SeqCst) {
+        return Err(
+            "daemon stopped while the agent ran; the next start reconciles its records".into(),
+        );
+    }
     finish(inner, store, job, &owner, monitored, &tail)
 }
 
@@ -4024,14 +4154,14 @@ fn commit_candidate(
     Ok((files > 0).then_some(files))
 }
 
-/// Terminates agents whose owner daemon is gone, using only an exact identity
-/// match, then lets the reconcile gate record the interruption. Unix only: on
-/// Windows the supervising Job Object has already killed the tree.
+/// Terminates the process trees of agents whose owner daemon is gone, then lets
+/// the reconcile gate record the interruption. A session's marked processes die
+/// even when its leader has exited. Unix only: on Windows the supervising Job
+/// Object has already killed the tree.
 #[cfg(unix)]
 fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
-    use orchestrator_core::identity::{ProcessClassification, ProcessObservation};
-    use orchestrator_runtime::reconcile::{observe_owner_process, observe_process};
-    use orchestrator_runtime::supervisor::process_group_alive;
+    use orchestrator_core::identity::ProcessClassification;
+    use orchestrator_runtime::reconcile::observe_owner_process;
 
     let (Ok(tasks), Ok(owners)) = (store.list_local_tasks(), store.open_cancellation_owners())
     else {
@@ -4054,28 +4184,12 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
             .iter()
             .filter(|session| !session.state.is_terminal())
         {
-            let Ok(Some(identity)) = store.session_identity(&task.contract.id, &session.id) else {
+            let Some((identity, report)) = stop_session_tree(store, &task.contract.id, &session.id)
+            else {
                 continue;
             };
-            let ProcessObservation::Alive(observed) = observe_process(identity) else {
+            if report.signalled == 0 {
                 continue;
-            };
-            // Signal only the exact recorded process group leader.
-            if observed != identity || identity.process_group != Some(identity.pid) {
-                continue;
-            }
-            let group = -(identity.pid as i32);
-            for (signal, patience) in [(libc::SIGTERM, 30), (libc::SIGKILL, 60)] {
-                unsafe { libc::kill(group, signal) };
-                for _ in 0..patience {
-                    if !process_group_alive(identity.pid) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
-                if !process_group_alive(identity.pid) {
-                    break;
-                }
             }
             diag.warn(
                 LOG,
@@ -4084,6 +4198,8 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
                     ("task_id", &task.contract.id),
                     ("session_id", &session.id),
                     ("pid", &identity.pid.to_string()),
+                    ("signalled", &report.signalled.to_string()),
+                    ("survivors", &report.survivors.len().to_string()),
                     (
                         "recovery",
                         "agent of a gone daemon stopped; reconcile records the interruption and keeps the worktree",

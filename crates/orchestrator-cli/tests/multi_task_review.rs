@@ -324,6 +324,7 @@ fn verify_candidate(
             policy,
             cancel: None,
             guarded: false,
+            extra_env: None,
         },
     )
 }
