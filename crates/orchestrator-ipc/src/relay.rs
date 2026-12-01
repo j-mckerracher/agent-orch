@@ -246,11 +246,19 @@ struct Outgoing {
 
 impl Outgoing {
     fn push(&mut self, frame: Vec<u8>) {
+        self.bytes.extend_from_slice(&frame);
+    }
+
+    /// Drops the sent prefix, so a backlog that never fully drains does not keep every byte ever
+    /// sent. Moving the tail only once half the buffer is sent keeps the copying amortized.
+    fn compact(&mut self) {
         if self.is_empty() {
             self.bytes.clear();
             self.sent = 0;
+        } else if self.sent >= self.bytes.len() / 2 {
+            self.bytes.drain(..self.sent);
+            self.sent = 0;
         }
-        self.bytes.extend_from_slice(&frame);
     }
 
     fn is_empty(&self) -> bool {
@@ -262,6 +270,7 @@ impl Outgoing {
         match io::Write::write(stream, &self.bytes[self.sent..]) {
             Ok(written) => {
                 self.sent += written;
+                self.compact();
                 Ok(written)
             }
             Err(error)
@@ -313,11 +322,29 @@ fn run(
                     Err(TryRecvError::Empty) => break,
                 }
             }
-            if !outgoing.is_empty() {
+            // A reply that is already buffered is handed over before any socket wait. A blocked
+            // write would otherwise cost one poll interval per reply, and a daemon that is
+            // writing while it waits on us can time out.
+            match frames.take_frame() {
+                Ok(Some(message)) => {
+                    progress = Instant::now();
+                    on_event(RelayEvent::Message(message));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(reason) => break 'serve reason,
+            }
+            // Writing continues while the socket takes bytes, for at most one poll interval, so a
+            // large request does not wait for a read poll between slices.
+            let burst = Instant::now();
+            while !outgoing.is_empty() {
                 match outgoing.write_some(&mut stream) {
-                    Ok(0) => {}
+                    Ok(0) => break,
                     Ok(_) => progress = Instant::now(),
                     Err(_) => break 'serve CloseReason::Io,
+                }
+                if burst.elapsed() >= POLL_TIMEOUT {
+                    break;
                 }
             }
             // Close waits for queued output to reach the socket, so a send made before it is
