@@ -13,8 +13,10 @@ use orchestrator_ipc::{CallContext, Capability, RpcError};
 use orchestrator_store::{ConversationTarget, McpPatch, SessionHandoff, SettingsPatch, WakeKind};
 use serde_json::{json, Value};
 
+#[cfg(unix)]
+use super::super::conversation_agent::OMP;
 use super::super::conversation_agent::{
-    AgentRuntime, ConversationConfig, StoreWorkstreams, CLAUDE, GITHUB_COPILOT, OMP,
+    AgentRuntime, ConversationConfig, StoreWorkstreams, CLAUDE, GITHUB_COPILOT,
 };
 use super::super::conversation_runtime::{ConversationService, RuntimeIdentity, WakeBrief};
 use super::super::wake::WakeRoute;

@@ -9,6 +9,7 @@ use orchestrator_agents::omp::ResolvedOmp;
 use orchestrator_agents::OmpSource;
 
 use super::*;
+#[cfg(unix)]
 use crate::executor::tests::Fixture;
 use crate::executor::{resolve_omp_program, ExecutorConfig};
 
