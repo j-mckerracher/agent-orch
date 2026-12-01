@@ -207,7 +207,7 @@ fn try_sql(path: &Path, sql: &str) -> Result<(), sqlx::Error> {
 }
 
 #[test]
-fn migration_0111_applies_to_a_0110_database_and_keeps_every_message() {
+fn migration_0112_applies_to_a_0111_database_and_keeps_every_message() {
     use std::borrow::Cow;
 
     static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
@@ -221,17 +221,17 @@ fn migration_0111_applies_to_a_0110_database_and_keeps_every_message() {
         let mut connection = sqlx::SqliteConnection::connect_with(&options)
             .await
             .unwrap();
-        let before_0111 = Migrator {
+        let before_0112 = Migrator {
             migrations: Cow::Owned(
                 MIGRATIONS
                     .iter()
-                    .filter(|migration| migration.version < 111)
+                    .filter(|migration| migration.version < 112)
                     .cloned()
                     .collect(),
             ),
             ..Migrator::DEFAULT
         };
-        before_0111.run(&mut connection).await.unwrap();
+        before_0112.run(&mut connection).await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO projects (id, root_path, settings) VALUES ('p', '/repo', '{}');
              INSERT INTO tasks (id, project_id, state, contract_json, version)

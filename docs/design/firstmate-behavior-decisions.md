@@ -532,7 +532,7 @@ A worker uses whichever `gh` account is active for the daemon's user. The daemon
 
 `SlotDirs.grants` covers the slot's Git directory, the shared object store, and the branch's ref and reflog directories. A `git push` also writes `refs/remotes/origin/<branch>`, and `git push -u` writes the shared `config`. Neither is granted (the shared config is never granted). Claude and OMP at Auto run with no OS sandbox, so the push is not blocked there. Copilot's and Codex's handling of these writes is unverified, and a push may be refused there. No grant was added. Add the remote-tracking directory and a config write if a live run shows a refusal.
 
-### Not verified locally in DPES-1108 part A
+### Not verified locally for DPES-1108
 
 - No `cargo test` and no vitest were run; CI runs them. Locally: `cargo check --all-targets` and `cargo clippy` on the changed crates.
 - A real worker's `gh pr create`, and the owner's end-to-end run.

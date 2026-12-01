@@ -474,11 +474,19 @@ fn a_level_on_the_settings_agent_is_not_refused_before_its_agent_is_chosen() {
         }
     };
     assert_eq!(
-        task_denial(&api.store, &propose_at("default", "full")),
+        task_denial(
+            &api.store,
+            &crate::api::project_root::FakeRoots::new(),
+            &propose_at("default", "full")
+        ),
         None
     );
     assert_eq!(
-        task_denial(&api.store, &propose_at("codex", "extended")),
+        task_denial(
+            &api.store,
+            &crate::api::project_root::FakeRoots::new(),
+            &propose_at("codex", "extended")
+        ),
         Some(orchestrator_core::task_envelope::Denial::Contract)
     );
 }
@@ -1771,7 +1779,11 @@ fn codex_has_no_extended_task_so_the_proposal_is_refused_before_a_card_is_made()
             other => panic!("expected task.propose, got {other:?}"),
         };
     assert_eq!(
-        super::actions::task_denial(&api.store, &propose_action),
+        super::actions::task_denial(
+            &api.store,
+            &crate::api::project_root::FakeRoots::new(),
+            &propose_action
+        ),
         Some(orchestrator_core::task_envelope::Denial::Contract)
     );
 }

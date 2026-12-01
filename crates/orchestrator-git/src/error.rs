@@ -16,6 +16,11 @@ pub enum Error {
     #[error("not a usable Git work tree at {path}: {detail}")]
     NotARepository { path: PathBuf, detail: String },
 
+    /// The work tree is a linked worktree of a bare repository, which has no folder of its own to
+    /// register.
+    #[error("the repository behind {path} is bare, so it has no checkout to register")]
+    BareRepository { path: PathBuf },
+
     #[error("base ref {refspec:?} does not resolve to a commit: {detail}")]
     InvalidBaseRef { refspec: String, detail: String },
 
