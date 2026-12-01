@@ -146,6 +146,18 @@ fn selects_the_highest_eligible_version_whatever_the_order_or_paging() {
 }
 
 #[test]
+fn resolves_releases_when_gh_output_starts_with_utf8_bom() {
+    let mut body = vec![0xEF, 0xBB, 0xBF];
+    body.extend_from_slice(&ndjson(&[vec![release("v0.1.30", assets("0.1.30"))]]));
+    let fake = Fake::new(vec![
+        Ok(body),
+        Ok(serde_json::to_vec(&manifest("0.1.30")).unwrap()),
+    ]);
+    let resolved = resolve_with(&fake, WIN).unwrap().unwrap();
+    assert_eq!(resolved.version, Version::new(0, 1, 30));
+}
+
+#[test]
 fn a_prerelease_is_offered_and_its_payload_is_the_targets_asset() {
     let pages = vec![vec![release("v0.1.29", assets("0.1.29"))]];
     let mac = resolve_with(&Fake::listing(&pages, &manifest("0.1.29")), MAC)

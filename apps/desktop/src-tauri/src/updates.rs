@@ -150,7 +150,7 @@ async fn run_program(
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -176,7 +176,29 @@ async fn run_program(
         }
     })?;
     let mut stdout = child.stdout.take().ok_or(RunError::Failed)?;
+    let mut stderr = child.stderr.take().ok_or(RunError::Failed)?;
     let read = async {
+        let stderr_task = tokio::spawn(async move {
+            const STDERR_CAPTURE_MAX: usize = 4096;
+            let mut err = Vec::new();
+            let mut truncated = false;
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                if !truncated {
+                    let remaining = STDERR_CAPTURE_MAX.saturating_sub(err.len());
+                    if n <= remaining {
+                        err.extend_from_slice(&buf[..n]);
+                    } else {
+                        err.clear();
+                        truncated = true;
+                    }
+                }
+            }
+            (err, truncated)
+        });
         let mut output = Vec::new();
         (&mut stdout)
             .take(max + 1)
@@ -187,7 +209,26 @@ async fn run_program(
             return Err(RunError::TooLarge);
         }
         let status = child.wait().await.map_err(|_| RunError::Failed)?;
-        status.success().then_some(output).ok_or(RunError::Failed)
+        let (err, truncated) = stderr_task.await.unwrap_or_default();
+        if status.success() {
+            Ok(output)
+        } else {
+            if truncated {
+                eprintln!("desktop updates: gh exited with {status} (stderr omitted: exceeded capture limit)");
+            } else {
+                let detail = String::from_utf8_lossy(&err);
+                let summary = detail.trim();
+                if !summary.is_empty() {
+                    eprintln!(
+                        "desktop updates: gh exited with {status}: {}",
+                        orchestrator_diagnostics::redact(summary)
+                    );
+                } else {
+                    eprintln!("desktop updates: gh exited with {status}");
+                }
+            }
+            Err(RunError::Failed)
+        }
     };
     // Dropping the child on timeout or overflow kills it.
     tokio::time::timeout(deadline, read)
@@ -215,8 +256,16 @@ fn fallback_dirs() -> Vec<PathBuf> {
         if let Some(files) = std::env::var_os("ProgramFiles") {
             dirs.push(PathBuf::from(files).join("GitHub CLI"));
         }
+        if let Some(files) = std::env::var_os("ProgramFiles(x86)") {
+            dirs.push(PathBuf::from(files).join("GitHub CLI"));
+        }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join(r"Microsoft\WinGet\Links"));
+            let local = PathBuf::from(local);
+            dirs.push(local.join(r"Microsoft\WinGet\Links"));
+            dirs.push(local.join(r"Programs\GitHub CLI"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            dirs.push(PathBuf::from(profile).join(r"scoop\shims"));
         }
     }
     dirs
@@ -417,8 +466,9 @@ async fn resolve<G: Gh>(
         )
         .await
         .map_err(check_error)?;
-    // `--jq` prints one release object per line.
-    let releases = serde_json::Deserializer::from_slice(&list)
+    // `--jq` prints one release object per line; strip any UTF-8 BOM.
+    let list = list.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&list);
+    let releases = serde_json::Deserializer::from_slice(list)
         .into_iter::<Release>()
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| UpdateError::GithubUnavailable)?;
