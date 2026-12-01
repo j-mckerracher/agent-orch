@@ -302,7 +302,7 @@ fn task_submission_rejects_a_missing_dependency_before_creating_a_task() {
 
     assert!(matches!(
         api.dispatch("tasks.submit", params),
-        Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("not-a-task")
+        Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("dependency")
     ));
     assert!(api.store.list().unwrap().is_empty());
 }
@@ -1164,7 +1164,7 @@ fn registering_a_project_only_makes_it_available_and_adds_no_coordinator() {
     assert_eq!(added["changed"], true);
     assert_eq!(
         api.dispatch("projects.list", Value::Null).unwrap(),
-        json!([{"id": id, "coordinator_active": true}])
+        json!([{"id": id, "code": actions::project_code(&id), "coordinator_active": true}])
     );
     assert!(api
         .dispatch(

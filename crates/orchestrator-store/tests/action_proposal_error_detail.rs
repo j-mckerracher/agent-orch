@@ -91,9 +91,15 @@ fn insert_proposals_before_the_detail_column(path: &Path) {
                 .await
                 .unwrap();
         sqlx::query(
+            "INSERT INTO conversations (id, target_kind) VALUES ('conversation:global', 'global')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
             "INSERT INTO conversation_turns \
-             (id, scope, runtime_name, runtime_version, state) \
-             VALUES ('t1', 'conversation:global', 'codex', '0.1', 'completed')",
+             (id, conversation_id, state, runtime_name, runtime_version) \
+             VALUES ('t1', 'conversation:global', 'completed', 'codex', '0.1')",
         )
         .execute(&mut connection)
         .await

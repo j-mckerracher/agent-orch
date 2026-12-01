@@ -703,9 +703,9 @@ fn submit_refuses_a_selection_the_adapter_does_not_offer_and_creates_no_task() {
     let empty = submit_with(&fixture, &api, "k5", "codex", json!({}));
     let pi = submit_with(&fixture, &api, "k6", "pi", json!({"model": "x"}));
 
-    assert!(matches!(unknown, Err(RpcError::InvalidParamsDetail(_))));
-    assert!(matches!(effort, Err(RpcError::InvalidParamsDetail(_))));
-    assert!(matches!(claude_model, Err(RpcError::InvalidParamsDetail(_))));
+    assert_eq!(unknown, Err(RpcError::InvalidParams));
+    assert_eq!(effort, Err(RpcError::InvalidParams));
+    assert_eq!(claude_model, Err(RpcError::InvalidParams));
     assert!(matches!(malformed, Err(RpcError::InvalidParamsDetail(_))));
     assert!(matches!(empty, Err(RpcError::InvalidParamsDetail(_))));
     // The adapter's state, not the request, is what blocks these.

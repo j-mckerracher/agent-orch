@@ -1183,7 +1183,7 @@ fn removing_a_coordinator_hides_it_persists_across_a_restart_and_restores_empty(
     assert_eq!(restored["changed"], true);
     assert_eq!(
         api.dispatch("projects.list", Value::Null).unwrap(),
-        json!([{"id": "project-1", "coordinator_active": true}])
+        json!([{"id": "project-1", "code": super::super::actions::project_code("project-1"), "coordinator_active": true}])
     );
     assert!(api
         .dispatch("coordinator.get", json!({"project_id": "project-1"}))
