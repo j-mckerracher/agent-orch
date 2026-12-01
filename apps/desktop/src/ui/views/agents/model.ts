@@ -1,5 +1,5 @@
 /** Pure derivations for the Agents view (M7-14). No React, no I/O. */
-import { taskDisplayTitle, type Approval, type SessionEntry, type TaskRecord, type TaskState, type ToolsNoticeWire } from "../../../daemon/types";
+import { taskDisplayTitle, type Approval, type SessionEntry, type TaskRecord, type TaskState, type ToolsNoticeWire, type WaitingOnWire } from "../../../daemon/types";
 import type { PreviewTask, TaskRef } from "../../../sources/types";
 import type { PermissionLevel, TaskStall } from "../../../sources/surfaces/types";
 import { basename, matchesFilter } from "../../format";
@@ -69,6 +69,8 @@ export interface WorkRow {
   permission: PermissionLevel | null;
   /** Tools the worker lacked; null when there were none, and always null for a preview task. */
   toolsNotice: ToolsNoticeWire | null;
+  /** What a Waiting task waits for (DPES-1108); null for a preview task and any other task. */
+  waitingOn?: WaitingOnWire | null;
   /** D2 preview events; empty for daemon tasks, whose feed comes from `sessions.events`. */
   timeline: Array<{ at: string; kind: string; detail: string }>;
 }
@@ -114,6 +116,7 @@ export function rowFromTask(task: TaskRecord, entries: readonly SessionEntry[] |
     stalled: task.stalled ? { forMs: task.stalled.for_ms } : null,
     permission: taskPermissionLevel(task),
     toolsNotice: task.tools_notice ?? null,
+    waitingOn: task.waiting_on ?? null,
     timeline: [],
   };
 }

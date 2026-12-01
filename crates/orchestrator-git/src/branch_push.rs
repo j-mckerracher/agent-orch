@@ -425,13 +425,15 @@ mod tests {
         let repo = clone_of_origin(root.path());
         let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
         let set = |key: &str, value: &str| {
-            assert!(std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo.path())
-                .args(["config", key, value])
-                .status()
-                .unwrap()
-                .success());
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(repo.path())
+                    .args(["config", key, value])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         };
         // The remote names an alias. `insteadOf` rewrites it to the approved URL, for fetch and push alike,
         // and a `pushInsteadOf` rule for that URL would rewrite the push a second time, to another place.
@@ -447,17 +449,19 @@ mod tests {
         let repo = clone_of_origin(root.path());
         let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
         // A subsection name may hold a space. The rule sends pushes to the approved URL somewhere else.
-        assert!(std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
-            .args([
-                "config",
-                "url.file:///elsewhere with space/.pushInsteadOf",
-                &origin
-            ])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args([
+                    "config",
+                    "url.file:///elsewhere with space/.pushInsteadOf",
+                    &origin
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
         assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
     }
 

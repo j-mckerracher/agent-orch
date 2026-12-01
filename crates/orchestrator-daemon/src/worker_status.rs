@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use orchestrator_core::question::MAX_QUESTION_BYTES;
-use orchestrator_core::worker_status::{read_lines, StatusLine, MAX_FILE_BYTES, STATUS_FILE_NAME};
+use orchestrator_core::worker_status::{MAX_FILE_BYTES, STATUS_FILE_NAME, StatusLine, read_lines};
 use orchestrator_store::SqliteStore;
 
-use super::{bounded_text, Job, LOG};
+use super::{Job, LOG, bounded_text};
 
 /// Under the data directory, one directory per task and attempt.
 pub(crate) const STATUS_DIR: &str = "task-status";

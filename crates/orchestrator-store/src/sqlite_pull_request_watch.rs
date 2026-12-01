@@ -3,21 +3,22 @@
 //! While a task waits for the pull request its worker opened, MCAO reads that pull request and
 //! queues one message for the worker when CI failed on its head, a reviewer wrote something new, or
 //! the head conflicts with its base. The store keeps what the watch has settled: the item keys it
-//! queued or saw the worker write, and the heads whose failure or conflict it already reported. A
-//! pass writes all of that in one transaction, so a message and the items it reports land together
-//! or not at all.
+//! queued or saw the worker write, and the heads whose failure or conflict it already reported. It
+//! also keeps the counts that cap the resumes (migration 0111). A pass writes all of that in one
+//! transaction, so a message and the items it reports land together or not at all.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use orchestrator_core::question::check_pull_request_text;
 use orchestrator_core::task::TaskState;
 use sqlx::{Row, Sqlite, Transaction};
 
+use crate::sqlite_conversations::corrupt;
 use crate::sqlite_ops::{bump_task_version, encode, validate_task_id};
 use crate::sqlite_pull_request_claims::waits_for_pull_request;
-use crate::sqlite_pull_requests::{pull_request_from_row, PullRequestRow, PULL_REQUEST_COLUMNS};
+use crate::sqlite_pull_requests::{PULL_REQUEST_COLUMNS, PullRequestRow, pull_request_from_row};
 use crate::sqlite_worker_status::{
-    insert_message, message_queued, waiting_attempt, MessageAuthor, WaitError,
+    MessageAuthor, WaitError, insert_message, message_queued, waiting_attempt,
 };
 use crate::{SqliteStore, StoreError};
 
@@ -35,8 +36,13 @@ pub struct PullRequestWatch {
     pub ci_reported_sha: Option<String>,
     /// The head whose conflict a message already reported.
     pub conflict_reported_sha: Option<String>,
-    /// Messages the watch queued for the worker.
+    /// Resumes the watch caused: messages it queued, and refused claims it reported.
     pub resumes_total: u32,
+    /// For each check, the resumes in a row in which it was failing. A check that passes on a
+    /// later head starts over.
+    pub check_streaks: BTreeMap<String, u32>,
+    /// Why the watch stopped queueing resumes, until the user answers its question.
+    pub stopped_reason: Option<String>,
 }
 
 /// A span in which an agent session ran, as RFC 3339 UTC text, padded by two minutes at each end
@@ -60,6 +66,9 @@ pub struct PullRequestMessage {
     pub ci_sha: Option<String>,
     /// The head whose conflict the message reports, when it reports one.
     pub conflict_sha: Option<String>,
+    /// The checks the message reports as failing. Queuing the message counts one more resume in
+    /// each one's streak.
+    pub failing_checks: BTreeSet<String>,
 }
 
 impl SqliteStore {
@@ -69,30 +78,38 @@ impl SqliteStore {
         &self,
         limit: i64,
     ) -> Result<Vec<PullRequestRow>, StoreError> {
-        self.pull_requests_awaiting_events_page(limit, 0)
+        self.pull_requests_awaiting_events_after(0, "", limit)
     }
 
-    /// One page of [`Self::pull_requests_awaiting_events`], ordered stably by `changed_ms, task_id`.
-    pub fn pull_requests_awaiting_events_page(
+    /// Paginated `pull_requests_awaiting_events` starting strictly after
+    /// `(after_changed_ms, after_task_id)`, excluding archived projects so archived or unchanged
+    /// older rows cannot hide later waiting pull requests.
+    pub fn pull_requests_awaiting_events_after(
         &self,
+        after_changed_ms: i64,
+        after_task_id: &str,
         limit: i64,
-        offset: i64,
     ) -> Result<Vec<PullRequestRow>, StoreError> {
         let waiting = encode(&TaskState::Waiting)?;
+        let after_task_id = after_task_id.to_owned();
         self.call(move |pool| async move {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `PULL_REQUEST_COLUMNS` is a fixed list of column names; every value is bound.
                 "SELECT {PULL_REQUEST_COLUMNS} FROM pull_requests p \
                  WHERE p.adopted = 1 AND p.state = 'open' \
                    AND (SELECT t.state FROM tasks t WHERE t.id = p.task_id) = ? \
+                   AND NOT EXISTS (SELECT 1 FROM projects pr WHERE pr.id = p.project_id AND pr.archived_at IS NOT NULL) \
                    AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
-                        AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest') \
+                        AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
                         ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest' \
-                 ORDER BY p.changed_ms, p.task_id LIMIT ? OFFSET ?"
+                   AND (p.changed_ms > ? OR (p.changed_ms = ? AND p.task_id > ?)) \
+                 ORDER BY p.changed_ms, p.task_id LIMIT ?"
             )))
             .bind(&waiting)
+            .bind(after_changed_ms)
+            .bind(after_changed_ms)
+            .bind(&after_task_id)
             .bind(limit)
-            .bind(offset)
             .fetch_all(&pool)
             .await?;
             rows.iter().map(pull_request_from_row).collect()
@@ -109,19 +126,23 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let row = sqlx::query(
                 "SELECT attempt_id, last_head_sha, ci_reported_sha, conflict_reported_sha, \
-                        resumes_total FROM pull_request_watch WHERE task_id = ?",
+                        resumes_total, check_streaks_json, stopped_reason \
+                 FROM pull_request_watch WHERE task_id = ?",
             )
             .bind(&task_id)
             .fetch_optional(&pool)
             .await?;
             row.map(|row| -> Result<PullRequestWatch, StoreError> {
                 let resumes_total: i64 = row.try_get("resumes_total")?;
+                let streaks: String = row.try_get("check_streaks_json")?;
                 Ok(PullRequestWatch {
                     attempt_id: row.try_get("attempt_id")?,
                     last_head_sha: row.try_get("last_head_sha")?,
                     ci_reported_sha: row.try_get("ci_reported_sha")?,
                     conflict_reported_sha: row.try_get("conflict_reported_sha")?,
                     resumes_total: u32::try_from(resumes_total).unwrap_or(u32::MAX),
+                    check_streaks: parse_streaks(&streaks)?,
+                    stopped_reason: row.try_get("stopped_reason")?,
                 })
             })
             .transpose()
@@ -174,16 +195,17 @@ impl SqliteStore {
     }
 
     /// Records one watch pass, in one transaction: the head it read, the items the worker wrote
-    /// itself, and, when `message` is given, the message and the items it reports. A message is
-    /// queued only while the task waits for its pull request, with no open question and no
-    /// undelivered pull request message. Returns whether the message was queued; the caller then
-    /// wakes the scheduler. A pass for a task that is not waiting for its pull request records
-    /// nothing.
+    /// itself, the checks that passed on that head, and, when `message` is given, the message and the
+    /// items it reports. A message is queued only while the task waits for its pull request, with no
+    /// open question and no undelivered pull request message. Returns whether the message was queued;
+    /// the caller then wakes the scheduler. A pass for a task that is not waiting for its pull request
+    /// records nothing.
     pub fn record_pull_request_pass(
         &self,
         task_id: &str,
         head_sha: &str,
         absorbed: &BTreeSet<String>,
+        passed_checks: &BTreeSet<String>,
         message: Option<&PullRequestMessage>,
     ) -> Result<bool, StoreError> {
         validate_task_id(task_id)?;
@@ -195,6 +217,7 @@ impl SqliteStore {
         }
         let (task_id, head_sha) = (task_id.to_owned(), head_sha.to_owned());
         let absorbed = absorbed.clone();
+        let passed_checks = passed_checks.clone();
         let message = message.cloned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -206,14 +229,20 @@ impl SqliteStore {
             for key in &absorbed {
                 mark_handled(&mut transaction, &task_id, key).await?;
             }
-            let Some(message) = message else {
+            let queued = match &message {
+                Some(message) => may_queue(&mut transaction, &task_id, &message.key).await?,
+                None => false,
+            };
+            let failing = message
+                .as_ref()
+                .filter(|_| queued)
+                .map(|message| message.failing_checks.clone())
+                .unwrap_or_default();
+            settle_streaks(&mut transaction, &task_id, &passed_checks, &failing).await?;
+            let Some(message) = message.filter(|_| queued) else {
                 transaction.commit().await?;
                 return Ok(false);
             };
-            if !may_queue(&mut transaction, &task_id, &message.key).await? {
-                transaction.commit().await?;
-                return Ok(false);
-            }
             insert_message(
                 &mut transaction,
                 &task_id,
@@ -241,6 +270,88 @@ impl SqliteStore {
             Ok(true)
         })
     }
+
+    /// Starts the resume caps over: the resume count and the check streaks go to zero, and the stop
+    /// reason clears. The user's Keep going answer calls it.
+    pub fn reset_pull_request_caps(&self, task_id: &str) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query(
+                "UPDATE pull_request_watch SET resumes_total = 0, check_streaks_json = '{}', \
+                 stopped_reason = NULL WHERE task_id = ?",
+            )
+            .bind(&task_id)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Records the cap that stopped the watch from queueing resumes, for the question that asks the
+    /// user. The reason is a short stable word, such as `per_check_cap`. Returns `false`, and writes
+    /// nothing, when the task no longer waits for its pull request.
+    pub fn stop_pull_request_watch(&self, task_id: &str, reason: &str) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let Some(attempt_id) = awaiting_attempt(&mut transaction, &task_id).await? else {
+                transaction.commit().await?;
+                return Ok(false);
+            };
+            sqlx::query(
+                "INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason) \
+                 VALUES (?, ?, ?) \
+                 ON CONFLICT (task_id) DO UPDATE SET stopped_reason = excluded.stopped_reason",
+            )
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .bind(&reason)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(true)
+        })
+    }
+}
+
+/// Settles the check streaks of one pass: a check that passed on this head starts over, and each check
+/// that a queued message reports as failing counts one more resume in a row.
+async fn settle_streaks(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    passed: &BTreeSet<String>,
+    failing: &BTreeSet<String>,
+) -> Result<(), StoreError> {
+    if passed.is_empty() && failing.is_empty() {
+        return Ok(());
+    }
+    let stored: String =
+        sqlx::query_scalar("SELECT check_streaks_json FROM pull_request_watch WHERE task_id = ?")
+            .bind(task_id)
+            .fetch_one(&mut **transaction)
+            .await?;
+    let mut streaks = parse_streaks(&stored)?;
+    for name in passed {
+        streaks.remove(name);
+    }
+    for name in failing {
+        let streak = streaks.entry(name.clone()).or_insert(0);
+        *streak = streak.saturating_add(1);
+    }
+    let json = serde_json::to_string(&streaks)
+        .map_err(|_| corrupt("the check streaks do not serialize".to_owned()))?;
+    sqlx::query("UPDATE pull_request_watch SET check_streaks_json = ? WHERE task_id = ?")
+        .bind(json)
+        .bind(task_id)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+fn parse_streaks(text: &str) -> Result<BTreeMap<String, u32>, StoreError> {
+    serde_json::from_str(text).map_err(|_| corrupt("the check streaks are not valid".to_owned()))
 }
 
 /// The waiting attempt, when the task waits for the pull request its worker opened.

@@ -1,7 +1,8 @@
 /** Small shared pieces of the Agents view and Settings > Agents. Tokens only; no color is the sole cue. */
 import { useId, type ReactNode } from "react";
-import { stateLabel } from "../../format";
+import { taskStateLabel } from "../../format";
 import { Button, EmptyState, Pill, type Tone } from "../../theme";
+import type { WaitingOnWire } from "../../../daemon/types";
 import type { Load } from "./useAgentsData";
 
 const STATE_TONE: Record<string, Tone> = {
@@ -25,8 +26,8 @@ export const stateTone = (state: string): Tone => STATE_TONE[state] ?? "neutral"
 
 const SPACED: Record<string, string> = { VerificationFailed: "Verification failed", CandidateReady: "Candidate ready" };
 
-export function StatePill({ state }: { state: string }) {
-  return <Pill tone={stateTone(state)}>{SPACED[state] ?? stateLabel(state)}</Pill>;
+export function StatePill({ state, waitingOn }: { state: string; waitingOn?: WaitingOnWire | null }) {
+  return <Pill tone={stateTone(state)}>{SPACED[state] ?? taskStateLabel(state, waitingOn)}</Pill>;
 }
 
 /** A live or simulated action. Its reason sits beside it whenever it explains something: always when disabled. */

@@ -636,6 +636,45 @@ fn the_unattended_worker_and_auto_pr_settings_round_trip_apply_live_and_survive_
 }
 
 #[test]
+fn the_pull_request_resume_caps_default_to_three_and_ten_and_refuse_values_outside_one_to_fifty() {
+    let (_directory, api) = new_api();
+    assert_eq!(get(&api)["pr_resume_max_per_check"], 3);
+    assert_eq!(get(&api)["pr_resume_max_per_pr"], 10);
+
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "caps-1",
+            "pr_resume_max_per_check": 5,
+            "pr_resume_max_per_pr": 20,
+        }),
+    )
+    .unwrap();
+    assert_eq!(get(&api)["pr_resume_max_per_check"], 5);
+    assert_eq!(get(&api)["pr_resume_max_per_pr"], 20);
+
+    for (n, fields) in [
+        json!({"pr_resume_max_per_check": 0}),
+        json!({"pr_resume_max_per_check": 51}),
+        json!({"pr_resume_max_per_pr": 0}),
+        json!({"pr_resume_max_per_pr": 51}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut params = fields;
+        params["idempotency_key"] = json!(format!("caps-refused-{n}"));
+        assert_eq!(
+            api.dispatch("settings.set", params),
+            Err(RpcError::InvalidParams),
+            "case {n}"
+        );
+    }
+    assert_eq!(get(&api)["pr_resume_max_per_check"], 5);
+    assert_eq!(get(&api)["pr_resume_max_per_pr"], 20);
+}
+
+#[test]
 fn question_stance_defaults_to_always_ask_user_and_round_trips_all_levels() {
     let (_directory, api) = new_api();
     assert_eq!(get(&api)["question_stance"], "always_ask_user");

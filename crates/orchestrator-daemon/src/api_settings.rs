@@ -140,6 +140,12 @@ struct SetParams {
     /// How orchestrators handle worker questions (from always deciding and logging to always asking the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     question_stance: Option<QuestionStance>,
+    /// Migration 0111: the most resumes in a row one failing check may cause before the watch asks. 1 to 50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pr_resume_max_per_check: Option<u32>,
+    /// Migration 0111: the most resumes a pull request may cause in all before the watch asks. 1 to 50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pr_resume_max_per_pr: Option<u32>,
 }
 
 /// The worker limits group of `settings.set` (migration 0101). It names both fields, so a partial
@@ -431,6 +437,8 @@ impl DaemonApi {
             && request.auto_create_pull_requests.is_none()
             && request.work_paused.is_none()
             && request.question_stance.is_none()
+            && request.pr_resume_max_per_check.is_none()
+            && request.pr_resume_max_per_pr.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -560,6 +568,8 @@ impl DaemonApi {
                     auto_create_pull_requests: request.auto_create_pull_requests,
                     work_paused: request.work_paused,
                     question_stance: request.question_stance,
+                    pr_resume_max_per_check: request.pr_resume_max_per_check,
+                    pr_resume_max_per_pr: request.pr_resume_max_per_pr,
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));
@@ -619,6 +629,12 @@ impl DaemonApi {
                 }
                 if let Some(value) = request.work_paused {
                     fields.push(("work_paused", value.to_string()));
+                }
+                if let Some(value) = request.pr_resume_max_per_check {
+                    fields.push(("pr_resume_max_per_check", value.to_string()));
+                }
+                if let Some(value) = request.pr_resume_max_per_pr {
+                    fields.push(("pr_resume_max_per_pr", value.to_string()));
                 }
                 if let Some(level) = default_task_permission {
                     fields.push(("default_task_permission", level.as_str().to_owned()));
@@ -750,6 +766,8 @@ impl DaemonApi {
             "auto_create_pull_requests": settings.auto_create_pull_requests,
             "work_paused": settings.work_paused,
             "question_stance": settings.question_stance.as_str(),
+            "pr_resume_max_per_check": settings.pr_resume_max_per_check,
+            "pr_resume_max_per_pr": settings.pr_resume_max_per_pr,
         }))
     }
 }

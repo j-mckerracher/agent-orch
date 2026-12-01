@@ -837,6 +837,13 @@ impl DaemonApi {
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
+                if !self
+                    .store
+                    .issue_handoff_pr(task_id, run, attempt, None, None)
+                    .map_err(|_| "internal")?
+                {
+                    return Err(fail("withdrawn"));
+                }
                 let branch = view.head_branch.clone();
                 // Move the receipt from `adopted` -> `pr_pending` before settling it to `pr_opened`.
                 let issued = self

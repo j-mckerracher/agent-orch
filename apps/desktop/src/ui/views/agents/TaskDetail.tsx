@@ -81,7 +81,7 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
         </button>
         <div className="ws-title-row">
           <h1>{row.title}</h1>
-          <StatePill state={row.state} />
+          <StatePill state={row.state} waitingOn={row.waitingOn} />
           <ToolsNotice notice={row.toolsNotice} />
           <TaskPermissionBadge level={row.permission} />
           {!live && <PlaceholderBadge provenance={sources.execution.provenance} compact />}

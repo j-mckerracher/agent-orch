@@ -9,7 +9,7 @@ use orchestrator_core::task::TaskState;
 use orchestrator_core::task::{Attempt, Session, SessionState, WaitReason};
 use orchestrator_core::worker_status::PullRequestReport;
 use orchestrator_git::github::PullRequestView;
-use orchestrator_store::{ProjectDefaultsRow, Store};
+use orchestrator_store::{ProjectDefaultsRow, SettingsPatch, Store};
 
 use super::landing_tests::{landing, now, view, Landing, BRANCH, NUMBER, OTHER};
 use super::*;
@@ -264,6 +264,87 @@ fn a_claim_that_does_not_name_the_worktrees_head_is_refused_with_its_reason() {
 }
 
 #[test]
+fn a_waiting_task_names_its_pull_request_for_the_desktop_and_its_number_once_adopted() {
+    let (l, head, task) = harness();
+    let waiting_on = |l: &Landing| {
+        l.api
+            .dispatch("tasks.get", json!({"task_id": task}))
+            .unwrap()["waiting_on"]
+            .clone()
+    };
+    assert_eq!(
+        waiting_on(&l),
+        json!({"kind": "pull_request", "number": null})
+    );
+
+    adopted_at(&l, &head);
+
+    assert_eq!(
+        waiting_on(&l),
+        json!({"kind": "pull_request", "number": NUMBER})
+    );
+}
+
+#[test]
+fn a_refusal_past_the_per_pull_request_cap_asks_the_user_instead_of_refusing_again() {
+    let (l, head, task) = harness();
+    l.api
+        .store
+        .update_orchestrator_settings(&SettingsPatch {
+            pr_resume_max_per_pr: Some(1),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    l.github.set_pull_request(
+        &l.repo,
+        PullRequestView {
+            head_sha: head,
+            base_branch: "develop".to_owned(),
+            ..view(NUMBER, WORKER_BRANCH)
+        },
+    );
+    l.api.adopt_pull_requests(now());
+    assert_eq!(reply_texts(&l, &task).len(), 1);
+
+    let second_report = "https://github.com/acme/widgets/pull/8";
+    l.api
+        .store
+        .record_pull_request_claims(
+            &task,
+            &format!("{task}-attempt-1"),
+            &[PullRequestReport {
+                url: second_report.to_owned(),
+                head_branch: WORKER_BRANCH.to_owned(),
+            }],
+            i64::try_from(now()).unwrap(),
+        )
+        .unwrap();
+    l.api.adopt_pull_requests(now());
+
+    assert_eq!(
+        reply_texts(&l, &task).len(),
+        1,
+        "the capped refusal is not sent"
+    );
+    let question =
+        question_with_key(&l, super::pr_watch::CAP_QUESTION_KEY).expect("the cap question");
+    assert!(
+        question
+            .question
+            .contains("Refused because it does not target the project's base branch."),
+        "{}",
+        question.question
+    );
+    assert!(
+        question
+            .question
+            .contains("This task has caused 1 resumes, the most MCAO allows (1)."),
+        "{}",
+        question.question
+    );
+}
+
+#[test]
 fn a_claim_from_a_fork_or_another_repository_is_refused_with_its_reason() {
     let (fork, head, fork_task) = harness();
     fork.github.set_pull_request(
@@ -393,7 +474,10 @@ fn branch_exists(project: &str, branch: &str) -> bool {
         .success()
 }
 
-fn question_with_key(l: &Landing, key: &str) -> Option<orchestrator_store::DecisionQuestion> {
+pub(super) fn question_with_key(
+    l: &Landing,
+    key: &str,
+) -> Option<orchestrator_store::DecisionQuestion> {
     l.api
         .store
         .open_questions()
