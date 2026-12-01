@@ -257,6 +257,35 @@ fn an_installed_omp_row_reports_its_binary_source_version_and_capabilities() {
 
 #[cfg(unix)]
 #[test]
+fn omp_capabilities_reuse_cached_detection_for_unchanged_executable() {
+    let fixture = Fixture::new();
+    let calls = fixture.marker("omp.calls");
+    let program = fixture.script(
+        "omp-cached-version",
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then echo call >> '{}'; echo 'omp/19.4.0'; exit 0; fi\n\
+             if [ \"$1\" = \"--help\" ]; then echo '  --mode --approval-mode --print --no-session --no-skills --no-rules --no-prompt-templates --model --thinking --system-prompt'; exit 0; fi\n",
+            calls.display(),
+        ),
+    );
+    let api = api_with_omp(&fixture, program);
+
+    let first = api.dispatch("agents.capabilities", Value::Null).unwrap();
+    assert_eq!(row(&first, "omp")["installed"], true);
+    assert_eq!(row(&first, "omp")["version"], "omp/19.4.0");
+
+    let second = api.dispatch("agents.capabilities", Value::Null).unwrap();
+    assert_eq!(row(&second, "omp")["installed"], true);
+    assert_eq!(row(&second, "omp")["version"], "omp/19.4.0");
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap().lines().count(),
+        1,
+        "an unchanged OMP executable must not re-run --version on every capabilities poll"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn an_omp_older_than_the_minimum_version_is_listed_as_not_installed() {
     let fixture = Fixture::new();
     let api = api_with_omp(&fixture, fake_omp_with_help(&fixture, "19.2.0", &[]));

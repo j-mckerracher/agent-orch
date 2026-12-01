@@ -20,6 +20,19 @@ describe("DaemonSession", () => {
     expect(tasks).toEqual([]);
   });
 
+  it("deduplicates concurrent agents.capabilities requests on one session", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("agents.capabilities", [{ agent: "omp", installed: true, launchable: true, capabilities: null }]);
+    fake.delayNext("agents.capabilities", 40);
+    const session = await open(fake);
+    const [first, second] = await Promise.all([
+      session.request("agents.capabilities"),
+      session.request("agents.capabilities"),
+    ]);
+    expect(first).toEqual(second);
+    expect(fake.callsTo("agents.capabilities")).toHaveLength(1);
+  });
+
   it("maps an RPC error code to a typed error", async () => {
     const session = await open(new FakeDaemon());
     await expect(session.request("tasks.get", { task_id: "nope" })).rejects.toMatchObject({

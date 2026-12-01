@@ -178,6 +178,7 @@ export class DaemonSession {
   private closeListeners: Array<(reason: DaemonError | null) => void> = [];
   private subscription: { id: string; lastSequence: number } | null = null;
   private handlers: StreamHandlers | null = null;
+  private inFlightCapabilities: Promise<unknown> | null = null;
 
   constructor(opened: OpenedChannel, options: SessionOptions = {}) {
     this.channel = opened.channel;
@@ -214,6 +215,14 @@ export class DaemonSession {
 
   /** Sends a request. Rejects locally when the capability was not negotiated. */
   request<T>(method: string, params?: unknown, timeoutMs = this.requestTimeoutMs): Promise<T> {
+    if (method === "agents.capabilities" && params === undefined) {
+      if (this.inFlightCapabilities) return this.inFlightCapabilities as Promise<T>;
+      const flight = this.send(method, params, timeoutMs).finally(() => {
+        if (this.inFlightCapabilities === flight) this.inFlightCapabilities = null;
+      });
+      this.inFlightCapabilities = flight;
+      return flight as Promise<T>;
+    }
     return this.send(method, params, timeoutMs) as Promise<T>;
   }
 

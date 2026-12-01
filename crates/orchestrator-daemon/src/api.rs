@@ -173,6 +173,9 @@ pub(crate) struct DaemonApi {
     /// Cached Copilot capability detection keyed by executable identity, so a
     /// slow `copilot --version` probe does not flip Copilot to not launchable.
     copilot_detected: Mutex<Option<(Executable, AgentCapabilities)>>,
+    /// Cached OMP version-gate detection keyed by executable identity, so repeated
+    /// `agents.capabilities` calls do not re-spawn `omp --version`.
+    omp_detected: Mutex<Option<(Executable, String, AgentCapabilities)>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -492,6 +495,7 @@ impl DaemonApi {
             retention,
             usage_cache: Mutex::new(None),
             copilot_detected: Mutex::new(None),
+            omp_detected: Mutex::new(None),
         };
         api.reconcile_actions();
         Ok(api)
@@ -1706,6 +1710,17 @@ impl DaemonApi {
         });
         let limit = self.config.probe_timeout;
         let omp = self.config.resolved_omp();
+        let omp_executable = omp
+            .as_ref()
+            .and_then(|resolved| Executable::read(&resolved.program).ok());
+        let cached_omp = omp_executable.as_ref().and_then(|executable| {
+            self.omp_detected
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .filter(|(cached, _, _)| cached == executable)
+                .map(|(_, version, caps)| (version.clone(), caps.clone()))
+        });
         let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat, omp_chat, omp_probe) =
             runtime.block_on(async {
                 tokio::join!(
@@ -1722,7 +1737,13 @@ impl DaemonApi {
                     conversation_agent::check_chat_provider(&self.config, "claude-code"),
                     conversation_agent::check_chat_provider(&self.config, COPILOT_AGENT),
                     conversation_agent::check_chat_provider(&self.config, OMP_AGENT),
-                    probe_omp(omp.as_ref(), &self.config.data_dir, limit),
+                    async {
+                        if let Some(cached) = cached_omp {
+                            Ok(cached)
+                        } else {
+                            probe_omp(omp.as_ref(), &self.config.data_dir, limit).await
+                        }
+                    },
                 )
             });
         if let (Some(executable), Ok(caps)) = (copilot_executable, &copilot) {
@@ -1730,6 +1751,13 @@ impl DaemonApi {
                 .copilot_detected
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some((executable, caps.clone()));
+        }
+        if let (Some(executable), Ok((version, caps))) = (omp_executable, &omp_probe) {
+            *self
+                .omp_detected
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) =
+                Some((executable, version.clone(), caps.clone()));
         }
         let sign_in = self.config.copilot_sign_in.snapshot();
         Ok(json!([
