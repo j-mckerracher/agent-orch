@@ -65,9 +65,9 @@ describe("ModelPicker in a live chat", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const select = screen.getByRole("combobox", { name: "Provider" });
+    const select = screen.getByRole("combobox", { name: "Harness" });
     expect(within(select).getByRole("option", { name: "GitHub Copilot" })).toBeEnabled();
-    expect(within(select).getByRole("option", { name: "Pi (not launchable)" })).toBeDisabled();
+    expect(within(select).queryByRole("option", { name: /^Pi/ })).toBeNull();
     expect(within(select).getByRole("option", { name: "Codex" })).toBeEnabled();
     expect(select).toHaveValue("codex");
     expect(screen.getByText("Pi: the daemon cannot launch pi")).toBeInTheDocument();
@@ -86,7 +86,7 @@ describe("ModelPicker in a live chat", () => {
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     expect(screen.queryByText(/premium requests or AI credits/)).not.toBeInTheDocument();
-    const select = screen.getByRole("combobox", { name: "Provider" });
+    const select = screen.getByRole("combobox", { name: "Harness" });
     expect(select).toHaveValue("");
     await user.selectOptions(select, "github-copilot");
     await waitFor(() => expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "github-copilot" }));
@@ -104,7 +104,7 @@ describe("ModelPicker in a live chat", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const select = await screen.findByRole("combobox", { name: "Provider" });
+    const select = await screen.findByRole("combobox", { name: "Harness" });
     await waitFor(() => expect(within(select).getByRole("option", { name: "GitHub Copilot (not signed in)" })).toBeDisabled());
     expect(screen.getByText(/GitHub Copilot: Not signed in to GitHub Copilot/)).toBeInTheDocument();
     expect(select).toHaveValue("codex");
@@ -120,7 +120,7 @@ describe("ModelPicker in a live chat", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const select = await screen.findByRole("combobox", { name: "Provider" });
+    const select = await screen.findByRole("combobox", { name: "Harness" });
     await waitFor(() => expect(within(select).getByRole("option", { name: "GitHub Copilot (no Copilot seat)" })).toBeDisabled());
     expect(screen.getByText(/This GitHub account has no GitHub Copilot subscription/)).toBeInTheDocument();
   });
@@ -135,7 +135,7 @@ describe("ModelPicker in a live chat", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const select = await screen.findByRole("combobox", { name: "Provider" });
+    const select = await screen.findByRole("combobox", { name: "Harness" });
     await waitFor(() => expect(screen.getByText(/GitHub Copilot: Not confirmed yet/)).toBeInTheDocument());
     expect(within(select).getByRole("option", { name: "GitHub Copilot" })).toBeEnabled();
   });
@@ -149,7 +149,7 @@ describe("ModelPicker in a live chat", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const select = screen.getByRole("combobox", { name: "Provider" });
+    const select = screen.getByRole("combobox", { name: "Harness" });
     expect(within(select).getByRole("option", { name: "GitHub Copilot (not launchable)" })).toBeDisabled();
     expect(screen.getByText("GitHub Copilot: the copilot executable was not found")).toBeInTheDocument();
     expect(screen.queryByText(/not available for chat/)).not.toBeInTheDocument();
@@ -167,7 +167,7 @@ describe("ModelPicker in a live chat", () => {
     );
     expect(onChoiceChange).toHaveBeenLastCalledWith(null);
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "claude-code");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "claude-code");
     // The agent alone: the model and effort the picker shows as defaults are not part of the choice.
     await waitFor(() => expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "claude-code" }));
     await user.selectOptions(screen.getByRole("combobox", { name: "Model" }), "m1");
@@ -205,7 +205,7 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
     render(<ModelPicker catalog={catalog([provider("codex", "Codex"), provider("claude-code", "Claude Code")])} provenance={provenance} />);
     expect(window.localStorage.getItem(CHOICE_PREFERENCE_KEY)).toBeNull();
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "claude-code");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "claude-code");
     expect(savedValue()).toEqual({ agent: "claude-code" });
     await user.selectOptions(screen.getByRole("combobox", { name: "Model" }), "m1");
     expect(savedValue()).toEqual({ agent: "claude-code", model: "m1" });
@@ -223,7 +223,7 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
     );
     expect(screen.getByRole("button", { name: "Model settings: Claude Code · unavailable" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude-code");
+    expect(screen.getByRole("combobox", { name: "Harness" })).toHaveValue("claude-code");
     expect(screen.getByText(/Your choice is unavailable\. The claude executable was not found\./)).toBeInTheDocument();
     expect(onChoiceChange).toHaveBeenLastCalledWith(null);
     expect(savedValue()).toEqual({ agent: "claude-code", model: "m1" });
@@ -253,7 +253,7 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
     render(<ModelPicker catalog={catalog([provider("codex", "Codex")])} provenance={provenance} onChoiceChange={onChoiceChange} />);
     expect(screen.getByRole("button", { name: "Model settings: pi · unavailable" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("pi");
+    expect(screen.getByRole("combobox", { name: "Harness" })).toHaveValue("pi");
     expect(screen.getByRole("option", { name: "pi (saved)" })).toBeDisabled();
     expect(onChoiceChange).toHaveBeenLastCalledWith(null);
   });
@@ -366,7 +366,7 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
       render(<ModelPicker catalog={fixtureCatalog} provenance={fixture} onChoiceChange={onChoiceChange} />);
       expect(screen.getByRole("button", { name: /^Model settings: Codex/ })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-      await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "claude-code");
+      await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "claude-code");
       expect(setItem).not.toHaveBeenCalledWith(CHOICE_PREFERENCE_KEY, expect.anything());
       expect(savedValue()).toEqual({ agent: "claude-code" });
       expect(onChoiceChange.mock.calls.every(([choice]) => choice === null)).toBe(true);
@@ -393,7 +393,7 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
       );
       expect(screen.getByRole("button", { name: "Model settings: Codex · default model · default effort" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-      await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "claude-code");
+      await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "claude-code");
       expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "claude-code" });
     } finally {
       getItem.mockRestore();
@@ -404,21 +404,22 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
 
 describe("ModelPicker and OMP (DPES-1234)", () => {
   const save = (value: ModelChoice) => window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify(value));
-  /** OMP's models are `provider/model` ids, and each model lists its own efforts. */
+  /** OMP's models are `provider/model` ids, and each model lists its own efforts. `openai` is not one of the three table providers, so its model is never listed. */
   const omp = (): ModelProvider => ({
     ...provider("omp", "OMP"),
     models: {
       status: "ok",
       value: [
         { id: "anthropic/claude-sonnet", label: "Claude Sonnet", efforts: ["low", "high"], defaultEffort: "low" },
-        { id: "openai/gpt-x", label: "GPT X", efforts: ["medium"], defaultEffort: null },
+        { id: "openai-codex/gpt-x", label: "GPT X", efforts: ["medium"], defaultEffort: null },
+        { id: "openai/gpt-x", label: "GPT API", efforts: ["medium"], defaultEffort: null },
       ],
       ...observed,
     },
     efforts: { status: "unsupported", reason: "efforts are per model" },
   });
 
-  it("lists OMP after the legacy rows, and the default stays the first launchable legacy row", async () => {
+  it("lists the harnesses in the table's order, and the default stays the first launchable legacy row", async () => {
     const user = userEvent.setup();
     render(
       <ModelPicker
@@ -427,30 +428,32 @@ describe("ModelPicker and OMP (DPES-1234)", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const select = screen.getByRole("combobox", { name: "Provider" });
+    const select = screen.getByRole("combobox", { name: "Harness" });
     expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "Codex",
-      "Claude Code",
-      "GitHub Copilot",
       "OMP",
+      "Claude Code",
+      "Codex",
+      "GitHub Copilot",
     ]);
     expect(select).toHaveValue("codex");
     expect(screen.getByRole("button", { name: /^Model settings: Codex/ })).toBeInTheDocument();
   });
 
-  it("renders OMP's provider/model ids, and each model's own efforts", async () => {
+  it("lists only the chosen provider's OMP models, and each model's own efforts", async () => {
     const user = userEvent.setup();
     render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} />);
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "omp");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "omp");
     const model = screen.getByRole("combobox", { name: "Model" });
     expect(within(model).getByRole("option", { name: "Claude Sonnet" })).toHaveAttribute("value", "anthropic/claude-sonnet");
-    expect(within(model).getByRole("option", { name: "GPT X" })).toHaveAttribute("value", "openai/gpt-x");
+    expect(within(model).queryByRole("option", { name: "GPT X" })).toBeNull();
     await user.selectOptions(model, "anthropic/claude-sonnet");
     const effort = screen.getByRole("combobox", { name: "Effort" });
     await waitFor(() => expect(effort).toBeEnabled());
     expect(within(effort).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default effort", "low", "high"]);
-    await user.selectOptions(model, "openai/gpt-x");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "codex");
+    expect(model).toHaveValue("openai-codex/gpt-x");
+    expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default model", "GPT X"]);
     expect(within(effort).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default effort", "medium"]);
   });
 
@@ -484,7 +487,7 @@ describe("ModelPicker and OMP (DPES-1234)", () => {
     );
     expect(onChoiceChange).toHaveBeenLastCalledWith(null);
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    const select = screen.getByRole("combobox", { name: "Provider" });
+    const select = screen.getByRole("combobox", { name: "Harness" });
     expect(select).toHaveValue("");
     expect(within(select).getByRole("option", { name: "Codex (not launchable)" })).toBeDisabled();
     expect(within(select).getByRole("option", { name: "OMP" })).toBeEnabled();
@@ -492,6 +495,84 @@ describe("ModelPicker and OMP (DPES-1234)", () => {
     await user.selectOptions(select, "omp");
     await waitFor(() => expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "omp" }));
     expect(select).toHaveValue("omp");
+  });
+
+  it("defaults the OMP Provider to the first provider with models, and choosing another pins its first model", async () => {
+    const user = userEvent.setup();
+    const onChoiceChange = vi.fn<(choice: ModelChoice | null) => void>();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} onChoiceChange={onChoiceChange} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "omp");
+    const providerSelect = screen.getByRole("combobox", { name: "Provider" });
+    expect(providerSelect).toBeEnabled();
+    expect(providerSelect).toHaveValue("claude-code");
+    const model = screen.getByRole("combobox", { name: "Model" });
+    expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default model", "Claude Sonnet"]);
+    await user.selectOptions(providerSelect, "codex");
+    expect(providerSelect).toHaveValue("codex");
+    expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default model", "GPT X"]);
+    await waitFor(() => expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "omp", model: "openai-codex/gpt-x" }));
+  });
+
+  it("shows a native harness as its own disabled Provider", async () => {
+    const user = userEvent.setup();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), provider("claude-code", "Claude Code")])} provenance={provenance} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "claude-code");
+    const providerSelect = screen.getByRole("combobox", { name: "Provider" });
+    expect(providerSelect).toBeDisabled();
+    expect(providerSelect).toHaveDisplayValue("Claude Code");
+  });
+
+  it("never offers OMP as a Provider", async () => {
+    const user = userEvent.setup();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "omp");
+    const providerSelect = screen.getByRole("combobox", { name: "Provider" });
+    expect(within(providerSelect).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Claude Code",
+      "Codex",
+      "GitHub Copilot (not signed in)",
+    ]);
+  });
+
+  it("lists in the OMP sign-in panel only the login provider of the chosen Provider", async () => {
+    const user = userEvent.setup();
+    const checkSignIn = vi.fn().mockResolvedValue({
+      providers: [
+        { id: "anthropic", name: "Anthropic", available: true, authenticated: false },
+        { id: "openai-codex", name: "OpenAI Codex", available: true, authenticated: false },
+      ],
+    });
+    render(
+      <ModelPicker
+        catalog={catalog([provider("codex", "Codex"), omp()])}
+        provenance={provenance}
+        ompSignIn={{ checkSignIn, loginProvider: vi.fn() }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "omp");
+    expect(await screen.findByText("Anthropic: not signed in")).toBeInTheDocument();
+    expect(screen.queryByText(/OpenAI Codex/)).toBeNull();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "codex");
+    expect(await screen.findByText("OpenAI Codex: not signed in")).toBeInTheDocument();
+    expect(screen.queryByText(/Anthropic/)).toBeNull();
+  });
+
+  it("keeps a saved OMP model from a provider the picker does not list visible as saved, and sends it", async () => {
+    const user = userEvent.setup();
+    save({ agent: "omp", model: "openai/gpt-x" });
+    const onChoiceChange = vi.fn<(choice: ModelChoice | null) => void>();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} onChoiceChange={onChoiceChange} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude-code");
+    const model = screen.getByRole("combobox", { name: "Model" });
+    expect(model).toHaveValue("openai/gpt-x");
+    expect(within(model).getByRole("option", { name: "openai/gpt-x (saved)" })).toBeDisabled();
+    expect(within(model).queryByRole("option", { name: "GPT API" })).toBeNull();
+    expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "omp", model: "openai/gpt-x" });
   });
 });
 
@@ -517,7 +598,7 @@ describe("ModelPicker and chat modes", () => {
     await user.click(screen.getByRole("button", { name: "Retry compatibility check" }));
     expect(onRetry).toHaveBeenCalledOnce();
     rerender(picker(["standard"]));
-    expect(screen.getByRole("option", { name: "GitHub Copilot" })).toBeEnabled();
+    expect(within(screen.getByRole("combobox", { name: "Harness" })).getByRole("option", { name: "GitHub Copilot" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Retry compatibility check" })).not.toBeInTheDocument();
   });
 
@@ -601,7 +682,7 @@ describe("ModelPicker and chat modes", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "omp");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "omp");
     expect(await screen.findByText(/Anthropic: not signed in/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => {

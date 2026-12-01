@@ -11,6 +11,7 @@ import type {
   SurfaceResult,
 } from "../../../sources/surfaces/types";
 import type { CopilotSignInRecord, CopilotSignInState, LoginProviderStatus } from "../../../daemon/types";
+import { agentDisplayName } from "../../../daemon/agentDisplayNames";
 import type { SurfaceState } from "../../services";
 import { formatAge } from "../../shell/ResourceStrip";
 import { Badge, Button, Disclosure } from "../../theme";
@@ -28,6 +29,14 @@ const RETRY_MS = 2000;
 const MAX_AUTO_RETRIES = 15;
 const COLD_REASONS = new Set(["agent_state_unknown", "models_unknown", "effort_unknown"]);
 const COPILOT = "github-copilot";
+/** The harnesses the Harness select lists, in order. A harness outside this list is listed only while it is chosen or the default. */
+const HARNESSES = ["omp", "claude-code", "codex", "github-copilot"];
+/** The providers an OMP harness runs. OMP model ids start with a provider's `omp` prefix, as in `anthropic/claude-sonnet`. */
+const PROVIDERS = [
+  { id: "claude-code", omp: "anthropic" },
+  { id: "codex", omp: "openai-codex" },
+  { id: "github-copilot", omp: "github-copilot" },
+] as const;
 /** Shown once, under the provider list, while Copilot is the chosen provider. A Copilot message is billed to the user's seat. */
 const COPILOT_COST_NOTE = "A Copilot message uses premium requests or AI credits on your Copilot seat.";
 /** What the picker says for a Copilot sign-in state the record gives no reason for. */
@@ -212,6 +221,8 @@ export function ModelPicker({
   const [retries, setRetries] = useState(0);
   const [signIn, setSignIn] = useState<CopilotSignInRecord | null>(null);
   const [ompProviders, setOmpProviders] = useState<LoginProviderStatus[]>([]);
+  // The OMP provider the Provider select shows when the choice names no model to tell it.
+  const [ompProviderId, setOmpProviderId] = useState<string | null>(null);
   // A manual check the person asked for; its result is shown until it clears itself.
   const [asked, setAsked] = useState(false);
 
@@ -232,6 +243,21 @@ export function ModelPicker({
   const effort = pinned?.effort ?? null;
   // No model chosen is the default model: no `--model` is given, so the agent's own choice applies.
   const model = models.find((item) => item.id === modelId);
+  const ompHarness = provider?.id === "omp";
+  // The OMP provider the pinned model belongs to, else the one chosen last, else the first with models.
+  const hasOmpModels = (entry: { readonly omp: string }) => models.some((item) => item.id.startsWith(`${entry.omp}/`));
+  const ompEntry =
+    PROVIDERS.find((entry) => entry.omp === pinned?.model?.split("/")[0]) ??
+    PROVIDERS.find((entry) => entry.id === ompProviderId) ??
+    PROVIDERS.find(hasOmpModels) ??
+    PROVIDERS[0];
+  // Under OMP the Model select lists the chosen provider's models; a pinned model outside them stays shown as saved.
+  const listed = ompHarness ? models.filter((item) => item.id.startsWith(`${ompEntry.omp}/`)) : models;
+  // The table's harnesses in order, then the shown agent when the table does not name it, so it stays visible.
+  const harnessOptions = [
+    ...HARNESSES.flatMap((id) => providers.filter((item) => item.id === id)),
+    ...(provider !== undefined && !HARNESSES.includes(provider.id) ? [provider] : []),
+  ];
   const efforts = live ? effortsFor(provider, model) : provider?.efforts.status === "ok" ? provider.efforts.value : [];
   let chosenEffort: string | null;
   if (live) {
@@ -445,6 +471,15 @@ export function ModelPicker({
     if (live) clearSavedChoice();
   };
 
+  // Choosing an OMP provider pins its first model, or the agent alone when the provider lists none yet.
+  const chooseOmpProvider = (id: string) => {
+    const entry = PROVIDERS.find((item) => item.id === id);
+    if (entry === undefined) return;
+    setOmpProviderId(entry.id);
+    const first = models.find((item) => item.id.startsWith(`${entry.omp}/`));
+    pin({ agent: "omp", ...(first ? { model: first.id } : {}) });
+  };
+
   return (
     <div
       ref={popover.rootRef}
@@ -488,7 +523,7 @@ export function ModelPicker({
           </p>
         )}
         <label className="ws-field">
-          Provider
+          Harness
           <select
             value={provider?.id ?? missingAgent ?? ""}
             disabled={providerLocked}
@@ -496,14 +531,14 @@ export function ModelPicker({
             onChange={(event) => pin({ agent: event.target.value })}
           >
             {provider === undefined && missingAgent === null && (
-              <option value="">{providerLocked ? noProviderLabel : "Choose a provider"}</option>
+              <option value="">{providerLocked ? noProviderLabel : "Choose a harness"}</option>
             )}
             {missingAgent !== null && (
               <option value={missingAgent} disabled>
                 {`${missingAgent} (saved)`}
               </option>
             )}
-            {providers.map((item) => {
+            {harnessOptions.map((item) => {
               const block = blockOf(item, signIn, modeIdsOf(item));
               return (
                 <option key={item.id} value={item.id} disabled={block !== null}>
@@ -512,6 +547,27 @@ export function ModelPicker({
                 </option>
               );
             })}
+          </select>
+        </label>
+        <label className="ws-field">
+          Provider
+          <select
+            value={ompHarness ? ompEntry.id : (provider?.id ?? "")}
+            disabled={!ompHarness}
+            onChange={(event) => chooseOmpProvider(event.target.value)}
+          >
+            {ompHarness || (provider !== undefined && PROVIDERS.some((entry) => entry.id === provider.id)) ? (
+              PROVIDERS.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {agentDisplayName(entry.id)}
+                  {ompHarness && !hasOmpModels(entry) ? " (not signed in)" : ""}
+                </option>
+              ))
+            ) : (
+              <option value={provider?.id ?? ""}>
+                {provider === undefined ? "Not available" : agentDisplayName(provider.id)}
+              </option>
+            )}
           </select>
         </label>
         {providerNotes.map((note) => (
@@ -545,20 +601,26 @@ export function ModelPicker({
           Model
           <select
             value={model?.id ?? unavailableModel ?? ""}
-            disabled={lock || models.length === 0}
+            disabled={lock || listed.length === 0}
             aria-describedby={describedBy(modelHelpText ? modelHelpId : null, noteId)}
             onChange={(event) => {
               if (shownAgent !== undefined) {
+                if (ompHarness) setOmpProviderId(ompEntry.id);
                 pin({ agent: shownAgent, ...(event.target.value === "" ? {} : { model: event.target.value }) });
               }
             }}
           >
             {provider === undefined ? <option value="">Not available</option> : <option value="">{DEFAULT_MODEL}</option>}
-            {models.map((item) => (
+            {listed.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.label}
               </option>
             ))}
+            {model !== undefined && !listed.includes(model) && (
+              <option value={model.id} disabled>
+                {`${model.id} (saved)`}
+              </option>
+            )}
             {unavailableModel !== null && (
               <option value={unavailableModel} disabled>
                 {`${unavailableModel} (saved)`}
@@ -579,6 +641,7 @@ export function ModelPicker({
             aria-describedby={describedBy(effortHelpText ? effortHelpId : null, noteId)}
             onChange={(event) => {
               if (shownAgent !== undefined) {
+                if (ompHarness) setOmpProviderId(ompEntry.id);
                 pin({
                   agent: shownAgent,
                   ...(modelId === null ? {} : { model: modelId }),
@@ -626,7 +689,8 @@ export function ModelPicker({
         )}
         {provider?.id === "omp" && ompCheckSignIn && ompLoginProvider && (
           <ProviderSignInCheck
-            providers={ompProviders}
+            key={ompEntry.id}
+            providers={ompProviders.filter((item) => item.id === ompEntry.omp)}
             onRefresh={async () => {
               const response = await ompCheckSignIn();
               const hadNewAuth = response.providers.some(

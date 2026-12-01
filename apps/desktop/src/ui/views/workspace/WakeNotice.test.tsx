@@ -37,7 +37,7 @@ describe("WakeNotice", () => {
 
   it("wake_notice_names_the_agent_and_version_that_ran_a_known_update", () => {
     render(<WakeLines text="Task t-2 failed." at="2026-11-16T10:00:00Z" runtime={{ name: "claude-code", version: "2.1.311" }} />);
-    expect(screen.getByText("Update, not a reply to you · Claude Code (retired) 2.1.311")).toBeInTheDocument();
+    expect(screen.getByText("Update, not a reply to you · Claude Code 2.1.311")).toBeInTheDocument();
     expect(screen.queryByText("Update, not a reply to you")).not.toBeInTheDocument();
   });
 

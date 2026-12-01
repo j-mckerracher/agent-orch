@@ -72,7 +72,7 @@ describe("live model catalog", () => {
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     const copilot = result.data.providers.find((item) => item.id === "github-copilot");
-    expect(copilot?.name).toBe("GitHub Copilot (retired)");
+    expect(copilot?.name).toBe("GitHub Copilot");
     expect(copilot?.modelSelection).toBe("supported");
     expect(copilot?.models.status).toBe("ok");
     if (copilot?.models.status !== "ok") return;

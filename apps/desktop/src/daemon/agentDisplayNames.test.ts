@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { TASK_AGENT_IDS, agentDisplayName } from "./agentDisplayNames";
 
 describe("agentDisplayName (DPES-1105)", () => {
-  it("labels omp and marks retired legacy agent ids", () => {
+  it("labels omp, and keeps the retired label on pi only", () => {
     expect(agentDisplayName("omp")).toBe("OMP");
-    expect(agentDisplayName("codex")).toBe("Codex (retired)");
-    expect(agentDisplayName("claude-code")).toBe("Claude Code (retired)");
-    expect(agentDisplayName("github-copilot")).toBe("GitHub Copilot (retired)");
+    expect(agentDisplayName("codex")).toBe("Codex");
+    expect(agentDisplayName("claude-code")).toBe("Claude Code");
+    expect(agentDisplayName("github-copilot")).toBe("GitHub Copilot");
     expect(agentDisplayName("pi")).toBe("Pi (retired)");
   });
 

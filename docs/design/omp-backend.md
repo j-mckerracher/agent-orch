@@ -246,4 +246,4 @@ Applies to:
 - `TASK_AGENTS` (`orchestrator_action.rs`)
 - `AGENT_ORCH_CONVERSATION_*` environment variables
 
-Historical rows (`tasks.contract_json.agent`, `sessions.adapter`, `conversation_turns`) are not rewritten. Resuming a session whose `sessions.adapter` is a legacy backend returns a clear refusal from `resume_refusal`. Desktop UI `agentDisplayNames.ts` labels legacy ids with `(retired)`.
+Historical rows (`tasks.contract_json.agent`, `sessions.adapter`, `conversation_turns`) are not rewritten. Resuming a session whose `sessions.adapter` is a legacy backend returns a clear refusal from `resume_refusal`. Desktop UI `agentDisplayNames.ts` marks only the legacy `pi` id with `(retired)`; the other legacy ids show their plain names.

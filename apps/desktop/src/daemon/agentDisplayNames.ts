@@ -8,9 +8,9 @@
  */
 const AGENT_DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["omp", "OMP"],
-  ["codex", "Codex (retired)"],
-  ["claude-code", "Claude Code (retired)"],
-  ["github-copilot", "GitHub Copilot (retired)"],
+  ["codex", "Codex"],
+  ["claude-code", "Claude Code"],
+  ["github-copilot", "GitHub Copilot"],
   ["pi", "Pi (retired)"],
 ]);
 

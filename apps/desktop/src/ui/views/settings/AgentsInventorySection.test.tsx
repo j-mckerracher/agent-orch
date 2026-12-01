@@ -66,7 +66,7 @@ describe("Settings > Agents inventory", () => {
     const codex = within(table).getByRole("row", { name: /Codex/ });
     expect(within(codex).getByText("Installed and launchable")).toBeInTheDocument();
     expect(within(codex).getByText("installed: yes; launchable: yes")).toBeInTheDocument();
-    const capabilities = within(codex).getByRole("list", { name: "Codex (retired) capabilities" });
+    const capabilities = within(codex).getByRole("list", { name: "Codex capabilities" });
     for (const flag of ["Streaming: Yes", "Interactive input: No", "Session resumption: Yes", "Model selection: No"]) {
       expect(within(capabilities).getByText(flag)).toBeInTheDocument();
     }
