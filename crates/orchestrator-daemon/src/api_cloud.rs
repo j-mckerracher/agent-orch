@@ -1662,10 +1662,14 @@ fn rotate_request_uuid(
 /// The `owner/name` of the project repository's `origin` remote (DPES-882 decision 002-1). A repository
 /// with no origin, or an origin the parser refuses, is a permanent refusal.
 fn origin_repository_of(root: &Path) -> Result<String, &'static str> {
-    let output = std::process::Command::new("git")
+    let mut command = std::process::Command::new("git");
+    command
         .arg("-C")
         .arg(root)
-        .args(["remote", "get-url", "origin"])
+        .args(["remote", "get-url", "origin"]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command
         .output()
         .map_err(|_| "the project repository could not be read")?;
     if !output.status.success() {

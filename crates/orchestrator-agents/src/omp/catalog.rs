@@ -242,6 +242,8 @@ pub async fn probe_omp_models(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     let output = tokio::time::timeout(timeout, cmd.output())
         .await
         .ok()?

@@ -148,11 +148,13 @@ pub(crate) fn pull_request_base_for(store: &SqliteStore, project_id: &str) -> Op
 /// Reads `refs/remotes/origin/HEAD` locally (no network I/O) and returns the short branch name.
 fn local_origin_default_branch(project_id: &str) -> Option<String> {
     let repo = Repository::new(Path::new(project_id)).ok()?;
-    let output = std::process::Command::new("git")
+    let mut command = std::process::Command::new("git");
+    command
         .current_dir(repo.path())
-        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
-        .output()
-        .ok()?;
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }
