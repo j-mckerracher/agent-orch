@@ -3,10 +3,11 @@
 // In a GUI-subsystem Windows app (`windows_subsystem = "windows"`), every spawned console child
 // process allocates a visible terminal window unless it sets `CREATE_NO_WINDOW` (0x0800_0000) or
 // `DETACHED_PROCESS` via `CommandExt::creation_flags`, or routes through `run_bounded` (which sets
-// `CREATE_NO_WINDOW` centrally).
+// `CREATE_NO_WINDOW` centrally) or `detach`.
 //
 // This test scans every non-test Rust source file under `crates/` and `apps/desktop/src-tauri/`
-// and fails if any non-test `Command::new` call lacks a Windows console-suppression mechanism.
+// and fails if any non-test `Command::new` call lacks a Windows console-suppression mechanism
+// bound to that specific command before it is executed.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -23,8 +24,12 @@ const SCAN_ROOTS = [
 // `tokio::process::Command::new(`.
 const COMMAND_NEW_RE = /\b(?:Process)?Command::new\s*\(/;
 
-// Mechanisms that suppress a Windows console window on the constructed command.
-const SUPPRESSION_RE = /\b(?:creation_flags|run_bounded|detach)\s*\(/;
+// Extracts the variable name when bound as `let [mut] <name> = ...Command::new(`.
+const COMMAND_BINDING_RE = /\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*[^;]*\b(?:Process)?Command::new\s*\(/;
+
+// Flags known to suppress a Windows console window.
+const SUPPRESSING_FLAG_RE =
+  /\b(?:0x0*800_?0000|CREATE_NO_WINDOW|DETACHED_PROCESS|PROCESS_CREATION_FLAGS)\b/;
 
 // `#[cfg(unix)]`, `#[cfg(target_os = "macos")]`, or `#[cfg(all(..., unix, ...))]` do not compile on Windows.
 const NON_WINDOWS_CFG_RE =
@@ -33,6 +38,7 @@ const NON_WINDOWS_CFG_RE =
 // Test-only files or inline `#[cfg(test)]` sections are excluded.
 const TEST_FILE_RE = /(?:^|\/)(?:tests\/|.*_tests\.rs$|test_support\.rs$)/;
 const CFG_TEST_RE = /^\s*#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]/;
+
 function walkRsFiles(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
@@ -96,14 +102,42 @@ function braceDelta(code) {
   return delta;
 }
 
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Returns true if `expr` applies a console-suppressing `creation_flags`, `run_bounded`, or `detach`
+// specifically to `varName` (or directly on a chained expression when `varName` is null).
+function suppressesCommand(text, varName) {
+  if (varName) {
+    const v = escapeRegExp(varName);
+    const helperRe = new RegExp(`\\b(?:run_bounded|detach)\\s*\\(\\s*&mut\\s+${v}\\b`);
+    if (helperRe.test(text)) return true;
+
+    const methodRe = new RegExp(`\\b${v}\\s*\\.\\s*creation_flags\\s*\\(([^)]*)\\)`);
+    const methodMatch = methodRe.exec(text);
+    if (methodMatch && SUPPRESSING_FLAG_RE.test(methodMatch[1])) return true;
+
+    const extRe = new RegExp(`\\bcreation_flags\\s*\\(\\s*&mut\\s+${v}\\s*,([^)]*)\\)`);
+    const extMatch = extRe.exec(text);
+    if (extMatch && SUPPRESSING_FLAG_RE.test(extMatch[1])) return true;
+
+    return false;
+  }
+
+  // Anonymous chained `Command::new(...).creation_flags(0x0800_0000).output()`.
+  const chainedRe = /\.\s*creation_flags\s*\(([^)]*)\)/;
+  const chainedMatch = chainedRe.exec(text);
+  return Boolean(chainedMatch && SUPPRESSING_FLAG_RE.test(chainedMatch[1]));
+}
+
 // Returns the line numbers (1-based) of non-test, Windows-compiled `Command::new(` calls that
-// do not apply `creation_flags`, `run_bounded`, or `detach` within their enclosing function/block.
+// do not apply console-suppressing flags to that specific command before it executes.
 export function findUnprotectedCommandSpawns(source) {
   const lines = source.split(/\r?\n/);
   const violations = [];
 
   let depth = 0;
-  // Stack of `{ kind: "skip", targetDepth }` for `#[cfg(test)]` or non-Windows `#[cfg(...)]` blocks.
   let pendingSkip = false;
   let skipUntilDepth = null;
 
@@ -130,22 +164,54 @@ export function findUnprotectedCommandSpawns(source) {
 
     const inSkipped = skipUntilDepth !== null;
     if (!inSkipped && COMMAND_NEW_RE.test(code)) {
-      // Scan forward until the end of the enclosing block (depth drops below current depth) or
-      // at most 45 lines to see if the command receives Windows console suppression.
+      const binding = COMMAND_BINDING_RE.exec(code);
+      const varName = binding ? binding[1] : null;
+      const execRe = varName
+        ? new RegExp(`\\b${escapeRegExp(varName)}\\s*\\.\\s*(?:spawn|output|status)\\s*\\(`)
+        : /\.\s*(?:spawn|output|status)\s*\(/;
+
       const windowEnd = Math.min(lines.length, i + 45);
       let scanDepth = depth + delta;
       let protectedCall = false;
+      let chunk = "";
+
       for (let j = i; j < windowEnd; j++) {
         const scanCode = stripLineComment(lines[j]);
-        if (SUPPRESSION_RE.test(scanCode)) {
+
+        // Stop scanning if another `Command::new` starts after line `i` so a later command
+        // cannot mask an unprotected earlier one.
+        if (j > i && COMMAND_NEW_RE.test(scanCode)) {
+          break;
+        }
+
+        // If execution happens on this line, only suppression appearing BEFORE the execution
+        // call on the same line counts.
+        const execMatch = execRe.exec(scanCode);
+        if (execMatch) {
+          const beforeExec = `${chunk}\n${scanCode.slice(0, execMatch.index)}`;
+          if (suppressesCommand(beforeExec, varName)) {
+            protectedCall = true;
+          }
+          break;
+        }
+
+        chunk = chunk ? `${chunk}\n${scanCode}` : scanCode;
+        if (suppressesCommand(chunk, varName)) {
           protectedCall = true;
           break;
         }
+
+        // Anonymous command chain ends at the first `;`.
+        if (!varName && scanCode.includes(";")) {
+          break;
+        }
+
         if (j > i) {
           scanDepth += braceDelta(scanCode);
           if (scanDepth < depth) break;
         }
       }
+
       if (!protectedCall) {
         violations.push({ line: i + 1, text: raw.trim() });
       }
@@ -160,10 +226,29 @@ export function findUnprotectedCommandSpawns(source) {
   return violations;
 }
 
-test("findUnprotectedCommandSpawns catches bare Command::new and accepts protected or non-Windows ones", () => {
+test("findUnprotectedCommandSpawns catches bare, wrong-flag, adjacent, and late-flag commands", () => {
   const sample = `
-fn bad() {
+fn bad_anonymous() {
     let _ = std::process::Command::new("git").arg("status").output();
+}
+fn bad_wrong_flag() {
+    let mut cmd = std::process::Command::new("git");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0000_0200);
+    let _ = cmd.output();
+}
+fn bad_adjacent() {
+    let _ = std::process::Command::new("git").arg("status").output();
+    let mut second = std::process::Command::new("git");
+    #[cfg(windows)]
+    second.creation_flags(0x0800_0000);
+    let _ = second.output();
+}
+fn bad_late_flag() {
+    let mut cmd = std::process::Command::new("git");
+    let _ = cmd.spawn();
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
 }
 fn good_flags() {
     let mut cmd = std::process::Command::new("git");
@@ -189,8 +274,8 @@ mod tests {
   const hits = findUnprotectedCommandSpawns(sample);
   assert.deepEqual(
     hits.map((h) => h.line),
-    [3],
-    `expected only line 3 to be flagged, got ${JSON.stringify(hits)}`,
+    [3, 6, 12, 19],
+    `expected lines 3, 6, 12, 19 to be flagged, got ${JSON.stringify(hits)}`,
   );
 });
 
