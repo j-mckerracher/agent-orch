@@ -224,7 +224,7 @@ fn claim_from_row(row: &SqliteRow) -> Result<PullRequestClaim, StoreError> {
 }
 
 /// Whether the task's last journaled wait is the pull request one.
-async fn waits_for_pull_request(
+pub(crate) async fn waits_for_pull_request(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
 ) -> Result<bool, StoreError> {
