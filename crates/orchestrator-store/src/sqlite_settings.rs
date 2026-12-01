@@ -187,6 +187,10 @@ pub struct SupervisionSettings {
     pub min_interval_secs: u32,
     /// 5 to 1440.
     pub attempt_wall_minutes: u32,
+    /// 1 to 1440. The global heartbeat's wait while anything is open (DPES-1108 Section D).
+    pub open_work_check_minutes: u32,
+    /// 1 to 1440. The global heartbeat's wait while nothing is open.
+    pub idle_check_minutes: u32,
 }
 
 impl OrchestratorSettings {
@@ -240,6 +244,8 @@ pub struct SupervisionPatch {
     pub base_interval_secs: Option<u32>,
     pub min_interval_secs: Option<u32>,
     pub attempt_wall_minutes: Option<u32>,
+    pub open_work_check_minutes: Option<u32>,
+    pub idle_check_minutes: Option<u32>,
 }
 
 /// `None` leaves a field alone. For each limit, `Some(None)` sets NULL (no cap).
@@ -319,7 +325,7 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     orchestrator_rules, unattended_pr_tasks, unattended_full_permission, \
     default_task_permission, max_concurrent_workers, max_workers_per_project, \
     auto_create_pull_requests, work_paused, question_stance, pr_resume_max_per_check, \
-    pr_resume_max_per_pr";
+    pr_resume_max_per_pr, open_work_check_minutes, idle_check_minutes";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -436,6 +442,22 @@ impl SqliteStore {
                     ));
                 }
                 named.push(("attempt_wall_minutes", Bound::Integer(i64::from(minutes))));
+            }
+            for (column, minutes) in [
+                (
+                    "open_work_check_minutes",
+                    supervision.open_work_check_minutes,
+                ),
+                ("idle_check_minutes", supervision.idle_check_minutes),
+            ] {
+                if let Some(minutes) = minutes {
+                    if !(1..=1440).contains(&minutes) {
+                        return Err(invalid_input(
+                            "the check interval must be from 1 to 1440 minutes",
+                        ));
+                    }
+                    named.push((column, Bound::Integer(i64::from(minutes))));
+                }
             }
 
             let limits = patch.wake_limits;
@@ -724,6 +746,8 @@ pub(crate) async fn read_settings(
         base_interval_secs: small("base_interval_secs")?,
         min_interval_secs: small("min_interval_secs")?,
         attempt_wall_minutes: small("attempt_wall_minutes")?,
+        open_work_check_minutes: small("open_work_check_minutes")?,
+        idle_check_minutes: small("idle_check_minutes")?,
     };
     IntervalPolicy::new(
         Duration::from_secs(u64::from(supervision.base_interval_secs)),
@@ -1050,6 +1074,40 @@ mod tests {
         assert_eq!(
             (after.pr_resume_max_per_check, after.pr_resume_max_per_pr),
             (5, 20)
+        );
+    }
+
+    #[test]
+    fn the_heartbeat_intervals_default_to_fifteen_and_sixty_minutes_and_take_one_to_1440() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let before = store.orchestrator_settings().unwrap().supervision;
+        assert_eq!(
+            (before.open_work_check_minutes, before.idle_check_minutes),
+            (15, 60)
+        );
+
+        let set = |open_work: u32, idle: u32| SettingsPatch {
+            supervision: SupervisionPatch {
+                open_work_check_minutes: Some(open_work),
+                idle_check_minutes: Some(idle),
+                ..SupervisionPatch::default()
+            },
+            ..SettingsPatch::default()
+        };
+        for (open_work, idle) in [(0, 60), (15, 1441)] {
+            let error = store
+                .update_orchestrator_settings(&set(open_work, idle))
+                .unwrap_err();
+            assert!(is_invalid_input(&error), "{open_work} {idle}");
+        }
+        let after = store
+            .update_orchestrator_settings(&set(5, 1440))
+            .unwrap()
+            .supervision;
+        assert_eq!(
+            (after.open_work_check_minutes, after.idle_check_minutes),
+            (5, 1440)
         );
     }
 }

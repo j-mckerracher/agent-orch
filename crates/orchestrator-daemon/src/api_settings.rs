@@ -266,6 +266,7 @@ impl SupervisionParams {
             base_interval_secs: self.base_interval_secs,
             min_interval_secs: self.min_interval_secs,
             attempt_wall_minutes: self.attempt_wall_minutes,
+            ..Default::default()
         }
     }
 

@@ -97,6 +97,9 @@ pub(crate) struct WakeBrief {
     /// Every claimed record is a heartbeat (a work check or a daemon start), so the model is
     /// offered the quiet token. A batch with an outcome is always answered in words.
     pub may_be_quiet: bool,
+    /// The open items a global check is shown, one line each, oldest first. Empty for every other
+    /// turn. They are read when the turn starts, so the model acts on the state it is shown.
+    pub open_items: Vec<String>,
 }
 
 /// The one block of agent text a turn is handed, inside its delimiters: a scout report's relay

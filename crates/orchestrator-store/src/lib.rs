@@ -148,7 +148,9 @@ pub use sqlite_settings::{
     AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings, OrchestratorSettings,
     SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch, WorkerLimits,
 };
-pub use sqlite_supervision::{RunningAttempt, ScopeLoad, TaskWakeFacts};
+pub use sqlite_supervision::{
+    GlobalOpenItem, OpenItemKind, RunningAttempt, ScopeLoad, TaskWakeFacts,
+};
 pub use sqlite_turn_links::{PullRequestLink, MAX_TURN_LINKS};
 pub use sqlite_wake::{
     NewWakeRecord, Settle, SkipReason, StaleProposal, WakeFailure, WakeKind, WakeOutcome,
