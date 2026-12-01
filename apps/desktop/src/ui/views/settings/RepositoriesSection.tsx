@@ -12,7 +12,7 @@ function isAbsolutePath(path: string): boolean {
 }
 
 export function RepositoriesSection() {
-  const { data, drafts } = useServices();
+  const { data, drafts, router } = useServices();
   const { projects } = useStore(data);
   const { registerPath } = useStore(drafts);
   const gate = useGate();
@@ -209,6 +209,18 @@ export function RepositoriesSection() {
                 }}
               >
                 <strong>{basename(row.id)}</strong> <code>{row.id}</code>
+                <Button
+                  aria-label={`Open project: ${basename(row.id)}`}
+                  onClick={() => router.navigate({ name: "project", projectId: row.id })}
+                >
+                  Open
+                </Button>
+                <Button
+                  aria-label={`Project defaults: ${basename(row.id)}`}
+                  onClick={() => router.navigate({ name: "defaults", projectId: row.id })}
+                >
+                  Defaults
+                </Button>
                 <Button
                   variant="danger"
                   aria-label={`Delete repository: ${basename(row.id)}`}

@@ -332,6 +332,24 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(screen.queryByText(/does not create tasks or approvals/)).toBeNull();
   });
 
+  it("links a project coordinator's header to that project's defaults", async () => {
+    const services = track(build({ fake: liveDaemon() }));
+    const { user } = await mountView(services);
+    const link = await screen.findByRole("link", { name: "Project settings" });
+    expect(link).toHaveAttribute("href", `#/project/${encodeURIComponent(ALPHA)}/defaults`);
+    await user.click(link);
+    expect(services.router.getSnapshot()).toEqual({ name: "defaults", projectId: ALPHA });
+  });
+
+  it("shows no project settings link for the Global orchestrator", async () => {
+    const services = track(build({ fake: liveDaemon() }));
+    const { user } = await mountView(services);
+    await screen.findByRole("link", { name: "Project settings" });
+    await pickTarget(user, /Global orchestrator/);
+    await screen.findByRole("textbox", { name: "Message Global orchestrator" });
+    expect(screen.queryByRole("link", { name: "Project settings" })).toBeNull();
+  });
+
   it("sends to the project conversation runtime with an idempotency key and shows its reply", async () => {
     const fake = liveDaemon();
     stubConversation(fake, "completed");
@@ -1029,6 +1047,14 @@ describe("workspace view, fixture mode", () => {
     await screen.findAllByText(/SIMULATED/);
     expect(fake.calls.slice(before).filter((call) => /^(conversations|coordinator)\./.test(call.method) && call.method !== "coordinator.get")).toEqual([]);
     expect(fake.calls.slice(before).filter((call) => /fixture:/.test(JSON.stringify(call.params)))).toEqual([]);
+  });
+
+  it("shows no project settings link on a placeholder project coordinator", async () => {
+    const services = track(build());
+    const { user } = await mountView(services);
+    await pickTarget(user, /Auth hardening/);
+    await screen.findByRole("textbox", { name: /^Message Auth hardening/ });
+    expect(screen.queryByRole("link", { name: "Project settings" })).toBeNull();
   });
 
   it("defaults to the PLACEHOLDER Global conversation and simulates a send without any daemon", async () => {
