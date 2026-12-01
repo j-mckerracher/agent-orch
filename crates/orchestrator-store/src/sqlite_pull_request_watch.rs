@@ -16,9 +16,9 @@ use sqlx::{Row, Sqlite, Transaction};
 use crate::sqlite_conversations::corrupt;
 use crate::sqlite_ops::{bump_task_version, encode, validate_task_id};
 use crate::sqlite_pull_request_claims::waits_for_pull_request;
-use crate::sqlite_pull_requests::{pull_request_from_row, PullRequestRow, PULL_REQUEST_COLUMNS};
+use crate::sqlite_pull_requests::{PULL_REQUEST_COLUMNS, PullRequestRow, pull_request_from_row};
 use crate::sqlite_worker_status::{
-    insert_message, message_queued, waiting_attempt, MessageAuthor, WaitError,
+    MessageAuthor, WaitError, insert_message, message_queued, waiting_attempt,
 };
 use crate::{SqliteStore, StoreError};
 
@@ -78,19 +78,37 @@ impl SqliteStore {
         &self,
         limit: i64,
     ) -> Result<Vec<PullRequestRow>, StoreError> {
+        self.pull_requests_awaiting_events_after(0, "", limit)
+    }
+
+    /// Paginated `pull_requests_awaiting_events` starting strictly after
+    /// `(after_changed_ms, after_task_id)`, excluding archived projects so archived or unchanged
+    /// older rows cannot hide later waiting pull requests.
+    pub fn pull_requests_awaiting_events_after(
+        &self,
+        after_changed_ms: i64,
+        after_task_id: &str,
+        limit: i64,
+    ) -> Result<Vec<PullRequestRow>, StoreError> {
         let waiting = encode(&TaskState::Waiting)?;
+        let after_task_id = after_task_id.to_owned();
         self.call(move |pool| async move {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `PULL_REQUEST_COLUMNS` is a fixed list of column names; every value is bound.
                 "SELECT {PULL_REQUEST_COLUMNS} FROM pull_requests p \
                  WHERE p.adopted = 1 AND p.state = 'open' \
                    AND (SELECT t.state FROM tasks t WHERE t.id = p.task_id) = ? \
+                   AND NOT EXISTS (SELECT 1 FROM projects pr WHERE pr.id = p.project_id AND pr.archived_at IS NOT NULL) \
                    AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
-                        AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest') \
+                        AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
                         ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest' \
-                 ORDER BY p.changed_ms LIMIT ?"
+                   AND (p.changed_ms > ? OR (p.changed_ms = ? AND p.task_id > ?)) \
+                 ORDER BY p.changed_ms, p.task_id LIMIT ?"
             )))
             .bind(&waiting)
+            .bind(after_changed_ms)
+            .bind(after_changed_ms)
+            .bind(&after_task_id)
             .bind(limit)
             .fetch_all(&pool)
             .await?;
@@ -278,18 +296,20 @@ impl SqliteStore {
         let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            if awaiting_attempt(&mut transaction, &task_id)
-                .await?
-                .is_none()
-            {
+            let Some(attempt_id) = awaiting_attempt(&mut transaction, &task_id).await? else {
                 transaction.commit().await?;
                 return Ok(false);
-            }
-            sqlx::query("UPDATE pull_request_watch SET stopped_reason = ? WHERE task_id = ?")
-                .bind(&reason)
-                .bind(&task_id)
-                .execute(&mut *transaction)
-                .await?;
+            };
+            sqlx::query(
+                "INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason) \
+                 VALUES (?, ?, ?) \
+                 ON CONFLICT (task_id) DO UPDATE SET stopped_reason = excluded.stopped_reason",
+            )
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .bind(&reason)
+            .execute(&mut *transaction)
+            .await?;
             transaction.commit().await?;
             Ok(true)
         })

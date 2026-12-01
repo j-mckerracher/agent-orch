@@ -15,12 +15,12 @@ use orchestrator_ipc::RpcHandler;
 use orchestrator_store::{DecisionQuestion, ReplyKind, SessionWindow, SettingsPatch};
 use serde_json::json;
 
-use super::landing_tests::{now, view, Landing, NUMBER};
+use super::landing_tests::{Landing, NUMBER, now, view};
 use super::monitoring::rfc3339;
-use super::pr_adopt_tests::{harness, question_with_key, URL, WORKER_BRANCH};
+use super::pr_adopt_tests::{URL, WORKER_BRANCH, harness, question_with_key};
 use super::pr_watch::{
-    build_message, plain, plan, Cap, Observed, Plan, CANCEL_TASK, CAP_QUESTION_KEY, KEEP_GOING,
-    PR_WATCH_INTERVAL_MS, STOP_WATCHING,
+    CANCEL_TASK, CAP_QUESTION_KEY, Cap, KEEP_GOING, Observed, PR_WATCH_INTERVAL_MS, Plan,
+    STOP_WATCHING, build_message, plain, plan,
 };
 use orchestrator_store::Store;
 
@@ -115,7 +115,8 @@ fn deliver(l: &Landing, task: &str) {
         .into_iter()
         .map(|reply| reply.id)
         .collect();
-    let session = format!("{task}-s2");
+    let next = l.api.store.get(task).unwrap().sessions.len() + 1;
+    let session = format!("{task}-s{next}");
     let attempt = format!("{task}-attempt-1");
     l.api
         .store

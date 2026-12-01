@@ -22,20 +22,18 @@ use std::path::Path;
 use orchestrator_core::landing::PrState;
 use orchestrator_core::question::QuestionOption;
 use orchestrator_core::task::TaskState;
+use orchestrator_git::Repository;
 use orchestrator_git::branch_push::{self, delete_merged_branch, is_ancestor};
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
-use orchestrator_git::Repository;
-use orchestrator_store::{
-    DecisionQuestion, MessageAuthor, PullRequestClaim, PullRequestRow, Store,
-};
+use orchestrator_store::{DecisionQuestion, PullRequestClaim, PullRequestRow, Store};
 
+use super::DaemonApi;
 use super::idempotency;
-use super::landing::{lock, seen_of, trim, Watched};
+use super::landing::{Watched, lock, seen_of, trim};
 use super::landing_api::is_own_upstream;
 use super::pr_create::head_branch_ok;
-use super::pr_watch::{plain, Cap, CANCEL_TASK, CAP_QUESTION_KEY, KEEP_GOING, STOP_WATCHING};
+use super::pr_watch::{CANCEL_TASK, CAP_QUESTION_KEY, Cap, KEEP_GOING, STOP_WATCHING, plain};
 use super::wake_events::wait_note_digest;
-use super::DaemonApi;
 
 const LOG: &str = "pr_adopt";
 /// Claims one pass checks.
@@ -62,42 +60,66 @@ impl DaemonApi {
     /// [`MAX_CLAIMS_PER_PASS`] of them. A rate limit pauses the landing poller, as every GitHub caller's does.
     pub(super) fn adopt_pull_requests(&self, now_ms: u64) {
         self.end_waiting_pull_requests();
-        let claims = match self.store.claims_to_check(MAX_CLAIMS_PER_PASS) {
-            Ok(claims) => claims,
-            Err(_) => {
-                self.config.diagnostics.warn(LOG, "claims_read_failed", &[]);
-                return;
-            }
-        };
-        for claim in claims {
-            let key = claim_key(&claim);
-            let due = lock(&self.landing.schedule)
-                .claim_due
-                .get(&key)
-                .copied()
-                .unwrap_or(0);
-            if now_ms < due {
-                continue;
-            }
-            match self.check_claim(&claim, now_ms) {
-                Ok(Check::Adopted) => {}
-                Ok(Check::Refused(reason)) => self.refuse_claim(&claim, reason, now_ms),
-                Ok(Check::Pending) if claim_age_ms(&claim, now_ms) > PENDING_CLAIM_MS => {
-                    self.refuse_claim(&claim, "not_found", now_ms)
-                }
-                Ok(Check::Pending) => self.check_again(&key, now_ms),
-                Err(GitHubError::RateLimited) => {
-                    self.pause(now_ms);
+        if now_ms < lock(&self.landing.schedule).paused_until_ms {
+            return;
+        }
+        let mut checked = 0_i64;
+        let mut after_created_ms = 0_i64;
+        let mut after_url = String::new();
+        const PAGE: i64 = 25;
+        while checked < MAX_CLAIMS_PER_PASS {
+            let claims = match self
+                .store
+                .claims_to_check_after(after_created_ms, &after_url, PAGE)
+            {
+                Ok(claims) => claims,
+                Err(_) => {
+                    self.config.diagnostics.warn(LOG, "claims_read_failed", &[]);
                     return;
                 }
-                Err(error) => {
-                    self.config.diagnostics.warn(
-                        LOG,
-                        "claim_check_failed",
-                        &[("task", &claim.task_id), ("error", &error.to_string())],
-                    );
-                    self.check_again(&key, now_ms);
+            };
+            let full_page = i64::try_from(claims.len()).unwrap_or(0) == PAGE;
+            if let Some(last) = claims.last() {
+                after_created_ms = last.created_ms;
+                after_url = last.url.clone();
+            }
+            for claim in claims {
+                if checked >= MAX_CLAIMS_PER_PASS {
+                    break;
                 }
+                let key = claim_key(&claim);
+                let due = lock(&self.landing.schedule)
+                    .claim_due
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0);
+                if now_ms < due {
+                    continue;
+                }
+                checked += 1;
+                match self.check_claim(&claim, now_ms) {
+                    Ok(Check::Adopted) => {}
+                    Ok(Check::Refused(reason)) => self.refuse_claim(&claim, reason, now_ms),
+                    Ok(Check::Pending) if claim_age_ms(&claim, now_ms) > PENDING_CLAIM_MS => {
+                        self.refuse_claim(&claim, "not_found", now_ms)
+                    }
+                    Ok(Check::Pending) => self.check_again(&key, now_ms),
+                    Err(GitHubError::RateLimited) => {
+                        self.pause(now_ms);
+                        return;
+                    }
+                    Err(error) => {
+                        self.config.diagnostics.warn(
+                            LOG,
+                            "claim_check_failed",
+                            &[("task", &claim.task_id), ("error", &error.to_string())],
+                        );
+                        self.check_again(&key, now_ms);
+                    }
+                }
+            }
+            if !full_page {
+                break;
             }
         }
     }
@@ -247,6 +269,35 @@ impl DaemonApi {
     /// Ends a waiting task in success, returns its workspaces to the pool, and deletes the worker's
     /// branch when it still points at the merged head. Nothing is done unless the wait ends.
     fn merged_pull_request(&self, row: &PullRequestRow) {
+        // STRATEGY.md:31-39: never mark a task with a configured verification policy Succeeded
+        // when an unprotected PR merges with no passing checks recorded.
+        let needs_checks = self.store.get(&row.task_id).is_ok_and(|task| {
+            !matches!(
+                task.contract.verification,
+                orchestrator_core::contract::VerificationPolicy::None
+            )
+        });
+        if needs_checks
+            && (row.required_total == 0
+                || row.required_passed < row.required_total
+                || row.required_failed > 0)
+        {
+            let reason = format!(
+                "PR #{} merged without passing required verification checks (total={}, passed={}, failed={})",
+                row.number, row.required_total, row.required_passed, row.required_failed
+            );
+            if matches!(
+                self.store.close_pull_request_wait(&row.task_id, &reason),
+                Ok(true)
+            ) {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "pull_request_merged_unverified",
+                    &[("task", &row.task_id), ("number", &row.number.to_string())],
+                );
+            }
+            return;
+        }
         match self.store.merge_pull_request_wait(&row.task_id) {
             Ok(true) => {}
             Ok(false) => return,
@@ -438,28 +489,43 @@ impl DaemonApi {
         }
     }
 
-    /// Starts the caps of a stopped watch over, and runs one pass of it at once. A pass that cannot read
-    /// the pull request leaves the events for the next pass, which queues them.
+    /// Starts the caps of a stopped watch over, and runs one pass of it at once when an adopted
+    /// pull request exists. Works for pre-adoption refusal caps too (no `pull_requests` row yet).
+    /// Resets caps (clearing `stopped_reason`) only after any immediate event pass has queued its
+    /// message, or directly when no adopted row exists, so the executor cannot resume the task
+    /// while GitHub is being read.
     fn keep_watching(&self, task_id: &str) -> bool {
-        let Ok(Some(row)) = self.store.pull_request(task_id) else {
-            return false;
+        let row = match self.store.pull_request(task_id) {
+            Ok(row) => row,
+            Err(_) => return false,
         };
         if self.store.reset_pull_request_caps(task_id).is_err() {
             return false;
         }
+        let Some(row) = row else {
+            return true;
+        };
         let now_ms = u64::try_from(self.holds_now_ms()).unwrap_or(0);
         self.pr_watch_one(&row, now_ms).is_ok()
     }
 
-    /// Ends the wait of a stopped watch in failure. The worktree is kept, as for a closed pull request.
+    /// Ends the wait of a stopped watch in failure. The worktree is kept, as for a closed pull
+    /// request. Works even when the cap was hit on a refused claim before any PR was adopted.
     fn stop_watching(&self, task_id: &str) -> bool {
-        let Ok(Some(row)) = self.store.pull_request(task_id) else {
-            return false;
+        let row = match self.store.pull_request(task_id) {
+            Ok(row) => row,
+            Err(_) => return false,
         };
-        let reason = format!(
-            "MCAO stopped watching PR #{} at its resume cap, and left the PR to you",
-            row.number
-        );
+        let reason = match row {
+            Some(row) => format!(
+                "MCAO stopped watching PR #{} at its resume cap, and left the PR to you",
+                row.number
+            ),
+            None => {
+                "MCAO stopped watching the pull request at its resume cap, and left the PR to you"
+                    .to_owned()
+            }
+        };
         matches!(
             self.store.close_pull_request_wait(task_id, &reason),
             Ok(true)
@@ -505,24 +571,14 @@ impl DaemonApi {
             wait_note_digest(&format!("{}\n{}\n{now_ms}", claim.attempt_id, claim.url))
         );
         let text = refusal_text(claim, reason);
-        if self
-            .store
-            .queue_task_message(
-                &claim.task_id,
-                &message_key,
-                &text,
-                MessageAuthor::Orchestrator,
-            )
-            .is_err()
-        {
-            self.check_again(&key, now_ms);
-            return;
-        }
-        match self
-            .store
-            .refuse_pull_request_claim(&claim.attempt_id, &claim.url, reason)
-        {
-            Ok(_) => {
+        match self.store.refuse_pull_request_claim_with_message(
+            &claim.attempt_id,
+            &claim.url,
+            reason,
+            &message_key,
+            &text,
+        ) {
+            Ok(true) => {
                 self.wake_resumes();
                 self.config.diagnostics.info(
                     LOG,
@@ -530,6 +586,7 @@ impl DaemonApi {
                     &[("task", &claim.task_id), ("reason", reason)],
                 );
             }
+            Ok(false) => {}
             Err(_) => self.check_again(&key, now_ms),
         }
     }

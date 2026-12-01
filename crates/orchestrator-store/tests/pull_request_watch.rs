@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use orchestrator_core::Project;
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -15,13 +16,12 @@ use orchestrator_core::task::{
     Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
 use orchestrator_core::worker_status::PullRequestReport;
-use orchestrator_core::Project;
 use orchestrator_store::{
     PullRequestClaim, PullRequestMessage, PullRequestSeen, ReplyKind, SqliteStore, Store,
 };
+use sqlx::Connection;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::Connection;
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -129,7 +129,9 @@ const URL: &str = "https://github.com/acme/widgets/pull/7";
 /// Records the pull request a worker reported for `id`, then parks the task for it. Adoption
 /// needs the claim, so a test adopts only after this.
 fn parked_for_pull_request(store: &SqliteStore, id: &str) -> PullRequestClaim {
-    run_task(store, id);
+    if store.get(id).is_err() {
+        run_task(store, id);
+    }
     let attempt = format!("{id}-a1");
     store
         .record_pull_request_claims(
@@ -268,16 +270,20 @@ fn migration_0109_applies_to_a_0108_database_and_keeps_every_message() {
         assert!(refused_long_user_text.is_err());
     });
     assert!(try_sql(&path, "DELETE FROM task_messages").is_err());
-    assert!(try_sql(
-        &path,
-        "UPDATE task_messages SET delivered_session_id = 't-s1' WHERE message_key = 'u1'"
-    )
-    .is_ok());
-    assert!(try_sql(
-        &path,
-        "UPDATE task_messages SET delivered_session_id = 't-s2' WHERE message_key = 'u1'"
-    )
-    .is_err());
+    assert!(
+        try_sql(
+            &path,
+            "UPDATE task_messages SET delivered_session_id = 't-s1' WHERE message_key = 'u1'"
+        )
+        .is_ok()
+    );
+    assert!(
+        try_sql(
+            &path,
+            "UPDATE task_messages SET delivered_session_id = 't-s2' WHERE message_key = 'u1'"
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -293,9 +299,11 @@ fn a_pull_request_message_is_queued_once_and_marks_what_it_reports_handled() {
     );
     queued.ci_sha = Some(HEAD.into());
     let absorbed = set(&["comment:IC_0"]);
-    assert!(store
-        .record_pull_request_pass("t1", HEAD, &absorbed, &BTreeSet::new(), Some(&queued))
-        .unwrap());
+    assert!(
+        store
+            .record_pull_request_pass("t1", HEAD, &absorbed, &BTreeSet::new(), Some(&queued))
+            .unwrap()
+    );
 
     assert_eq!(pr_messages(&store, "t1"), ["CI failed on the head."]);
     assert!(store.tasks_ready_to_resume().unwrap().contains("t1"));
@@ -319,20 +327,24 @@ fn a_second_pull_request_message_waits_for_the_first_to_be_delivered() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
     waiting_on_adopted_pull_request(&store, "t1");
-    assert!(store
-        .record_pull_request_pass(
-            "t1",
-            HEAD,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            Some(&message("pr:t1:a", "First.", &["comment:A"]))
-        )
-        .unwrap());
+    assert!(
+        store
+            .record_pull_request_pass(
+                "t1",
+                HEAD,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                Some(&message("pr:t1:a", "First.", &["comment:A"]))
+            )
+            .unwrap()
+    );
 
     let later = message("pr:t1:b", "Second.", &["comment:B"]);
-    assert!(!store
-        .record_pull_request_pass("t1", HEAD, &BTreeSet::new(), &BTreeSet::new(), Some(&later))
-        .unwrap());
+    assert!(
+        !store
+            .record_pull_request_pass("t1", HEAD, &BTreeSet::new(), &BTreeSet::new(), Some(&later))
+            .unwrap()
+    );
 
     assert_eq!(pr_messages(&store, "t1"), ["First."]);
     assert_eq!(store.handled_item_keys("t1").unwrap(), set(&["comment:A"]));
@@ -344,12 +356,16 @@ fn the_same_message_key_is_queued_once() {
     let store = open(directory.path());
     waiting_on_adopted_pull_request(&store, "t1");
     let once = message("pr:t1:a", "Review.", &["comment:A"]);
-    assert!(store
-        .record_pull_request_pass("t1", HEAD, &BTreeSet::new(), &BTreeSet::new(), Some(&once))
-        .unwrap());
-    assert!(!store
-        .record_pull_request_pass("t1", HEAD, &BTreeSet::new(), &BTreeSet::new(), Some(&once))
-        .unwrap());
+    assert!(
+        store
+            .record_pull_request_pass("t1", HEAD, &BTreeSet::new(), &BTreeSet::new(), Some(&once))
+            .unwrap()
+    );
+    assert!(
+        !store
+            .record_pull_request_pass("t1", HEAD, &BTreeSet::new(), &BTreeSet::new(), Some(&once))
+            .unwrap()
+    );
     assert_eq!(pr_messages(&store, "t1").len(), 1);
 }
 
@@ -359,15 +375,17 @@ fn a_pull_request_message_at_its_byte_limit_is_queued() {
     let store = open(directory.path());
     waiting_on_adopted_pull_request(&store, "t1");
     let at_limit = "é".repeat(MAX_PULL_REQUEST_TEXT_BYTES / 2);
-    assert!(store
-        .record_pull_request_pass(
-            "t1",
-            HEAD,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            Some(&message("pr:t1:max", &at_limit, &["comment:A"])),
-        )
-        .unwrap());
+    assert!(
+        store
+            .record_pull_request_pass(
+                "t1",
+                HEAD,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                Some(&message("pr:t1:max", &at_limit, &["comment:A"])),
+            )
+            .unwrap()
+    );
     assert_eq!(pr_messages(&store, "t1"), [at_limit]);
 }
 
@@ -382,15 +400,17 @@ fn a_pull_request_message_past_its_byte_limit_is_refused_and_writes_nothing() {
         &["comment:A"],
     );
 
-    assert!(store
-        .record_pull_request_pass(
-            "t1",
-            HEAD,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            Some(&too_long)
-        )
-        .is_err());
+    assert!(
+        store
+            .record_pull_request_pass(
+                "t1",
+                HEAD,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                Some(&too_long)
+            )
+            .is_err()
+    );
     assert!(pr_messages(&store, "t1").is_empty());
     assert!(store.handled_item_keys("t1").unwrap().is_empty());
 }
@@ -402,15 +422,17 @@ fn a_pass_for_a_task_that_does_not_wait_for_its_pull_request_records_nothing() {
     run_task(&store, "t1");
     let queued = message("pr:t1:a", "Review.", &["comment:A"]);
 
-    assert!(!store
-        .record_pull_request_pass(
-            "t1",
-            HEAD,
-            &set(&["comment:W"]),
-            &BTreeSet::new(),
-            Some(&queued)
-        )
-        .unwrap());
+    assert!(
+        !store
+            .record_pull_request_pass(
+                "t1",
+                HEAD,
+                &set(&["comment:W"]),
+                &BTreeSet::new(),
+                Some(&queued)
+            )
+            .unwrap()
+    );
 
     assert!(pr_messages(&store, "t1").is_empty());
     assert!(store.handled_item_keys("t1").unwrap().is_empty());
@@ -465,15 +487,17 @@ fn a_waiting_attempt_is_not_a_running_attempt_for_the_wall_clock_until_it_resume
         "a waiting attempt accrues no wall time"
     );
 
-    assert!(store
-        .record_pull_request_pass(
-            "t1",
-            HEAD,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            Some(&message("pr:t1:a", "Review.", &["comment:A"]))
-        )
-        .unwrap());
+    assert!(
+        store
+            .record_pull_request_pass(
+                "t1",
+                HEAD,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                Some(&message("pr:t1:a", "Review.", &["comment:A"]))
+            )
+            .unwrap()
+    );
     let reply_ids: Vec<i64> = store
         .pending_replies("t1")
         .unwrap()
@@ -542,15 +566,17 @@ fn resume_and_wait_again(store: &SqliteStore, id: &str, session: &str) {
 fn queue_failing(store: &SqliteStore, key: &str, check: &str) {
     let mut queued = message(key, "CI failed on the head.", &[]);
     queued.failing_checks = set(&[check]);
-    assert!(store
-        .record_pull_request_pass(
-            "t1",
-            HEAD,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            Some(&queued)
-        )
-        .unwrap());
+    assert!(
+        store
+            .record_pull_request_pass(
+                "t1",
+                HEAD,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                Some(&queued)
+            )
+            .unwrap()
+    );
 }
 
 #[test]
@@ -585,12 +611,14 @@ fn a_check_that_passes_on_a_later_head_starts_its_streak_over() {
     store
         .record_pull_request_pass("t1", HEAD, &BTreeSet::new(), &set(&["ci / test"]), None)
         .unwrap();
-    assert!(store
-        .pull_request_watch("t1")
-        .unwrap()
-        .expect("a watch row")
-        .check_streaks
-        .is_empty());
+    assert!(
+        store
+            .pull_request_watch("t1")
+            .unwrap()
+            .expect("a watch row")
+            .check_streaks
+            .is_empty()
+    );
 
     queue_failing(&store, "pr:t1:b", "ci / test");
     let watch = store
@@ -661,9 +689,11 @@ fn refusing_a_claim_counts_one_resume_of_the_watch() {
     let store = open(directory.path());
     let claim = parked_for_pull_request(&store, "t1");
 
-    assert!(store
-        .refuse_pull_request_claim(&claim.attempt_id, &claim.url, "base_mismatch")
-        .unwrap());
+    assert!(
+        store
+            .refuse_pull_request_claim(&claim.attempt_id, &claim.url, "base_mismatch")
+            .unwrap()
+    );
 
     let watch = store
         .pull_request_watch("t1")

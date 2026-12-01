@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::git::{git, slot_git_command};
-use crate::process::{run_bounded, RunError};
+use crate::process::{RunError, run_bounded};
 use crate::{Error, Repository};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -178,8 +178,9 @@ pub fn is_ancestor(repository: &Path, ancestor: &str, descendant: &str) -> Resul
 
 /// Deletes `branch` from the repository at `repository`, but only while its tip is `expected`: the
 /// head of a pull request that merged. A branch that has moved on is kept, and so is one a work tree
-/// still has checked out, since `git branch -D` refuses that. A branch that does not exist is nothing
-/// to delete. Returns whether it deleted the branch.
+/// still has checked out. A branch that does not exist is nothing to delete. Uses `git update-ref -d`
+/// with the expected object so another process advancing the branch concurrently is never lost.
+/// Returns whether it deleted the branch.
 pub fn delete_merged_branch(
     repository: &Path,
     branch: &str,
@@ -196,8 +197,45 @@ pub fn delete_merged_branch(
     if tip != expected {
         return Ok(false);
     }
-    git("delete_branch", repository, ["branch", "-D", "--", branch])?;
-    Ok(true)
+    if branch_checked_out_in_worktree(repository, &reference)? {
+        return Err(Error::Git {
+            step: "delete_branch",
+            status: std::process::ExitStatus::default(),
+            stderr: format!("branch '{branch}' is checked out in a worktree"),
+        });
+    }
+    let output = slot_git_command(repository)
+        .args(["update-ref", "-d", reference.as_str(), expected])
+        .output()
+        .map_err(Error::Io)?;
+    if output.status.success() {
+        return Ok(true);
+    }
+    // A concurrent ref move fails compare-and-delete: treat as moved on, not an error.
+    let current = git(
+        "read_branch",
+        repository,
+        ["rev-parse", "--verify", "--quiet", reference.as_str()],
+    )
+    .ok();
+    if current.as_deref() != Some(expected) {
+        return Ok(false);
+    }
+    Err(Error::Git {
+        step: "delete_branch",
+        status: output.status,
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    })
+}
+
+fn branch_checked_out_in_worktree(repository: &Path, reference: &str) -> Result<bool, Error> {
+    let out = git(
+        "list_worktrees",
+        repository,
+        ["worktree", "list", "--porcelain"],
+    )?;
+    let needle = format!("branch {reference}");
+    Ok(out.lines().any(|line| line.trim() == needle))
 }
 
 /// Pushes `branch` to `remote` at `sha`, create-only, then reads the remote back. The lease refuses a
@@ -400,13 +438,15 @@ mod tests {
         let repo = clone_of_origin(root.path());
         let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
         let set = |key: &str, value: &str| {
-            assert!(std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo.path())
-                .args(["config", key, value])
-                .status()
-                .unwrap()
-                .success());
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(repo.path())
+                    .args(["config", key, value])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         };
         // The remote names an alias. `insteadOf` rewrites it to the approved URL, for fetch and push alike,
         // and a `pushInsteadOf` rule for that URL would rewrite the push a second time, to another place.
@@ -422,17 +462,19 @@ mod tests {
         let repo = clone_of_origin(root.path());
         let origin = single_endpoint(&repo, "origin").unwrap().unwrap();
         // A subsection name may hold a space. The rule sends pushes to the approved URL somewhere else.
-        assert!(std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
-            .args([
-                "config",
-                "url.file:///elsewhere with space/.pushInsteadOf",
-                &origin
-            ])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args([
+                    "config",
+                    "url.file:///elsewhere with space/.pushInsteadOf",
+                    &origin
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
         assert_eq!(single_endpoint(&repo, "origin").unwrap(), None);
     }
 

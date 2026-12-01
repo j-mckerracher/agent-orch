@@ -25,15 +25,15 @@ use orchestrator_core::brief::render_pull_request_events;
 use orchestrator_core::landing::{CheckState, PrState};
 use orchestrator_core::orchestrator_action::is_disallowed_objective_char;
 use orchestrator_core::pr_feedback::{
-    FailedCheck, Feedback, FeedbackFault, PullRequestEvent, MAX_LISTED_CHECKS,
+    FailedCheck, Feedback, FeedbackFault, MAX_LISTED_CHECKS, PullRequestEvent,
 };
-use orchestrator_core::question::{QuestionOption, MAX_QUESTION_BYTES};
+use orchestrator_core::question::{MAX_QUESTION_BYTES, QuestionOption};
 use orchestrator_git::github::{CheckDetail, GitHubError, PullRequestView};
 use orchestrator_store::{PullRequestMessage, PullRequestRow, PullRequestWatch, SessionWindow};
 use sha2::{Digest, Sha256};
 
 use super::idempotency;
-use super::landing::{lock, trim, BACKOFF_CAP_MS};
+use super::landing::{BACKOFF_CAP_MS, lock, trim};
 use super::*;
 
 const LOG: &str = "pr_watch";
@@ -380,6 +380,15 @@ pub(super) fn cap_reached(
     })
 }
 
+/// Stable streak key for a check: includes the workflow when known so identically named checks
+/// from different workflows do not share a streak.
+pub(super) fn check_streak_key(check: &CheckDetail) -> String {
+    match check.workflow.as_deref().filter(|w| !w.is_empty()) {
+        Some(workflow) => format!("{workflow} / {}", check.name),
+        None => check.name.clone(),
+    }
+}
+
 /// The failing checks whose streak has reached `cap`, with their streaks.
 fn breached_checks<'a>(
     cap: u32,
@@ -389,8 +398,9 @@ fn breached_checks<'a>(
     failing(checks)
         .into_iter()
         .filter_map(|check| {
+            let key = check_streak_key(check);
             let streak = watch
-                .and_then(|watch| watch.check_streaks.get(&check.name))
+                .and_then(|watch| watch.check_streaks.get(&key))
                 .copied()
                 .unwrap_or(0);
             (streak >= cap).then_some((check, streak))
@@ -476,14 +486,15 @@ pub(super) fn failing(checks: &[CheckDetail]) -> Vec<&CheckDetail> {
 
 /// The checks that passed on the head and did not also fail there. Their streaks start over.
 fn passed_checks(checks: &[CheckDetail]) -> BTreeSet<String> {
-    let failed: BTreeSet<&str> = failing(checks)
+    let failed: BTreeSet<String> = failing(checks)
         .iter()
-        .map(|check| check.name.as_str())
+        .map(|check| check_streak_key(check))
         .collect();
     checks
         .iter()
-        .filter(|check| check.state == CheckState::Passed && !failed.contains(check.name.as_str()))
-        .map(|check| check.name.clone())
+        .filter(|check| check.state == CheckState::Passed)
+        .map(check_streak_key)
+        .filter(|key| !failed.contains(key))
         .collect()
 }
 
@@ -496,7 +507,7 @@ fn counting_failures(
     if message.ci_sha.is_some() {
         message.failing_checks = failing(checks)
             .iter()
-            .map(|check| check.name.clone())
+            .map(|check| check_streak_key(check))
             .collect();
     }
     message
@@ -630,28 +641,38 @@ impl DaemonApi {
     /// The waiting pull requests of projects on GitHub whose wait has passed, longest-unread first,
     /// at most [`PR_WATCH_READS_PER_TICK`]. An archived or local-only project is never read.
     fn pr_watch_due(&self, now_ms: u64) -> Result<Vec<PullRequestRow>, ()> {
-        let archived: BTreeSet<String> = self
-            .store
-            .archived_project_ids()
-            .map_err(|_| ())?
-            .into_iter()
-            .collect();
         let mut due: Vec<(u64, PullRequestRow)> = Vec::new();
-        for row in self
-            .store
-            .pull_requests_awaiting_events(WATCH_SET_LIMIT)
-            .map_err(|_| ())?
-        {
-            if archived.contains(&row.project_id) || !self.on_github(&row.project_id) {
-                continue;
+        let mut after_changed_ms = 0_i64;
+        let mut after_task_id = String::new();
+        loop {
+            let page = self
+                .store
+                .pull_requests_awaiting_events_after(
+                    after_changed_ms,
+                    &after_task_id,
+                    WATCH_SET_LIMIT,
+                )
+                .map_err(|_| ())?;
+            let full_page = i64::try_from(page.len()).unwrap_or(0) == WATCH_SET_LIMIT;
+            if let Some(last) = page.last() {
+                after_changed_ms = last.changed_ms;
+                after_task_id = last.task_id.clone();
             }
-            let next = lock(&self.landing.schedule)
-                .pr_watch_due
-                .get(&row.task_id)
-                .copied()
-                .unwrap_or(0);
-            if now_ms >= next {
-                due.push((next, row));
+            for row in page {
+                if !self.on_github(&row.project_id) {
+                    continue;
+                }
+                let next = lock(&self.landing.schedule)
+                    .pr_watch_due
+                    .get(&row.task_id)
+                    .copied()
+                    .unwrap_or(0);
+                if now_ms >= next {
+                    due.push((next, row));
+                }
+            }
+            if !full_page {
+                break;
             }
         }
         due.sort_by_key(|(next, _)| *next);

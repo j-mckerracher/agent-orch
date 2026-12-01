@@ -82,7 +82,9 @@ export function stateLabel(state: string): string {
 /** The state text of a task. A Waiting task that waits for its pull request names it (DPES-1108). */
 export function taskStateLabel(state: string, waitingOn?: WaitingOnWire | null): string {
   if (state === "Waiting" && waitingOn?.kind === "pull_request") {
-    return waitingOn.number === null ? "Waiting on its pull request" : `Waiting on PR #`;
+    return waitingOn.number === null
+      ? "Waiting on its pull request"
+      : `Waiting on PR #${waitingOn.number}`;
   }
   return stateLabel(state);
 }

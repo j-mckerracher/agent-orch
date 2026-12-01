@@ -17,8 +17,8 @@ use std::fmt;
 use std::io;
 
 use orchestrator_core::task::{
-    attempt_transition, session_transition, AttemptState, Session, SessionState, TaskEvent,
-    TaskState, TransitionError, WaitReason,
+    AttemptState, Session, SessionState, TaskEvent, TaskState, TransitionError, WaitReason,
+    attempt_transition, session_transition,
 };
 use orchestrator_core::worker_status::{StatusLine, StatusVerb};
 use sqlx::{Row, Sqlite, Transaction};
@@ -736,11 +736,13 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT t.id FROM tasks t WHERE t.state = ? \
-                 AND EXISTS (SELECT 1 FROM task_messages m \
-                     WHERE m.task_id = t.id AND m.delivered_session_id IS NULL) \
-                 AND NOT EXISTS (SELECT 1 FROM decision_holds q \
-                     WHERE q.subject_kind = 'question' AND q.state = 'active' \
-                     AND q.subject_id = t.id)",
+             AND EXISTS (SELECT 1 FROM task_messages m \
+                 WHERE m.task_id = t.id AND m.delivered_session_id IS NULL) \
+             AND NOT EXISTS (SELECT 1 FROM decision_holds q \
+                 WHERE q.subject_kind = 'question' AND q.state = 'active' \
+                 AND q.subject_id = t.id) \
+             AND NOT EXISTS (SELECT 1 FROM pull_request_watch w \
+                 WHERE w.task_id = t.id AND w.stopped_reason IS NOT NULL)",
             )
             .bind(&waiting)
             .fetch_all(&pool)
@@ -832,6 +834,16 @@ impl SqliteStore {
                     session_id: session.id,
                     state: session.state,
                 });
+            }
+            let pr_stopped: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pull_request_watch \
+                 WHERE task_id = ? AND stopped_reason IS NOT NULL)",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if pr_stopped {
+                return Err(WaitError::NotWaiting.into());
             }
             // The caller read the replies before this transaction. One queued since would be
             // left undelivered by this resume, so the resume is refused until it is planned again.
@@ -1075,7 +1087,7 @@ async fn reopen_finished(
 }
 
 /// The text a message may carry: a pull request message has its own, larger limit.
-fn check_message_text(author: MessageAuthor, text: &str) -> Result<(), StoreError> {
+pub(crate) fn check_message_text(author: MessageAuthor, text: &str) -> Result<(), StoreError> {
     let checked = match author {
         MessageAuthor::PullRequest => orchestrator_core::question::check_pull_request_text(text),
         MessageAuthor::Orchestrator | MessageAuthor::User => {

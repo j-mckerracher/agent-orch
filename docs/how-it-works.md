@@ -49,7 +49,6 @@ The watch never opens, closes, comments on, or merges a pull request. A merge en
 
 A worker that opened its pull request and ended its turn is parked as waiting. While it waits, a watch pass runs about every two minutes for each such pull request. It reads the checks of the head, whether the head merges, and the review feedback, including the worker's own posts. When it finds a failed check, a conflict, or new review text, it queues one message for the worker and wakes the scheduler. The scheduler then resumes the same agent session through the usual caps and load gate. The agent fixes the listed events, pushes, replies to the comments it addressed, and ends its turn, so it waits again. A merge or a close ends the wait as before. The watch itself never writes to the forge, and it never starts an agent.
 
-
 Two caps bound those resumes: a failing check resumes the worker at most three times in a row, and a pull request at most ten times in all. At a cap MCAO queues nothing and asks you under Needs your decision. See [Tasks](tasks.md) and [Settings](settings.md#pull-request-resume-caps).
 
 ## Provider access
