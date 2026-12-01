@@ -5,6 +5,7 @@
 //! every turn. Tests register fake roots, so every check goes through [`ProjectRoots`], and a
 //! test that needs a missing or linked root swaps in a stub that reports the state it chose.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::path::Path;
 

@@ -458,10 +458,14 @@ fn daemon_clients_submit_cancel_and_resume_durable_events() {
         Some(approver),
     )
     .unwrap();
-    assert_eq!(
-        client.projects_list().unwrap(),
-        json!([{"id": "project-1", "coordinator_active": false, "in_place": true}])
-    );
+    let projects = client.projects_list().unwrap();
+    assert_eq!(projects.as_array().map(Vec::len), Some(1));
+    let project = &projects[0];
+    assert_eq!(project["id"], "project-1");
+    assert_eq!(project["coordinator_active"], false);
+    assert_eq!(project["in_place"], true);
+    assert_eq!(project["root_state"], "missing");
+    assert!(project["code"].as_str().is_some_and(|c| c.starts_with("p-")));
     client.events_subscribe(None).unwrap();
     let params = json!({
         "idempotency_key": "client-submit-1",

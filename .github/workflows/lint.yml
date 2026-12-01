@@ -34,6 +34,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,10 +42,34 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.20.0
+          package-manager-cache: false
+
+      # Lets a follow-up push that changes no Markdown, YAML or workflow file skip the validators below.
+      - name: Check whether Lint is needed
+        id: delta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.head_ref }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/ci/pr-delta.mjs check --workflow lint.yml --mode lint --event "$EVENT_NAME"
+          --action "$EVENT_ACTION" --head-sha "$PR_HEAD_SHA" --base-sha "$PR_BASE_SHA" --pr "$PR_NUMBER"
+          --branch "$PR_BRANCH" --repo "$REPO" >> "$GITHUB_OUTPUT"
+
       # zizmor's online ref audit cannot inspect a private repository with this repository's token.
       # Enforce the important invariant locally instead: each known reusable workflow reference is
       # an immutable full commit SHA, and all references resolve to the same reviewed release.
       - name: Validate reusable workflow refs
+        if: steps.delta.outputs.run == 'true'
         shell: bash
         run: |
 
@@ -77,6 +102,7 @@ jobs:
 
 
       - name: Super-linter
+        if: steps.delta.outputs.run == 'true'
         uses: super-linter/super-linter/slim@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
         env:
           # Keeping GITHUB_TOKEN out prevents zizmor from enabling online audits that cannot access

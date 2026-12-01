@@ -3,8 +3,9 @@ name: ci
 # Native gates on macOS and Windows. The gate list, expected counts and verdict rules live in
 # scripts/ci/gates.mjs (Windows mirrors docs/evidence/priority-11r3-windows-acceptance-efa5e8a-runbook.md).
 # The Windows gates run as parallel jobs. A pull request runs them unless its changed files are docs-only under the
-# assignment-profile policy (scripts/ci/assignment-profile.mjs, applied by scripts/ci/windows-jobs.mjs); every other
-# event runs all of them. `gates (windows)` is the one verdict over all of them. See docs/release-ci.md.
+# assignment-profile policy (scripts/ci/assignment-profile.mjs, applied by scripts/ci/windows-jobs.mjs); a follow-up
+# push runs only the groups its own delta reaches (scripts/ci/pr-delta.mjs), and every other event runs all of them.
+# `gates (windows)` is the one verdict over all of them. See docs/release-ci.md.
 
 on:
   pull_request:
@@ -28,6 +29,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
     outputs:
       engine: ${{ steps.select.outputs.engine }}
       tauri: ${{ steps.select.outputs.tauri }}
@@ -36,18 +38,29 @@ jobs:
       smoke: ${{ steps.select.outputs.smoke }}
       macos: ${{ steps.select.outputs.macos }}
     steps:
-      # On a pull request, HEAD is GitHub's merge commit and HEAD^1 is the base branch: two commits are enough.
+      # On a pull request, HEAD is GitHub's merge commit: HEAD^1 is the base and HEAD^2 the head. Full history lets a
+      # follow-up push check that its last green commit is an ancestor of the head.
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Select the gate groups
         id: select
         env:
           EVENT_NAME: ${{ github.event_name }}
-        run: node scripts/ci/windows-jobs.mjs select --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
+          EVENT_ACTION: ${{ github.event.action }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.head_ref }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/ci/windows-jobs.mjs select --event "$EVENT_NAME" --action "$EVENT_ACTION"
+          --head-sha "$PR_HEAD_SHA" --base-sha "$PR_BASE_SHA" --pr "$PR_NUMBER" --branch "$PR_BRANCH"
+          --repo "$REPO" >> "$GITHUB_OUTPUT"
 
   harness:
     name: "windows: harness"
