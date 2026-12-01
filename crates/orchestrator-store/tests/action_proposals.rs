@@ -639,6 +639,7 @@ fn outcomes_record_once_and_repeat_is_idempotent() {
             &id,
             ActionOutcome::Failed {
                 error_code: "conflict",
+                error_detail: None,
             },
             "user",
         ),
@@ -696,6 +697,7 @@ fn a_failed_parent_fails_pending_dependents_with_events() {
             &parent,
             ActionOutcome::Failed {
                 error_code: "stale_revision",
+                error_detail: None,
             },
             "user",
         )
@@ -1371,6 +1373,7 @@ fn the_denial_column_is_set_exactly_when_the_code_is_action_denied() {
             "raw-pending",
             ActionOutcome::Failed {
                 error_code: ACTION_DENIED,
+                error_detail: None,
             },
             "user",
         ),
@@ -1385,6 +1388,7 @@ fn the_denial_column_is_set_exactly_when_the_code_is_action_denied() {
             "raw-pending",
             ActionOutcome::Failed {
                 error_code: "conflict",
+                error_detail: None,
             },
             "user",
         )
@@ -2037,6 +2041,7 @@ fn routed_in_ignores_pending_failed_and_other_workstream_proposals() {
             &failed,
             ActionOutcome::Failed {
                 error_code: "execution_failed",
+                error_detail: None,
             },
             "user",
         )

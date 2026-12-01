@@ -605,6 +605,7 @@ impl DaemonApi {
                 Some(proposal),
                 ActionOutcome::Failed {
                     error_code: INVALID,
+                    error_detail: None,
                 },
             );
         };
@@ -622,6 +623,7 @@ impl DaemonApi {
                 Some(proposal),
                 ActionOutcome::Failed {
                     error_code: INVALID,
+                    error_detail: None,
                 },
             );
         }
@@ -635,8 +637,13 @@ impl DaemonApi {
         let job = match self.merge_job(&merge) {
             Ok(job) => job,
             Err(code) => {
-                return self
-                    .finish_merge(Some(proposal), ActionOutcome::Failed { error_code: code })
+                return self.finish_merge(
+                    Some(proposal),
+                    ActionOutcome::Failed {
+                        error_code: code,
+                        error_detail: None,
+                    },
+                )
             }
         };
         let claim = match self.store.claim_pull_request_merge(
@@ -652,6 +659,7 @@ impl DaemonApi {
                     Some(proposal),
                     ActionOutcome::Failed {
                         error_code: "not_found",
+                        error_detail: None,
                     },
                 )
             }
@@ -668,6 +676,7 @@ impl DaemonApi {
                 Some(proposal),
                 ActionOutcome::Failed {
                     error_code: "conflict",
+                    error_detail: None,
                 },
             ),
         }
@@ -762,7 +771,13 @@ impl DaemonApi {
         let id = proposal.id.as_str();
         let refuse = |code: &str| -> Result<(), RpcError> {
             self.advance_merge(id, MergeState::Refused, Some(code), None)?;
-            self.finish_merge(Some(proposal), ActionOutcome::Failed { error_code: code })
+            self.finish_merge(
+                Some(proposal),
+                ActionOutcome::Failed {
+                    error_code: code,
+                    error_detail: None,
+                },
+            )
         };
         let grant = match policy {
             MergePolicy::PerAction => None,
@@ -904,13 +919,20 @@ impl DaemonApi {
                 Some(proposal),
                 ActionOutcome::Failed {
                     error_code: failure_code(attempt.refusal.as_deref()),
+                    error_detail: None,
                 },
             ),
             MergeState::Claimed => match self.merge_job(merge) {
                 Ok(job) => self.run_claimed(proposal, merge, &job, policy, now_ms),
                 Err(code) => {
                     self.advance_merge(&proposal.id, MergeState::Refused, Some(code), None)?;
-                    self.finish_merge(Some(proposal), ActionOutcome::Failed { error_code: code })
+                    self.finish_merge(
+                        Some(proposal),
+                        ActionOutcome::Failed {
+                            error_code: code,
+                            error_detail: None,
+                        },
+                    )
                 }
             },
             MergeState::Issued | MergeState::Unknown => {
@@ -957,6 +979,7 @@ impl DaemonApi {
                 proposal,
                 ActionOutcome::Failed {
                     error_code: failure_code(Some(code)),
+                    error_detail: None,
                 },
             )
         };
@@ -1112,7 +1135,9 @@ impl DaemonApi {
         if let Some(grant_id) = approver.strip_prefix("grant:") {
             let closed = match outcome {
                 ActionOutcome::Executed { .. } => GrantOutcome::Executed { task_id: None },
-                ActionOutcome::Failed { error_code } => GrantOutcome::Stopped { code: error_code },
+                ActionOutcome::Failed { error_code, .. } => {
+                    GrantOutcome::Stopped { code: error_code }
+                }
             };
             let at = crate::executor::unix_now_ms();
             // An approval by a grant that never recorded a use (no claim made it) has no audit
@@ -1133,7 +1158,16 @@ impl DaemonApi {
             .store
             .record_action_outcome(&proposal.id, outcome, &approver)
         {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                if let ActionOutcome::Failed {
+                    error_code,
+                    error_detail,
+                } = outcome
+                {
+                    self.log_action_failed(proposal, error_code, error_detail);
+                }
+                Ok(())
+            }
             Err(ResolveError::NotPending(_) | ResolveError::NotFound) => {
                 self.config
                     .diagnostics

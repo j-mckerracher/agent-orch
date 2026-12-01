@@ -325,9 +325,12 @@ pub async fn run_task(
 
     let lock = acquire_data_directory_lock(&data_target.path)?;
     let store = open_store(&data_target.path)?;
-    ensure_project_registered(&store, &repository)?;
+    // The project is the primary checkout, never a linked worktree: a slot is deleted on return.
+    // The cwd repository still resolves the base and makes the worktree, since it shares the
+    // primary's objects and refs.
+    let project_id = primary_checkout(&repository, repo_path)?;
+    ensure_project_registered(&store, &project_id)?;
     reconcile_before_scheduling(&store)?;
-    let project_id = repository.path().display().to_string();
     let project = store
         .get_project(&project_id)
         .map_err(|error| format!("cannot read project {project_id}: {error}"))?;
@@ -1886,8 +1889,14 @@ fn open_store(data_dir: &Path) -> Result<SqliteStore, String> {
         .map_err(|error| format!("cannot open task store in {}: {error}", data_dir.display()))
 }
 
-fn ensure_project_registered(store: &SqliteStore, repository: &Repository) -> Result<(), String> {
-    let project_id = repository.path().display().to_string();
+fn primary_checkout(repository: &Repository, repo_path: &Path) -> Result<String, String> {
+    repository
+        .main_work_tree()
+        .map(|main| main.display().to_string())
+        .map_err(|error| format!("cannot use repository {}: {error}", repo_path.display()))
+}
+
+fn ensure_project_registered(store: &SqliteStore, project_id: &str) -> Result<(), String> {
     let projects = store
         .list_projects()
         .map_err(|error| format!("cannot list registered projects: {error}"))?;
@@ -1902,8 +1911,8 @@ fn ensure_project_registered(store: &SqliteStore, repository: &Repository) -> Re
     }
     store
         .register_project(&Project {
-            id: project_id.clone(),
-            root_path: project_id,
+            id: project_id.to_owned(),
+            root_path: project_id.to_owned(),
             settings: serde_json::Value::Object(Default::default()),
         })
         .map_err(|error| format!("cannot register project: {error}"))
@@ -2390,6 +2399,34 @@ mod tests {
 
     fn git_in(cwd: &Path, args: &[&str]) {
         git_text(cwd, args).unwrap();
+    }
+
+    #[test]
+    fn a_linked_worktree_names_its_primary_checkout_as_the_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let main = directory.path().join("main");
+        let linked = directory.path().join("linked");
+        fs::create_dir_all(&main).unwrap();
+        git_in(&main, &["init", "-q", "-b", "main"]);
+        git_in(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git_in(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let repository = Repository::new(&linked).unwrap();
+
+        let project = primary_checkout(&repository, &linked).unwrap();
+
+        assert_eq!(
+            project,
+            Repository::new(&main).unwrap().path().display().to_string()
+        );
     }
 
     /// A clean worktree at its base commit with a registered run owner: every

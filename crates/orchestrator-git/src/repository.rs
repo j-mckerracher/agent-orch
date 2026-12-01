@@ -448,6 +448,35 @@ impl Repository {
         Ok(())
     }
 
+    /// The primary checkout that every linked worktree was made from. A slot is a linked worktree
+    /// that a Treehouse return deletes, so a project must name this folder instead. Git lists the
+    /// primary first; a bare repository's first entry is marked `bare`.
+    pub fn main_work_tree(&self) -> Result<PathBuf, Error> {
+        let git_dir = git("discover git dir", &self.path, ["rev-parse", "--git-dir"])?;
+        let git_dir = self.path.join(git_dir);
+        if same_directory(&git_dir, &self.git_common_dir) {
+            return Ok(self.path.clone());
+        }
+        let listing = git(
+            "list worktrees",
+            &self.path,
+            ["worktree", "list", "--porcelain", "-z"],
+        )?;
+        let mut fields = listing.split('\0').take_while(|field| !field.is_empty());
+        let Some(path) = fields.next().and_then(|field| field.strip_prefix("worktree ")) else {
+            return Err(Error::not_a_repository(
+                self.path.clone(),
+                "git listed no primary work tree".to_owned(),
+            ));
+        };
+        if fields.any(|field| field == "bare") {
+            return Err(Error::BareRepository {
+                path: PathBuf::from(path),
+            });
+        }
+        Ok(PathBuf::from(path))
+    }
+
     /// Whether any work tree of this repository, the primary checkout included, has `branch`
     /// checked out. Git refuses a second checkout of one branch, so a caller asks first.
     pub fn branch_checked_out(&self, branch: &str) -> Result<bool, Error> {
@@ -508,6 +537,23 @@ mod tests {
         // Same bytes, new mtime: git re-hashes a.txt, and the required filter fails when it runs.
         fs::write(root.join("a.txt"), "base\n").unwrap();
         let repository = Repository::new(root).unwrap();
-        assert!(repository.guarded_uncommitted_paths(root).unwrap().is_empty());
+        assert!(repository
+            .guarded_uncommitted_paths(root)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn main_work_tree_returns_checkout_for_separate_git_dir() {
+        let temp = TempDir::new().unwrap();
+        let checkout = temp.path().join("checkout");
+        let gitdir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout).unwrap();
+        run_git(
+            &checkout,
+            &["init", "-q", "--separate-git-dir", gitdir.to_str().unwrap()],
+        );
+        let repository = Repository::new(&checkout).unwrap();
+        assert_eq!(repository.main_work_tree().unwrap(), repository.path());
     }
 }
