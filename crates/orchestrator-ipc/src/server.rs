@@ -4,7 +4,7 @@ use crate::session::{self, State};
 use crate::transport::{Listener, TransportError};
 use crate::{IpcError, RpcHandler};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ pub struct ServerConfig {
     idle_timeout: Duration,
     stream_timeout: Duration,
     approver: Option<Arc<ApproverSecret>>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl ServerConfig {
@@ -27,7 +28,16 @@ impl ServerConfig {
             idle_timeout: Duration::from_secs(60),
             stream_timeout: Duration::from_secs(2),
             approver: None,
+            stopping: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// The flag `serve` polls. Setting it from a signal handler or another thread
+    /// makes `serve` return, and an IPC `shutdown` sets it too. A flag that is
+    /// already set when serving starts makes `serve` return at once.
+    pub fn with_stop_flag(mut self, stopping: Arc<AtomicBool>) -> Self {
+        self.stopping = stopping;
+        self
     }
 
     /// Sessions that present this secret in the handshake may call the
@@ -73,15 +83,18 @@ impl Server {
         listener
             .set_nonblocking(true)
             .map_err(|_| IpcError::Operation)?;
-        let state = Arc::new(State::new(
-            secret.clone(),
-            config.data_dir,
-            config.package_version,
-            config.idle_timeout,
-            config.stream_timeout,
-            handler,
-            config.approver,
-        ));
+        let state = Arc::new(
+            State::new(
+                secret.clone(),
+                config.data_dir,
+                config.package_version,
+                config.idle_timeout,
+                config.stream_timeout,
+                handler,
+                config.approver,
+            )
+            .with_stop_flag(config.stopping),
+        );
         let mut workers: Vec<JoinHandle<()>> = Vec::new();
         let mut failure = None;
         while !state.stopping.load(Ordering::Acquire) {

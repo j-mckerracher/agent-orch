@@ -2,7 +2,7 @@
 
 Status: design, revision 4. Chats are implemented (PR A, #80). Tasks are implemented by PR C (DPES-1105). The live check with signed-in CLIs has not run; it is a follow-up, not a gate.
 
-Levels: Restricted, Extended, Auto (default), Full. Agents: Codex, Claude Code, GitHub Copilot.
+Levels: Restricted, Extended, Auto (default), Full. Agents: Codex, Claude Code, GitHub Copilot, OMP (its argv is in `omp-backend.md` section 4).
 
 Basis: `motif-mcao/main` at `cc2b17d36`. PR #75 (removes the Copilot sandbox gate) and PR #76 (test counts) are in flight. CLI facts come from help text only: `codex-cli 0.167.2`, `claude 2.1.311`, `copilot 1.0.109`. No CLI was run for a prompt or turn.
 

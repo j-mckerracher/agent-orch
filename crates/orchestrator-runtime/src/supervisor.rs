@@ -32,9 +32,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-#[cfg(unix)]
 use std::time::Duration;
 
+use crate::process_tree::{kill_tree, RunMarker, RUN_MARKER_ENV};
 use crate::reconcile::{capture_process_identity, ProcessIdentity};
 use orchestrator_git::env_policy::EnvPolicy;
 use orchestrator_git::GitGuard;
@@ -178,6 +178,8 @@ fn map_stdin_write_error(child_exited: &AtomicBool, source: std::io::Error) -> S
 
 #[cfg(unix)]
 const CANCEL_GRACE: Duration = Duration::from_millis(500);
+/// Time a finished agent's leftover descendants get to exit after SIGTERM.
+const EXIT_SWEEP_GRACE: Duration = Duration::from_secs(1);
 
 /// Agent stdout carries JSONL protocol records, and a truncated record cannot
 /// be parsed. Claude Code writes each tool result as one record, so a record
@@ -205,6 +207,7 @@ pub struct ChildSupervisor {
     identity: Option<ProcessIdentity>,
     cancelled: bool,
     exited: bool,
+    run_marker: RunMarker,
     /// Windows: Job Object handle owning the whole descendant tree;
     /// closing it (on cancellation or drop) kills the tree.
     #[cfg(windows)]
@@ -258,6 +261,9 @@ impl ChildSupervisor {
                 .from_process_env(),
             );
         cmd.envs(request.git_guard.env().iter().copied());
+        // env_clear above drops inherited values, so the marker is set explicitly.
+        let run_marker = RunMarker::new_unique();
+        cmd.env(RUN_MARKER_ENV, run_marker.as_str());
 
         #[cfg(unix)]
         // Own process group: PGID 0 means "use the child's own PID as the
@@ -338,6 +344,7 @@ impl ChildSupervisor {
         // process itself is dead.
         let child = Arc::new(Mutex::new(child));
         let reaper_child = Arc::clone(&child);
+        let reaper_marker = run_marker.clone();
         tokio::spawn(async move {
             let mut status: Option<std::process::ExitStatus> = None;
             while status.is_none() {
@@ -354,6 +361,12 @@ impl ChildSupervisor {
             if let Some(child_exited) = child_exited {
                 child_exited.store(true, Ordering::Release);
             }
+            // A descendant that outlived the agent can hold the pipes open, so
+            // sweep its marked processes before the readers are drained.
+            let _ = tokio::task::spawn_blocking(move || {
+                kill_tree(Some(&reaper_marker), None, EXIT_SWEEP_GRACE)
+            })
+            .await;
             // Stop readers that a detached descendant keeps alive before
             // reporting exit, so they cannot send lines after `Exited`.
             let streams_drained = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -385,6 +398,7 @@ impl ChildSupervisor {
                 identity,
                 cancelled: false,
                 exited: false,
+                run_marker,
                 #[cfg(windows)]
                 job,
             },
@@ -395,6 +409,11 @@ impl ChildSupervisor {
     /// The child's PID (the process-group leader on Unix).
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// The marker this child and its descendants carry in `MCAO_RUN`.
+    pub fn run_marker(&self) -> RunMarker {
+        self.run_marker.clone()
     }
 
     /// Checks whether the child has exited without consuming its output events.
@@ -472,6 +491,12 @@ impl ChildSupervisor {
             tokio::time::sleep(CANCEL_GRACE).await;
             let _ = unsafe { libc::kill(grp, libc::SIGKILL) };
         }
+        // Descendants that left the group survive the group kill. Sweep their marker here, so
+        // they are gone before the caller can release this handle or its runtime.
+        let marker = self.run_marker.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || kill_tree(Some(&marker), None, EXIT_SWEEP_GRACE))
+                .await;
     }
 }
 

@@ -360,6 +360,42 @@ export const CLAUDE_CATALOG: AgentCatalogEntry = {
   ],
 };
 
+const OMP_MODES: ModeGroupWire[] = [
+  {
+    id: "permission",
+    label: "Permission",
+    options: [
+      option("restricted", "Restricted"),
+      option("extended", "Extended"),
+      option("auto", "Auto", { default: true }),
+      option("full", "Full", { needs_confirmation: true, allows_actions: true }),
+    ],
+  },
+  {
+    id: "work",
+    label: "Work",
+    options: [option("default", "Default", { default: true }), option("plan", "Plan")],
+  },
+];
+
+/** OMP once its catalog reads: `provider/model` ids, with efforts set per model, so each model lists its own (DPES-1234). */
+export const OMP_CATALOG: AgentCatalogEntry = {
+  agent: "omp",
+  provider: null,
+  state: "available",
+  detail: "",
+  models: {
+    state: "available",
+    detail: "",
+    items: [
+      { id: "anthropic/claude-sonnet", display_name: "Claude Sonnet", efforts: ["low", "high"], default_effort: "low" },
+      { id: "openai/gpt-x", display_name: "GPT X", efforts: ["medium"], default_effort: null },
+    ],
+  },
+  efforts: { state: "unsupported", detail: "efforts are per model", items: [] },
+  modes: OMP_MODES,
+};
+
 export const PI_CATALOG: AgentCatalogEntry = {
   agent: "pi",
   provider: null,

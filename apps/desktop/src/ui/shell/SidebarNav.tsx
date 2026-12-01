@@ -15,8 +15,9 @@ interface NavItem {
 const globalItem = (view: GlobalView) => (route: Route) => route.name === "global" && route.view === view;
 
 /**
- * Primary navigation: the five persistent destinations of the wireframe. Projects are a scope under Workstreams, not a
- * destination; `#/projects` is reached from the Workstreams view, so legacy project screens keep Workstreams selected.
+ * Primary navigation: the persistent destinations of the app. Projects is the home of every project-scoped screen
+ * (project page, tasks, task, coordinator, defaults), so each of those routes selects it; that is every route that is not
+ * a global view.
  */
 export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; agentsCount: ReactNode; reviewCount: ReactNode }) {
   const items: NavItem[] = [
@@ -27,10 +28,16 @@ export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; 
       isCurrent: globalItem("workspace"),
     },
     {
+      label: "Projects",
+      icon: "▤",
+      to: { name: "projects" },
+      isCurrent: (current) => current.name !== "global",
+    },
+    {
       label: "Workstreams",
       icon: "☰",
       to: { name: "global", view: "workstreams" },
-      isCurrent: (current) => current.name !== "global" || current.view === "workstreams",
+      isCurrent: globalItem("workstreams"),
     },
     {
       label: "Agents",

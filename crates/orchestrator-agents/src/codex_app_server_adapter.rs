@@ -16,6 +16,7 @@ use crate::contract::{
 };
 use async_trait::async_trait;
 use orchestrator_core::permission::PermissionLevel;
+use orchestrator_runtime::process_tree::RunMarker;
 use orchestrator_runtime::{
     ChildSupervisor, LaunchRequest, StdinWriter, SupervisionEvent, SupervisorError,
 };
@@ -471,6 +472,9 @@ fn file_change_description(params: &Value) -> String {
 impl AgentHandle for CodexAppServerHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

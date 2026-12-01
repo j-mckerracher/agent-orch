@@ -31,10 +31,11 @@ use orchestrator_agents::{
     AgentError, AgentEvent, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, CodexAppServerAdapter, CodexAppServerHandle,
     CodexSessionProfile, CopilotAcpAdapter, CopilotAcpHandle, CopilotSignIn,
-    InteractiveAgentHandle, TurnOutcome,
+    InteractiveAgentHandle, OmpAdapter, OmpHandle, TurnOutcome,
 };
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
+use orchestrator_runtime::process_tree::RunMarker;
 use orchestrator_store::{ConversationTarget, SessionHandoff, SqliteStore};
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -43,8 +44,8 @@ use uuid::Uuid;
 use super::actions::decision_scope;
 use super::conversation_agent::session_argv;
 use super::conversation_agent::{
-    fail_agent_turn, fail_turn, prompt_content, pump, sanitize, Ended, Prompt, PumpState, Run,
-    Slot, CLAUDE, CODEX, GITHUB_COPILOT,
+    fail_agent_turn, fail_turn, prompt_content, pump, sanitize, stage_omp_dir, with_denied_clis,
+    Ended, Prompt, PumpState, Run, Slot, CLAUDE, CODEX, GITHUB_COPILOT, OMP,
 };
 use super::conversation_orphans::AgentRecord;
 use super::conversation_runtime::{
@@ -75,7 +76,7 @@ const HANDOFF_PROMPT: &str = "This session is about to stop, and a new session w
 conversation from your handoff. Reply with the handoff text only, under 2000 characters: the goals, \
 the constraints, the open commitments and the next steps.";
 /// Answers an approval a chat session was not expecting. A chat session never acts on one.
-const APPROVAL_DENIED: &str = "Chat sessions answer no approvals.";
+pub(super) const APPROVAL_DENIED: &str = "Chat sessions answer no approvals.";
 
 /// What a live session was started with. A turn that would start it differently replaces it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -844,6 +845,9 @@ impl Session {
 
     /// Starts the process in `dir`, and records what the orphan registry and the sweep need.
     async fn start(&mut self, dir: SessionDir, argv: Vec<String>) -> Result<(), RuntimeFailure> {
+        if self.spec.agent == OMP && stage_omp_dir(&self.spec.mode, dir.path()).is_err() {
+            return Err(RuntimeFailure::Failed);
+        }
         let request = AgentLaunchRequest {
             git_guard: orchestrator_runtime::GitGuard::None,
             program: self.spec.program.clone(),
@@ -866,7 +870,8 @@ impl Session {
                 });
             }
         };
-        self.record = AgentRecord::register(&self.spec.agents, child.pid());
+        let run_marker = child.run_marker();
+        self.record = AgentRecord::register(&self.spec.agents, child.pid(), run_marker.as_ref());
         let _ = std::fs::write(dir.path().join(SESSION_PID_FILE), child.pid().to_string());
         if let Some(session) = child.copilot_session() {
             let _ = std::fs::write(dir.path().join(CLI_SESSION_FILE), &session);
@@ -935,11 +940,16 @@ impl Session {
         }
         content.push_str(&prompt_content(request, history));
         if self.fresh && self.spec.agent != CLAUDE {
-            Prompt {
+            let joined = Prompt {
                 instructions: self.spec.instructions,
                 content,
             }
-            .joined()
+            .joined();
+            if self.spec.agent == OMP {
+                with_denied_clis(joined, self.spec.mode.tier, &self.spec.cli_guard)
+            } else {
+                joined
+            }
         } else {
             content
         }
@@ -1058,6 +1068,7 @@ enum Child {
     Claude(ClaudeCodeStreamHandle),
     Copilot(CopilotAcpHandle),
     Codex(CodexAppServerHandle),
+    Omp(OmpHandle),
 }
 
 impl Child {
@@ -1066,6 +1077,7 @@ impl Child {
             Self::Claude(handle) => handle,
             Self::Copilot(handle) => handle,
             Self::Codex(handle) => handle,
+            Self::Omp(handle) => handle,
         }
     }
 
@@ -1074,6 +1086,7 @@ impl Child {
             Self::Claude(handle) => handle,
             Self::Copilot(handle) => handle,
             Self::Codex(handle) => handle,
+            Self::Omp(handle) => handle,
         }
     }
 
@@ -1082,6 +1095,16 @@ impl Child {
             Self::Claude(handle) => handle.pid(),
             Self::Copilot(handle) => handle.pid(),
             Self::Codex(handle) => handle.pid(),
+            Self::Omp(handle) => handle.pid(),
+        }
+    }
+
+    fn run_marker(&self) -> Option<RunMarker> {
+        match self {
+            Self::Claude(handle) => handle.run_marker(),
+            Self::Copilot(handle) => handle.run_marker(),
+            Self::Codex(handle) => handle.run_marker(),
+            Self::Omp(handle) => handle.run_marker(),
         }
     }
 
@@ -1092,15 +1115,18 @@ impl Child {
             Self::Claude(handle) => handle.try_exited(),
             Self::Copilot(handle) => handle.try_exited(),
             Self::Codex(handle) => handle.try_exited(),
+            Self::Omp(handle) => handle.try_exited(),
         };
         state.unwrap_or(true)
     }
 
+    /// OMP names no context window; its usage reports alone set when a session rotates.
     fn context_window(&self) -> Option<u64> {
         match self {
             Self::Claude(handle) => handle.context_window(),
             Self::Copilot(handle) => handle.context_window(),
             Self::Codex(handle) => handle.context_window(),
+            Self::Omp(_) => None,
         }
     }
 
@@ -1125,6 +1151,10 @@ async fn spawn_child(spec: &SessionSpec, request: AgentLaunchRequest) -> Result<
             .spawn_interactive(request, model, None)
             .await
             .map(Child::Copilot),
+        OMP => OmpAdapter::with_program(spec.program.clone())
+            .spawn_interactive(request)
+            .await
+            .map(Child::Omp),
         _ => {
             let profile = CodexSessionProfile::for_level(spec.mode.tier).ok_or_else(|| {
                 AgentError::Unavailable("no Codex session profile at this level".to_owned())

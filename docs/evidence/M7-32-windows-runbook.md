@@ -259,7 +259,7 @@ Evidence files are written to `$Out` (`evidence-out`). Each file name starts wit
 
 **N04 Keyboard-only operation.** Sources: N04; M7-10 target picker; M7-12 row 2 (disclosures); M7-23 row 3 (tree keys); M7-30 §4.
 
-- Steps: With no mouse: (1) first Tab stop is "Skip to main content"; Enter moves focus to main. (2) Tab and Shift+Tab reach every control with a visible focus ring, in light, dark and one contrast theme. (3) Workstream tree: Up, Down, Home, End, Enter. (4) Target picker opens with Enter or Space; Escape returns focus to its trigger; no focus trap. (5) Ctrl+Enter sends a Workspace message. (6) Review: Accept, Reject and Request changes work from the keyboard; destructive actions require confirmation. (7) Disclosures (Workspace activity, Execution queue and subgroups, Attention, Agent slots) toggle with Enter or Space. (8) No keyboard trap in menus or the activity panel.
+- Steps: With no mouse: (1) first Tab stop is "Skip to main content"; Enter moves focus to main. (2) Tab and Shift+Tab reach every control with a visible focus ring, in light, dark and one contrast theme. (3) Workstream tree: Up, Down, Home, End, Enter. (4) Target picker opens with Enter or Space; Escape returns focus to its trigger; no focus trap. (5) Ctrl+Enter sends a Workspace message. (6) Review: Accept, Reject and Request changes work from the keyboard; destructive actions require confirmation. (7) Disclosures (Workspace activity, Execution queue and subgroups, Agent slots) toggle with Enter or Space; the Attention link opens Review with Enter. (8) No keyboard trap in menus or the activity panel.
 - Expected: every step works; focus is visible and returned correctly.
 - Evidence: `N04-keyboard-log.txt` (key sequence and focus observation per step), `N04-focus-<control>.png` for any failure.
 
@@ -332,7 +332,7 @@ Evidence files are written to `$Out` (`evidence-out`). Each file name starts wit
 
 **F12 Live activity panel (M7-12 row 2).**
 
-- Steps: Two real running tasks and one pending approval appear; badges equal the Attention list; top-bar counts equal the lists; submit a task or cause an approval without reloading and confirm counts update; check 961 and 960 layout at 100 and 200 percent (values recorded in N03); each disclosure works by keyboard.
+- Steps: Two real running tasks and one pending approval appear; badges equal the Attention link count; top-bar counts equal the lists; submit a task or cause an approval without reloading and confirm counts update; check 961 and 960 layout at 100 and 200 percent (values recorded in N03); each disclosure works by keyboard.
 - Evidence: `F12-live-activity.png`, `F12-event-refresh.png`, `F12-results.txt`.
 
 **F14 Agents and Sessions inventory (M7-14 rows 2 and 6; Narrator in N05; DPI in N03).**

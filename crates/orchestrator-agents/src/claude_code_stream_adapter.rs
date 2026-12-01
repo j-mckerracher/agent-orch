@@ -30,6 +30,7 @@ use crate::locate_program;
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::input_summary;
 use crate::usage::UsageReport;
+use orchestrator_runtime::process_tree::RunMarker;
 
 /// Argv for one interactive session, verified on CLI 2.1.311 (DPES-1181 spec 5.1).
 /// `-p` is absent on purpose: the verified run omitted it, and adding it changes behavior.
@@ -287,6 +288,9 @@ fn json_str(text: &str) -> String {
 impl AgentHandle for ClaudeCodeStreamHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

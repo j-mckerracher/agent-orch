@@ -8,7 +8,7 @@ MCAO opens on the Orchestrator Workspace. The app starts its local daemon on dem
 
 ## 2. Register a repository
 
-Open Workstreams in the sidebar and click Manage projects. Enter the absolute path of a Git repository, such as `/path/to/repository`, and click Register.
+Open Projects in the sidebar. Enter the absolute path of a Git repository, such as `/path/to/repository`, and click Register. You can also click Add repository under Settings > Repositories.
 
 Every work tree in a treehouse pool is already registered, so it can start tasks without this step. The daemon reads MCAO's own pool and your `~/.treehouse` when it starts and whenever the project list is read. A project you remove stays removed.
 

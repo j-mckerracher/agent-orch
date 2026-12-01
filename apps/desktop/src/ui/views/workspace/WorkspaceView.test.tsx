@@ -14,6 +14,7 @@ import {
   CODEX_CATALOG,
   COLD_CATALOG,
   COPILOT_UNAVAILABLE_CATALOG,
+  OMP_CATALOG,
   PI_CATALOG,
   stubConversation,
   stubValidate,
@@ -182,6 +183,28 @@ describe("saved model choice across a remount, live (DPES-1105)", () => {
     });
   });
 
+  it("keeps OMP's model and effort after a remount, and sends them as the selection of the next message", async () => {
+    window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "omp", model: "anthropic/claude-sonnet", effort: "high" }));
+    const fake = liveDaemon();
+    const catalog = [CODEX_CATALOG, OMP_CATALOG];
+    stubAgents(fake, { codex: true, omp: true });
+    fake.stub("agents.catalog", catalog);
+    stubValidate(fake, catalog);
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await pickTarget(user, /Global orchestrator/);
+    expect(screen.getByRole("button", { name: "Model settings: OMP · Claude Sonnet · high" })).toBeInTheDocument();
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hello");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
+      text: "hello",
+      selection: { agent: "omp", model: "anthropic/claude-sonnet", effort: "high" },
+    });
+  });
+
   it("blocks sending when the saved provider is no longer launchable, and preserves the choice", async () => {
     window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "claude-code" }));
     const fake = liveDaemon();
@@ -307,6 +330,24 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(await within(log).findByText("hello")).toBeInTheDocument();
     expect(within(heading.parentElement as HTMLElement).queryByText(/PLACEHOLDER DATA/)).toBeNull();
     expect(screen.queryByText(/does not create tasks or approvals/)).toBeNull();
+  });
+
+  it("links a project coordinator's header to that project's defaults", async () => {
+    const services = track(build({ fake: liveDaemon() }));
+    const { user } = await mountView(services);
+    const link = await screen.findByRole("link", { name: "Project settings" });
+    expect(link).toHaveAttribute("href", `#/project/${encodeURIComponent(ALPHA)}/defaults`);
+    await user.click(link);
+    expect(services.router.getSnapshot()).toEqual({ name: "defaults", projectId: ALPHA });
+  });
+
+  it("shows no project settings link for the Global orchestrator", async () => {
+    const services = track(build({ fake: liveDaemon() }));
+    const { user } = await mountView(services);
+    await screen.findByRole("link", { name: "Project settings" });
+    await pickTarget(user, /Global orchestrator/);
+    await screen.findByRole("textbox", { name: "Message Global orchestrator" });
+    expect(screen.queryByRole("link", { name: "Project settings" })).toBeNull();
   });
 
   it("sends to the project conversation runtime with an idempotency key and shows its reply", async () => {
@@ -1006,6 +1047,14 @@ describe("workspace view, fixture mode", () => {
     await screen.findAllByText(/SIMULATED/);
     expect(fake.calls.slice(before).filter((call) => /^(conversations|coordinator)\./.test(call.method) && call.method !== "coordinator.get")).toEqual([]);
     expect(fake.calls.slice(before).filter((call) => /fixture:/.test(JSON.stringify(call.params)))).toEqual([]);
+  });
+
+  it("shows no project settings link on a placeholder project coordinator", async () => {
+    const services = track(build());
+    const { user } = await mountView(services);
+    await pickTarget(user, /Auth hardening/);
+    await screen.findByRole("textbox", { name: /^Message Auth hardening/ });
+    expect(screen.queryByRole("link", { name: "Project settings" })).toBeNull();
   });
 
   it("defaults to the PLACEHOLDER Global conversation and simulates a send without any daemon", async () => {

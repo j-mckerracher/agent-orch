@@ -12,7 +12,7 @@ const { services } = bootServices(window, {
 });
 syncRouterToHash(services.router);
 
-// Closing or reloading the page ends only this window's daemon connection; the daemon keeps running.
+// Closing or reloading the page ends only this window's daemon connection. Stopping the daemon is the host's job, on an explicit quit.
 window.addEventListener("pagehide", () => services.connection.stop());
 
 createRoot(document.getElementById("root")!).render(

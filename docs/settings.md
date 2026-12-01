@@ -162,7 +162,7 @@ Ready scout reports trigger a Global update without waiting for a periodic check
 
 ## When settings are locked
 
-Standing approvals, preferences, and project defaults are locked if the running daemon was not started by this app. Close the app and reopen it once the daemon has stopped, about a minute after running work finishes.
+Standing approvals, preferences, and project defaults are locked if the running daemon was not started by this app. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.
 
 ## Background animation
 

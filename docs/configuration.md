@@ -59,7 +59,7 @@ Record retention sets how long conversations, agent activity, decisions and fini
 
 ## How variables reach the daemon
 
-The desktop app starts the daemon, and the daemon inherits the app's environment. Set a variable in the environment that starts the app. The daemon exits after about a minute of inactivity, so quit the app and wait before relaunching to apply a change.
+The desktop app starts the daemon, and the daemon inherits the app's environment. Set a variable in the environment that starts the app. Quitting with **Stop** ends the daemon at once. A daemon left running by **Keep running in the background** exits after about a minute of inactivity, so wait that long before relaunching to apply a change.
 
 ## Agent programs
 

@@ -63,6 +63,32 @@ describe("Work classes section over the real daemon", () => {
     }
   }, 120000);
 
+  it("adds a class that runs on OMP from the live catalog, saves it, and the daemon persists exactly that", async () => {
+    const daemon = await startDaemon(fakeAgentEnv());
+    const { api, services } = await open(daemon);
+    try {
+      const user = userEvent.setup();
+      await screen.findByText("No work classes yet.", undefined, { timeout: 15000 });
+      await user.click(screen.getByRole("button", { name: "Add work class" }));
+      await user.type(within(group(1)).getByLabelText("Name"), "omp");
+      await within(group(1)).findByRole("option", { name: "OMP" }, { timeout: 20000 });
+      await user.selectOptions(within(group(1)).getByLabelText("Agent"), "omp");
+      const modelSelect = within(group(1)).getByLabelText("Model") as HTMLSelectElement;
+      await waitFor(() => expect(modelSelect.options.length).toBeGreaterThan(1), { timeout: 20000 });
+      const modelId = modelSelect.options[1]!.value;
+      await user.selectOptions(modelSelect, modelId);
+      await user.click(screen.getByRole("button", { name: SAVE }));
+      await waitFor(() => expect(screen.getByRole("status", { name: "Work classes save result" }).textContent).toMatch(/^Saved\./), { timeout: 15000 });
+
+      const stored = await api.settingsWorkClassesGet();
+      expect(stored.state).toBe("ok");
+      expect(stored.classes).toEqual([{ name: "omp", agent: "omp", model: modelId, effort: null }]);
+    } finally {
+      services.connection.stop();
+      await daemon.stop();
+    }
+  }, 120000);
+
   it("blocks a malformed name locally and the daemon stores nothing", async () => {
     const daemon = await startDaemon(fakeAgentEnv());
     const { api, services } = await open(daemon);

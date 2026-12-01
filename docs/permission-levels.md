@@ -6,7 +6,7 @@ A permission level sets how much an agent may do without asking you. In the desk
 
 | Level | OMP flags | Meaning |
 | --- | --- | --- |
-| Restricted | `--approval-mode always-ask --tools read,grep,find,ls` | Read-only tools only. Prompts and shell commands fail closed. |
+| Restricted | `--approval-mode always-ask --tools read,grep,find` | Read-only tools only. Prompts and shell commands fail closed. |
 | Extended | `--approval-mode write` | File writes allowed; shell commands fail closed. |
 | Auto | `--approval-mode write --config <data>/omp/auto-v1.yml` | Default. Allows writes and bash in the worktree; denies browser, computer, and eval. |
 | Full | `--approval-mode yolo` | Unrestricted tool execution. |

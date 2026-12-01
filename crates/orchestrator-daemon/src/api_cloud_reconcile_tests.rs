@@ -560,6 +560,7 @@ fn a_granted_candidate_is_reset_to_its_commit_and_only_then_checked() {
         "task-1-cloud-a1",
         Some(c.review.as_str()),
         &AtomicBool::new(false),
+        None,
     );
     assert!(
         matches!(verified, Ok(Verified::Passed { .. })),
@@ -668,6 +669,7 @@ fn a_candidate_branch_moved_off_its_approved_commit_fails_before_any_check() {
         "task-1-cloud-a1",
         Some(c.review.as_str()),
         &AtomicBool::new(false),
+        None,
     );
     assert!(
         matches!(&verified, Ok(Verified::Failed { reason, .. }) if reason.contains("approved commit")),
