@@ -9,12 +9,14 @@ import { heldSets } from "../../../sources/surfaces/holds";
 import type { ProposalItem } from "../../../sources/surfaces/types";
 import { ActionStatus, useAction } from "../../action";
 import { basename, decisionCountText, pendingDecisionCount } from "../../format";
+import { appendDraft } from "../../drafts";
 import { useGate, useServices, useStore, useSurface } from "../../services";
 import { Button, EmptyState } from "../../theme";
 import { asDaemonError, presentError } from "../../../daemon/errors";
 import { projectFoldersOf } from "../workspace/actionCardModel";
 import { useActionDecisions } from "../workspace/useActionDecisions";
 import { useRetained } from "../workspace/useRetained";
+import { targetKey } from "../workspace/targets";
 import { WsTabs } from "../workstreams/WsTabs";
 import { HOLD_REASON_ID } from "./HoldControl";
 import { PullRequestFeedback } from "./PullRequestFeedback";
@@ -53,7 +55,7 @@ const EMPTY: Record<QueueTab, { title: string; description: string }> = {
 };
 
 export function ReviewQueue({ client, session, projectId }: { client: ReviewClient; session: ReviewSession; projectId?: string }) {
-  const { surfaces, data, router } = useServices();
+  const { surfaces, data, router, drafts } = useServices();
   const gate = useGate();
   const [project, setProject] = useState<string | null>(projectId ?? null);
   const [type, setType] = useState<ItemType | null>(null);
@@ -147,6 +149,17 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     taskTitle: (taskId) => {
       const task = taskById.get(taskId);
       return task ? taskDisplayTitle(task.contract) : null;
+    },
+    discuss: (target, text, proposalId) => {
+      const key = targetKey(target);
+      drafts.setWorkspaceTarget(key);
+      drafts.setWorkspaceDraft(key, appendDraft(drafts.workspaceDraft(key), text));
+      router.navigate(proposalId === undefined ? { name: "global", view: "workspace" } : { name: "global", view: "workspace", proposalId });
+    },
+    // Deliberate: the task window sends its draft as the answer, so this prefix goes out with it unless the person edits it.
+    discussTask: (projectId, taskId, questionId, text) => {
+      drafts.setTaskDraft(questionId, appendDraft(drafts.taskDraft(questionId), text));
+      router.navigate({ name: "task", projectId, taskId });
     },
   };
 
