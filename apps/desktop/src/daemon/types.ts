@@ -936,6 +936,8 @@ export interface LoginProviderStatus {
 
 export interface CheckSignInResponse {
   providers: LoginProviderStatus[];
+  /** Sign-ins this daemon started that are pending, or failed after their page opened; absent from an older daemon. */
+  logins?: LoginResponse[];
 }
 
 export type LoginFlowState = "authenticated" | "pending" | "failed";

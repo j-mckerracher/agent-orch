@@ -38,6 +38,9 @@ export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderS
       const response = await onRefresh();
       if (loginFlow && response.providers.some((p) => p.id === loginFlow.provider && p.authenticated)) {
         setLoginFlow(null);
+      } else if (loginFlow?.state === "pending") {
+        const failed = response.logins?.find((item) => item.provider === loginFlow.provider && item.state === "failed");
+        if (failed) setLoginFlow(failed);
       }
     } catch (err) {
       setError(asDaemonError(err));

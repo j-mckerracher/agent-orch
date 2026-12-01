@@ -375,6 +375,21 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
     }
   });
 
+  it("lists fixture providers in catalog order, since fixture ids are not the table's", async () => {
+    const user = userEvent.setup();
+    const fixture = { kind: "fixture", id: "D14", fixture: "model-catalog" } as const;
+    const fixtureCatalog: SurfaceResult<{ providers: ModelProvider[] }> = {
+      status: "ok",
+      data: { providers: [provider("fixture:provider-codex", "Codex"), provider("fixture:provider-claude", "Claude Code")] },
+      provenance: fixture,
+      ...observed,
+    };
+    render(<ModelPicker catalog={fixtureCatalog} provenance={fixture} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    const select = screen.getByRole("combobox", { name: "Harness" });
+    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Codex", "Claude Code"]);
+  });
+
   it("starts at the default, and keeps the picker working, when browser storage is blocked", async () => {
     const user = userEvent.setup();
     const blocked = () => {
@@ -533,8 +548,96 @@ describe("ModelPicker and OMP (DPES-1234)", () => {
     expect(within(providerSelect).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Claude Code",
       "Codex",
-      "GitHub Copilot (not signed in)",
+      "GitHub Copilot",
     ]);
+  });
+
+  it("marks a Provider not signed in only when OMP's sign-in record for it says so", async () => {
+    const user = userEvent.setup();
+    const checkSignIn = vi.fn().mockResolvedValue({
+      providers: [
+        { id: "anthropic", name: "Anthropic", available: true, authenticated: true },
+        { id: "github-copilot", name: "GitHub Copilot", available: true, authenticated: false },
+      ],
+    });
+    render(
+      <ModelPicker
+        catalog={catalog([provider("codex", "Codex"), omp()])}
+        provenance={provenance}
+        ompSignIn={{ checkSignIn, loginProvider: vi.fn() }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "omp");
+    const providerSelect = screen.getByRole("combobox", { name: "Provider" });
+    await waitFor(() =>
+      expect(within(providerSelect).getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Claude Code",
+        "Codex",
+        "GitHub Copilot (not signed in)",
+      ]),
+    );
+  });
+
+  it("notes that OMP answers with its own default model while no model is chosen", async () => {
+    const user = userEvent.setup();
+    save({ agent: "omp" });
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude-code");
+    expect(
+      screen.getByText("No model is chosen, so OMP answers with its default model, which may not be a Claude Code model."),
+    ).toBeInTheDocument();
+  });
+
+  it("notes which provider a saved model belongs to when the shown Provider is another", async () => {
+    const user = userEvent.setup();
+    save({ agent: "omp", model: "openrouter/x" });
+    const routed: ModelProvider = {
+      ...omp(),
+      models: { status: "ok", value: [{ id: "openrouter/x", label: "Router X" }], ...observed },
+    };
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), routed])} provenance={provenance} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude-code");
+    expect(
+      screen.getByText("Messages use openrouter/x, which is not a Claude Code model, until you choose one here."),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the pinned model when a Provider with no models is chosen, and notes the mismatch", async () => {
+    const user = userEvent.setup();
+    save({ agent: "omp", model: "anthropic/claude-sonnet" });
+    const checkSignIn = vi.fn().mockResolvedValue({
+      providers: [{ id: "github-copilot", name: "GitHub Copilot", available: true, authenticated: false }],
+    });
+    render(
+      <ModelPicker
+        catalog={catalog([provider("codex", "Codex"), omp()])}
+        provenance={provenance}
+        ompSignIn={{ checkSignIn, loginProvider: vi.fn() }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "github-copilot");
+    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("github-copilot");
+    expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue("anthropic/claude-sonnet");
+    expect(await screen.findByText("GitHub Copilot: not signed in")).toBeInTheDocument();
+    expect(
+      screen.getByText("Messages use anthropic/claude-sonnet, which is not a GitHub Copilot model, until you choose one here."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the Copilot billing note when OMP runs the GitHub Copilot Provider", async () => {
+    const user = userEvent.setup();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Harness" }), "omp");
+    expect(screen.queryByText(/premium requests or AI credits/)).toBeNull();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "github-copilot");
+    expect(
+      screen.getByText("A Copilot message uses premium requests or AI credits on your Copilot seat."),
+    ).toBeInTheDocument();
   });
 
   it("lists in the OMP sign-in panel only the login provider of the chosen Provider", async () => {

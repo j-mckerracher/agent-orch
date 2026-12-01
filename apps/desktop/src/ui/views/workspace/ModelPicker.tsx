@@ -29,7 +29,7 @@ const RETRY_MS = 2000;
 const MAX_AUTO_RETRIES = 15;
 const COLD_REASONS = new Set(["agent_state_unknown", "models_unknown", "effort_unknown"]);
 const COPILOT = "github-copilot";
-/** The harnesses the Harness select lists, in order. A harness outside this list is listed only while it is chosen or the default. */
+/** The harnesses the live Harness select lists, in order. A harness outside this list is listed only while it is chosen or the default. */
 const HARNESSES = ["omp", "claude-code", "codex", "github-copilot"];
 /** The providers an OMP harness runs. OMP model ids start with a provider's `omp` prefix, as in `anthropic/claude-sonnet`. */
 const PROVIDERS = [
@@ -80,6 +80,16 @@ function providerNote(item: ModelProvider, signIn: CopilotSignInRecord | null, m
   if (block) return `${item.name}: ${block.reason}`;
   if (item.id === COPILOT && signIn?.state === "not_checked") return `${item.name}: ${SIGN_IN_TEXT.not_checked}`;
   return null;
+}
+
+/** The note under the OMP Provider when the sent model is not its provider's; no model means OMP's own default. */
+function ompModelNote(entry: (typeof PROVIDERS)[number], modelId: string | undefined): string | null {
+  const name = agentDisplayName(entry.id);
+  if (modelId === undefined) {
+    return `No model is chosen, so OMP answers with its default model, which may not be a ${name} model.`;
+  }
+  if (modelId.startsWith(`${entry.omp}/`)) return null;
+  return `Messages use ${modelId}, which is not a ${name} model, until you choose one here.`;
 }
 
 /** Per-model efforts win; an agent that reports none per model uses its adapter-wide list. */
@@ -221,7 +231,7 @@ export function ModelPicker({
   const [retries, setRetries] = useState(0);
   const [signIn, setSignIn] = useState<CopilotSignInRecord | null>(null);
   const [ompProviders, setOmpProviders] = useState<LoginProviderStatus[]>([]);
-  // The OMP provider the Provider select shows when the choice names no model to tell it.
+  // The OMP provider the person chose last: the Provider select shows it before the pinned model's provider.
   const [ompProviderId, setOmpProviderId] = useState<string | null>(null);
   // A manual check the person asked for; its result is shown until it clears itself.
   const [asked, setAsked] = useState(false);
@@ -244,20 +254,24 @@ export function ModelPicker({
   // No model chosen is the default model: no `--model` is given, so the agent's own choice applies.
   const model = models.find((item) => item.id === modelId);
   const ompHarness = provider?.id === "omp";
-  // The OMP provider the pinned model belongs to, else the one chosen last, else the first with models.
-  const hasOmpModels = (entry: { readonly omp: string }) => models.some((item) => item.id.startsWith(`${entry.omp}/`));
+  // The OMP provider shown: the one chosen last, else the pinned model's, else the first with models.
   const ompEntry =
-    PROVIDERS.find((entry) => entry.omp === pinned?.model?.split("/")[0]) ??
     PROVIDERS.find((entry) => entry.id === ompProviderId) ??
-    PROVIDERS.find(hasOmpModels) ??
+    PROVIDERS.find((entry) => entry.omp === pinned?.model?.split("/")[0]) ??
+    PROVIDERS.find((entry) => models.some((item) => item.id.startsWith(`${entry.omp}/`))) ??
     PROVIDERS[0];
   // Under OMP the Model select lists the chosen provider's models; a pinned model outside them stays shown as saved.
   const listed = ompHarness ? models.filter((item) => item.id.startsWith(`${ompEntry.omp}/`)) : models;
-  // The table's harnesses in order, then the shown agent when the table does not name it, so it stays visible.
-  const harnessOptions = [
-    ...HARNESSES.flatMap((id) => providers.filter((item) => item.id === id)),
-    ...(provider !== undefined && !HARNESSES.includes(provider.id) ? [provider] : []),
-  ];
+  // The table's harnesses in order, then the shown agent if the table does not name it. Fixtures keep catalog order.
+  const harnessOptions = live
+    ? [
+        ...HARNESSES.flatMap((id) => providers.filter((item) => item.id === id)),
+        ...(provider !== undefined && !HARNESSES.includes(provider.id) ? [provider] : []),
+      ]
+    : providers;
+  // Under OMP the shown Provider and the sent model can differ; the note under the Provider says so.
+  const ompNote = live && ompHarness ? ompModelNote(ompEntry, pinned?.model) : null;
+  const shownProviderId = ompHarness ? ompEntry.id : provider?.id;
   const efforts = live ? effortsFor(provider, model) : provider?.efforts.status === "ok" ? provider.efforts.value : [];
   let chosenEffort: string | null;
   if (live) {
@@ -304,6 +318,7 @@ export function ModelPicker({
   const noteId = `${ids}-note`;
   const modelHelpId = `${ids}-model-help`;
   const effortHelpId = `${ids}-effort-help`;
+  const providerNoteId = `${ids}-provider-note`;
   const modelHelpText = modelHelp(provider);
   const effortHelpText = effortHelp(provider, model, efforts, live);
   const describedBy = (...parts: (string | null)[]) => parts.filter(Boolean).join(" ");
@@ -471,13 +486,13 @@ export function ModelPicker({
     if (live) clearSavedChoice();
   };
 
-  // Choosing an OMP provider pins its first model, or the agent alone when the provider lists none yet.
+  // Choosing an OMP provider pins its first model. One with no models only becomes the shown Provider; the pin stays.
   const chooseOmpProvider = (id: string) => {
     const entry = PROVIDERS.find((item) => item.id === id);
     if (entry === undefined) return;
     setOmpProviderId(entry.id);
     const first = models.find((item) => item.id.startsWith(`${entry.omp}/`));
-    pin({ agent: "omp", ...(first ? { model: first.id } : {}) });
+    if (first) pin({ agent: "omp", model: first.id });
   };
 
   return (
@@ -554,13 +569,16 @@ export function ModelPicker({
           <select
             value={ompHarness ? ompEntry.id : (provider?.id ?? "")}
             disabled={!ompHarness}
+            aria-describedby={ompNote ? providerNoteId : undefined}
             onChange={(event) => chooseOmpProvider(event.target.value)}
           >
             {ompHarness || (provider !== undefined && PROVIDERS.some((entry) => entry.id === provider.id)) ? (
               PROVIDERS.map((entry) => (
                 <option key={entry.id} value={entry.id}>
                   {agentDisplayName(entry.id)}
-                  {ompHarness && !hasOmpModels(entry) ? " (not signed in)" : ""}
+                  {ompHarness &&
+                    ompProviders.some((item) => item.id === entry.omp && !item.authenticated) &&
+                    " (not signed in)"}
                 </option>
               ))
             ) : (
@@ -570,6 +588,11 @@ export function ModelPicker({
             )}
           </select>
         </label>
+        {ompNote && (
+          <p id={providerNoteId} className="ws-small">
+            {ompNote}
+          </p>
+        )}
         {providerNotes.map((note) => (
           <p key={note} className="ws-small">
             {note}
@@ -596,7 +619,7 @@ export function ModelPicker({
             are not affected.
           </p>
         )}
-        {live && provider?.id === COPILOT && <p className="ws-small">{COPILOT_COST_NOTE}</p>}
+        {live && shownProviderId === COPILOT && <p className="ws-small">{COPILOT_COST_NOTE}</p>}
         <label className="ws-field">
           Model
           <select

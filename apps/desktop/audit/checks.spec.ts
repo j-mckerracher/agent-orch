@@ -587,7 +587,7 @@ test.describe("RC-25 model picker never shows a reason as an option", () => {
     await openApp(page, "#/workspace", "populated", "desktop");
     const trigger = page.getByRole("button", { name: /^Model settings/ });
     await trigger.click();
-    await page.getByRole("combobox", { name: "Provider" }).selectOption({ label: "Claude Code (placeholder)" });
+    await page.getByRole("combobox", { name: "Harness" }).selectOption({ label: "Claude Code (placeholder)" });
     await expect(trigger).not.toContainText("model not available");
 
     const model = page.getByRole("combobox", { name: "Model" });

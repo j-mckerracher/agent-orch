@@ -264,3 +264,22 @@ describe("live selection check", () => {
     expect(fake.callsTo("agents.validate_selection")).toHaveLength(0);
   });
 });
+
+describe("live OMP sign-in", () => {
+  it("runs a login on a connection of its own, so the shared connection is not held while OMP waits", async () => {
+    const fake = populate(new FakeDaemon());
+    fake.stub("agents.login", {
+      provider: "anthropic",
+      state: "pending",
+      verification_url: "https://example.test/device",
+      user_code: "ABCD-1234",
+      detail: null,
+    });
+    const s = await live(fake);
+    const opened = fake.openRequests.length;
+    const response = await s.models.loginProvider!("anthropic");
+    expect(response).toMatchObject({ state: "pending", user_code: "ABCD-1234" });
+    expect(fake.openRequests).toHaveLength(opened + 1);
+    expect(fake.callsTo("agents.login")[0]!.params).toEqual({ provider: "anthropic" });
+  });
+});

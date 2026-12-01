@@ -92,4 +92,35 @@ describe("ProviderSignInCheck (DPES-1234)", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("Sign-in failed.");
     });
   });
+
+  it("replaces a pending login with its failure when Refresh reports the attempt failed", async () => {
+    const onRefresh = vi.fn().mockResolvedValue({
+      providers: [{ id: "anthropic", name: "Anthropic", available: true, authenticated: false }],
+      logins: [
+        { provider: "anthropic", state: "failed", verification_url: null, user_code: null, detail: "Device code expired." },
+      ],
+    });
+    const onLogin = vi.fn().mockResolvedValue({
+      provider: "anthropic",
+      state: "pending",
+      verification_url: "https://example.test/device",
+      user_code: "WXYZ-5678",
+      detail: "Complete login in your browser.",
+    });
+
+    render(
+      <ProviderSignInCheck
+        providers={[{ id: "anthropic", name: "Anthropic", available: true, authenticated: false }]}
+        onRefresh={onRefresh}
+        onLogin={onLogin}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("WXYZ-5678")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Device code expired.");
+    expect(screen.queryByText("WXYZ-5678")).toBeNull();
+  });
 });
