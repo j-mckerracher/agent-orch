@@ -3686,6 +3686,7 @@ fn park(
     let waits_for = match reason {
         WaitReason::Decision => "a decision",
         WaitReason::Blocker => "help",
+        WaitReason::PullRequest => "its pull request",
     };
     let refusal = resume_refusal(&job.agent, job.permission).or_else(|| {
         tail.agent_session_id

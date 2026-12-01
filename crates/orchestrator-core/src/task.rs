@@ -121,6 +121,9 @@ pub enum TaskEvent {
     /// `Failed`, `VerificationFailed` or `Cancelled`. The task parks in
     /// `Waiting` under a new attempt; the message resumes the old session.
     FollowUpRequested,
+    /// Origin: engine (landing), when the pull request a waiting task owns is merged. The wait
+    /// ends in success; no agent process runs and none is resumed.
+    PullRequestMerged,
 }
 
 /// Why a task is [`TaskState::Waiting`].
@@ -132,6 +135,9 @@ pub enum WaitReason {
     Decision,
     /// The worker cannot continue without help.
     Blocker,
+    /// The worker opened its pull request and ended its turn. MCAO watches the pull request and
+    /// ends the wait when it merges or closes (DPES-1108).
+    PullRequest,
 }
 
 /// Audit events. One is emitted per accepted transition; the pair (event,
@@ -164,10 +170,14 @@ pub enum AuditEvent {
     WorkerNeedsDecision,
     /// `Running -> Waiting` on a [`TaskEvent::WorkerWaiting`] for a blocker.
     WorkerBlocked,
+    /// `Running -> Waiting` on a [`TaskEvent::WorkerWaiting`] for an opened pull request.
+    WorkerAwaitingPullRequest,
     /// `Waiting -> Running` on [`TaskEvent::ResumeStarted`].
     ExecutionResumed,
     /// `Succeeded | Failed | VerificationFailed | Cancelled -> Waiting` on [`TaskEvent::FollowUpRequested`].
     FollowUpQueued,
+    /// `Waiting -> Succeeded` on [`TaskEvent::PullRequestMerged`].
+    PullRequestMerged,
 }
 
 /// Result of a rejected transition.
@@ -286,10 +296,25 @@ const MOVE: &[(TaskState, TaskEvent, TaskState, AuditEvent)] = &[
         AuditEvent::WorkerBlocked,
     ),
     (
+        TaskState::Running,
+        TaskEvent::WorkerWaiting {
+            reason: WaitReason::PullRequest,
+        },
+        TaskState::Waiting,
+        AuditEvent::WorkerAwaitingPullRequest,
+    ),
+    (
         TaskState::Waiting,
         TaskEvent::ResumeStarted,
         TaskState::Running,
         AuditEvent::ExecutionResumed,
+    ),
+    // The watched pull request merged: the wait ends in success, with no resume.
+    (
+        TaskState::Waiting,
+        TaskEvent::PullRequestMerged,
+        TaskState::Succeeded,
+        AuditEvent::PullRequestMerged,
     ),
     // No process runs while waiting, so a cancel needs no owner confirmation.
     (
@@ -443,7 +468,8 @@ impl SessionState {
 /// Lifecycle of one execution attempt. Same rule as the task table: the table
 /// is the exhaustive set of legal edges and terminal states accept no moves.
 /// The one return is `Waiting -> Running`, a resumed turn of the same attempt;
-/// nothing else regresses.
+/// nothing else regresses. A waiting attempt ends `Succeeded` when its pull
+/// request merges, without a candidate or a resume.
 const ATTEMPT_MOVE: &[(AttemptState, AttemptState)] = &[
     (AttemptState::Pending, AttemptState::Running),
     (AttemptState::Pending, AttemptState::Cancelled),
@@ -452,6 +478,7 @@ const ATTEMPT_MOVE: &[(AttemptState, AttemptState)] = &[
     (AttemptState::Running, AttemptState::Cancelled),
     (AttemptState::Running, AttemptState::Waiting),
     (AttemptState::Waiting, AttemptState::Running),
+    (AttemptState::Waiting, AttemptState::Succeeded),
     (AttemptState::Waiting, AttemptState::Failed),
     (AttemptState::Waiting, AttemptState::Cancelled),
     (AttemptState::CandidateReady, AttemptState::Succeeded),
@@ -537,7 +564,7 @@ mod tests {
         ]
     }
 
-    fn all_events() -> [TaskEvent; 14] {
+    fn all_events() -> [TaskEvent; 16] {
         [
             TaskEvent::Admit,
             TaskEvent::ExecutionStarted,
@@ -555,8 +582,12 @@ mod tests {
             TaskEvent::WorkerWaiting {
                 reason: WaitReason::Blocker,
             },
+            TaskEvent::WorkerWaiting {
+                reason: WaitReason::PullRequest,
+            },
             TaskEvent::ResumeStarted,
             TaskEvent::FollowUpRequested,
+            TaskEvent::PullRequestMerged,
         ]
     }
 
@@ -582,6 +613,10 @@ mod tests {
         for (reason, audit) in [
             (WaitReason::Decision, AuditEvent::WorkerNeedsDecision),
             (WaitReason::Blocker, AuditEvent::WorkerBlocked),
+            (
+                WaitReason::PullRequest,
+                AuditEvent::WorkerAwaitingPullRequest,
+            ),
         ] {
             assert_eq!(
                 transition(TaskState::Running, TaskEvent::WorkerWaiting { reason }),
@@ -603,11 +638,16 @@ mod tests {
                 (TaskEvent::ExecutionFailed, TaskState::Failed),
                 (TaskEvent::CancelRequested, TaskState::Cancelled),
                 (TaskEvent::ResumeStarted, TaskState::Running),
+                (TaskEvent::PullRequestMerged, TaskState::Succeeded),
             ]
         );
         // A wait is reported only by a run: no other state parks.
         for state in all_states() {
-            for reason in [WaitReason::Decision, WaitReason::Blocker] {
+            for reason in [
+                WaitReason::Decision,
+                WaitReason::Blocker,
+                WaitReason::PullRequest,
+            ] {
                 let parked = transition(state, TaskEvent::WorkerWaiting { reason }).is_ok();
                 assert_eq!(parked, state == TaskState::Running, "{state:?}");
             }
@@ -623,9 +663,26 @@ mod tests {
         assert!(attempt_transition(AttemptState::Waiting, AttemptState::Running).is_ok());
         assert!(attempt_transition(AttemptState::Waiting, AttemptState::Failed).is_ok());
         assert!(attempt_transition(AttemptState::Waiting, AttemptState::Cancelled).is_ok());
+        assert!(attempt_transition(AttemptState::Waiting, AttemptState::Succeeded).is_ok());
         // A parked attempt has no candidate: verification never starts from it.
         assert!(attempt_transition(AttemptState::Waiting, AttemptState::CandidateReady).is_err());
         assert!(attempt_transition(AttemptState::Pending, AttemptState::Waiting).is_err());
+    }
+
+    #[test]
+    fn a_merged_pull_request_ends_only_a_pull_request_wait() {
+        assert_eq!(
+            transition(TaskState::Waiting, TaskEvent::PullRequestMerged),
+            Ok((TaskState::Succeeded, AuditEvent::PullRequestMerged))
+        );
+        for state in all_states() {
+            if state != TaskState::Waiting {
+                assert!(
+                    transition(state, TaskEvent::PullRequestMerged).is_err(),
+                    "a merge ended {state:?}"
+                );
+            }
+        }
     }
 
     #[test]
