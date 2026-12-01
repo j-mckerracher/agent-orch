@@ -1,9 +1,12 @@
 //! Explicit quit. Cmd+Q, the menu or Dock Quit, and closing the last window on
-//! Windows all come here. When work is running the user is asked; Stop, the
-//! default answer, ends the daemon and with it every agent it started. Keep
-//! running exits the app and leaves the daemon alone. Cancel stays open.
-//! The updater's own restart passes through `allow_exit`.
+//! Windows all come here. When work is running the user is asked. Stop, the
+//! default answer, asks the daemon to shut down and signals it only when the
+//! lock holder is verified to be that daemon. Keep running exits the app and
+//! leaves the daemon alone. Cancel stays open. The updater's own restart passes
+//! through `allow_exit`.
 
+use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -29,7 +32,8 @@ const STOP_BOUNDS: StopBounds = StopBounds {
     terminate_wait: Duration::from_secs(10),
     poll: Duration::from_millis(100),
 };
-const QUESTION: &str = "Agents are still working. Stopping ends them now, and their worktrees are kept. Keep running leaves them working in the background.";
+const QUESTION: &str = "Agents are still working. Stopping ends the agents MCAO's daemon runs, and their worktrees are kept. Work started from the command line or in the cloud keeps running. Keep running leaves everything working in the background.";
+const STOP_FAILED: &str = "MCAO could not stop its daemon, so its work is still running. MCAO stays open. Try again, keep running in the background, or cancel.";
 const KEEP_RUNNING: &str = "Keep running in the background";
 const CANCEL: &str = "Cancel";
 
@@ -57,6 +61,13 @@ pub enum Step {
     Stay,
 }
 
+/// Whether the daemon left. `StillRunning` keeps the app open, so the user decides again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    Stopped,
+    StillRunning,
+}
+
 pub fn first_step(probe: WorkProbe) -> Step {
     match probe {
         WorkProbe::NoDaemon => Step::Exit,
@@ -81,12 +92,14 @@ pub fn stop_label(running_tasks: Option<usize>) -> String {
     }
 }
 
-/// Only tasks with an agent process count; a waiting task has none running.
+/// Counts the local work the daemon runs. A waiting task has no agent process, and
+/// a cloud task keeps running after the daemon stops, so neither is counted.
 fn count_running_tasks(tasks: &Value) -> Option<usize> {
     let rows = tasks.as_array()?;
     Some(
         rows.iter()
             .filter(|row| matches!(row["state"].as_str(), Some("Running" | "Verifying")))
+            .filter(|row| row["contract"]["execution_target"].as_str() != Some("cloud"))
             .count(),
     )
 }
@@ -137,10 +150,14 @@ fn ask_until_idle(client: &mut Client) -> Result<bool, IpcError> {
 trait DaemonControl {
     fn request_shutdown(&mut self) -> Result<(), IpcError>;
     fn try_lock(&mut self) -> Result<(), DataDirectoryLockError>;
+    /// Whether `pid` runs the daemon this app launches.
+    fn is_daemon(&self, pid: u32) -> bool;
+    fn terminate(&mut self, pid: u32);
 }
 
 struct LiveDaemon<'a> {
     data_dir: &'a Path,
+    daemon: Option<PathBuf>,
 }
 
 impl DaemonControl for LiveDaemon<'_> {
@@ -152,6 +169,16 @@ impl DaemonControl for LiveDaemon<'_> {
     fn try_lock(&mut self) -> Result<(), DataDirectoryLockError> {
         DataDirectoryLock::acquire(self.data_dir).map(|_lock| ())
     }
+
+    fn is_daemon(&self, pid: u32) -> bool {
+        self.daemon
+            .as_deref()
+            .is_some_and(|daemon| is_daemon_process(pid, daemon))
+    }
+
+    fn terminate(&mut self, pid: u32) {
+        terminate_process(pid);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -161,20 +188,26 @@ struct StopBounds {
     poll: Duration,
 }
 
-/// Sends `shutdown`, then waits for the lock; a failed request is not decided
-/// here, the lock says whether the daemon left.
-fn stop_daemon(control: &mut impl DaemonControl, bounds: StopBounds, terminate: impl FnOnce(u32)) {
+/// Sends `shutdown`, then waits for the lock. A failed request is not decided
+/// here: the lock says whether the daemon left.
+fn stop_daemon(control: &mut impl DaemonControl, bounds: StopBounds) -> StopOutcome {
     let _ = control.request_shutdown();
-    await_daemon(control, bounds, terminate);
+    await_daemon(control, bounds)
 }
 
-fn await_daemon(control: &mut impl DaemonControl, bounds: StopBounds, terminate: impl FnOnce(u32)) {
+/// Waits for the lock. A holder is signalled only when it is verified to be the
+/// daemon, and the wait starts again after that signal.
+fn await_daemon(control: &mut impl DaemonControl, bounds: StopBounds) -> StopOutcome {
     let Err(error) = wait_for_release(control, bounds.release_wait, bounds.poll) else {
-        return;
+        return StopOutcome::Stopped;
     };
-    if let Some(pid) = holder_to_terminate(&error) {
-        terminate(pid);
-        let _ = wait_for_release(control, bounds.terminate_wait, bounds.poll);
+    let Some(pid) = holder_to_signal(&error, |pid| control.is_daemon(pid)) else {
+        return StopOutcome::StillRunning;
+    };
+    control.terminate(pid);
+    match wait_for_release(control, bounds.terminate_wait, bounds.poll) {
+        Ok(()) => StopOutcome::Stopped,
+        Err(_) => StopOutcome::StillRunning,
     }
 }
 
@@ -197,11 +230,17 @@ fn wait_for_release(
     }
 }
 
-/// Only a verified `AlreadyHeld` holder is signalled. Legacy and unknown
-/// holders could be a reused pid, so they are left alone.
-fn holder_to_terminate(error: &DataDirectoryLockError) -> Option<u32> {
+/// Only an `AlreadyHeld` holder that is not this process and is verified to be the
+/// daemon is signalled. A CLI or unknown holder is left alone: its pid could belong
+/// to another process by the time we signal it.
+fn holder_to_signal(
+    error: &DataDirectoryLockError,
+    is_daemon: impl FnOnce(u32) -> bool,
+) -> Option<u32> {
     match error {
-        DataDirectoryLockError::AlreadyHeld { holder_pid } if is_other_process(*holder_pid) => {
+        DataDirectoryLockError::AlreadyHeld { holder_pid }
+            if is_other_process(*holder_pid) && is_daemon(*holder_pid) =>
+        {
             Some(*holder_pid)
         }
         _ => None,
@@ -213,19 +252,76 @@ fn is_other_process(pid: u32) -> bool {
     pid > 1 && pid != std::process::id()
 }
 
+/// The daemon is recognised by its executable, the one `launch` starts. The lock
+/// proves a live holder, not which program it runs.
+fn is_daemon_process(pid: u32, daemon: &Path) -> bool {
+    let Ok(daemon) = fs::canonicalize(daemon) else {
+        return false;
+    };
+    executable_path(pid)
+        .and_then(|path| fs::canonicalize(path).ok())
+        .is_some_and(|path| path == daemon)
+}
+
 #[cfg(target_os = "macos")]
-fn terminate(pid: u32) {
+fn executable_path(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let pid = i32::try_from(pid).ok()?;
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: proc_pidpath writes at most `buffer.len()` bytes into `buffer` and returns the
+    // number written, or a value of 0 or less when the process cannot be read.
+    let written =
+        unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    let written = usize::try_from(written)
+        .ok()
+        .filter(|written| *written > 0)?;
+    buffer.truncate(written);
+    Some(PathBuf::from(OsString::from_vec(buffer)))
+}
+
+#[cfg(windows)]
+fn executable_path(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: OpenProcess takes no pointers. A null handle means the process could not be opened.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buffer = vec![0u16; 32_768];
+    let mut length = buffer.len() as u32;
+    // SAFETY: `buffer` holds `length` UTF-16 units, and the call writes at most that many and
+    // sets `length` to the count written.
+    let found = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) };
+    // SAFETY: `handle` is the live process handle opened above, closed exactly once here.
+    unsafe { CloseHandle(handle) };
+    (found != 0).then(|| PathBuf::from(OsString::from_wide(&buffer[..length as usize])))
+}
+
+// ponytail: no other platform ships the desktop app, so no daemon is ever recognised there.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn executable_path(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn terminate_process(pid: u32) {
     let Ok(pid) = i32::try_from(pid) else {
         return;
     };
-    // SAFETY: kill(2) sends SIGTERM to one pid. `holder_to_terminate` has ruled out
-    // pids 0 and 1 and this process, and the conversion above rules out negative pids,
-    // which would address a process group.
+    // SAFETY: kill(2) sends SIGTERM to one pid. `holder_to_signal` has ruled out pids 0 and 1
+    // and this process, and the conversion above rules out negative pids, which would address
+    // a process group.
     unsafe { libc::kill(pid, libc::SIGTERM) };
 }
 
 #[cfg(windows)]
-fn terminate(pid: u32) {
+fn terminate_process(pid: u32) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 
@@ -243,7 +339,7 @@ fn terminate(pid: u32) {
 
 // ponytail: no other platform ships the desktop app; there the daemon's own shutdown is the only stop.
 #[cfg(not(any(target_os = "macos", windows)))]
-fn terminate(_pid: u32) {}
+fn terminate_process(_pid: u32) {}
 
 /// Set once the app may exit without asking: by the answers that end the app,
 /// and by the updater, whose restart must not be turned into a quit prompt.
@@ -263,26 +359,28 @@ fn confirmed(app: &AppHandle) -> bool {
     app.state::<QuitState>().confirmed.load(Ordering::SeqCst)
 }
 
-/// Starts the flow unless one is already running. It runs off the calling
-/// thread, because it takes the bridge's install gate and that can wait on an open.
-pub fn begin(app: &AppHandle) {
+/// Starts the flow unless one is already running, and says whether it started. The
+/// flow runs off the calling thread, because it takes the bridge's install gate, which
+/// can wait on an open.
+pub fn begin(app: &AppHandle) -> bool {
     if app
         .state::<QuitState>()
         .in_progress
         .swap(true, Ordering::SeqCst)
     {
-        return;
+        return false;
     }
     let app = app.clone();
     thread::spawn(move || run(app));
+    true
 }
 
 fn run(app: AppHandle) {
     let Ok(guard) = app.state::<Bridge>().begin_install() else {
-        return release(&app);
+        return decline(&app);
     };
     let Some(data_dir) = launch::data_dir() else {
-        return quit_now(&app);
+        return quit_now(&app, guard);
     };
     let step = first_step(probe(&data_dir));
     perform(app, data_dir, guard, step);
@@ -290,40 +388,50 @@ fn run(app: AppHandle) {
 
 fn perform(app: AppHandle, data_dir: PathBuf, guard: InstallGuard, step: Step) {
     match step {
-        Step::Exit => quit_now(&app),
-        Step::Stay => {
-            drop(guard);
-            release(&app);
-        }
+        Step::Exit => quit_now(&app, guard),
+        Step::Stay => decline_with(&app, guard),
         Step::AwaitDaemon => {
-            await_daemon(
+            let outcome = await_daemon(
                 &mut LiveDaemon {
                     data_dir: &data_dir,
+                    daemon: launch::daemon_program(),
                 },
                 STOP_BOUNDS,
-                terminate,
             );
-            quit_now(&app);
+            settle(app, data_dir, guard, outcome);
         }
         Step::StopDaemon => {
-            stop_daemon(
+            let outcome = stop_daemon(
                 &mut LiveDaemon {
                     data_dir: &data_dir,
+                    daemon: launch::daemon_program(),
                 },
                 STOP_BOUNDS,
-                terminate,
             );
-            quit_now(&app);
+            settle(app, data_dir, guard, outcome);
         }
-        Step::Ask(running_tasks) => ask(app, data_dir, guard, running_tasks),
+        Step::Ask(running_tasks) => ask(app, data_dir, guard, running_tasks, QUESTION),
     }
 }
 
-fn ask(app: AppHandle, data_dir: PathBuf, guard: InstallGuard, running_tasks: Option<usize>) {
+fn settle(app: AppHandle, data_dir: PathBuf, guard: InstallGuard, outcome: StopOutcome) {
+    match outcome {
+        StopOutcome::Stopped => quit_now(&app, guard),
+        StopOutcome::StillRunning => ask(app, data_dir, guard, None, STOP_FAILED),
+    }
+}
+
+fn ask(
+    app: AppHandle,
+    data_dir: PathBuf,
+    guard: InstallGuard,
+    running_tasks: Option<usize>,
+    question: &'static str,
+) {
     let stop = stop_label(running_tasks);
     let answered = app.clone();
     app.dialog()
-        .message(QUESTION)
+        .message(question)
         .title("Quit MCAO?")
         .buttons(MessageDialogButtons::YesNoCancelCustom(
             stop.clone(),
@@ -345,15 +453,30 @@ fn choice_for(answer: &MessageDialogResult, stop: &str) -> QuitChoice {
     }
 }
 
-fn quit_now(app: &AppHandle) {
+/// The guard stays closed: this process exits next, and a pending reconnect must not
+/// start a daemon in the gap.
+fn quit_now(app: &AppHandle, guard: InstallGuard) {
+    guard.keep_closed();
     allow_exit(app);
+    #[cfg(target_os = "macos")]
+    terminate_hook::reply(app, true);
+    #[cfg(not(target_os = "macos"))]
     app.exit(0);
 }
 
-fn release(app: &AppHandle) {
+fn decline_with(app: &AppHandle, guard: InstallGuard) {
+    drop(guard);
+    decline(app);
+}
+
+/// The app stays open. On macOS the held terminate request is refused, so logout or
+/// shutdown is not aborted silently.
+fn decline(app: &AppHandle) {
     app.state::<QuitState>()
         .in_progress
         .store(false, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    terminate_hook::reply(app, false);
 }
 
 /// Closing the last Windows window is a quit. The close is held until the user answers.
@@ -378,13 +501,10 @@ mod terminate_hook {
     use objc2::ffi::{self, NSUInteger};
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{sel, MainThreadMarker};
-    use objc2_app_kit::NSApplication;
+    use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
     use tauri::AppHandle;
 
     use super::{begin, confirmed};
-
-    const NS_TERMINATE_CANCEL: NSUInteger = 0;
-    const NS_TERMINATE_NOW: NSUInteger = 1;
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -422,23 +542,37 @@ mod terminate_hook {
         }
     }
 
+    /// Answers the terminate request that was held. Queued onto the main thread, so
+    /// the answer lands after the hook has returned.
+    pub fn reply(app: &AppHandle, should_terminate: bool) {
+        let _ = app.run_on_main_thread(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm)
+                    .replyToApplicationShouldTerminate(should_terminate);
+            }
+        });
+    }
+
     fn report(reason: &str) {
         eprintln!("quit_hook_unavailable: {reason}; Cmd+Q and Dock Quit keep today's behavior");
     }
 
+    /// AppKit asks this on logout and shutdown as well. A held request is answered later
+    /// by `reply`, so the system operation is not aborted while the user decides.
     extern "C" fn should_terminate(
         _delegate: *mut AnyObject,
         _command: Sel,
         _sender: *mut AnyObject,
     ) -> NSUInteger {
         let Some(app) = APP.get() else {
-            return NS_TERMINATE_NOW;
+            return NSApplicationTerminateReply::TerminateNow.0;
         };
         if confirmed(app) {
-            NS_TERMINATE_NOW
+            NSApplicationTerminateReply::TerminateNow.0
+        } else if begin(app) {
+            NSApplicationTerminateReply::TerminateLater.0
         } else {
-            begin(app);
-            NS_TERMINATE_CANCEL
+            NSApplicationTerminateReply::TerminateCancel.0
         }
     }
 }

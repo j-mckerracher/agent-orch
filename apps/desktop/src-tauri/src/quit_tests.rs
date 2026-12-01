@@ -11,6 +11,9 @@ const FAST_BOUNDS: StopBounds = StopBounds {
     poll: Duration::from_millis(1),
 };
 
+const DAEMON_PID: u32 = 4242;
+const OTHER_PID: u32 = 5555;
+
 #[derive(Clone, Copy)]
 enum LockAnswer {
     Free,
@@ -21,8 +24,10 @@ enum LockAnswer {
 struct FakeDaemon {
     shutdown_refused: bool,
     lock: LockAnswer,
+    terminate_releases: bool,
     shutdowns: usize,
     lock_checks: usize,
+    terminated: Vec<u32>,
 }
 
 impl FakeDaemon {
@@ -30,8 +35,10 @@ impl FakeDaemon {
         Self {
             shutdown_refused: false,
             lock,
+            terminate_releases: false,
             shutdowns: 0,
             lock_checks: 0,
+            terminated: Vec::new(),
         }
     }
 }
@@ -54,6 +61,17 @@ impl DaemonControl for FakeDaemon {
                 Err(DataDirectoryLockError::AlreadyHeld { holder_pid })
             }
             LockAnswer::Unreadable => Err(DataDirectoryLockError::HolderUnknown),
+        }
+    }
+
+    fn is_daemon(&self, pid: u32) -> bool {
+        pid == DAEMON_PID
+    }
+
+    fn terminate(&mut self, pid: u32) {
+        self.terminated.push(pid);
+        if self.terminate_releases {
+            self.lock = LockAnswer::Free;
         }
     }
 }
@@ -102,10 +120,11 @@ fn stop_is_unnamed_when_only_chat_turns_or_an_unknown_count_run() {
 }
 
 #[test]
-fn only_running_and_verifying_tasks_count_as_running_work() {
+fn only_local_running_and_verifying_tasks_count_as_running_work() {
     let tasks = json!([
-        {"state": "Running"},
+        {"state": "Running", "contract": {"execution_target": "local"}},
         {"state": "Verifying"},
+        {"state": "Running", "contract": {"execution_target": "cloud"}},
         {"state": "Waiting"},
         {"state": "Queued"},
         {"state": "Succeeded"}
@@ -119,58 +138,117 @@ fn an_answer_that_is_not_a_task_list_has_no_count() {
 }
 
 #[test]
-fn a_daemon_that_releases_its_lock_after_shutdown_is_not_terminated() {
+fn a_daemon_that_releases_its_lock_after_shutdown_is_not_signalled() {
     let mut daemon = FakeDaemon::new(LockAnswer::Free);
-    let mut terminated = Vec::new();
-    stop_daemon(&mut daemon, FAST_BOUNDS, |pid| terminated.push(pid));
-    assert_eq!((daemon.shutdowns, terminated), (1, Vec::new()));
+    assert_eq!(stop_daemon(&mut daemon, FAST_BOUNDS), StopOutcome::Stopped);
+    assert_eq!(
+        (daemon.shutdowns, daemon.terminated.clone()),
+        (1, Vec::new())
+    );
 }
 
 #[test]
-fn a_daemon_that_keeps_the_lock_is_terminated_by_the_pid_that_holds_it() {
-    let mut daemon = FakeDaemon::new(LockAnswer::HeldBy(4242));
-    let mut terminated = Vec::new();
-    stop_daemon(&mut daemon, FAST_BOUNDS, |pid| terminated.push(pid));
-    assert_eq!(terminated, vec![4242]);
+fn a_daemon_that_keeps_the_lock_is_signalled_and_stops_once_the_lock_frees() {
+    let mut daemon = FakeDaemon {
+        terminate_releases: true,
+        ..FakeDaemon::new(LockAnswer::HeldBy(DAEMON_PID))
+    };
+    assert_eq!(stop_daemon(&mut daemon, FAST_BOUNDS), StopOutcome::Stopped);
+    assert_eq!(daemon.terminated, vec![DAEMON_PID]);
 }
 
 #[test]
-fn a_refused_shutdown_still_waits_for_the_lock_and_then_terminates() {
+fn a_daemon_that_keeps_the_lock_after_the_signal_is_still_running() {
+    let mut daemon = FakeDaemon::new(LockAnswer::HeldBy(DAEMON_PID));
+    assert_eq!(
+        stop_daemon(&mut daemon, FAST_BOUNDS),
+        StopOutcome::StillRunning
+    );
+    assert_eq!(daemon.terminated, vec![DAEMON_PID]);
+}
+
+#[test]
+fn a_lock_holder_that_is_not_the_daemon_is_never_signalled() {
+    let mut daemon = FakeDaemon::new(LockAnswer::HeldBy(OTHER_PID));
+    assert_eq!(
+        stop_daemon(&mut daemon, FAST_BOUNDS),
+        StopOutcome::StillRunning
+    );
+    assert_eq!(daemon.terminated, Vec::<u32>::new());
+}
+
+#[test]
+fn a_refused_shutdown_still_waits_for_the_lock_and_then_signals_the_daemon() {
     let mut daemon = FakeDaemon {
         shutdown_refused: true,
-        ..FakeDaemon::new(LockAnswer::HeldBy(4242))
+        terminate_releases: true,
+        ..FakeDaemon::new(LockAnswer::HeldBy(DAEMON_PID))
     };
-    let mut terminated = Vec::new();
-    stop_daemon(&mut daemon, FAST_BOUNDS, |pid| terminated.push(pid));
-    assert_eq!((daemon.shutdowns, terminated), (1, vec![4242]));
+    assert_eq!(stop_daemon(&mut daemon, FAST_BOUNDS), StopOutcome::Stopped);
+    assert_eq!(
+        (daemon.shutdowns, daemon.terminated.clone()),
+        (1, vec![DAEMON_PID])
+    );
     assert!(daemon.lock_checks > 1);
 }
 
 #[test]
 fn a_lock_error_that_is_not_contention_ends_the_wait_without_signalling() {
     let mut daemon = FakeDaemon::new(LockAnswer::Unreadable);
-    let mut terminated = Vec::new();
-    stop_daemon(&mut daemon, FAST_BOUNDS, |pid| terminated.push(pid));
-    assert_eq!((daemon.lock_checks, terminated), (1, Vec::new()));
+    assert_eq!(
+        stop_daemon(&mut daemon, FAST_BOUNDS),
+        StopOutcome::StillRunning
+    );
+    assert_eq!(
+        (daemon.lock_checks, daemon.terminated.clone()),
+        (1, Vec::new())
+    );
 }
 
 #[test]
-fn only_a_verified_holder_other_than_this_process_is_signalled() {
+fn only_a_verified_daemon_other_than_this_process_is_signalled() {
     let own = std::process::id();
+    let held = |holder_pid| DataDirectoryLockError::AlreadyHeld { holder_pid };
     assert_eq!(
-        holder_to_terminate(&DataDirectoryLockError::AlreadyHeld { holder_pid: 4242 }),
-        Some(4242)
+        holder_to_signal(&held(DAEMON_PID), |_| true),
+        Some(DAEMON_PID)
     );
+    assert_eq!(holder_to_signal(&held(DAEMON_PID), |_| false), None);
     for holder_pid in [0, 1, own] {
-        assert_eq!(
-            holder_to_terminate(&DataDirectoryLockError::AlreadyHeld { holder_pid }),
-            None
-        );
+        assert_eq!(holder_to_signal(&held(holder_pid), |_| true), None);
     }
     assert_eq!(
-        holder_to_terminate(&DataDirectoryLockError::LegacyLockHeld { holder_pid: 4242 }),
+        holder_to_signal(
+            &DataDirectoryLockError::LegacyLockHeld {
+                holder_pid: DAEMON_PID
+            },
+            |_| true
+        ),
         None
     );
+}
+
+#[test]
+fn a_missing_daemon_program_recognises_no_process() {
+    assert!(!is_daemon_process(
+        std::process::id(),
+        Path::new("/no/such/orchestrator-daemon")
+    ));
+}
+
+#[test]
+fn a_directory_is_not_the_daemon_executable() {
+    assert!(!is_daemon_process(
+        std::process::id(),
+        &std::env::temp_dir()
+    ));
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_process_is_recognised_by_its_own_executable() {
+    let exe = std::env::current_exe().unwrap();
+    assert!(is_daemon_process(std::process::id(), &exe));
 }
 
 struct Stub {

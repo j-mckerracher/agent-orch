@@ -19,9 +19,11 @@ The app uses JSON-RPC 2.0 over a local socket (`ipc/daemon.sock`) or a named pip
 
 Quitting the app (Cmd+Q, the menu or Dock Quit, or closing the last window on Windows) asks first when work is running. The dialog offers three answers:
 
-- **Stop N tasks and quit** is the default. The daemon stops, which ends every agent it started, including detached processes those agents left behind. Each interrupted attempt is marked failed and its worktree is kept. The app waits up to about 30 seconds for the daemon to release its data-directory lock, then sends SIGTERM (`TerminateProcess` on Windows).
+- **Stop N tasks and quit** is the default. The daemon stops, which ends every agent it started, including detached processes those agents left behind. Each interrupted attempt is marked failed and its worktree is kept. The app waits up to about 30 seconds for the daemon to release its data-directory lock. If the lock is still held, MCAO sends SIGTERM (`TerminateProcess` on Windows) only when the holder is verified to be the daemon this app started. A command-line run or any other holder is never signalled. If the daemon still holds the lock, MCAO stays open and asks again.
 - **Keep running in the background** quits the app and leaves the daemon and its agents working. Reopening the app reconnects to them.
 - **Cancel** keeps the app open.
+
+The count covers local tasks only. Cloud tasks, and work started from the command line, are not stopped by Stop and keep running.
 
 With no work running, the app quits and the daemon stops without asking. On macOS, closing the last window keeps the app and the daemon running, as before.
 
