@@ -7,7 +7,7 @@ on:
     types: [closed]
     branches: [main]
   workflow_dispatch:
-if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && !startsWith(github.event.pull_request.head.ref, 'docs/'))
 concurrency:
   group: docs-sync-main
   queue: max
@@ -75,7 +75,7 @@ Manual run triggered via `workflow_dispatch` on ${{ github.repository }}. Audit 
 
 ## Instructions
 
-1. **Skip self-loops.** If the merged PR is itself a docs-only PR (only touches `*.md` files or was opened by this workflow on a `docs/` branch), call `noop` with a brief explanation and stop.
+1. **Skip self-loops.** The trigger condition already skips PRs from `docs/` branches (this workflow's own PRs). If the merged PR is otherwise a docs-only PR (only touches `*.md` files), call `noop` with a brief explanation and stop.
 2. **Inspect the merged change.**
    - For PR merge runs, inspect the merged PR via `gh pr view` and `gh pr diff`.
    - For manual `workflow_dispatch` runs (the checkout is shallow), inspect recent commits on `main` via the GitHub API (`gh api "repos/${{ github.repository }}/commits?sha=main&per_page=5"` and `gh api "repos/${{ github.repository }}/commits/<sha>"`) to see changed files and diffs.
