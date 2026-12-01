@@ -389,7 +389,7 @@ fn a_pending_proposal_can_be_denied_once_and_never_again() {
     insert_task(&path, "child", 1, "pending", "", "parent");
 
     let denied = store
-        .deny_action_proposal("parent", "below_project_default", "user")
+        .deny_action_proposal("parent", "below_project_default", None, "user")
         .unwrap();
     assert_eq!(denied.state, ProposalState::Failed);
     assert_eq!(denied.error_code.as_deref(), Some(ACTION_DENIED));
@@ -406,7 +406,7 @@ fn a_pending_proposal_can_be_denied_once_and_never_again() {
     let before = store.action_proposal_events("parent").unwrap().len();
     for reason in ["below_project_default", "other_reason"] {
         assert!(matches!(
-            store.deny_action_proposal("parent", reason, "user"),
+            store.deny_action_proposal("parent", reason, None, "user"),
             Err(ResolveError::NotPending(ProposalState::Failed))
         ));
     }
@@ -419,7 +419,7 @@ fn a_pending_proposal_can_be_denied_once_and_never_again() {
 
     // A missing proposal is not found, and the database refuses a rewrite of the reason.
     assert!(matches!(
-        store.deny_action_proposal("missing", "x", "user"),
+        store.deny_action_proposal("missing", "x", None, "user"),
         Err(ResolveError::NotFound)
     ));
     assert!(try_sql(
@@ -446,7 +446,7 @@ fn a_settled_proposal_cannot_be_denied() {
         insert_task(&path, state, index, state, error_code, "");
     }
     for (state, expected, error_code) in settled {
-        match store.deny_action_proposal(state, "below_project_default", "user") {
+        match store.deny_action_proposal(state, "below_project_default", None, "user") {
             Err(ResolveError::NotPending(found)) => assert_eq!(found, expected, "{state}"),
             other => panic!("{state}: {other:?}"),
         }
@@ -541,7 +541,7 @@ fn deny_action_proposal_records_one_event_with_the_actor() {
     insert_task(&path, "p1", 0, "pending", "", "");
 
     let denied = store
-        .deny_action_proposal("p1", "below_project_default", "grant:g-1")
+        .deny_action_proposal("p1", "below_project_default", None, "grant:g-1")
         .unwrap();
     let events = store.action_proposal_events("p1").unwrap();
     assert_eq!(events.len(), 1);
