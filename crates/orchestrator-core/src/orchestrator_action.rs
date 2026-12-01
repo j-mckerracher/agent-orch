@@ -866,6 +866,9 @@ pub struct ActionBlock {
     parents: Vec<Option<usize>>,
     /// The envelope's refusal of each action. All `None` until [`Self::checked`].
     denials: Vec<Option<Denial>>,
+    /// Why each refused action was refused, in words for the orchestrator and the user. Set by
+    /// the daemon, which knows the project; read only where `denials` is set.
+    denial_details: Vec<Option<String>>,
     /// The position each kept action had in the block as written.
     indices: Vec<usize>,
     rejections: Vec<Rejection>,
@@ -916,6 +919,7 @@ impl ActionBlock {
             actions: Vec::with_capacity(self.actions.len()),
             parents: Vec::with_capacity(self.actions.len()),
             denials: Vec::with_capacity(self.actions.len()),
+            denial_details: Vec::with_capacity(self.actions.len()),
             indices: Vec::with_capacity(self.actions.len()),
             rejections: self.rejections,
         };
@@ -925,8 +929,9 @@ impl ActionBlock {
             .into_iter()
             .zip(self.parents)
             .zip(self.denials)
+            .zip(self.denial_details)
             .zip(self.indices);
-        for (((action, parent), denial), index) in entries {
+        for ((((action, parent), denial), detail), index) in entries {
             let parent_refused = parent.is_some_and(|parent| kept_position[parent].is_none());
             let error = if parent_refused {
                 Some(BlockError::BadReference)
@@ -948,6 +953,7 @@ impl ActionBlock {
                         .parents
                         .push(parent.and_then(|parent| kept_position[parent]));
                     screened.denials.push(denial);
+                    screened.denial_details.push(detail);
                     screened.indices.push(index);
                     screened.actions.push(action);
                 }
@@ -974,6 +980,14 @@ impl ActionBlock {
     /// does not refuse.
     pub fn checked_with(mut self, check: impl Fn(&Action) -> Option<Denial>) -> Self {
         self.denials = self.actions.iter().map(check).collect();
+        self
+    }
+
+    /// The block with the words that say why each refused action was refused, as `detail`
+    /// gives them. The daemon calls it after [`Self::checked_with`], because only it knows
+    /// the project a refusal names. A card then stores the reason, not only its key.
+    pub fn with_denial_details(mut self, detail: impl Fn(&Action) -> Option<String>) -> Self {
+        self.denial_details = self.actions.iter().map(detail).collect();
         self
     }
 
@@ -1022,6 +1036,14 @@ impl ActionBlock {
     /// The envelope's refusal of action `index`, if any. Always `None` for the other kinds.
     pub fn denial(&self, index: usize) -> Option<Denial> {
         self.denials.get(index).copied().flatten()
+    }
+
+    /// The words that say why action `index` was refused, when the daemon gave them. Read it
+    /// only where [`Self::denial`] is `Some`.
+    pub fn denial_detail(&self, index: usize) -> Option<&str> {
+        self.denial_details
+            .get(index)
+            .and_then(|detail| detail.as_deref())
     }
 }
 
@@ -1122,6 +1144,7 @@ pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, Blo
             .map(|reference| reference.unwrap_or(None))
             .collect(),
         denials: vec![None; actions.len()],
+        denial_details: vec![None; actions.len()],
         indices: (0..actions.len()).collect(),
         rejections: Vec::new(),
         actions,

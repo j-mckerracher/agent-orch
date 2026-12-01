@@ -837,6 +837,13 @@ impl DaemonApi {
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
+                if !self
+                    .store
+                    .issue_handoff_pr(task_id, run, attempt, None, None)
+                    .map_err(|_| "internal")?
+                {
+                    return Err(fail("withdrawn"));
+                }
                 let branch = view.head_branch.clone();
                 return self.settle_read_back(task_id, candidate, remote, &view, &branch);
             }

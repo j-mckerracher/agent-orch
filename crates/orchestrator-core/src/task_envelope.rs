@@ -138,6 +138,9 @@ pub enum Denial {
     /// A `memory.set` naming a document this conversation may not write, such as the shared
     /// preferences from a project coordinator (DPES-1108 phase 6). The key is the denial's own.
     Memory(crate::memory::MemoryDenial),
+    /// The project has no usable repository at its root: the folder is gone, or it is not a Git
+    /// repository. A task there could not run, so it is refused at card time (DPES-1106).
+    ProjectUnavailable,
 }
 
 impl Denial {
@@ -152,6 +155,7 @@ impl Denial {
             Self::Contract => "contract_invalid",
             Self::Merge(refusal) => refusal.code(),
             Self::Memory(denial) => denial.as_str(),
+            Self::ProjectUnavailable => "project_unavailable",
         }
     }
 }

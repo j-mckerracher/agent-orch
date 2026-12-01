@@ -2924,6 +2924,7 @@ mod tests {
         let store = SqliteStore::new(&dir.join("store.sqlite")).unwrap();
         Arc::new(crate::mcp_server::McpView::new(
             Arc::new(store),
+            Arc::new(crate::api::project_root::FakeRoots::new()),
             "turn-1".to_owned(),
         ))
     }

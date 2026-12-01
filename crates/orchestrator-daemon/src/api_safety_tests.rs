@@ -396,21 +396,21 @@ fn submit_refuses_read_only_autonomy_because_the_agent_would_write() {
 fn submit_rejects_oversized_and_nul_contract_fields() {
     let fixture = fixture();
     let huge = "x".repeat(orchestrator_core::contract::limits::MAX_OBJECTIVE_BYTES + 1);
-    assert_eq!(
+    assert!(matches!(
         submit_with(&fixture.api, "huge-objective", |c| c["objective"] =
             json!(huge)),
-        Err(RpcError::InvalidParams)
-    );
-    assert_eq!(
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
+    assert!(matches!(
         submit_with(&fixture.api, "nul-objective", |c| c["objective"] =
             json!("a\u{0}b")),
-        Err(RpcError::InvalidParams)
-    );
-    assert_eq!(
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
+    assert!(matches!(
         submit_with(&fixture.api, "nul-command", |c| {
             c["verification"] = json!({"Commands": {"commands": [["cargo", "te\u{0}st"]]}})
         }),
-        Err(RpcError::InvalidParams)
-    );
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
     assert_eq!(fixture.api.store.list().unwrap().len(), 1);
 }

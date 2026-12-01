@@ -15,7 +15,9 @@ use orchestrator_core::orchestrator_action::{
     Action, ActionBlock, AutonomyRefusal, ProposeTask, ReviseTask, UnattendedTaskPolicy,
 };
 use orchestrator_core::task::AuditEvent;
-use orchestrator_core::task_envelope::{check_task, CHAT_TASK_MAX_REPAIRS, CHAT_TASK_MAX_RETRIES};
+use orchestrator_core::task_envelope::{
+    check_task, Denial, CHAT_TASK_MAX_REPAIRS, CHAT_TASK_MAX_RETRIES,
+};
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ArchiveError, AuthorityError, ConversationTarget,
@@ -25,6 +27,7 @@ use orchestrator_store::{
 };
 
 use super::authority::AUTONOMOUS_ACTOR;
+use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
 use super::projects_defaults::envelope_for;
 use super::workstreams::{
     AddObjectiveParams, CreateParams, GateParams, LinkTaskParams, ReviseObjectiveParams,
@@ -93,6 +96,26 @@ impl ActionError {
             Self::Code(code) => code,
         }
     }
+
+    /// The words that say why the execution was refused, for the refusals that carry them. The
+    /// stable code stays what it was; the detail is what the orchestrator and the user read.
+    pub(super) fn detail(&self) -> Option<String> {
+        match self {
+            Self::Rpc(
+                RpcError::InvalidParamsDetail(detail)
+                | RpcError::InvalidParamsNewRequestId(detail)
+                | RpcError::SteerRefused(detail),
+            ) => Some(detail.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// A refusal with a bare stable code, such as `invalid`, carries no detail.
+impl From<&'static str> for ActionError {
+    fn from(code: &'static str) -> Self {
+        Self::Code(code)
+    }
 }
 
 impl From<WorkstreamStoreError> for ActionError {
@@ -120,8 +143,17 @@ fn settle(result: Result<String, ActionError>) -> Result<Value, RpcError> {
     match result {
         Ok(result_ref) => Ok(json!({"result_ref": result_ref})),
         Err(ActionError::Rpc(RpcError::CapacityExhausted)) => Err(RpcError::CapacityExhausted),
-        Err(error) => Ok(json!({"error_code": error.code()})),
+        Err(error) => Ok(failure_record(error.code(), error.detail())),
     }
+}
+
+/// What a failed execution stores under its key. The detail is kept with the code, so an
+/// idempotent replay returns the same reason.
+fn failure_record(code: &str, detail: Option<String>) -> Value {
+    let detail = detail
+        .as_deref()
+        .and_then(orchestrator_store::stored_error_detail);
+    json!({"error_code": code, "error_detail": detail})
 }
 
 /// The change an approved proposal stands for. Each variant holds the request the
@@ -1064,14 +1096,19 @@ impl ReviseTaskExec {
 }
 
 /// The contract refusal a `task.propose` meets, as the sink and the approval check it. A
-/// dependency that names no task is refused: the scheduler would wait on it forever. A
+/// project with no usable root is refused first, because nothing else about the task can run
+/// there. A dependency that names no task is refused: the scheduler would wait on it forever. A
 /// `promote_from` whose source is not a finished scout of the same project with a relayed report
 /// is refused too. Any other proposal is not refused. An unreadable store refuses, so nothing
 /// passes on a guess.
 pub(super) fn task_denial(
     store: &SqliteStore,
+    roots: &dyn ProjectRoots,
     propose: &ProposeTask,
-) -> Option<orchestrator_core::task_envelope::Denial> {
+) -> Option<Denial> {
+    if let Some(denial) = root_denial(store, roots, &propose.project) {
+        return Some(denial);
+    }
     if dependency_missing(store, &propose.dependencies) {
         return Some(orchestrator_core::task_envelope::Denial::Contract);
     }
@@ -1317,7 +1354,9 @@ impl DaemonApi {
     ) -> Result<Option<orchestrator_core::task_envelope::Denial>, RpcError> {
         Ok(
             match serde_json::from_str::<Action>(&proposal.params_json) {
-                Ok(Action::TaskPropose(propose)) => task_denial(&self.store, &propose),
+                Ok(Action::TaskPropose(propose)) => {
+                    task_denial(&self.store, self.project_roots.as_ref(), &propose)
+                }
                 _ => None,
             },
         )
@@ -1432,10 +1471,17 @@ impl DaemonApi {
                         },
                     };
                     if let Some(denial) = denial {
+                        let detail = self.refusal_detail(&current, denial);
                         let denied = self
                             .store
-                            .deny_action_proposal(&request.proposal_id, denial.as_str(), APPROVER)
+                            .deny_action_proposal(
+                                &request.proposal_id,
+                                denial.as_str(),
+                                detail.as_deref(),
+                                APPROVER,
+                            )
                             .map_err(map_resolve_error)?;
+                        self.log_action_failed(&denied, denial.as_str(), detail.as_deref());
                         self.record_decision(&denied, "denied", APPROVER, Some(denial.as_str()));
                         return Ok(json!({"proposal_id": denied.id, "denied": denial.as_str()}));
                     }
@@ -1617,10 +1663,7 @@ impl DaemonApi {
             if let Some(id) = grant_id {
                 self.record_grant_outcome(id, proposal, GrantOutcome::Stopped { code }, now_ms)?;
             }
-            let failed = ActionOutcome::Failed { error_code: code };
-            self.store
-                .record_action_outcome(&proposal.id, failed, &approver)
-                .map_err(map_resolve_error)?;
+            self.record_failed(proposal, code, None, &approver)?;
             return Ok(());
         }
         // A proposal the orchestrator approved itself is checked again here, so a restart that
@@ -1656,11 +1699,14 @@ impl DaemonApi {
         let stored =
             match self.checked_execution(proposal, parent.as_ref(), &key, autonomous, unattended) {
                 Ok(execution) => self.run_once(held, &execution, &key, &actor)?,
-                Err(code) => json!({"error_code": code}),
+                Err(error) => failure_record(error.code(), error.detail()),
             };
         let outcome = match (stored["result_ref"].as_str(), stored["error_code"].as_str()) {
             (Some(result_ref), _) => ActionOutcome::Executed { result_ref },
-            (None, Some(error_code)) => ActionOutcome::Failed { error_code },
+            (None, Some(error_code)) => ActionOutcome::Failed {
+                error_code,
+                error_detail: stored["error_detail"].as_str(),
+            },
             (None, None) => return Err(RpcError::Internal),
         };
         // The grant's audit row first: a stop between the two writes leaves the proposal
@@ -1671,13 +1717,23 @@ impl DaemonApi {
                     task_id: matches!(proposal.kind.as_str(), "task.propose" | "task.retry")
                         .then_some(result_ref),
                 },
-                ActionOutcome::Failed { error_code } => GrantOutcome::Stopped { code: error_code },
+                ActionOutcome::Failed { error_code, .. } => {
+                    GrantOutcome::Stopped { code: error_code }
+                }
             };
             self.record_grant_outcome(id, proposal, closed, now_ms)?;
         }
-        self.store
-            .record_action_outcome(&proposal.id, outcome, &approver)
-            .map_err(map_resolve_error)?;
+        match outcome {
+            ActionOutcome::Executed { .. } => {
+                self.store
+                    .record_action_outcome(&proposal.id, outcome, &approver)
+                    .map_err(map_resolve_error)?;
+            }
+            ActionOutcome::Failed {
+                error_code,
+                error_detail,
+            } => self.record_failed(proposal, error_code, error_detail, &approver)?,
+        }
         if let ActionOutcome::Executed { result_ref } = outcome {
             if proposal.kind == orchestrator_core::orchestrator_action::ActionKind::TaskPropose {
                 let id = decision_id(&proposal.id, "approved");
@@ -1689,6 +1745,67 @@ impl DaemonApi {
             }
         }
         Ok(())
+    }
+
+    /// Records how an approved proposal failed, and logs the failure once. Every failure site
+    /// goes through here, so no failed action leaves the store without its reason.
+    pub(super) fn record_failed(
+        &self,
+        proposal: &ActionProposal,
+        code: &str,
+        detail: Option<&str>,
+        actor: &str,
+    ) -> Result<(), RpcError> {
+        let failed = ActionOutcome::Failed {
+            error_code: code,
+            error_detail: detail,
+        };
+        self.store
+            .record_action_outcome(&proposal.id, failed, actor)
+            .map_err(map_resolve_error)?;
+        self.log_action_failed(proposal, code, detail);
+        Ok(())
+    }
+
+    /// The one line a failed action logs. The detail is redacted here, because the log leaves
+    /// the process; the store redacts its own copy.
+    pub(super) fn log_action_failed(
+        &self,
+        proposal: &ActionProposal,
+        code: &str,
+        detail: Option<&str>,
+    ) {
+        let detail = detail
+            .map(orchestrator_diagnostics::redact)
+            .unwrap_or_default();
+        self.config.diagnostics.warn(
+            "api",
+            "action_failed",
+            &[
+                ("proposal", proposal.id.as_str()),
+                ("kind", proposal.kind.as_str()),
+                ("code", code),
+                ("detail", detail.as_str()),
+            ],
+        );
+    }
+
+    /// The words that say why a pending proposal is refused, for the refusals that name a project.
+    /// Any other refusal is its key alone, which the orchestrator already reads.
+    pub(super) fn refusal_detail(
+        &self,
+        proposal: &ActionProposal,
+        denial: Denial,
+    ) -> Option<String> {
+        if denial != Denial::ProjectUnavailable {
+            return None;
+        }
+        match serde_json::from_str::<Action>(&proposal.params_json) {
+            Ok(Action::TaskPropose(propose)) => {
+                task_root_detail(&self.store, self.project_roots.as_ref(), &propose.project)
+            }
+            _ => None,
+        }
     }
 
     /// Why a grant no longer lets an approved proposal start, or `None` while it does. A grant
@@ -1740,12 +1857,12 @@ impl DaemonApi {
         key: &str,
         autonomous: bool,
         unattended: bool,
-    ) -> Result<Execution, &'static str> {
+    ) -> Result<Execution, ActionError> {
         let execution = self.build_execution(proposal, parent, key, autonomous, unattended)?;
-        match self.within_scope(proposal, &execution) {
-            Ok(true) => Ok(execution),
-            Ok(false) => Err(INVALID),
-            Err(error) => Err(error.code()),
+        if self.within_scope(proposal, &execution)? {
+            Ok(execution)
+        } else {
+            Err(INVALID.into())
         }
     }
 
@@ -1953,7 +2070,7 @@ impl DaemonApi {
         key: &str,
         autonomous: bool,
         unattended: bool,
-    ) -> Result<Execution, &'static str> {
+    ) -> Result<Execution, ActionError> {
         let action: Action = serde_json::from_str(&proposal.params_json).map_err(|_| INVALID)?;
         let key = key.to_owned();
         Ok(match action {
@@ -1964,7 +2081,7 @@ impl DaemonApi {
             }),
             Action::WorkstreamUpdate(update) => {
                 if update.title.is_none() && update.summary.is_none() && update.state.is_none() {
-                    return Err(INVALID);
+                    return Err(INVALID.into());
                 }
                 Execution::Update(UpdateParams {
                     workstream_id: update.workstream_id,
@@ -1979,7 +2096,7 @@ impl DaemonApi {
                 let workstream_id = match (add.workstream_id, parent) {
                     (Some(workstream_id), _) => workstream_id,
                     (None, Some(parent)) => parent.result_ref.clone().ok_or(INVALID)?,
-                    (None, None) => return Err(INVALID),
+                    (None, None) => return Err(INVALID.into()),
                 };
                 Execution::AddObjective(AddObjectiveParams {
                     workstream_id,
@@ -1994,7 +2111,7 @@ impl DaemonApi {
                     && revise.description.is_none()
                     && revise.add_gates.is_empty()
                 {
-                    return Err(INVALID);
+                    return Err(INVALID.into());
                 }
                 Execution::Revise(ReviseObjectiveParams {
                     objective_id: revise.objective_id,
@@ -2017,7 +2134,7 @@ impl DaemonApi {
                     });
                 // Only a project or workstream coordinator's task serves a routed request.
                 if request_id.is_some() && coordinator_target.is_none() {
-                    return Err(INVALID);
+                    return Err(INVALID.into());
                 }
                 let mut exec = self.propose_execution(*propose, parent, key, unattended)?;
                 // A coordinator's task is its own, never a member of "Global tasks".
@@ -2039,7 +2156,7 @@ impl DaemonApi {
                             turn_id: proposal.turn_id.clone(),
                             proposal_id: proposal.id.clone(),
                         },
-                        (None, None) => return Err(AutonomyRefusal::NoUserOrigin.code()),
+                        (None, None) => return Err(AutonomyRefusal::NoUserOrigin.code().into()),
                     });
                 }
                 if let Some(words) = words {
@@ -2067,7 +2184,7 @@ impl DaemonApi {
                 Execution::ReviseTask(Box::new(self.revise_execution(revise, key, unattended)?))
             }
             // Never built here: a merge runs on the landing thread, outside the gate.
-            Action::DeliveryMerge(_) => return Err(INVALID),
+            Action::DeliveryMerge(_) => return Err(INVALID.into()),
             Action::ProjectRegister(register) => {
                 Execution::RegisterProject(RegisterProjectParams {
                     path: register.path,
@@ -2164,7 +2281,7 @@ impl DaemonApi {
                     (None, Some(workstream_id)) => {
                         CoordinatorTarget::Workstream(workstream_id.clone())
                     }
-                    _ => return Err(INVALID),
+                    _ => return Err(INVALID.into()),
                 };
                 Execution::Route(RouteParams {
                     target_kind: target.kind(),
@@ -2211,13 +2328,13 @@ impl DaemonApi {
         revise: ReviseTask,
         key: String,
         unattended: bool,
-    ) -> Result<ReviseTaskExec, &'static str> {
+    ) -> Result<ReviseTaskExec, ActionError> {
         let old = match self.store.get(&revise.task_id) {
             Ok(old) => old,
-            Err(StoreError::NotFound(_)) => return Err("not_found"),
+            Err(StoreError::NotFound(_)) => return Err("not_found".into()),
             Err(error) => {
                 internal("actions", &error);
-                return Err("internal");
+                return Err("internal".into());
             }
         };
         let envelope = envelope_for(
@@ -2230,11 +2347,11 @@ impl DaemonApi {
             "internal"
         })?;
         if !envelope.delivery_grants(old.contract.delivery) {
-            return Err("action_denied");
+            return Err("action_denied".into());
         }
         let objective = revised_objective(&old.contract.objective, &revise.added_intent);
         if objective.len() > orchestrator_core::contract::limits::MAX_OBJECTIVE_BYTES {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let link = self
             .store
@@ -2317,7 +2434,7 @@ impl DaemonApi {
         parent: Option<&ActionProposal>,
         key: String,
         unattended: bool,
-    ) -> Result<ProposeExec, &'static str> {
+    ) -> Result<ProposeExec, ActionError> {
         let project = self.resolve_project(&propose.project);
         let envelope = envelope_for(&self.store, project.as_deref().ok(), propose.task_kind)
             .map_err(|error| {
@@ -2328,7 +2445,7 @@ impl DaemonApi {
         // and again when it was approved. A block stored unchecked must still not run what
         // the envelope refuses.
         if check_task(&propose, &envelope).is_err() {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let agent = if propose.agent == "default" {
             String::new()
@@ -2338,19 +2455,26 @@ impl DaemonApi {
                 .to_owned()
         };
         let project_id = project?;
+        // The card was refused at its making if the folder was already gone. This catches one that
+        // went missing since, before a base is chosen from it.
+        if let Some(detail) =
+            unusable_root_detail(&self.store, self.project_roots.as_ref(), &project_id)
+        {
+            return Err(RpcError::InvalidParamsDetail(detail).into());
+        }
         let model_selection = propose.selection();
         // A promotion is checked again here, at execution: the scout and its report are
         // read as they are now.
         if let Some(source) = &propose.promote_from {
             if propose.task_kind != TaskKind::Implement {
-                return Err(INVALID);
+                return Err(INVALID.into());
             }
             match promotable_scout(&self.store, source) {
                 Ok(Some(scout_project)) if scout_project == project_id => {}
-                Ok(_) => return Err(INVALID),
+                Ok(_) => return Err(INVALID.into()),
                 Err(error) => {
                     internal("actions", &error);
-                    return Err("internal");
+                    return Err("internal".into());
                 }
             }
         }
@@ -2358,7 +2482,7 @@ impl DaemonApi {
             (Some(workstream_id), None, _) => Some(workstream_id),
             (None, Some(_), Some(parent)) => Some(parent.result_ref.clone().ok_or(INVALID)?),
             (None, None, _) => None,
-            _ => return Err(INVALID),
+            _ => return Err(INVALID.into()),
         };
         let link = match (workstream_id, propose.objective_id) {
             (Some(workstream_id), objective_id) => Some(LinkTarget {
@@ -2366,7 +2490,7 @@ impl DaemonApi {
                 objective_id,
             }),
             (None, None) => None,
-            (None, Some(_)) => return Err(INVALID),
+            (None, Some(_)) => return Err(INVALID.into()),
         };
         let permission = match propose.permission {
             Some(level) => level,
@@ -2499,6 +2623,7 @@ impl DaemonApi {
             "result_ref": proposal.result_ref,
             "error_code": proposal.error_code,
             "denial": proposal.denial,
+            "error_detail": proposal.error_detail,
             "grant_id": approved_by
                 .as_deref()
                 .and_then(|actor| actor.strip_prefix("grant:"))

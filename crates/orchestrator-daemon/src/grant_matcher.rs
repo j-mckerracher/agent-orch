@@ -388,11 +388,18 @@ impl DaemonApi {
         };
         if let Some(denial) = denial {
             let actor = format!("grant:{}", first.id);
-            return match self
-                .store
-                .deny_action_proposal(&proposal.id, denial.as_str(), &actor)
-            {
-                Ok(_) | Err(ResolveError::NotPending(_) | ResolveError::NotFound) => {
+            let detail = self.refusal_detail(proposal, denial);
+            return match self.store.deny_action_proposal(
+                &proposal.id,
+                denial.as_str(),
+                detail.as_deref(),
+                &actor,
+            ) {
+                Ok(denied) => {
+                    self.log_action_failed(&denied, denial.as_str(), detail.as_deref());
+                    Ok(TryDecision::NotMatched)
+                }
+                Err(ResolveError::NotPending(_) | ResolveError::NotFound) => {
                     Ok(TryDecision::NotMatched)
                 }
                 Err(_) => Err(()),

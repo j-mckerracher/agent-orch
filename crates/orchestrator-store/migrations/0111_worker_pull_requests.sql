@@ -66,6 +66,14 @@ CREATE INDEX pull_request_claims_claimed ON pull_request_claims(state) WHERE sta
 
 CREATE TRIGGER pull_request_claims_fixed
 BEFORE UPDATE OF task_id, attempt_id, url, head_branch, created_ms ON pull_request_claims
+WHEN NOT (
+    OLD.state = 'refused'
+    AND NEW.state = 'claimed'
+    AND NEW.task_id = OLD.task_id
+    AND NEW.attempt_id = OLD.attempt_id
+    AND NEW.url = OLD.url
+    AND NEW.created_ms = OLD.created_ms
+)
 BEGIN
     SELECT RAISE(ABORT, 'a pull request claim never changes its target');
 END;
