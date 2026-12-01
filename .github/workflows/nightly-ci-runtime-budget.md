@@ -46,30 +46,32 @@ safe-outputs:
     draft: true
     labels: [pr-review/work-item-exempt]
     allowed-files:
+      - "scripts/ci/*.mjs"
       - "scripts/ci/**/*.mjs"
+      - "scripts/ci/*.ps1"
       - "scripts/ci/**/*.ps1"
       - "crates/**/*test*.rs"
+      - "crates/*/tests/*.rs"
       - "crates/**/tests/**/*.rs"
       - "apps/desktop/**/*.test.ts"
       - "apps/desktop/**/*.test.tsx"
-      - "apps/desktop/vitest.config.*"
       - "apps/desktop/src-tauri/**/*test*.rs"
+      - "apps/desktop/src-tauri/tests/*.rs"
       - "apps/desktop/src-tauri/tests/**/*.rs"
-      - "Cargo.toml"
-      - "apps/desktop/package.json"
     excluded-files:
+      - "scripts/ci/assignment-profile.mjs"
+      - "scripts/ci/gates.mjs"
+      - "scripts/ci/parse.mjs"
+      - "scripts/ci/verdict.mjs"
       - "scripts/ci/macos-test-names.json"
       - "scripts/ci/windows-test-names.json"
       - "STRATEGY.md"
       - "AGENTS.md"
-    protected-files:
-      policy: request_review
+    protected-files: blocked
     if-no-changes: "ignore"
   create-issue:
     title-prefix: "[nightly-ci-budget] "
     labels: [ci, performance]
-    close-older-issues: true
-    close-older-key: "nightly-ci-runtime-budget"
     max: 1
 ---
 
@@ -82,14 +84,14 @@ Ensure every CI workflow in `${{ github.repository }}` completes within the **5-
 Because GitHub Actions `schedule` runs in UTC and US Central shifts between CDT (`UTC-5`) and CST (`UTC-6`), two cron entries fire at `04:59 UTC` and `05:59 UTC`.
 
 - If triggered by `schedule` (not `workflow_dispatch`), first run `TZ=America/Chicago date +%H:%M` in bash.
-- Proceed only when the Central hour is `23` (or `00` within the first 20 minutes after midnight, accounting for GitHub Actions cron dispatch delay).
-- If it is any other hour (the opposite DST slot), immediately call `noop` with reason `Outside 23:59 America/Chicago window (DST offset slot)` and stop.
+- Proceed only when the Central clock is between `23:55` and `00:20` (that is, `23:55`–`23:59` or `00:00`–`00:20`, accounting for GitHub Actions cron dispatch delay while rejecting the opposite CST/CDT slot at `22:59`–`23:20` or `00:59`–`01:20`).
+- Outside `23:55`–`00:20` America/Chicago, immediately call `noop` with reason `Outside 23:59 America/Chicago window (DST offset slot)` and stop.
 
 ## Non-Negotiable Guardrails
 
-- Read `STRATEGY.md` first. Never weaken any verification gate, remove or skip tests or checks, drop required platforms, or edit `scripts/ci/macos-test-names.json` or `scripts/ci/windows-test-names.json`.
-- Speed up CI by eliminating real waste: parallelizing or sharding work, **splitting test sets or gate groups that take longer than 5 minutes into smaller parallel sets** (e.g., splitting `MACOS_JOBS` or `JOBS` in `scripts/ci/windows-jobs.mjs`, adding Vitest/Cargo test sharding, or partitioning large test binaries/suites while keeping every test running), caching or reusing build artifacts, removing redundant work, reducing unnecessary setup overhead, and fixing genuinely slow tests (sleeps, polling loops, repeated fixture setup, oversized inputs, unparallelized runners).
-- Do not edit `.github/workflows/*.yml` directly in a PR unless workflow write permissions are configured (GitHub's default `GITHUB_TOKEN` rejects pushes touching `.github/workflows/`). When splitting a test set requires adding or changing matrix/job definitions in `.github/workflows/*.yml`, open a `create_issue` with the exact timing data and the complete split plan/diff for a human to apply (or, when the workflow dynamically consumes a list such as `MACOS_JOBS` from `scripts/ci/windows-jobs.mjs`, split it directly in `scripts/ci/` and open a PR).
+- Read `STRATEGY.md` first. Never weaken any verification gate, remove or skip tests or checks, drop required platforms, or edit gate-policy/verdict files (`scripts/ci/assignment-profile.mjs`, `scripts/ci/gates.mjs`, `scripts/ci/parse.mjs`, `scripts/ci/verdict.mjs`, `scripts/ci/macos-test-names.json`, `scripts/ci/windows-test-names.json`), test-runner configs (`apps/desktop/vitest.config.*`), or package manifests (`Cargo.toml`, `apps/desktop/package.json`).
+- Speed up CI by eliminating real waste: parallelizing or sharding work, **splitting test sets or gate groups that take longer than 5 minutes into smaller parallel sets** (e.g., splitting `MACOS_JOBS` or `JOBS` in `scripts/ci/windows-jobs.mjs` and updating its tests, or partitioning large test binaries/suites while keeping every test running), caching or reusing build artifacts, removing redundant work, reducing unnecessary setup overhead, and fixing genuinely slow tests (sleeps, polling loops, repeated fixture setup, oversized inputs, unparallelized runners).
+- Do not edit `.github/workflows/*.yml`, `apps/desktop/vitest.config.*`, `Cargo.toml`, `apps/desktop/package.json`, or gate-policy scripts directly in a PR. When an optimization or test-set split requires changes in those files (for example, adding matrix/job entries in `.github/workflows/*.yml` or tuning runner/manifest config), open a `create_issue` with the exact timing data and the complete split plan/diff for a human to apply (when the workflow dynamically consumes a list such as `MACOS_JOBS` from `scripts/ci/windows-jobs.mjs`, split it directly in `scripts/ci/` and open a PR).
 - Check open PRs (`gh pr list --state open --search "head:perf/nightly-ci-"`) and open issues (`gh issue list --state open --search "[nightly-ci-budget]"`) before creating outputs so you do not duplicate an existing optimization PR or report.
 
 ## Workflow
