@@ -277,6 +277,7 @@ describe("mapProposal", () => {
       resultRef: "ref-1",
       errorCode: "x",
       denial: null,
+      errorDetail: null,
       target: null,
       updatedAt: at,
     });
