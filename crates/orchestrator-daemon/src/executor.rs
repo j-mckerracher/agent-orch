@@ -570,7 +570,7 @@ pub(crate) async fn omp_login_providers(
                 program,
                 args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
                 working_dir,
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
             },
             orchestrator_agents::OmpMode::RpcUi,
         )
@@ -1716,6 +1716,10 @@ impl Inner {
             base_commit: String::new(),
             slot: None,
             in_place: false,
+            owns_pull_request: worker_environment::owns_pull_request_for(
+                &self.store,
+                &task.contract,
+            ),
             status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
             session: JobSession::New(uuid::Uuid::new_v4().hyphenated().to_string()),
             diag: self.config.diagnostics.clone(),
@@ -1912,6 +1916,7 @@ impl Inner {
                 inputs: &launch.inputs,
                 denied_clis: &cli_guard.denied_clis,
                 cli_guard_enforced: job.agent != CODEX_AGENT,
+                owns_pull_request: job.owns_pull_request,
             },
             &status_file,
             template,
@@ -2139,6 +2144,7 @@ impl Inner {
             base_commit: workspace.base_commit.clone(),
             slot: None,
             in_place: workspace.is_in_place(),
+            owns_pull_request: worker_environment::owns_pull_request_for(store, contract),
             // A follow-up reports to the status file it was first told about.
             status_dir: worker_status::status_dir(
                 &self.config.data_dir,
@@ -2259,6 +2265,8 @@ struct Job {
     slot: Option<SlotDirs>,
     /// The task runs in its project's directory, not a worktree: nothing to commit.
     in_place: bool,
+    /// The worker opens and owns its pull request, decided once per launch and resume (DPES-1108).
+    owns_pull_request: bool,
     /// The attempt's status directory, the one path outside the worktree the agent may write.
     status_dir: PathBuf,
     session: JobSession,
@@ -2517,12 +2525,27 @@ pub(crate) fn cli_guard_for_launch(
 /// Task launches (both `Implement` and `Investigate`/scout) run as `CliRole::Worker` so explicit
 /// user grants reach scouts; `CliRole::Reviewer` is reserved for independent verification reviews.
 fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjection {
-    cli_guard_for_launch(
+    let guard = cli_guard_for_launch(
         store,
         CliRole::Worker,
         job.permission,
         Some(&crate::api::project_code(&job.project_id)),
-    )
+    );
+    if job.owns_pull_request {
+        allow_gh_to_owner(guard)
+    } else {
+        guard
+    }
+}
+
+/// An owner needs `gh` for its pull request, so `gh` moves from denied to allowed. The merge denial
+/// still holds, because a deny beats an allow (DPES-1108).
+fn allow_gh_to_owner(mut guard: CliGuardProjection) -> CliGuardProjection {
+    guard.denied_clis.retain(|cli| cli != "gh");
+    if !guard.allowed_clis.iter().any(|cli| cli == "gh") {
+        guard.allowed_clis.push("gh".to_owned());
+    }
+    guard
 }
 
 /// The program and argument vector the daemon launches for `agent`, or `None`
@@ -2531,6 +2554,7 @@ fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjecti
 /// cannot disagree; the selected model, effort, workflow agent, status directory and session
 /// are part of the vector, so the check measures them too. The channel flags come after the
 /// level's own, so a CLI that lacks a level flag is named for that flag first.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_command(
     config: &ExecutorConfig,
     agent: &str,
@@ -2540,6 +2564,7 @@ pub(crate) fn agent_command(
     workflow_agent: Option<&WorkflowAgent>,
     channel: RunChannel<'_>,
     cli_guard: &CliGuardProjection,
+    task: task_session::TaskFlags,
 ) -> Option<(PathBuf, Vec<String>)> {
     let model = selection.and_then(|s| s.model.as_deref());
     let effort = selection.and_then(|s| s.effort.as_deref());
@@ -2586,6 +2611,7 @@ pub(crate) fn agent_command(
                 effort,
                 workflow_agent,
                 cli_guard,
+                task,
             );
             args.extend(task_session::add_dir_args(&channel.write_dirs()));
             if let Some(session) = channel.session {
@@ -2611,6 +2637,7 @@ pub(crate) fn agent_command(
                 config.copilot_credit_cap,
                 workflow_agent,
                 cli_guard,
+                task,
             );
             args.extend(CopilotAdapter::selection_args(model, effort));
             extend_copilot_channel(&mut args, permission, channel);
@@ -2642,10 +2669,23 @@ fn extend_copilot_channel(
 }
 
 impl Job {
-    /// Whether the child gets the task git guard. Only a task below Full: Full is unrestricted by
-    /// definition, and chat never comes through here.
-    fn git_guard(&self) -> bool {
-        self.permission != PermissionLevel::Full
+    /// The Git guard the child runs under. An owner pushes through `gh`. A task below Full gets
+    /// the local guard. Full is unrestricted by definition, and chat never comes through here.
+    fn git_guard(&self) -> orchestrator_git::GitGuard {
+        if self.owns_pull_request {
+            orchestrator_git::GitGuard::Push
+        } else if self.permission != PermissionLevel::Full {
+            orchestrator_git::GitGuard::Local
+        } else {
+            orchestrator_git::GitGuard::None
+        }
+    }
+
+    /// What the run may do beyond its level's flags.
+    fn task_flags(&self) -> task_session::TaskFlags {
+        task_session::TaskFlags {
+            owns_pull_request: self.owns_pull_request,
+        }
     }
 
     /// The run's channel, limited to what the CLI offers.
@@ -2745,6 +2785,7 @@ async fn spawn_copilot(
         config.copilot_credit_cap,
         workflow_agent.as_ref(),
         cli_guard,
+        job.task_flags(),
     );
     let selection = job.model_selection.as_ref();
     args.extend(CopilotAdapter::selection_args(
@@ -2842,6 +2883,7 @@ async fn spawn_agent(
         workflow_agent.as_ref(),
         job.channel(support),
         cli_guard,
+        job.task_flags(),
     ) else {
         return Err(format!(
             "agent {:?} has no daemon launcher for this run at {} permission",
@@ -2908,6 +2950,7 @@ pub(crate) async fn launch_harness_check(
         base_commit: scratch.base_commit.clone(),
         slot: Some(scratch.slot.clone()),
         in_place: false,
+        owns_pull_request: false,
         status_dir: scratch.status_dir.clone(),
         session: JobSession::New(session_id),
         diag: config.diagnostics.clone(),

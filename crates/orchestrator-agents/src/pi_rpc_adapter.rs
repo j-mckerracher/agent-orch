@@ -105,7 +105,7 @@ impl PiRpcAdapter {
         .collect();
         let mut handle = self
             .spawn_rpc(AgentLaunchRequest {
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
                 program,
                 args,
                 working_dir,
@@ -682,7 +682,7 @@ fn ensure_rpc_mode(args: &mut Vec<String>) -> Result<()> {
 
 async fn read_cli_version(program: &Path, working_dir: &Path) -> Result<String> {
     let mut supervisor = ChildSupervisor::launch(&LaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program: program.to_path_buf(),
         args: vec!["--version".to_owned()],
         working_dir: working_dir.to_path_buf(),

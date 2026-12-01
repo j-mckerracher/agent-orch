@@ -101,6 +101,7 @@ fn task_at(level: PermissionLevel, objective: &str) -> Vec<String> {
         false,
         None,
         &CliGuardProjection::default(),
+        orchestrator_agents::task_session::TaskFlags::default(),
     )
 }
 
@@ -257,6 +258,7 @@ fn no_run_ever_passes_a_permission_widening_or_resume_flag() {
             false,
             Some(&workflow_agent()),
             &CliGuardProjection::default(),
+            orchestrator_agents::task_session::TaskFlags::default(),
         ),
         sign_in_check(),
     ] {
@@ -296,6 +298,7 @@ fn copilot_task_with_workflow_agent_appends_plugin_and_agent_at_every_level() {
             false,
             Some(&workflow_agent()),
             &CliGuardProjection::default(),
+            orchestrator_agents::task_session::TaskFlags::default(),
         );
         let mut want = task_at(level, "do it");
         want.extend(["--plugin-dir", "/p", "--agent", AGENT_ID].map(str::to_owned));
@@ -334,6 +337,7 @@ fn credit_cap_is_off_by_default_and_exactly_thirty_when_on() {
         true,
         None,
         &CliGuardProjection::default(),
+        orchestrator_agents::task_session::TaskFlags::default(),
     );
     let check_on = CopilotAdapter::sign_in_check_args(&usage_path(), &cwd_path(), true);
     for args in [&chat_on, &task_on, &check_on] {
@@ -423,6 +427,8 @@ fn copilot_conversation_argv_per_level_is_exact() {
             "memory",
             "--deny-tool",
             "shell(git push)",
+            "--deny-tool",
+            "shell(gh pr merge)",
         ]
     );
     assert_eq!(
@@ -454,6 +460,53 @@ fn copilot_conversation_argv_per_level_is_exact() {
     .is_none());
 }
 
+/// An owner of its pull request may push at Auto, so the push denial goes. It never merges or
+/// force-pushes, and those denials hold at Full, where `--allow-all` is passed.
+#[test]
+fn an_owner_of_its_pull_request_may_push_but_never_merges_or_force_pushes() {
+    let owner = orchestrator_agents::task_session::TaskFlags {
+        owns_pull_request: true,
+    };
+    let guard = CliGuardProjection::default();
+    let owner_rules = [
+        "shell(gh pr merge)",
+        "shell(git push --force)",
+        "shell(git push -f)",
+        "shell(git push --mirror)",
+        "shell(git push --delete)",
+    ];
+    let auto = CopilotAdapter::task_args(
+        "do the work",
+        &usage_path(),
+        &worktree_path(),
+        PermissionLevel::Auto,
+        false,
+        None,
+        &guard,
+        owner,
+    );
+    let auto_denies = values_of(&auto, "--deny-tool");
+    assert!(!auto_denies.iter().any(|v| v == "shell(git push)"));
+    for rule in owner_rules {
+        assert!(auto_denies.iter().any(|v| v == rule), "{rule}");
+    }
+    let full = CopilotAdapter::task_args(
+        "do the work",
+        &usage_path(),
+        &worktree_path(),
+        PermissionLevel::Full,
+        false,
+        None,
+        &guard,
+        owner,
+    );
+    let full_denies = values_of(&full, "--deny-tool");
+    assert!(full.iter().any(|v| v == "--allow-all"));
+    for rule in owner_rules {
+        assert!(full_denies.iter().any(|v| v == rule), "{rule}");
+    }
+}
+
 #[test]
 fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
     let guard = CliGuardProjection {
@@ -468,6 +521,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         false,
         None,
         &guard,
+        orchestrator_agents::task_session::TaskFlags::default(),
     );
     let task_denies = values_of(&task_auto, "--deny-tool");
     assert!(task_denies.iter().any(|v| v == "shell(git push)"));
@@ -482,6 +536,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         false,
         None,
         &CliGuardProjection::default(),
+        orchestrator_agents::task_session::TaskFlags::default(),
     );
     let task_empty_denies = values_of(&task_empty, "--deny-tool");
     assert!(task_empty_denies.iter().any(|v| v == "shell(git push)"));
@@ -495,6 +550,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         false,
         None,
         &guard,
+        orchestrator_agents::task_session::TaskFlags::default(),
     );
     let task_full_denies = values_of(&task_full, "--deny-tool");
     assert!(task_full_denies.iter().any(|v| v == "shell(gh:*)"));
@@ -897,7 +953,7 @@ async fn the_child_gets_no_github_token_and_keeps_path_and_home() {
     let run = CopilotRun::create(dir.path()).unwrap();
     let cwd = run.cwd();
     let request = AgentLaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program,
         args: CopilotAdapter::conversation_args(
             &chat(PermissionLevel::Restricted),
@@ -967,7 +1023,7 @@ async fn a_leading_dash_prompt_reaches_the_child_as_one_argument() {
     )
     .unwrap();
     let request = AgentLaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program,
         args: args.clone(),
         working_dir: run.cwd(),
@@ -1038,7 +1094,7 @@ async fn a_replayed_completed_run_exits_completed_and_marks_sign_in_ready() {
     let program = fake_copilot(dir.path(), "copilot", "1.0.109", &replay_body(&stream, 0));
     let run = CopilotRun::create(dir.path()).unwrap();
     let request = AgentLaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program,
         args: CopilotAdapter::conversation_args(
             &chat(PermissionLevel::Restricted),
@@ -1458,7 +1514,7 @@ async fn a_replayed_bogus_model_run_exits_failed_with_the_message() {
     let run = CopilotRun::create(dir.path()).unwrap();
     let cwd = run.cwd();
     let request = AgentLaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program,
         args: CopilotAdapter::conversation_args(
             &chat(PermissionLevel::Restricted),
@@ -1496,7 +1552,7 @@ async fn cancelling_a_running_turn_reports_cancelled_not_completed() {
     );
     let run = CopilotRun::create(dir.path()).unwrap();
     let request = AgentLaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program,
         args: CopilotAdapter::conversation_args(
             &chat(PermissionLevel::Restricted),

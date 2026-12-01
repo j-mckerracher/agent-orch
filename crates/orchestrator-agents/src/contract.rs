@@ -8,7 +8,7 @@
 
 use async_trait::async_trait;
 use orchestrator_runtime::process_tree::RunMarker;
-use orchestrator_runtime::SupervisorError;
+use orchestrator_runtime::{GitGuard, SupervisorError};
 use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
@@ -37,9 +37,8 @@ pub struct AgentLaunchRequest {
     pub args: Vec<String>,
     /// Explicit working directory for the child.
     pub working_dir: PathBuf,
-    /// Set only for a task launch below Full, so the child gets the task git guard. See
-    /// `orchestrator_runtime::LaunchRequest::git_guard`.
-    pub git_guard: bool,
+    /// The Git guard the child runs under. See `orchestrator_runtime::LaunchRequest::git_guard`.
+    pub git_guard: GitGuard,
 }
 
 /// Actual feature support of a detected adapter. Unsupported capabilities

@@ -9,15 +9,19 @@
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
+use orchestrator_agents::task_session;
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
 use orchestrator_core::brief::{ShellAccess, StagedInput};
-use orchestrator_core::contract::TaskKind;
+use orchestrator_core::contract::{DeliveryPolicy, TaskContract, TaskKind};
 use orchestrator_core::permission::PermissionLevel;
+use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::work_item::WorkItem;
 use orchestrator_core::worker_status::STATUS_FILE_NAME;
 use orchestrator_git::{slot_attached_to, Repository, SlotDirs};
+use orchestrator_store::SqliteStore;
 
 use super::{Checkout, Job};
+use crate::api::landing_api::landing_of;
 
 /// The copied plugin, under the attempt's status directory.
 pub(crate) const PLUGIN_DIR: &str = "plugin";
@@ -66,6 +70,38 @@ pub(crate) fn shell_access(agent: &str, level: PermissionLevel) -> ShellAccess {
         (_, PermissionLevel::Extended) => ShellAccess::ReadOnlyGit,
         (_, PermissionLevel::Auto) => ShellAccess::Checked,
     }
+}
+
+/// Whether a task's worker opens and owns its pull request (DPES-1108). Only an Implement task
+/// that delivers by pull request, in a project that is not LocalOnly, owns it, and only at Auto or
+/// Full. The agent's session must also resume at that level: Codex at Auto cannot, so it keeps the
+/// old lifecycle.
+pub(crate) fn owns_pull_request(
+    kind: TaskKind,
+    delivery: DeliveryPolicy,
+    project_local_only: bool,
+    agent: &str,
+    level: PermissionLevel,
+) -> bool {
+    kind == TaskKind::Implement
+        && delivery == DeliveryPolicy::PullRequest
+        && !project_local_only
+        && matches!(level, PermissionLevel::Auto | PermissionLevel::Full)
+        && task_session::resume_refusal(agent, level).is_none()
+}
+
+/// [`owns_pull_request`] for a task, with its project's mode read now. A project whose mode cannot
+/// be read is treated as LocalOnly, so a worker never takes ownership by mistake.
+pub(crate) fn owns_pull_request_for(store: &SqliteStore, contract: &TaskContract) -> bool {
+    let project_local_only = landing_of(store, &contract.project_id)
+        .map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
+    owns_pull_request(
+        contract.kind,
+        contract.delivery,
+        project_local_only,
+        &contract.agent,
+        contract.permission,
+    )
 }
 
 /// The refusal for an implementation task whose level gives it no shell that can build or test.
@@ -249,6 +285,42 @@ mod tests {
             shell_refusal(TaskKind::Implement, "claude-code", Auto),
             None
         );
+    }
+
+    #[test]
+    fn only_a_pull_request_implementation_in_a_shared_project_at_auto_or_full_owns_its_pull_request(
+    ) {
+        use DeliveryPolicy::{LocalReview, PullRequest};
+        use PermissionLevel::{Auto, Extended, Full, Restricted};
+        let owner = |agent: &str, level, local_only| {
+            owns_pull_request(TaskKind::Implement, PullRequest, local_only, agent, level)
+        };
+        assert!(owner("claude-code", Auto, false));
+        assert!(owner("claude-code", Full, false));
+        assert!(owner("github-copilot", Auto, false));
+        assert!(owner("github-copilot", Full, false));
+        assert!(owner("codex", Full, false));
+        assert!(owner(orchestrator_agents::OMP_AGENT, Auto, false));
+        assert!(!owner("codex", Auto, false));
+        assert!(!owner("codex", Extended, false));
+        assert!(!owner("codex", Restricted, false));
+        assert!(!owner("claude-code", Restricted, false));
+        assert!(!owner("claude-code", Auto, true));
+        assert!(!owner("claude-code", Full, true));
+        assert!(!owns_pull_request(
+            TaskKind::Implement,
+            LocalReview,
+            false,
+            "claude-code",
+            Auto,
+        ));
+        assert!(!owns_pull_request(
+            TaskKind::Investigate,
+            PullRequest,
+            false,
+            "claude-code",
+            Auto,
+        ));
     }
 
     #[test]

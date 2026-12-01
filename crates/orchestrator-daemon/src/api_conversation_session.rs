@@ -849,7 +849,7 @@ impl Session {
             return Err(RuntimeFailure::Failed);
         }
         let request = AgentLaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program: self.spec.program.clone(),
             args: argv,
             working_dir: dir.path().to_path_buf(),
@@ -1104,6 +1104,7 @@ impl Child {
             Self::Claude(handle) => handle.run_marker(),
             Self::Copilot(handle) => handle.run_marker(),
             Self::Codex(handle) => handle.run_marker(),
+            Self::Omp(handle) => handle.run_marker(),
         }
     }
 

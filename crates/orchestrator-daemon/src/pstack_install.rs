@@ -371,7 +371,7 @@ async fn run_supervised(
             .iter()
             .map(|name| (*name).to_owned())
             .collect(),
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
     };
     let mut supervisor = ChildSupervisor::launch(&request)
         .map_err(|_| "could not start the agent CLI to install pstack".to_owned())?;

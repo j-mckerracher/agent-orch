@@ -49,7 +49,7 @@ async fn non_terminal_agent_end_does_not_finish_turn_and_prompt_result_false_doe
             program: FAKE_OMP.1.clone(),
             args: Vec::new(),
             working_dir: dir.path().to_path_buf(),
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
         })
         .await
         .expect("spawn");
@@ -109,7 +109,7 @@ async fn rpc_ui_auto_cancels_non_confirm_dialogs_and_surfaces_confirm() {
             program: FAKE_OMP.1.clone(),
             args: Vec::new(),
             working_dir: dir.path().to_path_buf(),
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
         })
         .await
         .expect("spawn");
@@ -163,7 +163,7 @@ async fn live_omp_handshake_and_login_providers() {
                 program: resolved.program,
                 args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
                 working_dir: dir.path().to_path_buf(),
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
             },
             OmpMode::RpcUi,
         )

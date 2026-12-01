@@ -33,6 +33,8 @@ use super::DaemonApi;
 const TASK: &str = "task-pr";
 const RUN: &str = "run_0123456789abcdef0123456789abcdef";
 const BRANCH: &str = "moa/cloud-candidate";
+/// A commit that is not the candidate's, for a pull request on the branch that names another head.
+const OTHER_COMMIT: &str = "1111111111111111111111111111111111111111";
 const JIRA: &str = "DPES-880";
 const CHECK_APPROVAL: &str = "candidate-check-1";
 
@@ -1113,6 +1115,8 @@ fn a_fresh_receipt_refuses_a_pull_request_already_on_the_branch() {
         body: "body",
     };
     pr.github.create_pull_request(&repo(), &request).unwrap();
+    // Its head is another commit, so it is not this candidate's pull request.
+    pr.github.set_head(&repo(), 1, OTHER_COMMIT);
 
     assert_eq!(
         pr.api.create_pull_request(TASK, &approval),
@@ -1123,6 +1127,27 @@ fn a_fresh_receipt_refuses_a_pull_request_already_on_the_branch() {
     assert_eq!(receipt.state, HandoffState::Failed);
     assert_eq!(receipt.reason.as_deref(), Some("pr_exists"));
     assert_eq!(pr.remote_head(BRANCH), None);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_fresh_receipt_adopts_a_pull_request_already_open_for_its_commit() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // A pull request for this commit that no attempt of this task created, the way a worker opens one.
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
     assert_eq!(pr.created().len(), 1);
 }
 

@@ -25,7 +25,7 @@ const lifecyclePattern = "^lifecycle: PASS[ \\t]*\\r?$";
 // the gate report them as NEW (reported, not judged); update `lines` then.
 export const CLIPPY_BASELINE = {
   file: "crates/orchestrator-runtime/src/supervisor.rs",
-  lines: [433, 456],
+  lines: [441, 464],
 };
 
 // Matches a clippy location under either path separator.

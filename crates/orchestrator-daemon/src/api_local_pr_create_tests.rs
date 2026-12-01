@@ -334,6 +334,60 @@ fn a_pull_request_already_open_for_the_branch_is_recorded_and_not_opened_again()
     );
 }
 
+/// The branch a worker names its own pull request's head with, when it is not the workspace's.
+const WORKER_BRANCH: &str = "feat/DPES-1108_worker-owned";
+
+/// A pull request on this commit from `branch`, numbered `number`.
+fn pull_request_at_head(local: &Local, number: u64, branch: &str) -> PullRequestView {
+    PullRequestView {
+        number,
+        url: format!("https://github.com/acme/widgets/pull/{number}"),
+        state: PrState::Open,
+        head_branch: branch.to_owned(),
+        base_branch: BASE.to_owned(),
+        head_sha: local.head.clone(),
+        mergeable: Some(true),
+        title: "Add the export".to_owned(),
+        checks: Vec::new(),
+        merge_sha: None,
+        merged_at: None,
+        closed_at: None,
+        same_repository: true,
+    }
+}
+
+#[test]
+fn a_pull_request_a_worker_opened_for_this_commit_is_adopted_under_its_own_branch() {
+    let local = local();
+    local
+        .github
+        .set_pull_request(&local.repo, pull_request_at_head(&local, 12, WORKER_BRANCH));
+    switch_on(&local.api);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert!(local.github.created_pull_requests().is_empty());
+    let stored = local.api.store.pull_request(TASK).unwrap().unwrap();
+    assert_eq!(stored.number, 12);
+    assert_eq!(stored.branch, WORKER_BRANCH);
+}
+
+#[test]
+fn a_pull_request_for_this_commit_from_a_fork_is_not_adopted_and_one_opens() {
+    let local = local();
+    local
+        .github
+        .set_pull_request(&local.repo, pull_request_at_head(&local, 12, WORKER_BRANCH));
+    local.github.set_cross_repository(&local.repo, 12, true);
+    switch_on(&local.api);
+
+    local.api.local_pr_create_pending(NOW);
+
+    let created = local.github.created_pull_requests();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].head, BRANCH);
+}
+
 #[test]
 fn a_remote_branch_at_another_commit_is_refused_and_no_pull_request_is_opened_for_it() {
     let local = local();

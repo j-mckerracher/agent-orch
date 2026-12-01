@@ -11,6 +11,7 @@ pub mod supervisor;
 
 pub use command_line::{check_command_line, CommandLineTooLong};
 
+pub use orchestrator_git::GitGuard;
 pub use supervisor::{
     is_process_running, ChildSupervisor, LaunchRequest, StdinWriter, SupervisionEvent,
     SupervisorError,

@@ -154,6 +154,10 @@ impl GitHub for QueueingHost {
         self.inner.find_by_branch(repo, branch)
     }
 
+    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError> {
+        self.inner.find_by_head_commit(repo, sha)
+    }
+
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {
         self.inner.view(repo, number)
     }
@@ -196,6 +200,10 @@ impl GitHub for RevokingHost {
 
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError> {
         self.inner.find_by_branch(repo, branch)
+    }
+
+    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError> {
+        self.inner.find_by_head_commit(repo, sha)
     }
 
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {
