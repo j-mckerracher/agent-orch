@@ -351,6 +351,9 @@ pub const MAX_RESUME_BYTES: usize = 28_000;
 pub enum ReplyKind {
     /// The user's answer to a question, in their exact words.
     Answer,
+    /// An orchestrator's answer to a question the user did not see (a question stance other than
+    /// "always ask me"). It is never presented as the user's words.
+    OrchestratorAnswer,
     /// The user's evidence that a question no longer needs an answer.
     Reconcile,
     /// A message from MCAO's orchestrator (`task.message`).
@@ -409,6 +412,9 @@ fn render_replies(intro: &str, replies: &[Reply]) -> Option<String> {
     for reply in replies {
         let (heading, label) = match reply.kind {
             ReplyKind::Answer => ("## The user's answer", "Answer"),
+            ReplyKind::OrchestratorAnswer => {
+                ("## MCAO's orchestrator answered, not the user", "Answer")
+            }
             ReplyKind::Reconcile => (
                 "## The user settled a question without answering it",
                 "Why it no longer needs an answer",
@@ -827,5 +833,21 @@ mod tests {
             text: "x".repeat(MAX_RESUME_BYTES),
         };
         assert_eq!(render_resume(&[huge]), None);
+    }
+
+    #[test]
+    fn an_orchestrator_answer_is_never_headed_as_the_users() {
+        let prompt = render_resume(&[Reply {
+            kind: ReplyKind::OrchestratorAnswer,
+            question: Some("Which port?".into()),
+            text: "Use 8080.".into(),
+        }])
+        .unwrap();
+        assert!(
+            prompt.contains("## MCAO's orchestrator answered, not the user"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Answer: Use 8080."));
+        assert!(!prompt.contains("The user's answer"));
     }
 }

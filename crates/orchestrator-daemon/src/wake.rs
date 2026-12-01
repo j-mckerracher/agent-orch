@@ -18,6 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use orchestrator_core::question::QuestionRouting;
 use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::supervision::{
     admit, admits_heartbeat, advance_worktree, stalled, Activity, Admission, Clock, Debounce,
@@ -144,13 +145,24 @@ pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
 /// (DPES-1108 phase 7), from the same classification that drives the wake. A task that
 /// succeeded has no wake of its own, so its transition is read here. `None` for an event that
 /// is no fact: a stall, a sign-in, a delivery approval (its candidate was already reported).
-fn coordinator_fact(event: &StreamEvent, candidate: Option<&Candidate>) -> Option<CoordinatorFact> {
+fn coordinator_fact(
+    event: &StreamEvent,
+    candidate: Option<&Candidate>,
+    facts: Option<&TaskWakeFacts>,
+) -> Option<CoordinatorFact> {
     if let Some(candidate) = candidate {
         return match candidate.kind {
             WakeKind::TaskFailed => Some(CoordinatorFact::TaskFailed),
             WakeKind::CandidateReady => Some(CoordinatorFact::TaskReady),
             WakeKind::ScoutReportReady => Some(CoordinatorFact::ReportReady),
-            WakeKind::WorkerNeedsDecision => Some(CoordinatorFact::QuestionRaised),
+            // A question held for an orchestrator is not yet the user's: the fact is written when it
+            // reaches the user (`orchestrator_escalate_question`), so the parent hears of it once.
+            WakeKind::WorkerNeedsDecision => match facts.and_then(|facts| facts.question_routing) {
+                Some(
+                    QuestionRouting::DispatchingOrchestrator | QuestionRouting::GlobalOrchestrator,
+                ) => None,
+                _ => Some(CoordinatorFact::QuestionRaised),
+            },
             WakeKind::WorkerBlocked => Some(CoordinatorFact::WorkerBlocked),
             _ => None,
         };
@@ -713,6 +725,17 @@ impl WakeService {
         Ok(settled)
     }
 
+    /// Persists wake records for an action's handoff (a question escalated to Global) and offers
+    /// them to the debounce, so the turn actually runs. The records' dedupe keys make a repeat
+    /// write nothing, so a caller that failed part way retries with the same records.
+    pub(crate) fn enqueue(&self, records: &[NewWakeRecord]) -> Result<usize, String> {
+        let settings = self
+            .store
+            .orchestrator_settings()
+            .map_err(|_| "cannot read settings".to_owned())?;
+        self.record(&settings, records, self.now_ms())
+    }
+
     /// Writes candidates and offers the new pending records to the debounce.
     fn record(
         &self,
@@ -869,7 +892,7 @@ impl WakeService {
             // event that wakes the coordinator. Its id derives from the event, so a replay
             // after a crash writes it once.
             if let Some(target) = owning_target(facts.as_ref()) {
-                if let Some(fact) = coordinator_fact(event, candidate.as_ref()) {
+                if let Some(fact) = coordinator_fact(event, candidate.as_ref(), facts.as_ref()) {
                     coordinator_facts.push(NewCoordinatorFact {
                         id: stable_id("fact", &format!("{}:{}", event.sequence, fact.as_str())),
                         target,

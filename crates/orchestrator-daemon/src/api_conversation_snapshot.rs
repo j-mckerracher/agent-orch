@@ -210,9 +210,12 @@ pub(crate) fn build_snapshot_from(
     }
     blocks.push(questions(store, target));
     if let Ok(settings) = store.orchestrator_settings() {
+        // The setting applies to questions raised from now on; each listed question names the stance
+        // it was raised under and the rule that goes with it.
         blocks.push(Block::text(format!(
-            "Question stance: {}",
-            settings.question_stance.as_str()
+            "Question stance for new worker questions: {} ({})",
+            settings.question_stance.as_str(),
+            stance_rule(settings.question_stance)
         )));
     }
     blocks.push(reports(store));
@@ -1205,63 +1208,108 @@ fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
     }
 }
 
-/// Open worker questions routed to this orchestrator tier.
+/// The rule an orchestrator follows for a question raised under `stance`, in one short phrase.
+const fn stance_rule(stance: orchestrator_core::question::QuestionStance) -> &'static str {
+    use orchestrator_core::question::QuestionStance;
+    match stance {
+        QuestionStance::AlwaysDecide => "answer it; escalating to the user is refused",
+        QuestionStance::DecideWhenConfident => "answer if you have the context, else escalate",
+        QuestionStance::EscalateUncertain => {
+            "answer only a plain factual question; escalate every judgment call, even one you could decide"
+        }
+        QuestionStance::AlwaysAskUser => "escalate it; the user answers",
+    }
+}
+
+/// Longest routed question the snapshot shows, in bytes. The full text is one `pending_attention`
+/// read away for the global orchestrator.
+const ROUTED_QUESTION_BYTES: usize = 400;
+/// Most routed questions the snapshot lists.
+const MAX_ROUTED_QUESTIONS: usize = 10;
+
+/// Open worker questions held by this orchestrator tier. A question held for a dispatching
+/// orchestrator that no longer has one is held by Global.
 fn orchestrator_questions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
     use orchestrator_core::question::QuestionRouting;
     use orchestrator_store::CoordinatorTarget;
 
-    let routing = match target {
-        ConversationTarget::Global => QuestionRouting::GlobalOrchestrator,
-        ConversationTarget::Project(_) | ConversationTarget::Workstream(_) => {
-            QuestionRouting::DispatchingOrchestrator
+    const HEAD: &str = "Questions routed to you (answer with decision.answer or escalate with decision.escalate; use the id in brackets)";
+    let supervisor = |question: &orchestrator_store::DecisionQuestion| {
+        question
+            .task_id
+            .as_deref()
+            .map(|task_id| store.task_supervisor(task_id))
+    };
+    let mut held = Vec::new();
+    match target {
+        ConversationTarget::Global => {
+            let Ok(global) = store.open_questions_for_routing(QuestionRouting::GlobalOrchestrator)
+            else {
+                return Some(Block::unavailable("Questions routed to you"));
+            };
+            held.extend(global);
+            let Ok(dispatching) =
+                store.open_questions_for_routing(QuestionRouting::DispatchingOrchestrator)
+            else {
+                return Some(Block::unavailable("Questions routed to you"));
+            };
+            held.extend(
+                dispatching
+                    .into_iter()
+                    .filter(|question| matches!(supervisor(question), Some(Ok(None)) | None)),
+            );
+            held.sort_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
         }
-    };
-    let Ok(open) = store.open_questions_for_routing(routing) else {
-        return Some(Block::unavailable("Questions waiting for you"));
-    };
-    let items: Vec<String> = open
+        ConversationTarget::Project(_) | ConversationTarget::Workstream(_) => {
+            let Ok(dispatching) =
+                store.open_questions_for_routing(QuestionRouting::DispatchingOrchestrator)
+            else {
+                return Some(Block::unavailable("Questions routed to you"));
+            };
+            held.extend(dispatching.into_iter().filter(|question| {
+                match (target, supervisor(question)) {
+                    (
+                        ConversationTarget::Project(project_id),
+                        Some(Ok(Some((CoordinatorTarget::Project(p), _)))),
+                    ) => &p == project_id,
+                    (
+                        ConversationTarget::Workstream(workstream_id),
+                        Some(Ok(Some((CoordinatorTarget::Workstream(w), _)))),
+                    ) => &w == workstream_id,
+                    _ => false,
+                }
+            }));
+        }
+    }
+    if held.is_empty() {
+        return None;
+    }
+    let total = held.len();
+    let items: Vec<String> = held
         .iter()
-        // A question routed away from the user is a worker's, so it always names a task.
-        .filter_map(|question| {
-            question
-                .task_id
-                .as_deref()
-                .map(|task_id| (question, task_id))
-        })
-        .filter(|(_, task_id)| match target {
-            ConversationTarget::Global => true,
-            ConversationTarget::Project(project_id) => {
-                let owner = store.task_supervisor(task_id);
-                matches!(&owner, Ok(Some((CoordinatorTarget::Project(p), _))) if p == project_id)
-            }
-            ConversationTarget::Workstream(workstream_id) => {
-                let owner = store.task_supervisor(task_id);
-                matches!(
-                    &owner,
-                    Ok(Some((CoordinatorTarget::Workstream(w), _))) if w == workstream_id
-                )
-            }
-        })
-        .map(|(question, task_id)| {
+        .take(MAX_ROUTED_QUESTIONS)
+        .map(|question| {
             format!(
-                "- question {} on task {} '{}'",
+                "- question [id {}] on task {} (stance {}: {}) '{}'",
                 field(&question.id, TEXT_BYTES),
-                field(task_id, TEXT_BYTES),
-                redacted_field(&question.question, TASK_OBJECTIVE_BYTES),
+                field(question.task_id.as_deref().unwrap_or(""), TEXT_BYTES),
+                question.stance.as_str(),
+                stance_rule(question.stance),
+                redacted_field(&question.question, ROUTED_QUESTION_BYTES),
             )
         })
         .collect();
-    if items.is_empty() {
-        return None;
-    }
     Some(Block {
-        head: format!(
-            "Questions routed to you (use decision.answer or decision.escalate): {}",
-            items.len()
-        ),
-        total: items.len(),
+        head: format!("{HEAD}: {total}"),
+        total,
         items,
-        rank: RANK_REPORTS,
+        // With the proposals, so a question a worker waits on is not the first thing a long
+        // snapshot drops.
+        rank: RANK_PROPOSALS,
     })
 }
 

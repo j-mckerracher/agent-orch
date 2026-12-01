@@ -6,6 +6,8 @@
 --    the user exactly as it did before routing existed.
 -- 2. decision_holds.routing names the tier that owns an open question:
 --    dispatching_orchestrator -> global_orchestrator -> user. Existing rows are the user's.
+--    decision_holds.stance records the stance the question was raised under, so changing the
+--    setting later does not change the rules for a question that is already open.
 -- 3. decision_answers.recorded_by also allows 'orchestrator'.
 -- 4. action_proposals gains decision.answer and decision.escalate.
 --
@@ -115,6 +117,19 @@ BEGIN SELECT RAISE(ABORT, 'a hold needs an open decision'); END;
 -- decision_holds_fixed does not name routing, so an active question can escalate.
 ALTER TABLE decision_holds ADD COLUMN routing TEXT NOT NULL DEFAULT 'user'
     CHECK (routing IN ('dispatching_orchestrator', 'global_orchestrator', 'user'));
+ALTER TABLE decision_holds ADD COLUMN stance TEXT NOT NULL DEFAULT 'always_ask_user'
+    CHECK (stance IN (
+        'always_decide', 'decide_when_confident', 'escalate_uncertain', 'always_ask_user'));
+
+-- The 0106 trigger, with the stance fixed like the question text it was raised with.
+DROP TRIGGER decision_holds_fixed;
+
+CREATE TRIGGER decision_holds_fixed
+BEFORE UPDATE OF id, subject_kind, subject_id, until_date, until_ms, set_by, created_at,
+    question, options_json, question_key, question_scope, question_turn_id, recommended_option,
+    stance
+ON decision_holds
+BEGIN SELECT RAISE(ABORT, 'a decision hold changes only by release'); END;
 
 DROP TRIGGER decision_holds_question_closes_by_record;
 

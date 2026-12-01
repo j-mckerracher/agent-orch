@@ -729,9 +729,21 @@ impl Execution {
                     .decision_question(&id)?
                     .map(|question| format!("question:{}", question.id)));
             }
-            // Answering or escalating is not repeated: a rerun reaches the action again and finds
-            // the question closed or already moved, which it refuses with a conflict.
-            Self::AnswerDecision(_) | Self::EscalateDecision(_) => return Ok(None),
+            // The change and its decision-log row commit together, so the row says the action ran.
+            Self::AnswerDecision(request) => {
+                return api.routed_decision_result(
+                    &request.question_id,
+                    "answered_question",
+                    &request.idempotency_key,
+                );
+            }
+            Self::EscalateDecision(request) => {
+                return api.routed_decision_result(
+                    &request.question_id,
+                    "escalated_question",
+                    &request.idempotency_key,
+                );
+            }
             Self::MessageTask(request) => {
                 return Ok(api
                     .store

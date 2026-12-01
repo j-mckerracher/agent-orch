@@ -15,19 +15,20 @@ use std::fmt;
 use std::io;
 
 use orchestrator_core::question::{
-    check_question_detailed, check_reply, QuestionOption, QuestionRouting,
+    check_question_detailed, check_reply, QuestionOption, QuestionRouting, QuestionStance,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
 use crate::sqlite_holds::end_of_day_ms;
+use crate::sqlite_record::DecisionRecord;
 use crate::{SqliteStore, StoreError};
 
 /// 2100-01-01 in milliseconds; migration 0064 bounds `until_ms` by the same number.
 const MAX_UNTIL_MS: i64 = 4_102_444_800_000;
 const COLUMNS: &str = "id, subject_id, set_by, state, created_at, question, options_json, \
-     question_key, question_scope, question_turn_id, recommended_option, routing";
+     question_key, question_scope, question_turn_id, recommended_option, routing, stance";
 
 /// Who raised a question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +101,8 @@ pub struct DecisionQuestion {
     pub raised_by: QuestionRaiser,
     /// Which tier currently owns this question (`dispatching_orchestrator`, `global_orchestrator`, or `user`).
     pub routing: QuestionRouting,
+    /// The stance in force when the question was raised. Escalation follows this, not the setting now.
+    pub stance: QuestionStance,
     pub created_at: String,
     /// `None` while the question is open.
     pub closing: Option<QuestionClosing>,
@@ -347,37 +350,58 @@ impl SqliteStore {
         question_id: &str,
         answer: &str,
     ) -> Result<DecisionQuestion, StoreError> {
-        self.close_question(question_id, ClosingKind::Answer, answer, "user")
+        self.close_question(question_id, ClosingKind::Answer, answer, "user", None)
     }
 
     /// Closes an open question with an orchestrator's answer and queues the reply for the worker.
+    ///
+    /// `audit` is the decision-log row for the answer. It is written in the closing transaction, so
+    /// the question is never closed without its record.
     pub fn answer_question_as_orchestrator(
         &self,
         question_id: &str,
         answer: &str,
+        audit: &DecisionRecord,
     ) -> Result<DecisionQuestion, StoreError> {
-        self.close_question(question_id, ClosingKind::Answer, answer, "orchestrator")
+        self.close_question(
+            question_id,
+            ClosingKind::Answer,
+            answer,
+            "orchestrator",
+            Some(audit),
+        )
     }
 
     /// Moves an open question to a higher routing tier (e.g. dispatching orchestrator -> global
     /// orchestrator -> user).
+    ///
+    /// The move happens only while the question is still held at `from`, so two escalations cannot
+    /// both succeed. `audit` is written in the same transaction as the move.
     pub fn escalate_question(
         &self,
         question_id: &str,
+        from: QuestionRouting,
         to: QuestionRouting,
+        audit: &DecisionRecord,
     ) -> Result<DecisionQuestion, StoreError> {
         let question_id = question_id.to_owned();
+        let audit = audit.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             open_question(&mut transaction, &question_id).await?;
-            sqlx::query(
+            let moved = sqlx::query(
                 "UPDATE decision_holds SET routing = ? \
-                 WHERE id = ? AND subject_kind = 'question' AND state = 'active'",
+                 WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = ?",
             )
             .bind(to.as_str())
             .bind(&question_id)
+            .bind(from.as_str())
             .execute(&mut *transaction)
             .await?;
+            if moved.rows_affected() != 1 {
+                return Err(QuestionError::Closed.into());
+            }
+            crate::sqlite_record::insert_decision(&mut transaction, &audit).await?;
             let saved = read_question(&mut transaction, &question_id)
                 .await?
                 .ok_or_else(|| corrupt("the escalated question is missing".to_owned()))?;
@@ -393,7 +417,7 @@ impl SqliteStore {
         question_id: &str,
         evidence: &str,
     ) -> Result<DecisionQuestion, StoreError> {
-        self.close_question(question_id, ClosingKind::Reconcile, evidence, "user")
+        self.close_question(question_id, ClosingKind::Reconcile, evidence, "user", None)
     }
 
     /// Defers an open question to the end of `until_date` (UTC), which `until_ms` must be and
@@ -538,9 +562,11 @@ impl SqliteStore {
         kind: ClosingKind,
         text: &str,
         recorded_by: &'static str,
+        audit: Option<&DecisionRecord>,
     ) -> Result<DecisionQuestion, StoreError> {
         check_reply(text).map_err(|_| QuestionError::BadReply)?;
         let (question_id, text) = (question_id.to_owned(), text.to_owned());
+        let audit = audit.cloned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             open_question(&mut transaction, &question_id).await?;
@@ -561,6 +587,9 @@ impl SqliteStore {
             .bind(&question_id)
             .execute(&mut *transaction)
             .await?;
+            if let Some(audit) = &audit {
+                crate::sqlite_record::insert_decision(&mut transaction, audit).await?;
+            }
             let saved = read_question(&mut transaction, &question_id)
                 .await?
                 .ok_or_else(|| corrupt("the closed question is missing".to_owned()))?;
@@ -674,6 +703,7 @@ async fn read_question(
 fn question_from_row(row: &SqliteRow) -> Result<DecisionQuestion, StoreError> {
     let set_by: String = row.try_get("set_by")?;
     let routing_raw: String = row.try_get("routing")?;
+    let stance_raw: String = row.try_get("stance")?;
     let options_json: String = row.try_get("options_json")?;
     let subject_id: String = row.try_get("subject_id")?;
     let question_scope: Option<String> = row.try_get("question_scope")?;
@@ -701,6 +731,8 @@ fn question_from_row(row: &SqliteRow) -> Result<DecisionQuestion, StoreError> {
             .ok_or_else(|| corrupt(format!("unknown question raiser {set_by:?}")))?,
         routing: QuestionRouting::parse(&routing_raw)
             .ok_or_else(|| corrupt(format!("unknown question routing {routing_raw:?}")))?,
+        stance: QuestionStance::parse(&stance_raw)
+            .ok_or_else(|| corrupt(format!("unknown question stance {stance_raw:?}")))?,
         created_at: crate::instant::instant(&row, "created_at")?,
         closing: None,
         deferred_until: None,

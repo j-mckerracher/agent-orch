@@ -1700,13 +1700,11 @@ changed, then surface the user's next decision with decision.ask (options and re
 choice is needed, instead of burying it in prose. Do not repeat the report text; summarize it. \
 Propose no merge: delivery.merge needs the user's word.";
 
-const PROCEDURE_DECISION: &str = "Procedure, a decision waiting: name the concrete decision and \
-what each answer leads to. For a worker question listed under Questions routed to you, follow \
-Question stance in app state: answer it with decision.answer (include your reason, so the decision \
-is logged), or escalate it to the next tier with decision.escalate if you lack the answer (global \
-cannot escalate under always_decide). If no open question exists yet for a choice the user must \
-make, emit decision.ask with concrete options. Do not approve or decide for the user what only \
-the user may decide.";
+const PROCEDURE_DECISION: &str = "Procedure, a decision waiting: name the decision and what each \
+answer leads to. For a question under Questions routed to you, follow its stance rule: answer with \
+decision.answer (give a reason) or pass it up with decision.escalate, using the id in brackets. If \
+no question is open for a choice the user must make, emit decision.ask with concrete options. Do \
+not decide for the user what only the user may decide.";
 const PROCEDURE_BLOCKED: &str = "Procedure, a blocked worker: its task waits and spends nothing \
 until it gets help. Say in one sentence what blocks it. If the user's request or the task facts \
 already hold what it needs, send task.message with exactly that fact. If only the user can \

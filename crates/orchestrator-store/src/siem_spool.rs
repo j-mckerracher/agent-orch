@@ -705,6 +705,9 @@ mod tests {
                 sqlx::query("PRAGMA secure_delete = ON")
                     .execute(&pool)
                     .await?;
+                // A migration that rebuilds a table leaves its old pages on the free list, and the
+                // probe may reuse them. Compact first so the page count below is the file's real size.
+                sqlx::query("VACUUM").execute(&pool).await?;
                 for seq in 0..3_i64 {
                     sqlx::query(
                         "INSERT INTO siem_spool (seq, event_id, event_json) \

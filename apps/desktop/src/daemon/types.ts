@@ -1093,6 +1093,8 @@ export type ActionKindWire =
   | "task.revise"
   | "decision.hold"
   | "decision.ask"
+  | "decision.answer"
+  | "decision.escalate"
   | "task.message"
   | "memory.set"
   | "project.remove"

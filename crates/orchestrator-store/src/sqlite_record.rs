@@ -115,7 +115,43 @@ fn slot_from_row(row: &SqliteRow) -> Result<WorktreeSlot, StoreError> {
     })
 }
 
+/// Writes one decision row on an open connection, so a caller can make it part of its own transaction.
+pub(crate) async fn insert_decision(
+    connection: &mut sqlx::SqliteConnection,
+    record: &DecisionRecord,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO decision_log \
+         (id, scope_kind, scope_id, task_id, workstream_id, actor, decision, reason, \
+          created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&record.id)
+    .bind(&record.scope_kind)
+    .bind(&record.scope_id)
+    .bind(&record.task_id)
+    .bind(&record.workstream_id)
+    .bind(&record.actor)
+    .bind(&record.decision)
+    .bind(&record.reason)
+    .bind(db_ms(record.created_at_ms))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
 impl SqliteStore {
+    /// Whether a decision with this id is recorded.
+    pub fn decision_recorded(&self, id: &str) -> Result<bool, StoreError> {
+        let id = id.to_owned();
+        self.call(move |pool| async move {
+            let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM decision_log WHERE id = ?")
+                .bind(&id)
+                .fetch_optional(&pool)
+                .await?;
+            Ok(found.is_some())
+        })
+    }
+
     /// Records one decision. The database refuses a second record with the same id.
     pub fn record_decision(&self, record: &DecisionRecord) -> Result<(), StoreError> {
         let record = record.clone();

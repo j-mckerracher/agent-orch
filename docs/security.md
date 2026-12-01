@@ -160,7 +160,10 @@ dispatching coordinator, or the global orchestrator once it is escalated), and u
 decide and log" the global orchestrator cannot pass a question to the user. Every orchestrator
 answer and escalation is written to the decision log with its reason, the answer is recorded as
 the orchestrator's (`decision_answers.recorded_by`), and the worker is told it came from an
-orchestrator (`task_messages.author`). The user's own `decisions.answer` is unchanged and
+orchestrator (`task_messages.author`, shown to the worker under its own heading). The answer or
+the escalation and its decision-log row commit in one transaction. The stance is stored with each
+question, so changing the setting does not change an open question. With monitoring off, no
+orchestrator turn can run, so a question goes straight to the user. The user's own `decisions.answer` is unchanged and
 may still close a question held by an orchestrator.
 
 **What is explicitly not autonomous** (always a card, whatever the turn): `task.cancel`,

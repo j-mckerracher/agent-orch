@@ -306,10 +306,39 @@ fn the_database_refuses_every_close_that_is_not_an_answer_or_a_reconcile() {
     assert!(insert("nope", "active", "NULL").is_err());
     assert!(insert("t1", "released", "CURRENT_TIMESTAMP").is_err());
     assert!(insert("t1", "active", "NULL").is_ok());
-    // Only the user records what happens to a question.
-    let by_agent = "INSERT INTO decision_answers (hold_id, kind, text, recorded_by) \
-                    VALUES ('q1', 'answer', 'yes', 'orchestrator')";
-    assert!(try_sql(&path, by_agent, &[]).is_err());
+    // Only the user or an orchestrator records what happens to a question.
+    let by_stranger = "INSERT INTO decision_answers (hold_id, kind, text, recorded_by) \
+                       VALUES ('q1', 'answer', 'yes', 'stranger')";
+    assert!(try_sql(&path, by_stranger, &[]).is_err());
+    // An orchestrator's answer (`decision.answer`) is recorded as the orchestrator's, on a question
+    // of its own so the assertions below about q1 still hold.
+    ask(&store, "q-orch", None);
+    let audit = orchestrator_store::DecisionRecord {
+        id: "d-orch".to_owned(),
+        scope_kind: "global".to_owned(),
+        scope_id: None,
+        task_id: Some("t1".to_owned()),
+        workstream_id: None,
+        actor: "orchestrator".to_owned(),
+        decision: "answered_question".to_owned(),
+        reason: Some("question q-orch: answer".to_owned()),
+        created_at_ms: 1,
+    };
+    store
+        .answer_question_as_orchestrator("q-orch", "Use SQLite", &audit)
+        .unwrap();
+    // The decision-log row is written in the same transaction as the answer.
+    assert_eq!(
+        scalars(&path, "SELECT id FROM decision_log WHERE id = 'd-orch'"),
+        ["d-orch"]
+    );
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT recorded_by FROM decision_answers WHERE hold_id = 'q-orch'"
+        ),
+        ["orchestrator"]
+    );
 
     // Once answered, the records are append-only and the question takes no more.
     store.answer_question("q1", "Postgres").unwrap();
@@ -323,7 +352,7 @@ fn the_database_refuses_every_close_that_is_not_an_answer_or_a_reconcile() {
     assert_eq!(
         scalars(
             &path,
-            "SELECT text FROM decision_answers WHERE kind = 'answer'"
+            "SELECT text FROM decision_answers WHERE kind = 'answer' AND hold_id = 'q1'"
         ),
         ["Postgres"]
     );

@@ -78,6 +78,8 @@ pub struct ResumeTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyKind {
     Answer,
+    /// An answer an orchestrator gave through `decision.answer`, not the user.
+    OrchestratorAnswer,
     Reconcile,
     Message,
     /// A `tasks.message`: the user's own words.
@@ -87,7 +89,7 @@ pub enum ReplyKind {
 impl ReplyKind {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::Answer => "answer",
+            Self::Answer | Self::OrchestratorAnswer => "answer",
             Self::Reconcile => "reconcile",
             Self::Message | Self::UserMessage => "message",
         }
@@ -761,7 +763,10 @@ impl SqliteStore {
             rows.into_iter()
                 .map(|row| {
                     let kind = match row.try_get::<String, _>("kind")?.as_str() {
-                        "answer" => ReplyKind::Answer,
+                        "answer" => match row.try_get::<String, _>("author")?.as_str() {
+                            "orchestrator" => ReplyKind::OrchestratorAnswer,
+                            _ => ReplyKind::Answer,
+                        },
                         "reconcile" => ReplyKind::Reconcile,
                         "message" => match row.try_get::<String, _>("author")?.as_str() {
                             "orchestrator" => ReplyKind::Message,
@@ -1163,10 +1168,11 @@ async fn raise_worker_question(
             return Ok(());
         }
     }
-    let stance_raw: String =
-        sqlx::query_scalar("SELECT question_stance FROM orchestrator_settings WHERE id = 1")
-            .fetch_one(&mut **transaction)
-            .await?;
+    let (stance_raw, monitoring): (String, String) = sqlx::query_as(
+        "SELECT question_stance, monitoring_mode FROM orchestrator_settings WHERE id = 1",
+    )
+    .fetch_one(&mut **transaction)
+    .await?;
     let stance = orchestrator_core::question::QuestionStance::parse(&stance_raw)
         .ok_or_else(|| corrupt(format!("unknown question stance {stance_raw:?}")))?;
     let has_coordinator: bool = sqlx::query_scalar(
@@ -1179,11 +1185,17 @@ async fn raise_worker_question(
     .bind(task_id)
     .fetch_one(&mut **transaction)
     .await?;
-    let routing = orchestrator_core::question::initial_question_routing(stance, has_coordinator);
+    // With monitoring off no orchestrator turn runs, so nothing would answer: the user must see it.
+    let routing = if monitoring == "off" {
+        orchestrator_core::question::QuestionRouting::User
+    } else {
+        orchestrator_core::question::initial_question_routing(stance, has_coordinator)
+    };
     sqlx::query(
         "INSERT INTO decision_holds \
-         (id, subject_kind, subject_id, set_by, question, options_json, question_key, routing) \
-         VALUES (?, 'question', ?, ?, ?, '[]', ?, ?)",
+         (id, subject_kind, subject_id, set_by, question, options_json, question_key, routing, \
+          stance) \
+         VALUES (?, 'question', ?, ?, ?, '[]', ?, ?, ?)",
     )
     .bind(&question.id)
     .bind(task_id)
@@ -1191,6 +1203,7 @@ async fn raise_worker_question(
     .bind(&question.question)
     .bind(&question.key)
     .bind(routing.as_str())
+    .bind(stance.as_str())
     .execute(&mut **transaction)
     .await?;
     Ok(())

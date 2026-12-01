@@ -142,6 +142,8 @@ Under **Agent Permissions**, choose what happens when a worker stops to ask a qu
 
 A question is held by one level at a time: the orchestrator that dispatched the task (a project or workstream coordinator), then the global orchestrator, then you. A question that is not yours does not appear in **Review & Decisions** or in the "need you" count, and its task still waits for the answer. Every answer an orchestrator gives is recorded with its reason, and the worker is told the answer came from an orchestrator, not from you.
 
+A question follows the choice that was set when the worker raised it, so changing the setting later does not change the rules for a question that is already open. If monitoring is off, no orchestrator turn runs, so every question goes straight to you. If a question's coordinator is gone (its task was taken out of a workstream, or the project's coordinator was removed), the global orchestrator holds it.
+
 A task with no coordinator goes to the global orchestrator first. Orchestrators answer with `decision.answer` and pass a question up with `decision.escalate`; both are acts on existing work, so they run on their own when "Let the orchestrator act on its own" is on, and otherwise wait for your approval like any other action.
 
 ## Checks on running work

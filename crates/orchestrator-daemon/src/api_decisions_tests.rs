@@ -1013,26 +1013,11 @@ fn worker_questions_route_to_dispatching_then_global_then_user_and_respect_stanc
     );
     assert!(listed(&api).is_empty());
 
-    // Under always_decide, Global is forbidden from escalating to the user.
+    // Changing the setting does not change a question that is already open: q-ws-1 was raised under
+    // decide_when_confident, so Global may still pass it to the user after the switch to always_decide.
     api.store
         .update_orchestrator_settings(&SettingsPatch {
             question_stance: Some(QuestionStance::AlwaysDecide),
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(api
-        .orchestrator_escalate_question(
-            "q-ws-1",
-            "Try to pass to user",
-            "conversation:global",
-            "esc-blocked"
-        )
-        .is_err());
-
-    // Switching back to decide_when_confident allows Global to escalate to User -> appears on Reviews page.
-    api.store
-        .update_orchestrator_settings(&SettingsPatch {
-            question_stance: Some(QuestionStance::DecideWhenConfident),
             ..Default::default()
         })
         .unwrap();
@@ -1046,6 +1031,41 @@ fn worker_questions_route_to_dispatching_then_global_then_user_and_respect_stanc
         .unwrap();
     assert_eq!(esc2, "escalated:q-ws-1:user");
     assert_eq!(listed_len(&api), 1);
+    // The move and its decision-log row were written together, and the row is found again by key.
+    assert!(api
+        .routed_decision_result("q-ws-1", "escalated_question", "esc-2")
+        .unwrap()
+        .is_some());
+
+    // A question raised under always_decide cannot be passed to the user by Global, and the refusal
+    // is a plain Forbidden, not the proposal table's `action_denied`.
+    let _t_fixed = park_worker("s-fixed", None, "q-fixed-1", "Which region?");
+    assert_eq!(
+        api.store
+            .decision_question("q-fixed-1")
+            .unwrap()
+            .unwrap()
+            .stance,
+        QuestionStance::AlwaysDecide
+    );
+    assert!(matches!(
+        api.orchestrator_escalate_question(
+            "q-fixed-1",
+            "Try to pass to user",
+            "conversation:global",
+            "esc-blocked"
+        ),
+        Err(super::actions::ActionError::Rpc(RpcError::Forbidden))
+    ));
+    assert!(listed(&api)
+        .iter()
+        .all(|question| question["id"] != "q-fixed-1"));
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(QuestionStance::DecideWhenConfident),
+            ..Default::default()
+        })
+        .unwrap();
 
     // 2. Orchestrator answering a question routed to it closes it, logs the decision, and queues worker reply.
     let t_ans = park_worker("s-ans", None, "q-global-1", "Which port?");
@@ -1074,6 +1094,19 @@ fn worker_questions_route_to_dispatching_then_global_then_user_and_respect_stanc
         .unwrap()
         .is_open());
     assert!(api.store.tasks_ready_to_resume().unwrap().contains(&t_ans));
+    // The worker is told an orchestrator answered, never that the user did.
+    let replies = api.store.pending_replies(&t_ans).unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].kind,
+        orchestrator_store::ReplyKind::OrchestratorAnswer
+    );
+    // A rerun of the same action finds the answer already made and does it again nowhere.
+    assert_eq!(
+        api.routed_decision_result("q-global-1", "answered_question", "ans-1")
+            .unwrap(),
+        Some("answered:q-global-1".to_owned())
+    );
     let decisions = api.store.recent_decisions("global", None, 10).unwrap();
     assert!(decisions.iter().any(|d| d.decision == "answered_question"));
 
@@ -1094,4 +1127,160 @@ fn worker_questions_route_to_dispatching_then_global_then_user_and_respect_stanc
         QuestionRouting::User
     );
     assert_eq!(listed_len(&api), 2);
+}
+
+#[test]
+fn a_question_whose_dispatching_orchestrator_is_gone_is_held_by_global_and_listed_in_its_snapshot()
+{
+    use super::actions_task_tests::running_task;
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_core::task::{Session, SessionState, WaitReason};
+    use orchestrator_store::{SettingsPatch, WorkerQuestion};
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(QuestionStance::DecideWhenConfident),
+            ..Default::default()
+        })
+        .unwrap();
+    let ws = call(
+        &api,
+        "workstreams.create",
+        json!({"title": "WS", "summary": "s", "idempotency_key": "ws-orphan"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let task_id = running_task(&api, "s-orphan");
+    api.store.link_task(&ws, &task_id, None).unwrap();
+    api.store
+        .add_session(
+            &task_id,
+            &Session {
+                id: "session-1".into(),
+                attempt_id: "attempt-1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    api.store
+        .update_session_state(&task_id, "session-1", SessionState::Running)
+        .unwrap();
+    api.store
+        .enter_waiting(
+            &task_id,
+            "attempt-1",
+            "session-1",
+            WaitReason::Decision,
+            &[WorkerQuestion {
+                id: "q-orphan".to_owned(),
+                question: "Which branch?".to_owned(),
+                key: None,
+            }],
+        )
+        .unwrap();
+    let stored = api.store.decision_question("q-orphan").unwrap().unwrap();
+    assert_eq!(stored.routing, QuestionRouting::DispatchingOrchestrator);
+
+    // Unlinking the task leaves the stored routing alone but the question without a coordinator.
+    api.store.unlink_task(&ws, &task_id).unwrap();
+    assert_eq!(
+        api.effective_routing(&stored).unwrap(),
+        QuestionRouting::GlobalOrchestrator
+    );
+    let load = crate::api::load::LoadHandle::default().read(std::time::Instant::now());
+    let snapshot = super::conversation_snapshot::build_snapshot(
+        &api.store,
+        &orchestrator_store::ConversationTarget::Global,
+        false,
+        &load,
+    );
+    assert!(
+        snapshot.contains("[id q-orphan]"),
+        "the id sits in the marker the redactor keeps: {snapshot}"
+    );
+    assert_eq!(
+        super::wake_events::redact_snapshot(
+            "- question [id worker-0123456789abcdef0123456789abcdef] on task t"
+        ),
+        "- question [id worker-0123456789abcdef0123456789abcdef] on task t"
+    );
+    // Global answers it, so the worker is not left waiting on nobody.
+    api.orchestrator_answer_question(
+        "q-orphan",
+        "Use main.",
+        "Only one branch.",
+        "conversation:global",
+        "ans-orphan",
+    )
+    .unwrap();
+    assert!(!api
+        .store
+        .decision_question("q-orphan")
+        .unwrap()
+        .unwrap()
+        .is_open());
+}
+
+#[test]
+fn a_worker_question_goes_to_the_user_when_monitoring_is_off() {
+    use super::actions_task_tests::running_task;
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_core::supervision::MonitoringMode;
+    use orchestrator_core::task::{Session, SessionState, WaitReason};
+    use orchestrator_store::{SettingsPatch, WorkerQuestion};
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(QuestionStance::AlwaysDecide),
+            ..Default::default()
+        })
+        .unwrap();
+    api.store
+        .set_monitoring_mode(MonitoringMode::Off, 1)
+        .unwrap();
+    let task_id = running_task(&api, "s-off");
+    api.store
+        .add_session(
+            &task_id,
+            &Session {
+                id: "session-1".into(),
+                attempt_id: "attempt-1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    api.store
+        .update_session_state(&task_id, "session-1", SessionState::Running)
+        .unwrap();
+    api.store
+        .enter_waiting(
+            &task_id,
+            "attempt-1",
+            "session-1",
+            WaitReason::Decision,
+            &[WorkerQuestion {
+                id: "q-off".to_owned(),
+                question: "Which flag?".to_owned(),
+                key: None,
+            }],
+        )
+        .unwrap();
+    // No orchestrator turn can run with monitoring off, so nothing would answer: the user sees it.
+    assert_eq!(
+        api.store
+            .decision_question("q-off")
+            .unwrap()
+            .unwrap()
+            .routing,
+        QuestionRouting::User
+    );
+    assert_eq!(listed_len(&api), 1);
 }

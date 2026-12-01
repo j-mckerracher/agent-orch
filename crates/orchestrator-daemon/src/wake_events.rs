@@ -5,6 +5,7 @@
 //! reaches a notice in two places only: the objective and a failure reason. Both go through
 //! [`redact`], and the reason also through `sanitize`, so a path or a token cannot leave this file.
 
+use orchestrator_core::question::QuestionRouting;
 use orchestrator_core::supervision::Stall;
 use orchestrator_store::{StreamEvent, TaskWakeFacts, WakeKind};
 use serde_json::Value;
@@ -251,7 +252,13 @@ fn wait(
     let (kind, words) = match audit {
         "WorkerNeedsDecision" => (
             WakeKind::WorkerNeedsDecision,
-            "is waiting for the user's decision",
+            // A question a stance routes to an orchestrator is not waiting for the user.
+            match facts.and_then(|facts| facts.question_routing) {
+                Some(
+                    QuestionRouting::DispatchingOrchestrator | QuestionRouting::GlobalOrchestrator,
+                ) => "has a question held for its orchestrator to answer or escalate",
+                _ => "is waiting for the user's decision",
+            },
         ),
         "WorkerBlocked" => (WakeKind::WorkerBlocked, "is blocked and waiting for help"),
         _ => return None,
@@ -532,6 +539,7 @@ mod tests {
             report_only: false,
             wait_note: None,
             request_text: None,
+            question_routing: None,
         }
     }
 
