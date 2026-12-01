@@ -598,6 +598,31 @@ fn a_worker_that_opened_its_pull_request_waits_for_it_and_a_resumed_run_that_end
 }
 
 #[test]
+fn a_pull_request_wait_survives_a_restart_with_its_claim_still_to_check() {
+    let fixture = Fixture::new();
+    let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
+    let program = status_agent(
+        &fixture,
+        &first,
+        &resumed,
+        &["pr-opened https://github.com/acme/widgets/pull/7 feat/DPES-1108_pr-wait"],
+    );
+    let api = fixture.api(&program);
+    let task_id = submit_pull_request(&fixture, &api, "pr-restart-1");
+    wait_state(&api, &task_id, "Waiting");
+    api.shutdown();
+
+    let api = fixture.api(&program);
+    let other = fixture.submit(&api, "plain", 0);
+    wait_state(&api, &other, "Succeeded");
+    assert_eq!(task(&api, &task_id)["state"], "Waiting");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    assert!(store.open_questions().unwrap().is_empty());
+    assert_eq!(store.claims_to_check(10).unwrap().len(), 1);
+    api.shutdown();
+}
+
+#[test]
 fn a_finished_scout_leaves_its_last_message_as_a_redacted_report_and_a_ship_leaves_none() {
     let fixture = Fixture::new();
     // A credential shape the diagnostics redactor masks; a bare long word is masked only in the
