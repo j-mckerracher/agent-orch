@@ -11,9 +11,9 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::task::{
-    Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState, WaitReason,
+    Attempt, AttemptState, AuditEvent, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
-use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+use orchestrator_core::worker_status::{PullRequestReport, StatusLine, StatusVerb};
 use orchestrator_core::Project;
 use orchestrator_store::{
     MessageAuthor, QuestionError, QuestionRaiser, ReplyKind, SqliteStore, Store, StoreError,
@@ -1034,4 +1034,48 @@ fn migration_0075_applies_to_a_0074_database_and_keeps_every_message() {
     )
     .is_err());
     assert!(try_sql(&path, "DELETE FROM task_messages").is_err());
+}
+
+#[test]
+fn a_pull_request_wait_parks_the_task_without_a_question_or_a_running_attempt() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let task = store.get("t1").unwrap();
+    assert_eq!(task.state, TaskState::Waiting);
+    assert_eq!(task.attempts[0].state, AttemptState::Waiting);
+    assert_eq!(
+        task.events.last(),
+        Some(&AuditEvent::WorkerAwaitingPullRequest)
+    );
+    assert!(store.open_questions().unwrap().is_empty());
+    assert!(store.tasks_ready_to_resume().unwrap().is_empty());
+    assert!(store
+        .running_attempts()
+        .unwrap()
+        .iter()
+        .all(|attempt| attempt.attempt_id != "t1-a1"));
+}
+
+#[test]
+fn a_reported_pull_request_marks_its_attempt_and_repeats_add_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    let report = PullRequestReport {
+        url: "https://github.com/acme/widgets/pull/7".into(),
+        head_branch: "feat/DPES-1108_pr-wait".into(),
+    };
+    assert!(!store.attempt_reported_pull_request("t1-a1").unwrap());
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[report.clone(), report.clone()], 1_000)
+        .unwrap();
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[report], 2_000)
+        .unwrap();
+    assert!(store.attempt_reported_pull_request("t1-a1").unwrap());
+    assert!(!store.attempt_reported_pull_request("t1-a2").unwrap());
 }

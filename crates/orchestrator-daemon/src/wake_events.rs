@@ -550,6 +550,30 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_awaiting_its_pull_request_wakes_no_orchestrator_turn() {
+        assert_eq!(
+            classify(
+                &event(
+                    "task.transition",
+                    json!({"state": "Waiting", "audit": "WorkerAwaitingPullRequest"}),
+                ),
+                Some(&facts("Add the retry budget")),
+            ),
+            None
+        );
+        assert_eq!(
+            classify(
+                &event(
+                    "task.transition",
+                    json!({"state": "Succeeded", "audit": "PullRequestMerged"}),
+                ),
+                None,
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn the_longest_worker_wait_notice_fits_the_wake_brief_line() {
         let mut event = event(
             "task.transition",

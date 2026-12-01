@@ -10,6 +10,7 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
+use orchestrator_core::task::AuditEvent;
 use orchestrator_host_metrics::{
     Meter, MeterId, MeterKind, MeterState, Snapshot, Thresholds, Unit,
 };
@@ -514,6 +515,86 @@ fn submit_kind(fixture: &Fixture, api: &DaemonApi, key: &str, kind: &str) -> Str
         )
         .unwrap();
     task["contract"]["id"].as_str().unwrap().to_owned()
+}
+
+/// A Codex Implement task that delivers by its own pull request, at Restricted so the fixture's
+/// Codex run can wait and resume.
+fn submit_pull_request(fixture: &Fixture, api: &DaemonApi, key: &str) -> String {
+    let task = api
+        .dispatch(
+            "tasks.submit",
+            json!({
+                "idempotency_key": key,
+                "contract": {
+                    "execution_target": "local",
+                    "project_id": fixture.project_id(),
+                    "parent_id": null,
+                    "objective": format!("objective of {key}"),
+                    "kind": "Implement",
+                    "agent": "codex",
+                    "dependencies": [],
+                    "verification": "None",
+                    "delivery": "PullRequest",
+                    "autonomy": "WorkspaceWrites",
+                    "max_retries": 0,
+                    "max_repairs": 0,
+                    "profile": "standard",
+                    "permission": "restricted"
+                }
+            }),
+        )
+        .unwrap();
+    task["contract"]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_worker_that_opened_its_pull_request_waits_for_it_and_a_resumed_run_that_ends_waits_again() {
+    let fixture = Fixture::new();
+    let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
+    let program = status_agent(
+        &fixture,
+        &first,
+        &resumed,
+        &["pr-opened https://github.com/acme/widgets/pull/7 feat/DPES-1108_pr-wait"],
+    );
+    let api = fixture.api(&program);
+    let task_id = submit_pull_request(&fixture, &api, "pr-opened-1");
+    wait_state(&api, &task_id, "Waiting");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let attempt_id = format!("{task_id}-attempt-1");
+    let parked = store.get(&task_id).unwrap();
+    assert_eq!(
+        parked.events.last(),
+        Some(&AuditEvent::WorkerAwaitingPullRequest)
+    );
+    assert!(store.open_questions().unwrap().is_empty());
+    assert!(store.attempt_reported_pull_request(&attempt_id).unwrap());
+
+    api.dispatch(
+        "tasks.message",
+        json!({
+            "task_id": task_id,
+            "text": "The pull request is open; keep watching it.",
+            "idempotency_key": "pr-message-1"
+        }),
+    )
+    .unwrap();
+    wait_until("the resumed run to end", || {
+        store
+            .get(&task_id)
+            .is_ok_and(|task| task.sessions.len() == 2 && task.state == TaskState::Waiting)
+    });
+    let task = store.get(&task_id).unwrap();
+    assert_eq!(task.attempts[0].state, AttemptState::Waiting);
+    assert!(
+        !task.events.contains(&AuditEvent::CandidateRecorded),
+        "a worker that reported its pull request never reaches verification"
+    );
+    assert_eq!(
+        task.events.last(),
+        Some(&AuditEvent::WorkerAwaitingPullRequest)
+    );
+    api.shutdown();
 }
 
 #[test]
