@@ -26,6 +26,15 @@ Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Te
 
 New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as whole percents from 50 to 100. Each limit is compared with the average of the last 60 seconds, and 100 turns that check off.
 
+## Pull request resume caps
+
+While a task waits for its pull request, MCAO resumes the agent when CI fails, a reviewer writes something new, or the head conflicts with its base. Two caps bound those resumes:
+
+- **Per check** (`pr_resume_max_per_check`, default 3): how many times in a row one failing check may resume the agent. The count starts over when that check passes on a later head.
+- **Per pull request** (`pr_resume_max_per_pr`, default 10): how many times the pull request may resume the agent in all. A refused report counts as one.
+
+Each is a whole number from 1 to 50. When a resume would pass a cap, MCAO queues nothing and asks you under Needs your decision. [Tasks](tasks.md) describes the three answers. The desktop app has no control for the caps yet, so set them through `settings.set` on the daemon.
+
 ## Standing approvals
 
 A standing approval lets the orchestrator run chosen kinds of action without asking each time. It applies only inside the project or workstream, time, count, and token limits you set. Nothing is on until you create one, and you can revoke it at any time.

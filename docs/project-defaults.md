@@ -10,6 +10,16 @@ Each project has defaults that apply to its tasks. Edit them on the project page
 | Pull request, run checks (`direct-pr`) | It is checked, then offered as a pull request. You open it yourself, except a cloud run's result: you approve it, and the app opens the pull request. |
 | Pull request, full verification (`no-mistakes`) | Like `direct-pr`, but the project needs checks and every one must pass first. |
 
+## Who opens the pull request
+
+On a project whose delivery is a pull request, an implementation task opens its own pull request when its agent can keep working on it: Claude and Copilot at Auto or Full, and Codex at Full. The agent commits, pushes its branch, opens the pull request, and waits. MCAO watches the pull request and resumes the agent with what needs fixing ([Tasks](tasks.md)). Every other task keeps the old flow, in which MCAO opens the pull request after verification. The rule is not a setting. It does not apply to:
+
+- review-only projects (`local-only`), which never leave the machine;
+- tasks that are not implementation tasks, or whose delivery is not a pull request;
+- Codex at Auto, whose agent cannot be resumed at its level, and Restricted, which gives the worker no shell.
+
+The agent never merges and never force-pushes. Its git and `gh` use the GitHub account that is active in `gh` on this machine, not a per-task account. See [Permission levels](permission-levels.md#pull-request-owners).
+
 ## Base branch
 
 The branch new task worktrees start from. Leave it empty to branch from the current checkout.

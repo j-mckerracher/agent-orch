@@ -23,7 +23,7 @@ Basis: `motif-mcao/main` at `cc2b17d36`. PR #75 (removes the Copilot sandbox gat
 - **O5. Label.** Working default: "Auto", with an agent-specific subtitle. Cost: Copilot's `--auto-tier` routing uses the same word.
 - **O6. Older daemon.** Working default: chats fall back to Restricted with a notice. Tasks are blocked with a message. See "Wire contract and older daemon".
 - **O7. Claude spend cap on tasks (new).** `--max-budget-usd` works only with `--print` (help), which MCAO uses. Working default: no cap. No Claude run passes the flag, and no switch for it exists yet. Whether to add one is open. Codex `exec` help lists no spend flag, so MCAO sets no Codex cap.
-- **O8. Delivery by the agent (new).** Working default: task runs deny `git push` (and git remote/credential/config), where the CLI can match a rule; `gh` is denied unless a CLI grant (DPES-1126) covers it. Otherwise a task agent could publish a branch outside MCAO's delivery path. Copilot: `--deny-tool 'shell(git push)'` (rule form from help). Claude: `--disallowedTools "Bash(git push *)"`. Codex: no per-command deny exists, and network under `workspace-write` is unverified.
+- **O8. Delivery by the agent (new).** Working default: task runs deny `git push` (and git remote/credential/config), where the CLI can match a rule; `gh` is denied unless a CLI grant (DPES-1126) covers it. Otherwise a task agent could publish a branch outside MCAO's delivery path. Copilot: `--deny-tool 'shell(git push)'` (rule form from help). Claude: `--disallowedTools "Bash(git push *)"`. Codex: no per-command deny exists, and network under `workspace-write` is unverified. **Reversed by DPES-1108 for pull-request owners:** an implementation task on a pull-request project at Claude or Copilot Auto or Full, or at Codex Full, pushes its own branch and opens its own pull request. Merges and force-pushes stay denied at every level where a rule can express them. Codex at Auto keeps the rule.
 
 ### Settled in this design. Reviewable, no user input needed
 
@@ -109,7 +109,7 @@ These are argv or environment limits, so they hold when the review fails. Each i
 5. **No autopilot or experimental features, except chat Autopilot.** Autopilot answers the agent's own questions and continues up to five times by default, each continuation billed [CP-billing]. The one exception is a chat turn that picks the Copilot Autopilot option, which passes `--autopilot --max-autopilot-continues 2`. Tasks never pass it. `--experimental` and `--allow-all-mcp-server-instructions` widen what the run loads.
 6. **No human in the loop.** `--permission-prompts none`, `--no-ask-user`, `--no-auto-update`.
 7. **Git and settings writes need a person.** Claude `--restricted`: "lets only a person or the configured permission handler approve writes to settings, git and tool-configuration files" [CL3].
-8. **Delivery stays with MCAO.** No `git push` by a task agent, and no `gh` unless a CLI grant covers it (O8). Enforced by rule on Copilot and Claude. Unverified on Codex.
+8. **Delivery stays with MCAO.** No `git push` by a task agent, and no `gh` unless a CLI grant covers it (O8). Enforced by rule on Copilot and Claude. Unverified on Codex. Reversed for pull-request owners by DPES-1108, as O8 says above.
 9. **Spend caps on paid runs.** O2 for Copilot, off by default behind a switch. O7 for Claude tasks, not implemented. Codex has no MCAO cap.
 
 ## When the review cannot answer (fail closed)
