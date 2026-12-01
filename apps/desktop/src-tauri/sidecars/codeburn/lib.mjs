@@ -110,21 +110,44 @@ export function runtimeProblems(runtime, shasumsText) {
  * Path of the pinned Node.js archive in `cacheDir`, downloading it from nodejs.org when absent or
  * when its SHA-256 differs from the pin. A file that does not match is never used.
  */
-export async function ensureArchive(runtime, platform, cacheDir) {
+export async function ensureArchive(
+  runtime,
+  platform,
+  cacheDir,
+  { fetchImpl = fetch, attempts = 4, baseDelayMs = 1500 } = {},
+) {
   const entry = runtimeEntry(runtime, platform);
   const path = join(cacheDir, entry.archive);
   mkdirSync(cacheDir, { recursive: true });
   if (existsSync(path) && sha256OfFile(path) === entry.archiveSha256) return path;
   rmSync(path, { force: true });
-  const response = await fetch(`${runtime.distBase}${entry.archive}`);
-  if (!response.ok) throw new Error(`download of ${entry.archive} failed: HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  const actual = sha256(bytes);
-  if (actual !== entry.archiveSha256) {
-    throw new Error(`${entry.archive} has SHA-256 ${actual}, expected ${entry.archiveSha256}; not used`);
+  const url = `${runtime.distBase}${entry.archive}`;
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(url);
+      if (response.ok) {
+        const bytes = Buffer.from(await response.arrayBuffer());
+        const actual = sha256(bytes);
+        if (actual !== entry.archiveSha256) {
+          throw new Error(`${entry.archive} has SHA-256 ${actual}, expected ${entry.archiveSha256}; not used`);
+        }
+        writeFileSync(path, bytes);
+        return path;
+      }
+      lastError = new Error(`download of ${entry.archive} failed: HTTP ${response.status}`);
+      // Retry transient edge/server/rate-limit errors (429, 5xx, and GitHub CDN 618); fail fast on other 4xx.
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || attempt === attempts) throw lastError;
+    } catch (error) {
+      lastError = error;
+      const isChecksum = error?.message?.includes("has SHA-256");
+      const isHttpNonRetryable = /failed: HTTP 4(?!29)\d\d$/.test(error?.message ?? "");
+      if (isChecksum || isHttpNonRetryable || attempt === attempts) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, baseDelayMs * 2 ** (attempt - 1)));
   }
-  writeFileSync(path, bytes);
-  return path;
+  throw lastError;
 }
 
 /**
