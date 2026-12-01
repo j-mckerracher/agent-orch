@@ -7,3 +7,5 @@ apps/desktop/src-tauri/Cargo.lock text eol=lf
 apps/desktop/package-lock.json text eol=lf
 # Real tool output kept as a parser fixture; the parser tests add CRLF themselves.
 scripts/ci/fixtures/*.txt text eol=lf
+
+.github/workflows/*.lock.yml linguist-generated=true
