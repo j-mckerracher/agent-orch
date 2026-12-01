@@ -273,6 +273,7 @@ fn scenario(base: &Path) {
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", base.join("no-home"))
         .env("USERPROFILE", base.join("no-home"))
+        .env("AGENT_ORCH_OMP_PROGRAM", base.join("no-such-omp"))
         .env("AGENT_ORCH_CODEX_PROGRAM", &agent)
         .env("AGENT_ORCH_CLAUDE_PROGRAM", &nonexistent)
         .env("AGENT_ORCH_PI_PROGRAM", &nonexistent)

@@ -14,6 +14,7 @@ import {
   CODEX_CATALOG,
   COLD_CATALOG,
   COPILOT_UNAVAILABLE_CATALOG,
+  OMP_CATALOG,
   PI_CATALOG,
   stubConversation,
   stubValidate,
@@ -179,6 +180,28 @@ describe("saved model choice across a remount, live (DPES-1105)", () => {
     expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
       text: "hello",
       selection: { agent: "claude-code" },
+    });
+  });
+
+  it("keeps OMP's model and effort after a remount, and sends them as the selection of the next message", async () => {
+    window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "omp", model: "anthropic/claude-sonnet", effort: "high" }));
+    const fake = liveDaemon();
+    const catalog = [CODEX_CATALOG, OMP_CATALOG];
+    stubAgents(fake, { codex: true, omp: true });
+    fake.stub("agents.catalog", catalog);
+    stubValidate(fake, catalog);
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await pickTarget(user, /Global orchestrator/);
+    expect(screen.getByRole("button", { name: "Model settings: OMP · Claude Sonnet · high" })).toBeInTheDocument();
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hello");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
+      text: "hello",
+      selection: { agent: "omp", model: "anthropic/claude-sonnet", effort: "high" },
     });
   });
 

@@ -13,6 +13,8 @@ use orchestrator_ipc::{CallContext, Capability, RpcError};
 use orchestrator_store::{ConversationTarget, McpPatch, SessionHandoff, SettingsPatch, WakeKind};
 use serde_json::{json, Value};
 
+#[cfg(unix)]
+use super::super::conversation_agent::OMP;
 use super::super::conversation_agent::{
     AgentRuntime, ConversationConfig, StoreWorkstreams, CLAUDE, GITHUB_COPILOT,
 };
@@ -694,6 +696,255 @@ fn shutdown_hands_off_each_live_session_and_ends_its_process() {
 
     api.shutdown();
 
+    wait_handoff(&api, "global", None, "shutdown");
+    wait_gone(old);
+}
+
+/// The OMP flags the wrapper's `--help` lists: every flag the chat argv passes.
+#[cfg(unix)]
+const OMP_HELP_FLAGS: [&str; 10] = [
+    "--mode",
+    "--approval-mode",
+    "--tools",
+    "--config",
+    "--model",
+    "--thinking",
+    "--session-dir",
+    "--resume",
+    "--plan",
+    "--append-system-prompt",
+];
+
+/// The file the OMP wrapper appends each launch's argv to.
+#[cfg(unix)]
+const OMP_ARGS_LOG: &str = "omp-args.log";
+
+/// The OMP program: a shell wrapper that answers `--version` as OMP 19.4.0 and `--help` with the
+/// flags the chat argv passes. It appends each launch's argv to the log and runs the fake for
+/// everything else, so the fake's `models --json`, login and RPC personality serve OMP.
+#[cfg(unix)]
+fn omp_program(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("omp");
+    let help: String = OMP_HELP_FLAGS
+        .iter()
+        .map(|flag| format!("echo '  {flag} <value>'\n"))
+        .collect();
+    let script = format!(
+        "#!/bin/sh\n\
+         case \"$1\" in\n\
+         --version) echo omp/19.4.0; exit 0 ;;\n\
+         --help) echo 'Usage: omp [options]'\n{help}exit 0 ;;\n\
+         esac\n\
+         echo \"$*\" >> '{log}'\n\
+         exec '{fake}' \"$@\"\n",
+        log = dir.join(OMP_ARGS_LOG).display(),
+        fake = fake_agent().display(),
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // As the Copilot wrapper waits: a file written while another test forks can stay busy.
+    for _ in 0..100 {
+        let started = std::process::Command::new(&path)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok();
+        if started {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    path
+}
+
+/// A daemon whose chat turns can run OMP through the wrapper. OMP keeps sessions when `sessions`
+/// says so. No agent is configured, so a message without a selection takes the default order,
+/// which reaches the fake Claude and never OMP.
+#[cfg(unix)]
+fn omp_api(dir: &Path, sessions: bool) -> DaemonApi {
+    let mut api = DaemonApi::new(dir).unwrap();
+    set_read_only_tools(&api, false);
+    let mut exec = ExecutorConfig::for_data_dir(dir);
+    exec.omp_program = Some(omp_program(dir));
+    exec.claude_program = Some(fake_agent());
+    exec.codex_program = Some(dir.join("no-such-codex"));
+    exec.catalog_timeout = Duration::from_secs(5);
+    exec.catalog_wait = Duration::from_secs(10);
+    let mut config = ConversationConfig::for_data_dir(dir);
+    config.agent = None;
+    config.model = None;
+    config.effort = None;
+    config.session_agents = if sessions { vec![OMP] } else { Vec::new() };
+    config.session_idle_override = Some(Duration::from_secs(60));
+    config.claude_home = Some(dir.join("claude-home"));
+    config.copilot_home = Some(dir.join("copilot-home"));
+    let runtime = Arc::new(AgentRuntime::new(
+        exec,
+        Arc::default(),
+        config,
+        api.store.clone(),
+    ));
+    let pinned = !runtime.pins().is_empty();
+    api.conversations = ConversationService::new(
+        api.store.clone(),
+        runtime,
+        Arc::new(StoreWorkstreams(api.store.clone())),
+        pinned,
+        api.config.load.clone(),
+    );
+    api
+}
+
+/// Sends `text` to the global conversation with `selection` (when given) and `mode`. The send
+/// answers `Conflict` while its selection is still being read, and is retried with the same key.
+#[cfg(unix)]
+fn send_with(
+    api: &DaemonApi,
+    selection: Option<Value>,
+    mode: Value,
+    text: &str,
+    key: &str,
+) -> Value {
+    let mut params =
+        json!({"target": global(), "text": text, "idempotency_key": key, "mode": mode});
+    if let Some(selection) = selection {
+        params["selection"] = selection;
+    }
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match api.dispatch("conversations.send", params.clone()) {
+            Ok(sent) => return sent,
+            Err(RpcError::Conflict) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => panic!("the send was refused: {error:?}"),
+        }
+    }
+}
+
+/// The argv of each OMP chat launch the wrapper logged, in order. A chat launch always names its
+/// session directory; the catalog's login probes launch OMP without one.
+#[cfg(unix)]
+fn omp_chat_launches(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(OMP_ARGS_LOG))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("--mode rpc-ui") && line.contains("--session-dir"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A message that chooses OMP streams the reply of a one-shot OMP process, which is closed when
+/// its turn ends.
+#[cfg(unix)]
+#[test]
+fn an_omp_message_streams_its_reply_through_a_one_shot_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = omp_api(dir.path(), false);
+    let sent = send_with(
+        &api,
+        Some(json!({"agent": "omp"})),
+        json!({"permission": "restricted"}),
+        "hello",
+        "t1",
+    );
+    let page = settled(&api, &global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert!(reply_of(&api, &global(), id_of(&sent)).contains("omp reply to: hello"));
+    let launches = omp_chat_launches(dir.path());
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(
+        launches[0].contains("--approval-mode always-ask --tools read,grep,find --session-dir ")
+    );
+}
+
+/// A plan message at Auto reaches OMP with its level's approval mode and config, the plan flag,
+/// and the model and thinking level the user chose.
+#[cfg(unix)]
+#[test]
+fn an_omp_plan_message_at_auto_reaches_omp_with_its_plan_model_and_thinking_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = omp_api(dir.path(), false);
+    send_with(
+        &api,
+        Some(json!({
+            "agent": "omp",
+            "model": "anthropic/claude-sonnet-4-5",
+            "effort": "medium"
+        })),
+        json!({"permission": "auto", "work": "plan"}),
+        "plan it",
+        "t1",
+    );
+    let page = settled(&api, &global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    let launches = omp_chat_launches(dir.path());
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains("--approval-mode write --config "));
+    assert!(launches[0]
+        .contains("--plan --model anthropic/claude-sonnet-4-5 --thinking medium --session-dir "));
+}
+
+/// An OMP session keeps one process across turns, and the second turn reaches that process.
+#[cfg(unix)]
+#[test]
+fn an_omp_session_keeps_one_process_across_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = omp_api(dir.path(), true);
+    send_with(
+        &api,
+        Some(json!({"agent": "omp"})),
+        json!({"permission": "restricted"}),
+        "first",
+        "t1",
+    );
+    assert_eq!(settled(&api, &global())["turn"]["state"], "completed");
+    let pid = live_session_pid(dir.path());
+    let second = send_with(
+        &api,
+        Some(json!({"agent": "omp"})),
+        json!({"permission": "restricted"}),
+        "second",
+        "t2",
+    );
+    let page = settled(&api, &global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(registered_pids(dir.path()), [pid]);
+    assert!(reply_of(&api, &global(), id_of(&second)).contains("omp reply to: second"));
+    assert_eq!(omp_chat_launches(dir.path()).len(), 1);
+}
+
+/// A message that names no agent is answered by the default agent, and no OMP process starts.
+#[cfg(unix)]
+#[test]
+fn a_message_without_a_selection_is_answered_by_the_default_agent_and_never_by_omp() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = omp_api(dir.path(), false);
+    // Claude's Restricted option: the default agent is Claude, and it knows no `restricted` option.
+    send_with(&api, None, json!({"permission": "dontAsk"}), "hello", "t1");
+    let page = settled(&api, &global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert!(omp_chat_launches(dir.path()).is_empty());
+}
+
+/// A daemon shutdown stops an OMP session with a handoff through its RPC channel, and its process
+/// goes.
+#[cfg(unix)]
+#[test]
+fn shutdown_hands_off_an_omp_session_and_ends_its_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = omp_api(dir.path(), true);
+    send_with(
+        &api,
+        Some(json!({"agent": "omp"})),
+        json!({"permission": "restricted"}),
+        "remember the code word ember",
+        "t1",
+    );
+    settled(&api, &global());
+    let old = live_session_pid(dir.path());
+    api.shutdown();
     wait_handoff(&api, "global", None, "shutdown");
     wait_gone(old);
 }

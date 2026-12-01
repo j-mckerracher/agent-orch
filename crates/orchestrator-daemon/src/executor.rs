@@ -42,12 +42,16 @@ use crate::tool_audit::ToolAudit;
 use orchestrator_agents::cli_compat::{
     CliHelp, CompatibilityCache, CompatibilityError, Executable,
 };
+use orchestrator_agents::omp::{
+    build_omp_catalog, locate_omp, parse_login_providers, probe_omp_models, ResolvedOmp,
+};
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
 use orchestrator_agents::{
     locate_program, pi_catalog, resume_refusal, task_session, AgentAdapter, AgentCatalog,
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter,
     CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
 };
+use orchestrator_agents::{OmpSource, OMP_AGENT};
 use orchestrator_cloud::limits::{
     CLOUD_MAX_CONCURRENT_RUNS, CLOUD_MAX_QUEUED_TASKS, CLOUD_OVERRIDE_CEILING_FACTOR,
     CLOUD_SOURCE_MAX_BYTES,
@@ -397,6 +401,7 @@ impl ExecutorConfig {
                         .unwrap_or(Path::new("copilot")),
                 )
                 .locate(),
+            OMP_AGENT => self.omp_executable(),
             _ => None,
         }
     }
@@ -454,6 +459,36 @@ impl ExecutorConfig {
         }
     }
 
+    /// The OMP program the daemon runs, with where it came from.
+    pub(crate) fn resolved_omp(&self) -> Option<ResolvedOmp> {
+        resolve_omp_program(self.omp_program.as_deref(), locate_omp())
+    }
+
+    /// The OMP program the daemon runs, when its file exists.
+    fn omp_executable(&self) -> Option<PathBuf> {
+        self.resolved_omp()
+            .map(|resolved| resolved.program)
+            .filter(|program| program.is_file())
+    }
+
+    /// Reads OMP's models and sign-in state. The models come only from providers that are signed in.
+    async fn omp_catalog(&self, working_dir: &Path, limit: Duration) -> AgentCatalog {
+        let Some(program) = self.omp_executable() else {
+            return AgentCatalog::unknown(OMP_AGENT, "the omp executable was not found");
+        };
+        let login = async {
+            let answer = tokio::time::timeout(
+                limit,
+                omp_login_providers(program.clone(), working_dir.to_owned()),
+            )
+            .await;
+            answer.ok()?.ok()?.as_ref().and_then(parse_login_providers)
+        };
+        let (models, providers) =
+            tokio::join!(probe_omp_models(&program, working_dir, limit), login);
+        build_omp_catalog(models, providers)
+    }
+
     /// Reads one agent's catalog from its installed CLI. An agent the daemon
     /// cannot launch with a selection is reported `unsupported`.
     pub(crate) async fn read_catalog(
@@ -487,12 +522,56 @@ impl ExecutorConfig {
                     .catalog(limit, &self.copilot_sign_in.snapshot())
                     .await
             }
+            OMP_AGENT => self.omp_catalog(working_dir, limit).await,
             other => AgentCatalog::unsupported_agent(
                 other,
                 "the daemon has no launcher for this agent, so selection is unsupported",
             ),
         }
     }
+}
+
+/// The OMP program that runs and where it came from. `configured` is the daemon's `omp_program`, which
+/// already folds in the `AGENT_ORCH_OMP_PROGRAM` override and the located binary. It keeps the source
+/// `located` reports only when both name the same file; any other program is an override.
+pub(crate) fn resolve_omp_program(
+    configured: Option<&Path>,
+    located: Option<ResolvedOmp>,
+) -> Option<ResolvedOmp> {
+    match (configured, located) {
+        (None, located) => located,
+        (Some(program), Some(found)) if found.program.as_path() == program => Some(found),
+        (Some(program), _) => Some(ResolvedOmp {
+            program: program.to_path_buf(),
+            source: OmpSource::Override,
+        }),
+    }
+}
+
+/// Asks an OMP program for its login providers over RPC and returns the response data. The sign-in
+/// check and the catalog read both use it, so they report the same providers.
+pub(crate) async fn omp_login_providers(
+    program: PathBuf,
+    working_dir: PathBuf,
+) -> orchestrator_agents::Result<Option<serde_json::Value>> {
+    let adapter = orchestrator_agents::OmpAdapter::with_program(program.clone());
+    let mut handle = adapter
+        .spawn_omp(
+            AgentLaunchRequest {
+                program,
+                args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
+                working_dir,
+                git_guard: false,
+            },
+            orchestrator_agents::OmpMode::RpcUi,
+        )
+        .await?;
+    let response = handle
+        .send_command(serde_json::json!({ "type": "get_login_providers" }))
+        .await?;
+    let _ = handle.cancel().await;
+    let _ = handle.wait().await;
+    Ok(response.data)
 }
 
 /// Whether the host sampler feeds the load gate. Read once, from the daemon's own
@@ -516,8 +595,9 @@ impl ExecutorConfig {
             claude_program: std::env::var_os("AGENT_ORCH_CLAUDE_PROGRAM").map(PathBuf::from),
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
             copilot_program: std::env::var_os("AGENT_ORCH_COPILOT_PROGRAM").map(PathBuf::from),
+            // Release builds ignore the override, as `locate_omp` does (see `resolve_omp_for_mode`).
             omp_program: std::env::var_os("AGENT_ORCH_OMP_PROGRAM")
-                .filter(|v| !v.is_empty())
+                .filter(|v| !v.is_empty() && cfg!(debug_assertions))
                 .map(PathBuf::from)
                 .or_else(|| orchestrator_agents::omp::locate_omp().map(|r| r.program)),
             treehouse_program: treehouse_program(),

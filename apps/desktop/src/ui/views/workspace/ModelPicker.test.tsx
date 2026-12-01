@@ -402,6 +402,99 @@ describe("ModelPicker saved choice (DPES-1105)", () => {
   });
 });
 
+describe("ModelPicker and OMP (DPES-1234)", () => {
+  const save = (value: ModelChoice) => window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify(value));
+  /** OMP's models are `provider/model` ids, and each model lists its own efforts. */
+  const omp = (): ModelProvider => ({
+    ...provider("omp", "OMP"),
+    models: {
+      status: "ok",
+      value: [
+        { id: "anthropic/claude-sonnet", label: "Claude Sonnet", efforts: ["low", "high"], defaultEffort: "low" },
+        { id: "openai/gpt-x", label: "GPT X", efforts: ["medium"], defaultEffort: null },
+      ],
+      ...observed,
+    },
+    efforts: { status: "unsupported", reason: "efforts are per model" },
+  });
+
+  it("lists OMP after the legacy rows, and the default stays the first launchable legacy row", async () => {
+    const user = userEvent.setup();
+    render(
+      <ModelPicker
+        catalog={catalog([provider("codex", "Codex"), provider("claude-code", "Claude Code"), copilot(), omp()])}
+        provenance={provenance}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    const select = screen.getByRole("combobox", { name: "Provider" });
+    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Codex",
+      "Claude Code",
+      "GitHub Copilot",
+      "OMP",
+    ]);
+    expect(select).toHaveValue("codex");
+    expect(screen.getByRole("button", { name: /^Model settings: Codex/ })).toBeInTheDocument();
+  });
+
+  it("renders OMP's provider/model ids, and each model's own efforts", async () => {
+    const user = userEvent.setup();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} />);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "omp");
+    const model = screen.getByRole("combobox", { name: "Model" });
+    expect(within(model).getByRole("option", { name: "Claude Sonnet" })).toHaveAttribute("value", "anthropic/claude-sonnet");
+    expect(within(model).getByRole("option", { name: "GPT X" })).toHaveAttribute("value", "openai/gpt-x");
+    await user.selectOptions(model, "anthropic/claude-sonnet");
+    const effort = screen.getByRole("combobox", { name: "Effort" });
+    await waitFor(() => expect(effort).toBeEnabled());
+    expect(within(effort).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default effort", "low", "high"]);
+    await user.selectOptions(model, "openai/gpt-x");
+    expect(within(effort).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default effort", "medium"]);
+  });
+
+  it("restores a saved OMP choice on mount, and reports it as the choice a message is sent with", () => {
+    save({ agent: "omp", model: "anthropic/claude-sonnet", effort: "high" });
+    const onChoiceChange = vi.fn<(choice: ModelChoice | null) => void>();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex"), omp()])} provenance={provenance} onChoiceChange={onChoiceChange} />);
+    expect(screen.getByRole("button", { name: "Model settings: OMP · Claude Sonnet · high" })).toBeInTheDocument();
+    expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "omp", model: "anthropic/claude-sonnet", effort: "high" });
+  });
+
+  it("shows a saved OMP choice the catalog no longer lists as unavailable, and sends no choice", () => {
+    save({ agent: "omp", model: "anthropic/claude-sonnet" });
+    const onChoiceChange = vi.fn<(choice: ModelChoice | null) => void>();
+    render(<ModelPicker catalog={catalog([provider("codex", "Codex")])} provenance={provenance} onChoiceChange={onChoiceChange} />);
+    expect(screen.getByRole("button", { name: "Model settings: omp · unavailable" })).toBeInTheDocument();
+    expect(onChoiceChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("does not show OMP as the default when Codex, Claude Code and Copilot cannot launch, and an explicit pick is honored", async () => {
+    const user = userEvent.setup();
+    const onChoiceChange = vi.fn<(choice: ModelChoice | null) => void>();
+    const codex = { ...provider("codex", "Codex"), launchable: false, detail: "the codex executable was not found" };
+    const claude = { ...provider("claude-code", "Claude Code"), launchable: false, detail: "the claude executable was not found" };
+    render(
+      <ModelPicker
+        catalog={catalog([codex, claude, copilot({ launchable: false, detail: "the copilot executable was not found" }), omp()])}
+        provenance={provenance}
+        onChoiceChange={onChoiceChange}
+      />,
+    );
+    expect(onChoiceChange).toHaveBeenLastCalledWith(null);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    const select = screen.getByRole("combobox", { name: "Provider" });
+    expect(select).toHaveValue("");
+    expect(within(select).getByRole("option", { name: "Codex (not launchable)" })).toBeDisabled();
+    expect(within(select).getByRole("option", { name: "OMP" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Model settings/ })).not.toHaveAccessibleName(/OMP/);
+    await user.selectOptions(select, "omp");
+    await waitFor(() => expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "omp" }));
+    expect(select).toHaveValue("omp");
+  });
+});
+
 describe("ModelPicker and chat modes", () => {
   it("disables a provider whose compatibility fails for the mode it runs with, and offers a retry", async () => {
     const user = userEvent.setup();
@@ -508,6 +601,7 @@ describe("ModelPicker and chat modes", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "omp");
     expect(await screen.findByText(/Anthropic: not signed in/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => {

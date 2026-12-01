@@ -247,6 +247,8 @@ fn daemon_command<V: AsRef<std::ffi::OsStr> + Copy>(
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", &layout.home)
         .env("USERPROFILE", &layout.home)
+        // No probe may run the real omp on PATH: a daemon start reads every agent's catalog.
+        .env("AGENT_ORCH_OMP_PROGRAM", layout.data.join("no-such-omp"))
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(log.try_clone().unwrap())

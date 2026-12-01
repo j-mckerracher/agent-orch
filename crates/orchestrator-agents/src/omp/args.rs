@@ -4,8 +4,9 @@ use orchestrator_core::permission::PermissionLevel;
 
 use crate::omp::{OmpLaunch, OmpMode};
 
-/// Read-only tool list enforced at `PermissionLevel::Restricted`.
-pub const RESTRICTED_TOOLS: &str = "read,grep,find,ls";
+/// Read-only tool list enforced at `PermissionLevel::Restricted`. OMP 19.4.0 has no `ls` tool and
+/// exits at startup on it as unknown, so it is not listed.
+pub const RESTRICTED_TOOLS: &str = "read,grep,find";
 
 /// YAML written to `<data>/omp/auto-v1.yml` for `PermissionLevel::Auto`.
 /// Restricts tools without claiming OS-level sandboxing.
@@ -120,7 +121,7 @@ mod tests {
                 "--approval-mode",
                 "always-ask",
                 "--tools",
-                "read,grep,find,ls",
+                "read,grep,find",
                 "--model",
                 "anthropic/claude-sonnet-4-5",
                 "--thinking",
