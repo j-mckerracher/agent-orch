@@ -124,6 +124,8 @@ pub struct Environment<'a> {
     /// True when the worker opens and owns its pull request (DPES-1108). Its brief then asks for
     /// the push and the pull request, and never for a merge.
     pub owns_pull_request: bool,
+    /// The resolved base branch the pull request must target when `owns_pull_request` is true.
+    pub pull_request_base: Option<&'a str>,
 }
 
 /// The task kind decides what finished means. Delivery does not: it only says what MCAO does
@@ -135,6 +137,7 @@ fn definition_of_done(
     shell: ShellAccess,
     template: WorkerTemplate,
     owns_pull_request: bool,
+    pull_request_base: Option<&str>,
 ) -> String {
     let checks = match shell {
         ShellAccess::None | ShellAccess::ReadOnlyGit => {
@@ -151,8 +154,10 @@ fn definition_of_done(
              Never push, open a pull request or merge."
             .to_owned(),
         TaskKind::Implement if owns_pull_request => match template {
-            WorkerTemplate::Full => owned_definition_of_done(checks),
-            WorkerTemplate::Lightweight => owned_definition_of_done(docs_checks(shell)),
+            WorkerTemplate::Full => owned_definition_of_done(checks, pull_request_base),
+            WorkerTemplate::Lightweight => {
+                owned_definition_of_done(docs_checks(shell), pull_request_base)
+            }
         },
         TaskKind::Implement => match template {
             WorkerTemplate::Full => format!(
@@ -177,11 +182,15 @@ fn definition_of_done(
 /// The definition of done for a worker that owns its pull request: it pushes and opens the PR,
 /// reports it, and ends its turn. MCAO resumes it with the PR's events, so it never waits or
 /// polls here. Merging and rewriting pushed history stay with the user.
-fn owned_definition_of_done(checks: &str) -> String {
+fn owned_definition_of_done(checks: &str, base: Option<&str>) -> String {
+    let create_cmd = match base {
+        Some(target) => format!("`gh pr create --base {target}`"),
+        None => "`gh pr create`".to_owned(),
+    };
     format!(
         "## Definition of done\n\
          Make your changes in the working directory and commit them. Push the branch and open a \
-         pull request with `gh pr create`, following the repository's rules for commit messages, \
+         pull request with {create_cmd}, following the repository's rules for commit messages, \
          branch names and pull request titles. {checks} Then add a `pr-opened` line to the status \
          file (see Status), report the pull request URL and the head branch name in your final \
          message, and end your turn. MCAO watches the pull request and resumes you with its \
@@ -393,6 +402,7 @@ pub fn render(
         env.shell,
         template,
         env.owns_pull_request,
+        env.pull_request_base,
     ));
     brief.push('\n');
     brief
@@ -433,45 +443,95 @@ pub struct Reply {
     pub text: String,
 }
 
-/// The prompt a waiting worker resumes with: the replies in the order they came, each under
-/// a heading that names who wrote it. The session already holds the brief, so this only says
-/// the brief still applies. `None` when it would pass [`MAX_RESUME_BYTES`].
-pub fn render_resume(replies: &[Reply]) -> Option<String> {
+/// Current ownership and publication rules included in every resume or follow-up prompt so a
+/// mid-task change (for example switching a project to LocalOnly or turning publishing on/off)
+/// overrides only the ownership/publication portion of the original brief while preserving all
+/// other contract requirements (such as Investigate's no-edit/report-only rule or Implement's
+/// checks and summary).
+fn resume_delivery_rules(owns_pull_request: bool, pull_request_base: Option<&str>) -> String {
+    if owns_pull_request {
+        let create_cmd = match pull_request_base {
+            Some(target) => format!("`gh pr create --base {target}`"),
+            None => "`gh pr create`".to_owned(),
+        };
+        format!(
+            "## Current ownership and publication rules\n\
+             Keep the rest of your original brief (role, rules, checks, and summary), but these \
+             publication rules supersede the original brief's push/PR instructions for this turn: \
+             you own this task's pull request. Commit your changes and push your branch. If no \
+             pull request is open yet, open one with {create_cmd}; if a pull request is already \
+             open for this task, update it by pushing to its existing head branch (do not run \
+             `gh pr create` again). Then add a `pr-opened <url> <head-branch>` line to the status \
+             file and end your turn. Never merge a pull request, never force-push or rewrite \
+             pushed history, and never poll, sleep or run pr-watch.\n"
+        )
+    } else {
+        "## Current ownership and publication rules\n\
+         Keep the rest of your original brief (role, rules, no-edit/report-only or checks, and \
+         summary), but these publication rules supersede the original brief's push/PR \
+         instructions for this turn: you do not own a pull request. Never push, open a pull \
+         request or merge. End with a `done` line in the status file when you finish.\n"
+            .to_owned()
+    }
+}
+
+/// The prompt a waiting worker resumes with: the current delivery rules and the replies in the
+/// order they came, each under a heading that names who wrote it. `None` when it would pass
+/// [`MAX_RESUME_BYTES`].
+pub fn render_resume(
+    replies: &[Reply],
+    owns_pull_request: bool,
+    pull_request_base: Option<&str>,
+) -> Option<String> {
     render_replies(
-        "You ended your turn to wait. These replies came back. Continue the task under the same \
-         brief, in the same working copy, and keep reporting to the same status file.",
+        "You ended your turn to wait. These replies came back. Continue the task in the same \
+         working copy and keep reporting to the same status file.",
+        &resume_delivery_rules(owns_pull_request, pull_request_base),
         replies,
     )
 }
 
 /// The prompt a finished task's agent resumes with when the user messages it. Same shape as
-/// [`render_resume`]: the agent already holds the brief, and its status file is the one it was
-/// told, so a new report goes to the same place.
-pub fn render_follow_up(replies: &[Reply]) -> Option<String> {
+/// [`render_resume`]: includes the current delivery rules so mid-task changes supersede the
+/// original brief's definition of done.
+pub fn render_follow_up(
+    replies: &[Reply],
+    owns_pull_request: bool,
+    pull_request_base: Option<&str>,
+) -> Option<String> {
     render_replies(
         "You finished this task earlier, and the user has written to you since. Read their \
-         message and act on it under the same brief, in the same working copy. Keep reporting \
-         to the same status file, and end with a `done` line when you finish again.",
+         message and act on it in the same working copy. Keep reporting to the same status file.",
+        &resume_delivery_rules(owns_pull_request, pull_request_base),
         replies,
     )
 }
 
 /// Renders as many leading `replies` as fit within [`MAX_RESUME_BYTES`], returning `(prompt, count)`.
 /// `None` only when `replies` is non-empty and even the first reply does not fit.
-pub fn render_resume_batch(replies: &[Reply]) -> Option<(String, usize)> {
+pub fn render_resume_batch(
+    replies: &[Reply],
+    owns_pull_request: bool,
+    pull_request_base: Option<&str>,
+) -> Option<(String, usize)> {
     render_replies_batch(
-        "You ended your turn to wait. These replies came back. Continue the task under the same \
-         brief, in the same working copy, and keep reporting to the same status file.",
+        "You ended your turn to wait. These replies came back. Continue the task in the same \
+         working copy and keep reporting to the same status file.",
+        &resume_delivery_rules(owns_pull_request, pull_request_base),
         replies,
     )
 }
 
 /// Same as [`render_resume_batch`] for a follow-up to a finished task.
-pub fn render_follow_up_batch(replies: &[Reply]) -> Option<(String, usize)> {
+pub fn render_follow_up_batch(
+    replies: &[Reply],
+    owns_pull_request: bool,
+    pull_request_base: Option<&str>,
+) -> Option<(String, usize)> {
     render_replies_batch(
         "You finished this task earlier, and the user has written to you since. Read their \
-         message and act on it under the same brief, in the same working copy. Keep reporting \
-         to the same status file, and end with a `done` line when you finish again.",
+         message and act on it in the same working copy. Keep reporting to the same status file.",
+        &resume_delivery_rules(owns_pull_request, pull_request_base),
         replies,
     )
 }
@@ -680,13 +740,17 @@ fn floor_char_boundary(text: &str, max: usize) -> usize {
     end
 }
 
-fn render_replies(intro: &str, replies: &[Reply]) -> Option<String> {
-    let (prompt, count) = render_replies_batch(intro, replies)?;
+fn render_replies(intro: &str, delivery_rules: &str, replies: &[Reply]) -> Option<String> {
+    let (prompt, count) = render_replies_batch(intro, delivery_rules, replies)?;
     (count == replies.len()).then_some(prompt)
 }
 
-fn render_replies_batch(intro: &str, replies: &[Reply]) -> Option<(String, usize)> {
-    let mut prompt = format!("{RESUME_MARKER}\n\n{intro}\n");
+fn render_replies_batch(
+    intro: &str,
+    delivery_rules: &str,
+    replies: &[Reply],
+) -> Option<(String, usize)> {
+    let mut prompt = format!("{RESUME_MARKER}\n\n{intro}\n\n{delivery_rules}");
     let mut count = 0;
     for reply in replies {
         let mut chunk = String::new();
@@ -744,6 +808,7 @@ mod tests {
             denied_clis: &[],
             cli_guard_enforced: false,
             owns_pull_request: false,
+            pull_request_base: None,
         }
     }
 
@@ -751,6 +816,7 @@ mod tests {
     fn owned_checked(worktree: Option<&Path>) -> Environment<'_> {
         Environment {
             owns_pull_request: true,
+            pull_request_base: Some("main"),
             ..checked(worktree)
         }
     }
@@ -822,6 +888,7 @@ mod tests {
             denied_clis: &[],
             cli_guard_enforced: false,
             owns_pull_request: false,
+            pull_request_base: None,
         };
         assert_eq!(
             render(
@@ -855,6 +922,7 @@ mod tests {
             denied_clis: &[],
             cli_guard_enforced: false,
             owns_pull_request: false,
+            pull_request_base: None,
         };
         assert_eq!(
             render(&intake, &readonly, status, WorkerTemplate::Full),
@@ -869,6 +937,7 @@ mod tests {
             denied_clis: &[],
             cli_guard_enforced: false,
             owns_pull_request: false,
+            pull_request_base: None,
         };
         assert_eq!(
             render(
@@ -949,6 +1018,7 @@ mod tests {
             denied_clis: &[],
             cli_guard_enforced: false,
             owns_pull_request: false,
+            pull_request_base: None,
         };
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
@@ -986,6 +1056,7 @@ mod tests {
             denied_clis: &[],
             cli_guard_enforced: false,
             owns_pull_request: false,
+            pull_request_base: None,
         };
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
@@ -1030,6 +1101,7 @@ mod tests {
             denied_clis: &denied,
             cli_guard_enforced: true,
             owns_pull_request: false,
+            pull_request_base: None,
         };
         let enforced_brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
@@ -1139,7 +1211,7 @@ mod tests {
                 text: "Use the scratch database.".into(),
             },
         ];
-        let prompt = render_resume(&replies).unwrap();
+        let prompt = render_resume(&replies, false, None).unwrap();
         assert!(prompt.starts_with(RESUME_MARKER));
         let answer = prompt
             .find("## The user's answer\nQuestion: SQLite or Postgres?\nAnswer:   Postgres, please.\n")
@@ -1156,16 +1228,20 @@ mod tests {
             question: None,
             text: "x".repeat(MAX_RESUME_BYTES),
         };
-        assert_eq!(render_resume(&[huge]), None);
+        assert_eq!(render_resume(&[huge], false, None), None);
     }
 
     #[test]
     fn an_orchestrator_answer_is_never_headed_as_the_users() {
-        let prompt = render_resume(&[Reply {
-            kind: ReplyKind::OrchestratorAnswer,
-            question: Some("Which port?".into()),
-            text: "Use 8080.".into(),
-        }])
+        let prompt = render_resume(
+            &[Reply {
+                kind: ReplyKind::OrchestratorAnswer,
+                question: Some("Which port?".into()),
+                text: "Use 8080.".into(),
+            }],
+            false,
+            None,
+        )
         .unwrap();
         assert!(
             prompt.contains("## MCAO's orchestrator answered, not the user"),
@@ -1284,7 +1360,7 @@ mod tests {
             Path::new("/data/tasks/t-1/1/status"),
             WorkerTemplate::Full,
         );
-        assert!(brief.contains("open a pull request with `gh pr create`"));
+        assert!(brief.contains("open a pull request with `gh pr create --base main`"));
         assert!(brief.contains("`pr-opened <url> <head-branch>`"));
         assert!(brief.contains("`git push` works. Never force-push or merge."));
         assert!(brief.contains("Never merge a pull request, never force-push"));
@@ -1314,7 +1390,7 @@ mod tests {
             Path::new("/data/tasks/t-1/1/status"),
             WorkerTemplate::Lightweight,
         );
-        assert!(brief.contains("open a pull request with `gh pr create`"));
+        assert!(brief.contains("open a pull request with `gh pr create --base main`"));
         assert!(brief.contains(
             "A docs-only change needs no functional tests; read your edited text back to check it."
         ));
@@ -1350,6 +1426,27 @@ mod tests {
         );
         assert!(brief.contains("Never push, open a pull request or merge."));
         assert!(!brief.contains("gh pr create"));
+    }
+
+    #[test]
+    fn a_resume_and_follow_up_state_current_ownership_and_base_and_supersede_done() {
+        let reply = [Reply {
+            kind: ReplyKind::UserMessage,
+            question: None,
+            text: "Please continue.".into(),
+        }];
+        let owned = render_resume(&reply, true, Some("release")).unwrap();
+        assert!(owned.contains("Keep the rest of your original brief"));
+        assert!(owned.contains("supersede the original brief's push/PR instructions"));
+        assert!(owned.contains("`gh pr create --base release`"));
+        assert!(owned.contains("update it by pushing to its existing head branch"));
+        assert!(owned.contains("`pr-opened <url> <head-branch>`"));
+
+        let local = render_follow_up(&reply, false, None).unwrap();
+        assert!(local.contains("Keep the rest of your original brief"));
+        assert!(local.contains("supersede the original brief's push/PR instructions"));
+        assert!(local.contains("Never push, open a pull request or merge."));
+        assert!(!local.contains("gh pr create"));
     }
 
     #[test]
@@ -1401,11 +1498,15 @@ mod tests {
             .map(|number| comment_event(number, "c".repeat(QUOTED_BODY_BYTES)))
             .collect();
         let rendered = render_pull_request_events(&events);
-        let prompt = render_resume(&[Reply {
-            kind: ReplyKind::PullRequestEvents,
-            question: None,
-            text: rendered.text,
-        }])
+        let prompt = render_resume(
+            &[Reply {
+                kind: ReplyKind::PullRequestEvents,
+                question: None,
+                text: rendered.text,
+            }],
+            true,
+            Some("main"),
+        )
         .expect("one pull request message fits one resume");
         assert!(prompt.contains("## Events on your pull request (from MCAO)\nMCAO watches"));
         assert!(!prompt.contains("Message: MCAO watches"));

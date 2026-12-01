@@ -1906,6 +1906,10 @@ impl Inner {
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
         let early: Vec<_> = early.iter().map(reply_for_worker).collect();
         let cli_guard = cli_guard_for_task_launch(store, &job);
+        let pull_request_base = job
+            .owns_pull_request
+            .then(|| worker_environment::pull_request_base_for(store, &job.project_id))
+            .flatten();
         // The agent launches with the brief, never the bare objective (DPES-1108).
         job.objective = orchestrator_core::brief::render(
             &task.contract,
@@ -1918,6 +1922,7 @@ impl Inner {
                 denied_clis: &cli_guard.denied_clis,
                 cli_guard_enforced: job.agent != CODEX_AGENT,
                 owns_pull_request: job.owns_pull_request,
+                pull_request_base: pull_request_base.as_deref(),
             },
             &status_file,
             template,
@@ -2094,10 +2099,22 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
         let rendered: Vec<_> = replies.iter().map(reply_for_worker).collect();
+        let owns_pull_request = worker_environment::owns_pull_request_for(store, contract);
+        let pull_request_base = owns_pull_request
+            .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
+            .flatten();
         let batch = if target.follow_up {
-            orchestrator_core::brief::render_follow_up_batch(&rendered)
+            orchestrator_core::brief::render_follow_up_batch(
+                &rendered,
+                owns_pull_request,
+                pull_request_base.as_deref(),
+            )
         } else {
-            orchestrator_core::brief::render_resume_batch(&rendered)
+            orchestrator_core::brief::render_resume_batch(
+                &rendered,
+                owns_pull_request,
+                pull_request_base.as_deref(),
+            )
         };
         let Some((prompt, delivered_count)) = batch else {
             return fail("the replies are too long to send in one turn");
@@ -2145,7 +2162,7 @@ impl Inner {
             base_commit: workspace.base_commit.clone(),
             slot: None,
             in_place: workspace.is_in_place(),
-            owns_pull_request: worker_environment::owns_pull_request_for(store, contract),
+            owns_pull_request,
             // A follow-up reports to the status file it was first told about.
             status_dir: worker_status::status_dir(
                 &self.config.data_dir,
@@ -2544,13 +2561,11 @@ fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjecti
     }
 }
 
-/// An owner needs `gh` for its pull request, so `gh` moves from denied to allowed. The merge denial
-/// still holds, because a deny beats an allow (DPES-1108).
+/// An owner needs `gh` for its pull request, so `gh` is removed from `denied_clis`. We do not add
+/// a blanket `gh` entry to `allowed_clis` (preserving any explicit user grant), so ungranted `gh`
+/// subcommands remain subject to the level's approval checks (DPES-1108).
 fn allow_gh_to_owner(mut guard: CliGuardProjection) -> CliGuardProjection {
     guard.denied_clis.retain(|cli| cli != "gh");
-    if !guard.allowed_clis.iter().any(|cli| cli == "gh") {
-        guard.allowed_clis.push("gh".to_owned());
-    }
     guard
 }
 

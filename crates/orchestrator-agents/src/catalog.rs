@@ -54,13 +54,19 @@ const COPILOT_PROVIDER: &str = "github";
 const PUSH_DENIALS: [&str; 2] = ["Bash(git push *)", "Bash(git * push *)"];
 /// Merges, denied to every chat at Auto and to every owner at every level.
 const MERGE_DENIALS: [&str; 2] = ["Bash(gh pr merge *)", "Bash(gh api *merge*)"];
-/// Pushes that rewrite or delete history, denied to every owner at every level.
-const FORCE_PUSH_DENIALS: [&str; 5] = [
+/// Pushes that rewrite or delete history, denied to an owner at every level. Each form is denied
+/// both directly (`git push ...`) and after git global options (`git -C . push ...`).
+const FORCE_PUSH_DENIALS: [&str; 10] = [
     "Bash(git push *--force*)",
+    "Bash(git * push *--force*)",
     "Bash(git push *-f *)",
+    "Bash(git * push *-f *)",
     "Bash(git push *+*)",
+    "Bash(git * push *+*)",
     "Bash(git push *--delete*)",
+    "Bash(git * push *--delete*)",
     "Bash(git push *--mirror*)",
+    "Bash(git * push *--mirror*)",
 ];
 /// Copilot's models come from its `--acp` server (see `copilot_models`). When that read fails,
 /// the facet is `unknown` with this text, and a run cannot name a model.
@@ -2404,10 +2410,15 @@ mod tests {
                 "Bash(gh pr merge *)",
                 "Bash(gh api *merge*)",
                 "Bash(git push *--force*)",
+                "Bash(git * push *--force*)",
                 "Bash(git push *-f *)",
+                "Bash(git * push *-f *)",
                 "Bash(git push *+*)",
+                "Bash(git * push *+*)",
                 "Bash(git push *--delete*)",
+                "Bash(git * push *--delete*)",
                 "Bash(git push *--mirror*)",
+                "Bash(git * push *--mirror*)",
                 "Bash(git remote *)",
                 "Bash(git credential *)",
                 "Bash(git config *)",
@@ -2441,10 +2452,15 @@ mod tests {
                 "Bash(gh pr merge *)",
                 "Bash(gh api *merge*)",
                 "Bash(git push *--force*)",
+                "Bash(git * push *--force*)",
                 "Bash(git push *-f *)",
+                "Bash(git * push *-f *)",
                 "Bash(git push *+*)",
+                "Bash(git * push *+*)",
                 "Bash(git push *--delete*)",
+                "Bash(git * push *--delete*)",
                 "Bash(git push *--mirror*)",
+                "Bash(git * push *--mirror*)",
             ]
         );
     }

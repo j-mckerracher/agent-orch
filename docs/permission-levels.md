@@ -33,7 +33,7 @@ Set `AGENT_ORCH_COPILOT_CREDIT_CAP=1` to pass `--max-ai-credits 30` to every Cop
 
 ## Workers that own their pull request (DPES-1108)
 
-A task that delivers by pull request, in a project that is not local-only, opens its own pull request when its agent can resume at its level: Claude and Copilot at Auto and Full, OMP at Auto and Full, and Codex at Full. Codex at Auto keeps the old lifecycle, because its resume cannot keep the level. The worker pushes its branch, opens the pull request and ends its turn. MCAO watches the pull request and resumes the worker with its events. A worker never merges and never force-pushes.
+A task that delivers by pull request, in a project that is not local-only and not MCAO's own upstream (`motif-mcao`), with `auto_create_pull_requests` enabled, opens its own pull request when its agent can both resume at its level and enforce pre-execution merge denials: Claude and Copilot at Auto and Full. Codex and OMP keep the old lifecycle because neither enforces per-command merge denials. The worker pushes its branch, opens the pull request against the project's resolved base branch (`gh pr create --base <target>`) and ends its turn. MCAO watches the pull request and resumes the worker with its events. A worker never merges and never force-pushes.
 
 Which guards change:
 
@@ -41,19 +41,19 @@ Which guards change:
 | --- | --- | --- | --- |
 | `git push` denial (Auto) | Lifted | Kept | Kept |
 | Merge denial (`gh pr merge`, `gh api *merge*`) | Kept at Auto and Full | Unchanged | Added at Auto |
-| Force-push denial | Kept at Auto and Full, where the agent enforces rules | Unchanged | Unchanged |
-| `gh` CLI denial (Auto) | Lifted | Kept | Kept |
-| Git credentials | `gh auth git-credential` only, through the push guard | Blank helper (the task guard) | Unchanged |
+| Force-push denial (`git push` and `git * push` forms) | Kept at Auto and Full | Unchanged | Unchanged |
+| `gh` CLI denial (Auto) | Denial lifted (no blanket pre-approval; ungranted `gh` calls stay checked) | Kept | Kept |
+| Git credentials | `gh auth git-credential` only (`GH_CONFIG_DIR` forwarded; `SSH_AUTH_SOCK` not forwarded) | Blank helper (the task guard) | Unchanged |
 | Git hooks | Off at every level | Off below Full | Unchanged |
 
 Which agents enforce the merge and force-push denials:
 
 | Agent | Enforcement | Gap |
 | --- | --- | --- |
-| Claude | Rules on each command (`--disallowedTools`) | A rule matches a command prefix, so `gh -R <repo> pr merge` is not matched by the merge rule |
+| Claude | Rules on each command (`--disallowedTools`, covering `git push` and `git * push` force-push forms) | A rule matches a command prefix, so `gh -R <repo> pr merge` is not matched by the merge rule |
 | Copilot | Rules on each command (`--deny-tool`) | A rule matches leading words, so a `gh api` merge and a force flag placed after the remote cannot be named |
-| OMP | None: its config sets approval modes only | The brief and detection are the only controls |
-| Codex | None: no per-command rule, and Full adds no sandbox | The brief and detection are the only controls |
+| OMP | None: its config sets approval modes only | Not eligible for pull request ownership |
+| Codex | None: no per-command rule, and Full adds no sandbox | Not eligible for pull request ownership |
 
 The owner's pushes and pull requests use whichever `gh` account is active. MCAO does not pin one, so the account that owns a pull request is the account the daemon's user is signed in to.
 
