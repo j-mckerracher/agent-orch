@@ -90,8 +90,8 @@ mod sqlite_wake;
 mod sqlite_worker_status;
 mod sqlite_workstreams;
 pub use sqlite_actions::{
-    ActionBlockOutcome, ActionOutcome, ActionProposal, ProposalEvent, ProposalState, ResolveError,
-    RoutedTask, TurnBlock, DEPENDENCY_NOT_EXECUTED,
+    stored_error_detail, ActionBlockOutcome, ActionOutcome, ActionProposal, ProposalEvent,
+    ProposalState, ResolveError, RoutedTask, TurnBlock, DEPENDENCY_NOT_EXECUTED,
 };
 pub use sqlite_archive::ArchiveError;
 pub use sqlite_authority::{AuthorityError, OriginKind, TaskOrigin, TaskOverride};

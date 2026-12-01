@@ -19,6 +19,8 @@ agent-orch run --repo /path/to/repo --objective "Add a --version flag"
 
 The task runs in a new worktree under the data directory, never in your checkout. It needs `codex` on `PATH` and a signed-in Codex CLI.
 
+Run from a linked worktree, such as a Treehouse slot, `run` registers the primary checkout that worktree was made from, or reuses it if it is already registered. The slot itself never becomes a project, and the new task branches from the slot's `HEAD`.
+
 ### Options
 
 | Option | Default | Meaning |

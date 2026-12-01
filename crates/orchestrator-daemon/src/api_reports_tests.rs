@@ -104,6 +104,7 @@ fn api_with(runtime: Arc<RelayRuntime>) -> (tempfile::TempDir, DaemonApi) {
     let mut api = DaemonApi::new(directory.path()).unwrap();
     api.conversations = ConversationService::new(
         api.store.clone(),
+        api.project_roots.clone(),
         runtime,
         Arc::new(NoWorkstreams),
         true,

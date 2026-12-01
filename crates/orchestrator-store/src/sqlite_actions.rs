@@ -31,7 +31,7 @@ use crate::{SqliteStore, StoreError};
 macro_rules! proposal_columns {
     () => {
         "id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, state, \
-         result_ref, error_code, denial, created_at, updated_at"
+         result_ref, error_code, denial, error_detail, created_at, updated_at"
     };
 }
 
@@ -145,6 +145,10 @@ pub struct ActionProposal {
     /// Why the envelope refused a task proposal: set, once, exactly when `error_code`
     /// is [`ACTION_DENIED`]. Null for every other proposal.
     pub denial: Option<String>,
+    /// Why the action failed, in words the orchestrator and the user can act on. Stored
+    /// redacted and bounded to 1024 characters. Null when the failure carried no detail, and
+    /// for every proposal that failed before migration 0110.
+    pub error_detail: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -203,8 +207,31 @@ impl From<sqlx::Error> for ResolveError {
 /// What an execution produced, recorded by [`SqliteStore::record_action_outcome`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionOutcome<'a> {
-    Executed { result_ref: &'a str },
-    Failed { error_code: &'a str },
+    Executed {
+        result_ref: &'a str,
+    },
+    Failed {
+        error_code: &'a str,
+        error_detail: Option<&'a str>,
+    },
+}
+
+/// The longest failure detail the store keeps, in characters. Migration 0110 refuses longer text.
+const ERROR_DETAIL_MAX_CHARS: usize = 1024;
+
+/// The detail as the store keeps it: credentials masked, cut to the column limit with a
+/// trailing ellipsis, and absent when nothing is left, because the column refuses an empty
+/// string. Redacting here means no caller can store a token, whatever it passes.
+pub fn stored_error_detail(detail: &str) -> Option<String> {
+    let redacted = orchestrator_diagnostics::redact(detail);
+    if redacted.is_empty() {
+        return None;
+    }
+    if redacted.chars().count() <= ERROR_DETAIL_MAX_CHARS {
+        return Some(redacted);
+    }
+    let kept: String = redacted.chars().take(ERROR_DETAIL_MAX_CHARS - 1).collect();
+    Some(format!("{kept}…"))
 }
 
 /// A task the global conversation routed to a workstream, read from the proposal ledger.
@@ -515,17 +542,19 @@ impl SqliteStore {
         })
     }
 
-    /// Moves a pending proposal to `failed` with `action_denied` and `denial`, in one
-    /// transaction, records the event, and fails its pending dependents. Used by the
-    /// approve-time envelope re-check. A proposal that is not pending is refused with
-    /// [`ResolveError::NotPending`] and nothing is written.
+    /// Moves a pending proposal to `failed` with `action_denied`, `denial` and the detail that
+    /// names what refused it, in one transaction, records the event, and fails its pending
+    /// dependents. Used by the card-time and approve-time envelope checks. A proposal that is
+    /// not pending is refused with [`ResolveError::NotPending`] and nothing is written.
     pub fn deny_action_proposal(
         &self,
         id: &str,
         denial: &str,
+        error_detail: Option<&str>,
         actor: &str,
     ) -> Result<ActionProposal, ResolveError> {
         let (id, denial, actor) = (id.to_owned(), denial.to_owned(), actor.to_owned());
+        let error_detail = error_detail.and_then(stored_error_detail);
         resolve_call(self, move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let proposal = load_proposal(&mut transaction, &id)
@@ -541,6 +570,7 @@ impl SqliteStore {
                 None,
                 Some(ACTION_DENIED),
                 Some(denial.as_str()),
+                error_detail.as_deref(),
                 &actor,
             )
             .await?;
@@ -573,6 +603,7 @@ impl SqliteStore {
                 None,
                 None,
                 None,
+                None,
                 &actor,
             )
             .await?;
@@ -593,13 +624,22 @@ impl SqliteStore {
         actor: &str,
     ) -> Result<ActionProposal, ResolveError> {
         let (id, actor) = (id.to_owned(), actor.to_owned());
-        let (to, result_ref, error_code) = match outcome {
-            ActionOutcome::Executed { result_ref } => {
-                (ProposalState::Executed, Some(result_ref.to_owned()), None)
-            }
-            ActionOutcome::Failed { error_code } => {
-                (ProposalState::Failed, None, Some(error_code.to_owned()))
-            }
+        let (to, result_ref, error_code, error_detail) = match outcome {
+            ActionOutcome::Executed { result_ref } => (
+                ProposalState::Executed,
+                Some(result_ref.to_owned()),
+                None,
+                None,
+            ),
+            ActionOutcome::Failed {
+                error_code,
+                error_detail,
+            } => (
+                ProposalState::Failed,
+                None,
+                Some(error_code.to_owned()),
+                error_detail.and_then(stored_error_detail),
+            ),
         };
         resolve_call(self, move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -609,6 +649,7 @@ impl SqliteStore {
             if proposal.state == to
                 && proposal.result_ref == result_ref
                 && proposal.error_code == error_code
+                && proposal.error_detail == error_detail
             {
                 return Ok(proposal);
             }
@@ -622,6 +663,7 @@ impl SqliteStore {
                 result_ref.as_deref(),
                 error_code.as_deref(),
                 None,
+                error_detail.as_deref(),
                 &actor,
             )
             .await?;
@@ -671,6 +713,7 @@ pub(crate) async fn approve_pending(
         None,
         None,
         None,
+        None,
         actor,
     )
     .await?;
@@ -695,6 +738,7 @@ pub(crate) async fn fail_approved(
         None,
         Some(error_code),
         None,
+        None,
         actor,
     )
     .await?;
@@ -703,9 +747,11 @@ pub(crate) async fn fail_approved(
 
 /// Moves `proposal` from its current state to `to` by compare-and-set, and appends its
 /// event in the same transaction. The update touches only the state, the outcome and
-/// `updated_at`, which migration 0037 allows. `denial` is written only by an approve-time
-/// denial; the other statement leaves the column out, because a trigger fires on a column
-/// named in `SET` even when its value is unchanged.
+/// `updated_at`, which migration 0037 allows. `denial` is written only by an envelope denial;
+/// the other statement leaves the column out, because a trigger fires on a column named in
+/// `SET` even when its value is unchanged. `error_detail` is written by both statements,
+/// because no trigger names it.
+#[allow(clippy::too_many_arguments)]
 async fn move_state(
     connection: &mut SqliteConnection,
     proposal: &ActionProposal,
@@ -713,6 +759,7 @@ async fn move_state(
     result_ref: Option<&str>,
     error_code: Option<&str>,
     denial: Option<&str>,
+    error_detail: Option<&str>,
     actor: &str,
 ) -> Result<(), ResolveError> {
     let from = proposal.state;
@@ -720,7 +767,7 @@ async fn move_state(
         Some(denial) => {
             sqlx::query(
                 "UPDATE action_proposals \
-                 SET state = ?, result_ref = ?, error_code = ?, denial = ?, \
+                 SET state = ?, result_ref = ?, error_code = ?, denial = ?, error_detail = ?, \
                      updated_at = CURRENT_TIMESTAMP \
                  WHERE id = ? AND state = ?",
             )
@@ -728,6 +775,7 @@ async fn move_state(
             .bind(result_ref)
             .bind(error_code)
             .bind(denial)
+            .bind(error_detail)
             .bind(&proposal.id)
             .bind(from.as_str())
             .execute(&mut *connection)
@@ -736,12 +784,14 @@ async fn move_state(
         None => {
             sqlx::query(
                 "UPDATE action_proposals \
-                 SET state = ?, result_ref = ?, error_code = ?, updated_at = CURRENT_TIMESTAMP \
+                 SET state = ?, result_ref = ?, error_code = ?, error_detail = ?, \
+                     updated_at = CURRENT_TIMESTAMP \
                  WHERE id = ? AND state = ?",
             )
             .bind(to.as_str())
             .bind(result_ref)
             .bind(error_code)
+            .bind(error_detail)
             .bind(&proposal.id)
             .bind(from.as_str())
             .execute(&mut *connection)
@@ -794,6 +844,7 @@ async fn fail_pending_dependents(
             ProposalState::Failed,
             None,
             Some(DEPENDENCY_NOT_EXECUTED),
+            None,
             None,
             actor,
         )
@@ -928,11 +979,15 @@ pub(crate) async fn insert_block_proposals(
             Some(_) => (ProposalState::Failed, Some(ACTION_DENIED)),
             None => (ProposalState::Pending, None),
         };
+        let error_detail = match denial {
+            Some(_) => block.denial_detail(index).and_then(stored_error_detail),
+            None => None,
+        };
         sqlx::query(
             "INSERT INTO action_proposals \
              (id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, \
-              state, error_code, denial) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              state, error_code, denial, error_detail) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(scope)
@@ -946,6 +1001,7 @@ pub(crate) async fn insert_block_proposals(
         .bind(state.as_str())
         .bind(error_code)
         .bind(denial.map(Denial::as_str))
+        .bind(error_detail)
         .execute(&mut *connection)
         .await?;
         record_event(
@@ -1079,6 +1135,7 @@ pub(crate) fn decode_proposal(row: SqliteRow) -> Result<ActionProposal, StoreErr
         result_ref: row.try_get("result_ref")?,
         error_code: row.try_get("error_code")?,
         denial: row.try_get("denial")?,
+        error_detail: row.try_get("error_detail")?,
         created_at: crate::instant::instant(&row, "created_at")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
         id,

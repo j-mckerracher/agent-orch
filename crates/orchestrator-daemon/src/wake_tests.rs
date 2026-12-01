@@ -193,6 +193,7 @@ fn fixture() -> Fixture {
     let probe = Probe::new();
     api.conversations = ConversationService::new(
         api.store.clone(),
+        api.project_roots.clone(),
         probe.clone(),
         Arc::new(Directory),
         true,

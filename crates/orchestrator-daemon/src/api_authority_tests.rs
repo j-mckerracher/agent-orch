@@ -262,7 +262,11 @@ fn a_full_user_turn_leaves_its_cards_for_the_user_and_runs_them_on_approval() {
 /// Reads a task's stored report over a turn's own MCP server, as the agent does, and returns the
 /// reply. The turn's view names the turn, so the read is the turn's read.
 fn read_report_over_mcp(api: &DaemonApi, turn: &str, task: &str) -> Value {
-    let view = Arc::new(McpView::new(api.store.clone(), turn.to_owned()));
+    let view = Arc::new(McpView::new(
+        api.store.clone(),
+        Arc::new(crate::api::project_root::FakeRoots::new()),
+        turn.to_owned(),
+    ));
     let server = McpTurnServer::start(view, ConversationTarget::Global).unwrap();
     let secret = server
         .relay_launch()
@@ -979,6 +983,7 @@ fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_i
     // 1. Snapshot tells every orchestrator that work assignment is paused.
     let snap = super::conversation_snapshot::build_snapshot_from(
         &api.store,
+        &crate::api::project_root::FakeRoots::new(),
         &target,
         true,
         &api.config.load.read(std::time::Instant::now()),
@@ -986,7 +991,10 @@ fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_i
         &[],
         None,
     );
-    assert!(snap.contains("Work assignment: paused by the user"), "{snap}");
+    assert!(
+        snap.contains("Work assignment: paused by the user"),
+        "{snap}"
+    );
 
     // 2. Autonomous actions do not execute while work is paused.
     let action = format!(

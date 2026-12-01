@@ -1,14 +1,16 @@
-//! Treehouse slots as projects. Every work tree in a treehouse pool is registered, and so
-//! authorized to start tasks, without anyone adding it: the scheduler starts a task only
-//! while its project is registered.
+//! Treehouse slots as projects. The primary checkout every treehouse pool works from is
+//! registered, and so authorized to start tasks, without anyone adding it: the scheduler starts
+//! a task only while its project is registered.
 //!
-//! A pool is `<base>/<repo>-<hex>/<slot>/<repo>`. The daemon scans the app's own pool and
-//! the user's `~/.treehouse` at startup and on every `projects.list`, so a slot treehouse
-//! creates later appears without a restart. A project that is already a row, archived
-//! ones included, is left as it is, so `project.remove` stays removed.
+//! A pool is `<base>/<repo>-<hex>/<slot>/<repo>`, and each slot is a linked worktree that
+//! treehouse deletes on return. A slot is never a project (DPES-1106): the project is the
+//! primary checkout the slot was made from. The daemon scans the app's own pool and the user's
+//! `~/.treehouse` at startup and on every `projects.list`, so a slot treehouse creates later
+//! appears without a restart. A checkout that is already a row, archived ones included, is left
+//! as it is, so `project.remove` stays removed.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use orchestrator_core::records::Project;
 use orchestrator_git::Repository;
@@ -31,21 +33,47 @@ fn slot_directories(bases: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
         .filter(|tree| tree.join(".git").exists())
 }
 
-/// Registers each work tree of the pools in `bases` that is not a project yet. A directory
-/// that is no longer a Git work tree is skipped. The caller holds the idempotency gate.
+/// The primary checkout a slot was made from, read from the slot's pointer files without running
+/// git, so a scan that runs on every `projects.list` stays cheap. It is only a hint: a scan skips a
+/// slot whose checkout is already a project with it, and anything else is confirmed by git. A
+/// rewritten pointer costs one git call, never a wrong project.
+fn primary_checkout_hint(slot: &Path) -> Option<PathBuf> {
+    let pointer = std::fs::read_to_string(slot.join(".git")).ok()?;
+    let gitdir = slot.join(pointer.trim().strip_prefix("gitdir:")?.trim());
+    let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    common.parent().map(Path::to_path_buf)
+}
+
+/// Registers the primary checkout of each work tree in the pools of `bases`, once. A directory
+/// that is no longer a Git work tree is skipped, and so is a slot with no primary checkout to
+/// register, such as one of a bare repository. The caller holds the idempotency gate.
 pub(super) fn register_treehouse_projects(
     store: &SqliteStore,
     bases: &[PathBuf],
 ) -> Result<(), StoreError> {
     let mut known: HashSet<String> = store.list_projects()?.into_iter().map(|p| p.id).collect();
+    let mut known_canonical: HashSet<PathBuf> = known
+        .iter()
+        .filter_map(|id| std::fs::canonicalize(id).ok())
+        .collect();
     for tree in slot_directories(bases) {
-        if known.contains(tree.to_string_lossy().as_ref()) {
+        if primary_checkout_hint(&tree).is_some_and(|main| known_canonical.contains(&main)) {
             continue;
         }
         let Ok(repository) = Repository::new(&tree) else {
             continue;
         };
-        let root = repository.path().display().to_string();
+        let Ok(main) = repository.main_work_tree() else {
+            continue;
+        };
+        let root = main.display().to_string();
+        if let Ok(canonical) = std::fs::canonicalize(&main) {
+            known_canonical.insert(canonical);
+        }
         if known.insert(root.clone()) {
             store.register_project(&Project {
                 id: root.clone(),

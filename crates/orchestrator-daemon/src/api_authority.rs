@@ -30,11 +30,8 @@
 use orchestrator_core::orchestrator_action::{
     autonomy_check_with, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
-use orchestrator_store::{
-    ActionOutcome, ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger,
-};
+use orchestrator_store::{ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger};
 
-use super::actions::map_resolve_error;
 use super::conversation_runtime::level_may_act_unattended;
 use super::projects_defaults::{envelope_for, project_id_for_code};
 use super::*;
@@ -406,14 +403,7 @@ impl DaemonApi {
         proposal: &ActionProposal,
         code: &str,
     ) -> Result<(), RpcError> {
-        self.store
-            .record_action_outcome(
-                &proposal.id,
-                ActionOutcome::Failed { error_code: code },
-                AUTONOMOUS_ACTOR,
-            )
-            .map(|_| ())
-            .map_err(map_resolve_error)
+        self.record_failed(proposal, code, None, AUTONOMOUS_ACTOR)
     }
 }
 
