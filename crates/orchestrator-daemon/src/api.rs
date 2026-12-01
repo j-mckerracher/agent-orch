@@ -3245,6 +3245,8 @@ mod models;
 mod monitoring;
 #[path = "api_output.rs"]
 mod output;
+#[path = "pr_adopt.rs"]
+mod pr_adopt;
 #[path = "api_pr_create.rs"]
 mod pr_create;
 #[path = "api_pr_settle.rs"]
@@ -3360,6 +3362,9 @@ mod local_pr_create_tests;
 #[cfg(test)]
 #[path = "api_memory_tests.rs"]
 mod memory_tests;
+#[cfg(test)]
+#[path = "pr_adopt_tests.rs"]
+mod pr_adopt_tests;
 #[cfg(test)]
 #[path = "api_pr_create_tests.rs"]
 mod pr_create_tests;

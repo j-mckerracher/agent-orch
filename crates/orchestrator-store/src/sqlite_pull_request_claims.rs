@@ -1,14 +1,38 @@
 //! The pull requests a worker reports it opened (DPES-1108, migration 0108).
 //!
 //! A `pr-opened` status line writes one `claimed` row per URL, under the attempt that reported
-//! it. The daemon checks each claim against the forge before it adopts the pull request, and
-//! a claim that fails the check is `refused` with a reason. The rows hold the URL and the head
+//! it. The daemon checks each claim against the forge before it adopts the pull request, and a
+//! claim that fails the check is `refused` with a reason. The rows hold the URL and the head
 //! branch as the worker wrote them, and nothing else from the remote.
+//!
+//! A claim is checked and adopted only while its task waits for its pull request. The adoption
+//! repeats that test inside its transaction, so a task that started waiting for a question in
+//! the meantime adopts nothing.
 
+use orchestrator_core::task::{AttemptState, TaskState};
 use orchestrator_core::worker_status::PullRequestReport;
+use sqlx::sqlite::SqliteRow;
+use sqlx::Row;
 
-use crate::sqlite_ops::validate_task_id;
-use crate::{SqliteStore, StoreError};
+use crate::sqlite_ops::{encode, validate_task_id};
+use crate::sqlite_pull_requests::PullRequestChange;
+use crate::{PullRequestSeen, SqliteStore, StoreError};
+
+/// The wait a task is parked for, as its event journal records it: the last wait is the pull
+/// request one. The fragment reads the `c` alias of `pull_request_claims`.
+const WAITING_ON_PULL_REQUEST: &str = "(SELECT e.kind FROM events e WHERE e.task_id = c.task_id \
+     AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest') \
+     ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest'";
+
+/// A pull request a worker reported, as the claim holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestClaim {
+    pub task_id: String,
+    pub attempt_id: String,
+    pub url: String,
+    pub head_branch: String,
+    pub created_ms: i64,
+}
 
 impl SqliteStore {
     /// Records the pull requests one run reported, as `claimed` claims of `attempt_id`. A URL the
@@ -59,4 +83,136 @@ impl SqliteStore {
             Ok(reported)
         })
     }
+
+    /// The claims to check now: `claimed`, of a task that waits for its pull request in the attempt
+    /// that reported it. Oldest first, at most `limit`.
+    pub fn claims_to_check(&self, limit: i64) -> Result<Vec<PullRequestClaim>, StoreError> {
+        let waiting = encode(&TaskState::Waiting)?;
+        let waiting_attempt = encode(&AttemptState::Waiting)?;
+        self.call(move |pool| async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `WAITING_ON_PULL_REQUEST` is a fixed fragment; every value is bound.
+                "SELECT c.task_id, c.attempt_id, c.url, c.head_branch, c.created_ms \
+                 FROM pull_request_claims c \
+                 JOIN tasks t ON t.id = c.task_id \
+                 JOIN attempts a ON a.task_id = c.task_id AND a.id = c.attempt_id \
+                 WHERE c.state = 'claimed' AND t.state = ? AND a.state = ? \
+                   AND {WAITING_ON_PULL_REQUEST} \
+                 ORDER BY c.created_ms, c.url LIMIT ?"
+            )))
+            .bind(&waiting)
+            .bind(&waiting_attempt)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter().map(claim_from_row).collect()
+        })
+    }
+
+    /// Marks a claim `refused`, with the reason the worker was told. Returns whether the claim was
+    /// still `claimed`.
+    pub fn refuse_pull_request_claim(
+        &self,
+        attempt_id: &str,
+        url: &str,
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        let (attempt_id, url, reason) = (attempt_id.to_owned(), url.to_owned(), reason.to_owned());
+        self.call(move |pool| async move {
+            let changed = sqlx::query(
+                "UPDATE pull_request_claims SET state = 'refused', reason = ? \
+                 WHERE attempt_id = ? AND url = ? AND state = 'claimed'",
+            )
+            .bind(&reason)
+            .bind(&attempt_id)
+            .bind(&url)
+            .execute(&pool)
+            .await?
+            .rows_affected();
+            Ok(changed == 1)
+        })
+    }
+
+    /// Adopts the pull request a claim names, for its task, in one transaction. Nothing is written
+    /// unless the claim is still `claimed` and its task still waits for its pull request; then the
+    /// result is `None`. A closed row of the task is replaced, since a retried task may adopt a new
+    /// pull request. A merged row is final, so it blocks the adoption. The observed pull request is
+    /// stored with `adopted` set, and the claim moves to `adopted`.
+    pub fn adopt_pull_request_claim(
+        &self,
+        claim: &PullRequestClaim,
+        seen: &PullRequestSeen,
+        now_ms: i64,
+    ) -> Result<Option<PullRequestChange>, StoreError> {
+        let seen = SqliteStore::validated_observation(seen, now_ms)?;
+        let claim = claim.clone();
+        let waiting = encode(&TaskState::Waiting)?;
+        let waiting_attempt = encode(&AttemptState::Waiting)?;
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let waits: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `WAITING_ON_PULL_REQUEST` is a fixed fragment; every value is bound.
+                "SELECT 1 FROM pull_request_claims c JOIN tasks t ON t.id = c.task_id \
+                 JOIN attempts a ON a.task_id = c.task_id AND a.id = c.attempt_id \
+                 WHERE c.task_id = ? AND c.attempt_id = ? AND c.url = ? AND c.state = 'claimed' \
+                   AND t.state = ? AND a.state = ? AND {WAITING_ON_PULL_REQUEST}"
+            )))
+            .bind(&claim.task_id)
+            .bind(&claim.attempt_id)
+            .bind(&claim.url)
+            .bind(&waiting)
+            .bind(&waiting_attempt)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if waits.is_none() {
+                return Ok(None);
+            }
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT state FROM pull_requests WHERE task_id = ?")
+                    .bind(&seen.task_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            match stored.as_deref() {
+                Some("merged") => return Ok(None),
+                Some("closed") => {
+                    sqlx::query("DELETE FROM pull_request_feedback WHERE task_id = ?")
+                        .bind(&seen.task_id)
+                        .execute(&mut *transaction)
+                        .await?;
+                    sqlx::query("DELETE FROM pull_requests WHERE task_id = ?")
+                        .bind(&seen.task_id)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+                _ => {}
+            }
+            let change = SqliteStore::observe_in(&mut transaction, &seen, now_ms).await?;
+            sqlx::query(
+                "UPDATE pull_requests SET adopted = 1 WHERE task_id = ? AND state = 'open'",
+            )
+            .bind(&seen.task_id)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query(
+                "UPDATE pull_request_claims SET state = 'adopted' \
+                 WHERE attempt_id = ? AND url = ? AND state = 'claimed'",
+            )
+            .bind(&claim.attempt_id)
+            .bind(&claim.url)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(Some(change))
+        })
+    }
+}
+
+fn claim_from_row(row: &SqliteRow) -> Result<PullRequestClaim, StoreError> {
+    Ok(PullRequestClaim {
+        task_id: row.try_get("task_id")?,
+        attempt_id: row.try_get("attempt_id")?,
+        url: row.try_get("url")?,
+        head_branch: row.try_get("head_branch")?,
+        created_ms: row.try_get("created_ms")?,
+    })
 }

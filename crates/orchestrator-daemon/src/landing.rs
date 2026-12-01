@@ -4,8 +4,9 @@
 //! A pass does two things. [`DaemonApi::merge_pending`] runs the merge of every approved
 //! `delivery.merge` proposal, outside the idempotency gate (see `api_landing`). Then
 //! [`DaemonApi::landing_tick`] polls the pull requests of tasks that deliver by pull request:
-//! the user opens each pull request by hand and the daemon only reads it. The poller never
-//! opens, closes, comments on, or merges a pull request.
+//! the user opens each pull request by hand and the daemon only reads it, or the task's worker
+//! opened it and `pr_adopt` adopted it, after which the poller follows it through the worker's wait.
+//! The poller never opens, closes, comments on, or merges a pull request.
 //! [`DaemonApi::feedback_tick`] then reads the review feedback of those pull requests, on its
 //! own schedule (see `landing_feedback`).
 //!
@@ -100,6 +101,8 @@ pub(super) struct Schedule {
     pub(super) pr_settle_cooldown: BTreeMap<String, u64>,
     /// Where the next settle pass of returned receipts resumes, by rowid; 0 starts over (`api_pr_settle`).
     pub(super) returned_settle_cursor: i64,
+    /// No check of this claim (`pr_adopt`, keyed by attempt and URL) before this time.
+    pub(super) claim_due: BTreeMap<String, u64>,
     /// When each returned receipt may next be read, keyed as `pr_settle_due` is (`api_pr_settle`).
     pub(super) returned_due: BTreeMap<String, u64>,
 }
@@ -166,6 +169,7 @@ impl DaemonApi {
                         api.merge_pending(now_ms);
                         api.pr_create_pending();
                         api.local_pr_create_pending(now_ms);
+                        api.adopt_pull_requests(now_ms);
                         api.landing_tick(now_ms);
                         api.feedback_tick(now_ms);
                     }));
@@ -337,9 +341,11 @@ impl DaemonApi {
         report
     }
 
-    /// The tasks to read this tick: delivery by pull request, succeeded, in a project that is
-    /// not archived and not `local-only`, whose pull request is not yet merged or closed, and
-    /// whose backoff has passed, the longest-unread first so no task starves behind others.
+    /// The tasks to read this tick: delivery by pull request, in a project that is not archived and
+    /// not `local-only`, whose pull request is not yet merged or closed, and whose backoff has passed,
+    /// the longest-unread first so no task starves behind others. A succeeded task is watched while its
+    /// pull request is open. So is a waiting or running task whose adopted pull request is open
+    /// (`pr_adopt`): its worker opened that pull request and MCAO follows it through the wait.
     /// At most 20 of them. The flag says whether any task is watched at all, due or not.
     fn watched_tasks(&self, now_ms: u64) -> Result<(Vec<Watched>, bool), ()> {
         let tasks = self.store.list().map_err(|_| ())?;
@@ -362,12 +368,18 @@ impl DaemonApi {
         for task in tasks {
             let project_id = &task.contract.project_id;
             if task.contract.delivery != DeliveryPolicy::PullRequest
-                || task.state != TaskState::Succeeded
                 || archived.contains(project_id)
             {
                 continue;
             }
             let row = rows.get(&task.contract.id);
+            // A pull request the worker opened is watched through its wait, and while the worker runs again.
+            let adopted = row.is_some_and(|row| row.adopted && row.state == PrState::Open);
+            let watched_state = task.state == TaskState::Succeeded
+                || (adopted && matches!(task.state, TaskState::Waiting | TaskState::Running));
+            if !watched_state {
+                continue;
+            }
             if row.is_some_and(|row| row.state != PrState::Open) {
                 continue;
             }
@@ -585,14 +597,16 @@ impl DaemonApi {
 }
 
 /// Drops the entries of a schedule map that are already due, once it is large.
-fn trim(map: &mut BTreeMap<String, u64>, now_ms: u64) {
+pub(super) fn trim(map: &mut BTreeMap<String, u64>, now_ms: u64) {
     if map.len() > SCHEDULE_CAP {
         map.retain(|_, due| *due > now_ms);
     }
 }
 
-/// The row the store keeps for a read. Remote text is cleaned and capped by the store.
-fn seen_of(task: &Watched, number: u64, view: &PullRequestView) -> PullRequestSeen {
+/// The row the store keeps for a read. Remote text is cleaned and capped by the store. The branch is
+/// the watch's: the task's own for a pull request MCAO opened, the worker's reported head for an
+/// adopted one.
+pub(super) fn seen_of(task: &Watched, number: u64, view: &PullRequestView) -> PullRequestSeen {
     PullRequestSeen {
         task_id: task.task_id.clone(),
         project_id: task.project_id.clone(),
