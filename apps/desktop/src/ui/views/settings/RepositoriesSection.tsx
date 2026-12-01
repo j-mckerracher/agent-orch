@@ -50,6 +50,7 @@ export function RepositoriesSection() {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const rowsRef = useRef(new Map<string, HTMLLIElement>());
   const pendingFocusRef = useRef<string | null>(null);
+  const latestRows = useRef<readonly ProjectRow[]>([]);
   const removeLocked = !(gate.connected && gate.connection.approver);
   const removeReasonId = useId();
 
@@ -96,6 +97,10 @@ export function RepositoriesSection() {
   };
 
   useEffect(() => {
+    latestRows.current = projects.data ?? [];
+  }, [projects.data]);
+
+  useEffect(() => {
     if (pendingFocusRef.current === null || dialogOpen) return;
     const targetId = pendingFocusRef.current;
     pendingFocusRef.current = null;
@@ -117,12 +122,16 @@ export function RepositoriesSection() {
   // already removed counts as removed, so Retry after a partial run reports only what is still wrong.
   const removeFlagged = (projectIds: string[]) => {
     void remove.run("Removing…", async () => {
+      // A retry reads the list as it is now, so a row another window repaired or removed since the dialog opened is left alone.
+      const targets = projectIds.filter((id) => latestRows.current.some((row) => row.id === id && isBulkRemovable(row)));
       const failures: string[] = [];
-      for (const projectId of projectIds) {
+      for (const projectId of targets) {
         const result = await data.removeProject(projectId);
         if (!result.ok && result.error.kind !== "not-found") failures.push(`${basename(projectId)}: ${removalFailure(result.error)}`);
       }
-      const summary = `Removed ${projectIds.length - failures.length} of ${projectIds.length}.`;
+      // Only a successful removal refreshes the list, so a run where every row was already gone reads it once here.
+      await data.refreshAll();
+      const summary = `Removed ${targets.length - failures.length} of ${targets.length}.`;
       if (failures.length > 0) throw new Error(`${summary} ${failures.join(" ")}`);
       pendingFocusRef.current = "";
       setConfirmFlagged(null);
