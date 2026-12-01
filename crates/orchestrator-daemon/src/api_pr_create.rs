@@ -845,6 +845,14 @@ impl DaemonApi {
                     return Err(fail("withdrawn"));
                 }
                 let branch = view.head_branch.clone();
+                // Move the receipt from `adopted` -> `pr_pending` before settling it to `pr_opened`.
+                let issued = self
+                    .store
+                    .issue_handoff_pr(task_id, run, attempt, None, None)
+                    .map_err(|_| "internal")?;
+                if !issued {
+                    return Err(fail("withdrawn"));
+                }
                 return self.settle_read_back(task_id, candidate, remote, &view, &branch);
             }
             Ok(None) => {}

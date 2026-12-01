@@ -36,8 +36,8 @@ use super::pr_watch::{CANCEL_TASK, CAP_QUESTION_KEY, Cap, KEEP_GOING, STOP_WATCH
 use super::wake_events::wait_note_digest;
 
 const LOG: &str = "pr_adopt";
-/// Claims one pass checks.
-const MAX_CLAIMS_PER_PASS: i64 = 5;
+/// Claims one pass checks against the forge.
+const MAX_CLAIMS_PER_PASS: usize = 5;
 /// The wait before a claim that did not settle is checked again.
 const RETRY_MS: u64 = 30_000;
 /// How long a claim waits for its pull request to appear on the host before it is refused.
@@ -63,7 +63,7 @@ impl DaemonApi {
         if now_ms < lock(&self.landing.schedule).paused_until_ms {
             return;
         }
-        let mut checked = 0_i64;
+        let mut checked = 0_usize;
         let mut after_created_ms = 0_i64;
         let mut after_url = String::new();
         const PAGE: i64 = 25;
@@ -287,7 +287,7 @@ impl DaemonApi {
                 row.number, row.required_total, row.required_passed, row.required_failed
             );
             if matches!(
-                self.store.close_pull_request_wait(&row.task_id, &reason),
+                self.store.fail_pull_request_wait(&row.task_id, &reason),
                 Ok(true)
             ) {
                 self.config.diagnostics.warn(
@@ -315,17 +315,27 @@ impl DaemonApi {
             "pull_request_merged",
             &[("task", &row.task_id), ("number", &row.number.to_string())],
         );
-        match self.store.workspaces_for_task(&row.task_id) {
+        let owns_branch = match self.store.workspaces_for_task(&row.task_id) {
             Ok(workspaces) => {
+                let owned = workspaces
+                    .iter()
+                    .any(|workspace| !workspace.is_in_place() && workspace.branch == row.branch);
                 if let Some(executor) = &self.executor {
                     executor.release_workspaces(&workspaces);
                 }
+                owned
             }
-            Err(_) => self.config.diagnostics.warn(
-                LOG,
-                "workspaces_unread_after_merge",
-                &[("task", &row.task_id)],
-            ),
+            Err(_) => {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "workspaces_unread_after_merge",
+                    &[("task", &row.task_id)],
+                );
+                false
+            }
+        };
+        if !owns_branch {
+            return;
         }
         match delete_merged_branch(Path::new(&row.project_id), &row.branch, &row.head_sha) {
             Ok(true) => self.config.diagnostics.info(
@@ -347,7 +357,32 @@ impl DaemonApi {
     /// read raises nothing.
     fn closed_pull_request(&self, task_id: &str, number: u64) {
         let reason = format!("PR #{number} was closed without merging");
-        match self.store.close_pull_request_wait(task_id, &reason) {
+        let can_retry = self.task_can_retry_after_failure(task_id);
+        let question = if can_retry {
+            format!(
+                "PR #{number} was closed without merging, so the task failed and its worktree is kept. \
+                 Keep the work, retry the task (its worker opens a new pull request), or discard it?"
+            )
+        } else {
+            format!(
+                "PR #{number} was closed without merging, so the task failed and its worktree is kept. \
+                 Keep the work or discard it?"
+            )
+        };
+        let labels: &[&str] = if can_retry {
+            &["Keep", "Retry", "Discard"]
+        } else {
+            &["Keep", "Discard"]
+        };
+        let options: Vec<QuestionOption> = labels
+            .iter()
+            .map(|label| QuestionOption::from((*label).to_owned()))
+            .collect();
+        let id = idempotency::stable_id("pr-closed", &format!("{task_id}:{number}"));
+        match self
+            .store
+            .close_pull_request_wait(task_id, &reason, &id, &question, &options)
+        {
             Ok(true) => {}
             Ok(false) => return,
             Err(_) => {
@@ -364,34 +399,23 @@ impl DaemonApi {
             "pull_request_closed",
             &[("task", task_id), ("number", &number.to_string())],
         );
-        let question = format!(
-            "PR #{number} was closed without merging, so the task failed and its worktree is kept. \
-             Keep the work, retry the task (its worker opens a new pull request), or discard it?"
-        );
-        let options: Vec<QuestionOption> = ["Keep", "Retry", "Discard"]
-            .into_iter()
-            .map(|label| QuestionOption::from(label.to_owned()))
-            .collect();
-        let id = idempotency::stable_id("pr-closed", &format!("{task_id}:{number}"));
+    }
+
+    /// Whether `retry_task_inner` would accept a retry once `task_id` moves to `Failed`.
+    fn task_can_retry_after_failure(&self, task_id: &str) -> bool {
+        let Ok(task) = self.store.get(task_id) else {
+            return false;
+        };
         if self
-            .ask_inner(
-                &id,
-                Some(task_id),
-                None,
-                None,
-                &question,
-                &options,
-                None,
-                Some("pr-closed"),
-            )
-            .is_err()
+            .store
+            .project_is_archived(&task.contract.project_id)
+            .unwrap_or(true)
         {
-            self.config.diagnostics.warn(
-                LOG,
-                "pull_request_question_not_raised",
-                &[("task", task_id)],
-            );
+            return false;
         }
+        let follow_ups = self.store.follow_up_attempts(task_id).unwrap_or(0) as usize;
+        u32::try_from(task.attempts.len().saturating_sub(follow_ups))
+            .is_ok_and(|attempts| attempts <= task.contract.max_retries)
     }
 
     /// Raises the question for a head that does not build on the one MCAO last saw. The pull request
@@ -404,8 +428,20 @@ impl DaemonApi {
         head: &str,
         project_id: &str,
     ) {
-        if matches!(is_ancestor(Path::new(project_id), previous, head), Ok(true)) {
-            return;
+        match is_ancestor(Path::new(project_id), previous, head) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(_) => {
+                // The remote head may contain commits not yet fetched locally (e.g. a GitHub web
+                // edit or update-branch merge). Do not mislabel an unreadable relationship as a
+                // confirmed rewrite; log it and avoid opening a false rewrite hold.
+                self.config.diagnostics.warn(
+                    LOG,
+                    "pull_request_ancestry_unknown",
+                    &[("task", task_id), ("number", &number.to_string())],
+                );
+                return;
+            }
         }
         self.config.diagnostics.warn(
             LOG,
@@ -527,7 +563,7 @@ impl DaemonApi {
             }
         };
         matches!(
-            self.store.close_pull_request_wait(task_id, &reason),
+            self.store.fail_pull_request_wait(task_id, &reason),
             Ok(true)
         )
     }

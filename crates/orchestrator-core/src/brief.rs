@@ -456,6 +456,26 @@ pub fn render_follow_up(replies: &[Reply]) -> Option<String> {
     )
 }
 
+/// Renders as many leading `replies` as fit within [`MAX_RESUME_BYTES`], returning `(prompt, count)`.
+/// `None` only when `replies` is non-empty and even the first reply does not fit.
+pub fn render_resume_batch(replies: &[Reply]) -> Option<(String, usize)> {
+    render_replies_batch(
+        "You ended your turn to wait. These replies came back. Continue the task under the same \
+         brief, in the same working copy, and keep reporting to the same status file.",
+        replies,
+    )
+}
+
+/// Same as [`render_resume_batch`] for a follow-up to a finished task.
+pub fn render_follow_up_batch(replies: &[Reply]) -> Option<(String, usize)> {
+    render_replies_batch(
+        "You finished this task earlier, and the user has written to you since. Read their \
+         message and act on it under the same brief, in the same working copy. Keep reporting \
+         to the same status file, and end with a `done` line when you finish again.",
+        replies,
+    )
+}
+
 /// What the user wrote to a task before it started, for the end of its first brief. Empty when
 /// there is nothing. Their words go exactly as typed.
 pub fn render_launch_messages(replies: &[Reply]) -> String {
@@ -661,8 +681,15 @@ fn floor_char_boundary(text: &str, max: usize) -> usize {
 }
 
 fn render_replies(intro: &str, replies: &[Reply]) -> Option<String> {
+    let (prompt, count) = render_replies_batch(intro, replies)?;
+    (count == replies.len()).then_some(prompt)
+}
+
+fn render_replies_batch(intro: &str, replies: &[Reply]) -> Option<(String, usize)> {
     let mut prompt = format!("{RESUME_MARKER}\n\n{intro}\n");
+    let mut count = 0;
     for reply in replies {
+        let mut chunk = String::new();
         let (heading, label) = match reply.kind {
             ReplyKind::Answer => ("## The user's answer", Some("Answer")),
             ReplyKind::OrchestratorAnswer => (
@@ -677,16 +704,24 @@ fn render_replies(intro: &str, replies: &[Reply]) -> Option<String> {
             ReplyKind::UserMessage => ("## The user's message", Some("Message")),
             ReplyKind::PullRequestEvents => ("## Events on your pull request (from MCAO)", None),
         };
-        prompt.push_str(&format!("\n{heading}\n"));
+        chunk.push_str(&format!("\n{heading}\n"));
         if let Some(question) = &reply.question {
-            prompt.push_str(&format!("Question: {question}\n"));
+            chunk.push_str(&format!("Question: {question}\n"));
         }
         match label {
-            Some(label) => prompt.push_str(&format!("{label}: {}\n", reply.text)),
-            None => prompt.push_str(&reply.text),
+            Some(label) => chunk.push_str(&format!("{label}: {}\n", reply.text)),
+            None => chunk.push_str(&reply.text),
         }
+        if prompt.len() + chunk.len() > MAX_RESUME_BYTES {
+            if count == 0 {
+                return None;
+            }
+            break;
+        }
+        prompt.push_str(&chunk);
+        count += 1;
     }
-    (prompt.len() <= MAX_RESUME_BYTES).then_some(prompt)
+    (prompt.len() <= MAX_RESUME_BYTES).then_some((prompt, count))
 }
 
 #[cfg(test)]
@@ -1063,15 +1098,23 @@ mod tests {
             Path::new("/data/tasks/t-1/1/status"),
             WorkerTemplate::Full,
         );
+        let owned = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &owned_checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
         let status = brief.find("## Status").unwrap();
         assert!(brief.find("## Rules").unwrap() < status);
         assert!(status < brief.find("## Definition of done").unwrap());
         assert!(brief.contains("status file /data/tasks/t-1/1/status."));
         for verb in crate::worker_status::StatusVerb::ALL {
-            if verb == crate::worker_status::StatusVerb::PullRequestOpened {
-                continue;
-            }
-            assert!(brief.contains(&format!("`{}", verb.as_str())), "{verb:?}");
+            let target = if verb == crate::worker_status::StatusVerb::PullRequestOpened {
+                &owned
+            } else {
+                &brief
+            };
+            assert!(target.contains(&format!("`{}", verb.as_str())), "{verb:?}");
         }
         assert!(brief.contains("report `needs-decision` with the question and end your turn"));
         assert!(!brief.to_lowercase().contains("captain"));
@@ -1131,6 +1174,20 @@ mod tests {
         assert!(prompt.contains("Answer: Use 8080."));
         assert!(!prompt.contains("The user's answer"));
     }
+
+    #[test]
+    fn an_owners_brief_is_pinned_to_its_fixture() {
+        assert_eq!(
+            render(
+                &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+                &owned_checked(Some(Path::new("/wt/slot-1"))),
+                Path::new("/data/tasks/t-1/1/status"),
+                WorkerTemplate::Full,
+            ),
+            include_str!("../tests/fixtures/brief/implement-owned-checked.txt"),
+        );
+    }
+
     const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const PR_URL: &str = "https://github.com/acme/widgets/pull/7";
 
@@ -1220,16 +1277,79 @@ mod tests {
     }
 
     #[test]
-    fn an_owners_brief_is_pinned_to_its_fixture() {
-        assert_eq!(
-            render(
-                &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
-                &owned_checked(Some(Path::new("/wt/slot-1"))),
-                Path::new("/data/tasks/t-1/1/status"),
-                WorkerTemplate::Full,
-            ),
-            include_str!("../tests/fixtures/brief/implement-owned-checked.txt"),
+    fn an_owner_is_asked_for_its_pull_request_and_never_for_a_merge() {
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &owned_checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
         );
+        assert!(brief.contains("open a pull request with `gh pr create`"));
+        assert!(brief.contains("`pr-opened <url> <head-branch>`"));
+        assert!(brief.contains("`git push` works. Never force-push or merge."));
+        assert!(brief.contains("Never merge a pull request, never force-push"));
+        assert!(!brief.contains("Never push, open a pull request or merge"));
+        assert!(!brief.contains("`git push` is denied"));
+    }
+
+    #[test]
+    fn a_worker_that_does_not_own_its_pull_request_keeps_the_push_denial() {
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
+        assert!(!brief.contains("pr-opened"));
+        assert!(!brief.contains("gh pr create"));
+        assert!(brief.contains("Never push, open a pull request or merge."));
+        assert!(brief.contains("`git push` is denied."));
+    }
+
+    #[test]
+    fn an_owner_on_a_docs_only_profile_keeps_the_docs_checks() {
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &owned_checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Lightweight,
+        );
+        assert!(brief.contains("open a pull request with `gh pr create`"));
+        assert!(brief.contains(
+            "A docs-only change needs no functional tests; read your edited text back to check it."
+        ));
+        assert!(brief.contains("## Approach"));
+    }
+
+    #[test]
+    fn an_owner_with_no_permission_checks_is_not_told_to_never_push() {
+        let unchecked = Environment {
+            shell: ShellAccess::Unchecked,
+            ..owned_checked(None)
+        };
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &unchecked,
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
+        assert!(brief.contains(
+            "yes, with no permission checks. Local git works in your working copy. `git push` \
+             works. Never force-push or merge."
+        ));
+        assert!(!brief.contains("Still never push"));
+    }
+
+    #[test]
+    fn an_investigation_is_never_asked_to_own_a_pull_request() {
+        let brief = render(
+            &contract(TaskKind::Investigate, DeliveryPolicy::ReportOnly),
+            &owned_checked(None),
+            Path::new("/s"),
+            WorkerTemplate::Full,
+        );
+        assert!(brief.contains("Never push, open a pull request or merge."));
+        assert!(!brief.contains("gh pr create"));
     }
 
     #[test]
@@ -1372,96 +1492,18 @@ mod tests {
                 "{}",
                 rendered.text
             );
-            assert!(
-                !rendered
-                    .text
-                    .chars()
-                    .any(|c| (c.is_control() && c != '\n') || is_disallowed_objective_char(c))
-            );
-            if rendered.reported > 0 {
+            assert!(!rendered
+                .text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n') || is_disallowed_objective_char(c)));
+            if rendered.reported == 0 {
+                assert!(rendered.text.is_empty());
+            } else {
                 assert!(
                     check_pull_request_text(&rendered.text).is_ok(),
                     "the store accepts every message the renderer makes"
                 );
-            } else {
-                assert!(rendered.text.is_empty());
             }
         }
-    }
-
-    #[test]
-    fn an_owner_is_asked_for_its_pull_request_and_never_for_a_merge() {
-        let brief = render(
-            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
-            &owned_checked(Some(Path::new("/wt/slot-1"))),
-            Path::new("/data/tasks/t-1/1/status"),
-            WorkerTemplate::Full,
-        );
-        assert!(brief.contains("open a pull request with `gh pr create`"));
-        assert!(brief.contains("`pr-opened <url> <head-branch>`"));
-        assert!(brief.contains("`git push` works. Never force-push or merge."));
-        assert!(brief.contains("Never merge a pull request, never force-push"));
-        assert!(!brief.contains("Never push, open a pull request or merge"));
-        assert!(!brief.contains("`git push` is denied"));
-    }
-
-    #[test]
-    fn a_worker_that_does_not_own_its_pull_request_keeps_the_push_denial() {
-        let brief = render(
-            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
-            &checked(Some(Path::new("/wt/slot-1"))),
-            Path::new("/data/tasks/t-1/1/status"),
-            WorkerTemplate::Full,
-        );
-        assert!(!brief.contains("pr-opened"));
-        assert!(!brief.contains("gh pr create"));
-        assert!(brief.contains("Never push, open a pull request or merge."));
-        assert!(brief.contains("`git push` is denied."));
-    }
-
-    #[test]
-    fn an_owner_on_a_docs_only_profile_keeps_the_docs_checks() {
-        let brief = render(
-            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
-            &owned_checked(Some(Path::new("/wt/slot-1"))),
-            Path::new("/data/tasks/t-1/1/status"),
-            WorkerTemplate::Lightweight,
-        );
-        assert!(brief.contains("open a pull request with `gh pr create`"));
-        assert!(brief.contains(
-            "A docs-only change needs no functional tests; read your edited text back to check it."
-        ));
-        assert!(brief.contains("## Approach"));
-    }
-
-    #[test]
-    fn an_owner_with_no_permission_checks_is_not_told_to_never_push() {
-        let unchecked = Environment {
-            shell: ShellAccess::Unchecked,
-            ..owned_checked(None)
-        };
-        let brief = render(
-            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
-            &unchecked,
-            Path::new("/data/tasks/t-1/1/status"),
-            WorkerTemplate::Full,
-        );
-        assert!(brief.contains(
-            "yes, with no permission checks. Local git works in your working copy. `git push` \
-             works. Never force-push or merge."
-        ));
-        assert!(!brief.contains("Still never push"));
-    }
-
-    #[test]
-    fn an_investigation_is_never_asked_to_own_a_pull_request() {
-        let brief = render(
-            &contract(TaskKind::Investigate, DeliveryPolicy::ReportOnly),
-            &owned_checked(None),
-            Path::new("/s"),
-            WorkerTemplate::Full,
-        );
-        assert!(brief.contains("Never push, open a pull request or merge."));
-        assert!(!brief.contains("gh pr create"));
     }
 }

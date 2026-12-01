@@ -210,7 +210,7 @@ fn try_sql(path: &Path, sql: &str) -> Result<(), sqlx::Error> {
 }
 
 #[test]
-fn migration_0109_applies_to_a_0108_database_and_keeps_every_message() {
+fn migration_0112_applies_to_a_0111_database_and_keeps_every_message() {
     use std::borrow::Cow;
 
     static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
@@ -224,17 +224,17 @@ fn migration_0109_applies_to_a_0108_database_and_keeps_every_message() {
         let mut connection = sqlx::SqliteConnection::connect_with(&options)
             .await
             .unwrap();
-        let before_0109 = Migrator {
+        let before_0112 = Migrator {
             migrations: Cow::Owned(
                 MIGRATIONS
                     .iter()
-                    .filter(|migration| migration.version < 109)
+                    .filter(|migration| migration.version < 112)
                     .cloned()
                     .collect(),
             ),
             ..Migrator::DEFAULT
         };
-        before_0109.run(&mut connection).await.unwrap();
+        before_0112.run(&mut connection).await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO projects (id, root_path, settings) VALUES ('p', '/repo', '{}');
              INSERT INTO tasks (id, project_id, state, contract_json, version)
@@ -443,7 +443,7 @@ fn a_pass_for_a_task_that_does_not_wait_for_its_pull_request_records_nothing() {
 fn the_watch_set_lists_only_an_adopted_open_pull_request_of_a_waiting_task() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
-    run_task(&store, "t1");
+    run_task(&store, "running-task");
     assert!(store.pull_requests_awaiting_events(10).unwrap().is_empty());
 
     let claim = parked_for_pull_request(&store, "t1");
@@ -467,7 +467,9 @@ fn session_windows_cover_an_exited_session_and_not_a_running_one() {
     run_task(&store, "t1");
     assert!(store.worker_session_windows("t1").unwrap().is_empty());
 
-    parked_for_pull_request(&store, "t1");
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
     let windows = store.worker_session_windows("t1").unwrap();
     assert_eq!(windows.len(), 1);
     let window = &windows[0];

@@ -2094,12 +2094,12 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
         let rendered: Vec<_> = replies.iter().map(reply_for_worker).collect();
-        let prompt = if target.follow_up {
-            orchestrator_core::brief::render_follow_up(&rendered)
+        let batch = if target.follow_up {
+            orchestrator_core::brief::render_follow_up_batch(&rendered)
         } else {
-            orchestrator_core::brief::render_resume(&rendered)
+            orchestrator_core::brief::render_resume_batch(&rendered)
         };
-        let Some(prompt) = prompt else {
+        let Some((prompt, delivered_count)) = batch else {
             return fail("the replies are too long to send in one turn");
         };
         let number = target.attempt_number;
@@ -2170,7 +2170,11 @@ impl Inner {
                     .map_err(|error| format!("cannot fail the waiting task: {error}"));
             }
         }
-        let reply_ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+        let reply_ids: Vec<i64> = replies
+            .iter()
+            .take(delivered_count)
+            .map(|reply| reply.id)
+            .collect();
         store
             .begin_resume(
                 &task_id,

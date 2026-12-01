@@ -84,7 +84,8 @@ fn the_cloud_methods_reach_the_daemon_with_their_arguments() {
         .unwrap();
     user.cloud_result_import("run_1", "repo").unwrap();
     user.cloud_review_checkout("run_1", "repo").unwrap();
-    user.cloud_review_release("repo", "cloud-review/run_1-a1").unwrap();
+    user.cloud_review_release("repo", "cloud-review/run_1-a1")
+        .unwrap();
     assert_eq!(
         daemon.calls(),
         [
@@ -144,7 +145,9 @@ fn the_cloud_methods_need_the_cloud_capability() {
             .err(),
         health_only.cloud_result_import("run_1", "repo").err(),
         health_only.cloud_review_checkout("run_1", "repo").err(),
-        health_only.cloud_review_release("repo", "cloud-review/run_1-a1").err(),
+        health_only
+            .cloud_review_release("repo", "cloud-review/run_1-a1")
+            .err(),
     ];
     for refusal in refusals {
         assert!(matches!(refusal, Some(IpcError::UnsupportedCapability)));
@@ -168,7 +171,9 @@ fn a_session_without_the_approver_secret_is_refused_before_the_handler() {
         token_only.cloud_status("run_1").err(),
         token_only.cloud_cancel("run_1").err(),
         token_only.cloud_review_checkout("run_1", "repo").err(),
-        token_only.cloud_review_release("repo", "cloud-review/run_1-a1").err(),
+        token_only
+            .cloud_review_release("repo", "cloud-review/run_1-a1")
+            .err(),
     ];
     for refusal in refusals {
         assert!(matches!(refusal, Some(IpcError::Forbidden)));

@@ -413,6 +413,28 @@ pub fn checks_args(repo: &RepoRef, number: u64) -> Vec<String> {
     ]
 }
 
+/// `gh pr list` for one head commit. The search matches the commit's text, so the result is then
+/// checked for an exact head by [`parse_by_head_commit`]. A sha that is not 40 lower-case hex is refused.
+pub fn head_commit_args(repo: &RepoRef, sha: &str) -> Result<Vec<String>, GitHubError> {
+    if !is_head_sha(sha) {
+        return Err(GitHubError::Failed("bad_argument"));
+    }
+    Ok(vec![
+        "pr".into(),
+        "list".into(),
+        "--repo".into(),
+        repo_arg(repo),
+        "--state".into(),
+        "open".into(),
+        "--search".into(),
+        sha.to_owned(),
+        "--limit".into(),
+        "20".into(),
+        "--json".into(),
+        "number,headRefOid,isCrossRepository".into(),
+    ])
+}
+
 /// `gh pr checks`, every check whether it is required or not.
 pub fn all_checks_args(repo: &RepoRef, number: u64) -> Vec<String> {
     vec![
@@ -434,28 +456,6 @@ pub fn viewer_args() -> Vec<String> {
         "-f".into(),
         "query={ viewer { login } }".into(),
     ]
-}
-
-/// `gh pr list` for one head commit. The search matches the commit's text, so the result is then
-/// checked for an exact head by [`parse_by_head_commit`]. A sha that is not 40 lower-case hex is refused.
-pub fn head_commit_args(repo: &RepoRef, sha: &str) -> Result<Vec<String>, GitHubError> {
-    if !is_head_sha(sha) {
-        return Err(GitHubError::Failed("bad_argument"));
-    }
-    Ok(vec![
-        "pr".into(),
-        "list".into(),
-        "--repo".into(),
-        repo_arg(repo),
-        "--state".into(),
-        "open".into(),
-        "--search".into(),
-        sha.to_owned(),
-        "--limit".into(),
-        "20".into(),
-        "--json".into(),
-        "number,headRefOid,isCrossRepository".into(),
-    ])
 }
 
 /// `gh pr list` for one head branch. A branch that is not a safe branch name is refused.
@@ -768,7 +768,8 @@ fn optional_plain(item: &Value, key: &str, max: usize) -> Option<String> {
 }
 
 /// The login in `gh api graphql` output for `viewer { login }`. GitHub logins are at most 39
-/// letters, digits and hyphens; anything else is refused.
+/// ASCII letters, digits, hyphens, and underscores (Enterprise Managed Users use underscores);
+/// anything else is refused.
 pub fn parse_viewer(stdout: &[u8]) -> Result<String, GitHubError> {
     let value = parse_json(stdout)?;
     let login = value["data"]["viewer"]["login"]
@@ -778,7 +779,7 @@ pub fn parse_viewer(stdout: &[u8]) -> Result<String, GitHubError> {
         && login.len() <= 39
         && login
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
     if !shaped {
         return Err(GitHubError::Failed("bad_json"));
     }
@@ -1606,6 +1607,10 @@ mod tests {
         assert_eq!(
             parse_viewer(br#"{"data":{"viewer":{"login":"octo-cat"}}}"#).unwrap(),
             "octo-cat"
+        );
+        assert_eq!(
+            parse_viewer(br#"{"data":{"viewer":{"login":"j_doe_corp"}}}"#).unwrap(),
+            "j_doe_corp"
         );
         for junk in [
             r#"{"data":{"viewer":{"login":""}}}"#,

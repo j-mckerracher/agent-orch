@@ -71,7 +71,11 @@ fn fingerprint_follows_a_renamed_file() {
     let renamed = repository.worktree_fingerprint().unwrap();
     assert_ne!(renamed, clean, "a rename changes the fingerprint");
 
-    fs::write(path.join("moved.txt"), "rewritten after the rename, longer\n").unwrap();
+    fs::write(
+        path.join("moved.txt"),
+        "rewritten after the rename, longer\n",
+    )
+    .unwrap();
     assert_ne!(
         repository.worktree_fingerprint().unwrap(),
         renamed,

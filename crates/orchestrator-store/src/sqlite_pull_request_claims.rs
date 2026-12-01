@@ -63,7 +63,10 @@ impl SqliteStore {
                      (task_id, attempt_id, url, head_branch, state, created_ms) \
                      VALUES (?, ?, ?, ?, 'claimed', ?) \
                      ON CONFLICT (attempt_id, url) DO UPDATE SET \
-                         state = 'claimed', reason = NULL, head_branch = excluded.head_branch \
+                       state = 'claimed', \
+                       reason = NULL, \
+                       head_branch = excluded.head_branch, \
+                       created_ms = excluded.created_ms \
                      WHERE pull_request_claims.state = 'refused'",
                 )
                 .bind(&task_id)
@@ -398,25 +401,132 @@ impl SqliteStore {
         })
     }
 
-    /// Ends the wait of a task that waits for its pull request in failure, with `reason`, through
-    /// `fail_waiting_task`. `Ok(false)` when the task does not wait for its pull request. The check
-    /// and the failure are two transactions. Only the landing thread ends a pull request wait, so the
-    /// wait cannot change its reason between them.
-    pub fn close_pull_request_wait(&self, task_id: &str, reason: &str) -> Result<bool, StoreError> {
+    /// Ends the wait of a task that waits for its pull request in failure, with `reason`, without
+    /// raising a recovery question. `Ok(false)` when the task does not wait for its pull request.
+    pub fn fail_pull_request_wait(&self, task_id: &str, reason: &str) -> Result<bool, StoreError> {
         validate_task_id(task_id)?;
-        let checked = task_id.to_owned();
-        let waits = self.call(move |pool| async move {
+        let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
+        self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let waits = waits_for_pull_request(&mut transaction, &checked).await?
-                && waiting_attempt(&mut transaction, &checked).await?.is_some();
+            if !waits_for_pull_request(&mut transaction, &task_id).await? {
+                return Ok(false);
+            }
+            let Some(attempt_id) = waiting_attempt(&mut transaction, &task_id).await? else {
+                return Ok(false);
+            };
+            orchestrator_core::task::attempt_transition(
+                AttemptState::Waiting,
+                AttemptState::Failed,
+            )?;
+            sqlx::query(
+                "UPDATE attempts SET state = ?, failure_reason = ? WHERE task_id = ? AND id = ?",
+            )
+            .bind(encode(&AttemptState::Failed)?)
+            .bind(&reason)
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .execute(&mut *transaction)
+            .await?;
+            crate::sqlite_ops::bump_task_version(&mut transaction, &task_id).await?;
+            let payload = serde_json::json!({
+                "attempt_id": &attempt_id,
+                "state": AttemptState::Failed,
+                "failure_reason_available": true,
+            });
+            crate::sqlite_events::append_durable_event(
+                &mut transaction,
+                &task_id,
+                None,
+                "attempt.state_changed",
+                &payload,
+            )
+            .await?;
+            apply_task_event_in(&mut transaction, &task_id, TaskEvent::ExecutionFailed).await?;
             transaction.commit().await?;
-            Ok(waits)
+            Ok(true)
+        })
+    }
+
+    /// Ends the wait of a task that waits for its pull request in failure, with `reason`, and
+    /// raises its recovery question in the same transaction so a crash or error can never leave
+    /// a closed PR task failed without its question. `Ok(false)` when the task does not wait for
+    /// its pull request.
+    pub fn close_pull_request_wait(
+        &self,
+        task_id: &str,
+        reason: &str,
+        question_id: &str,
+        question: &str,
+        options: &[orchestrator_core::question::QuestionOption],
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        orchestrator_core::question::check_question_detailed(
+            question,
+            options,
+            None,
+            Some("pr-closed"),
+        )
+        .map_err(|_| crate::QuestionError::BadQuestion)?;
+        let options_json = serde_json::to_string(options).map_err(|_| {
+            crate::sqlite_conversations::corrupt("question options do not serialize".to_owned())
         })?;
-        if !waits {
-            return Ok(false);
-        }
-        self.fail_waiting_task(task_id, reason)?;
-        Ok(true)
+        let (task_id, reason, question_id, question) = (
+            task_id.to_owned(),
+            reason.to_owned(),
+            question_id.to_owned(),
+            question.to_owned(),
+        );
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if !waits_for_pull_request(&mut transaction, &task_id).await? {
+                return Ok(false);
+            }
+            let Some(attempt_id) = waiting_attempt(&mut transaction, &task_id).await? else {
+                return Ok(false);
+            };
+            orchestrator_core::task::attempt_transition(
+                AttemptState::Waiting,
+                AttemptState::Failed,
+            )?;
+            sqlx::query(
+                "UPDATE attempts SET state = ?, failure_reason = ? WHERE task_id = ? AND id = ?",
+            )
+            .bind(encode(&AttemptState::Failed)?)
+            .bind(&reason)
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .execute(&mut *transaction)
+            .await?;
+            crate::sqlite_ops::bump_task_version(&mut transaction, &task_id).await?;
+            let payload = serde_json::json!({
+                "attempt_id": &attempt_id,
+                "state": AttemptState::Failed,
+                "failure_reason_available": true,
+            });
+            crate::sqlite_events::append_durable_event(
+                &mut transaction,
+                &task_id,
+                None,
+                "attempt.state_changed",
+                &payload,
+            )
+            .await?;
+            apply_task_event_in(&mut transaction, &task_id, TaskEvent::ExecutionFailed).await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO decision_holds \
+                 (id, subject_kind, subject_id, set_by, question, options_json, question_key, \
+                  question_scope, question_turn_id, recommended_option) \
+                 VALUES (?, 'question', ?, 'orchestrator', ?, ?, 'pr-closed', NULL, NULL, NULL)",
+            )
+            .bind(&question_id)
+            .bind(&task_id)
+            .bind(&question)
+            .bind(&options_json)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(true)
+        })
     }
 
     /// Adopted pull requests that ended while their task waited for something else: the outcome was

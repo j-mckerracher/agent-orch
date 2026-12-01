@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::catalog::{display_name, safe_effort, safe_model_id, AgentCatalog, CatalogState, Facet, ModelOption};
+use crate::catalog::{
+    display_name, safe_effort, safe_model_id, AgentCatalog, CatalogState, Facet, ModelOption,
+};
 use crate::modes;
 use crate::omp::{LoginProviderStatus, OMP_AGENT};
 
@@ -89,7 +91,11 @@ pub fn parse_login_providers(data: &Value) -> Option<Vec<LoginProviderStatus>> {
         let Some(obj) = entry.as_object() else {
             continue;
         };
-        let Some(id) = obj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(id) = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let name = obj
@@ -236,7 +242,10 @@ pub async fn probe_omp_models(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, cmd.output()).await.ok()?.ok()?;
+    let output = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     if !output.status.success() {
         return None;
     }

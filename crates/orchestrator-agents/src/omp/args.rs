@@ -71,7 +71,11 @@ pub fn build_argv(launch: &OmpLaunch) -> Vec<String> {
     if let Some(session) = &launch.session {
         args.push("--session-dir".to_owned());
         args.push(session.session_dir.to_string_lossy().into_owned());
-        if let Some(resume_id) = session.resume_session_id.as_deref().filter(|r| !r.is_empty()) {
+        if let Some(resume_id) = session
+            .resume_session_id
+            .as_deref()
+            .filter(|r| !r.is_empty())
+        {
             args.push("--resume".to_owned());
             args.push(resume_id.to_owned());
         }

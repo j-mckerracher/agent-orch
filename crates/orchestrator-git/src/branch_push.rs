@@ -10,8 +10,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::git::{git, slot_git_command};
-use crate::process::{RunError, run_bounded};
+use crate::git::{slot_git, slot_git_command};
+use crate::process::{run_bounded, RunError};
 use crate::{Error, Repository};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -154,7 +154,7 @@ fn rewrite_prefixes(repository: &Repository) -> Result<Vec<String>, Error> {
 
 /// The commit the work tree at `worktree` has checked out.
 pub fn head_commit(worktree: &Path) -> Result<String, Error> {
-    git("read_head", worktree, ["rev-parse", "--verify", "HEAD"])
+    slot_git("read_head", worktree, ["rev-parse", "--verify", "HEAD"])
 }
 
 /// Whether `ancestor` is `descendant` itself or one of its ancestors, in the repository at
@@ -176,18 +176,20 @@ pub fn is_ancestor(repository: &Path, ancestor: &str, descendant: &str) -> Resul
     }
 }
 
-/// Deletes `branch` from the repository at `repository`, but only while its tip is `expected`: the
-/// head of a pull request that merged. A branch that has moved on is kept, and so is one a work tree
-/// still has checked out. A branch that does not exist is nothing to delete. Uses `git update-ref -d`
-/// with the expected object so another process advancing the branch concurrently is never lost.
-/// Returns whether it deleted the branch.
+/// Deletes `branch` from the repository at `repository`, atomically only while its tip is
+/// `expected`: the head of a pull request that merged. A branch that has moved on is kept, and
+/// so is one a work tree still has checked out. Uses `slot_git` so worker-controlled hooks and
+/// fsmonitor never run under the daemon. Returns whether it deleted the branch.
 pub fn delete_merged_branch(
     repository: &Path,
     branch: &str,
     expected: &str,
 ) -> Result<bool, Error> {
     let reference = format!("refs/heads/{branch}");
-    let Ok(tip) = git(
+    if is_branch_checked_out(repository, &reference)? {
+        return Ok(false);
+    }
+    let Ok(tip) = slot_git(
         "read_branch",
         repository,
         ["rev-parse", "--verify", "--quiet", reference.as_str()],
@@ -197,45 +199,30 @@ pub fn delete_merged_branch(
     if tip != expected {
         return Ok(false);
     }
-    if branch_checked_out_in_worktree(repository, &reference)? {
-        return Err(Error::Git {
-            step: "delete_branch",
-            status: std::process::ExitStatus::default(),
-            stderr: format!("branch '{branch}' is checked out in a worktree"),
-        });
-    }
-    let output = slot_git_command(repository)
-        .args(["update-ref", "-d", reference.as_str(), expected])
-        .output()
-        .map_err(Error::Io)?;
-    if output.status.success() {
-        return Ok(true);
-    }
-    // A concurrent ref move fails compare-and-delete: treat as moved on, not an error.
-    let current = git(
-        "read_branch",
+    // Compare-and-delete: fails atomically if another process advanced `reference` since `rev-parse`.
+    match slot_git(
+        "delete_branch",
         repository,
-        ["rev-parse", "--verify", "--quiet", reference.as_str()],
-    )
-    .ok();
-    if current.as_deref() != Some(expected) {
-        return Ok(false);
+        ["update-ref", "-d", reference.as_str(), expected],
+    ) {
+        Ok(_) => Ok(true),
+        Err(Error::Git { stderr, .. })
+            if stderr.contains("but expected") || stderr.contains("cannot lock ref") =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
     }
-    Err(Error::Git {
-        step: "delete_branch",
-        status: output.status,
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-    })
 }
 
-fn branch_checked_out_in_worktree(repository: &Path, reference: &str) -> Result<bool, Error> {
-    let out = git(
+fn is_branch_checked_out(repository: &Path, reference: &str) -> Result<bool, Error> {
+    let list = slot_git(
         "list_worktrees",
         repository,
         ["worktree", "list", "--porcelain"],
     )?;
     let needle = format!("branch {reference}");
-    Ok(out.lines().any(|line| line.trim() == needle))
+    Ok(list.lines().any(|line| line == needle))
 }
 
 /// Pushes `branch` to `remote` at `sha`, create-only, then reads the remote back. The lease refuses a

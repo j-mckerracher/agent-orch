@@ -600,18 +600,34 @@ fn answering_discard_to_a_closed_pull_request_discards_its_work() {
 fn a_head_that_does_not_build_on_the_adopted_one_raises_a_question() {
     let (l, head, task) = harness();
     adopted_at(&l, &head);
+    // Create an orphan commit that genuinely does not descend from `head`.
+    git(&l.project, &["checkout", "--orphan", "rewritten-side"]);
+    git(
+        &l.project,
+        &[
+            "-c",
+            "user.name=MCAO Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "rewritten",
+        ],
+    );
+    let rewritten = git(&l.project, &["rev-parse", "HEAD"]);
 
-    settle(&l, OTHER, PrState::Open);
+    settle(&l, &rewritten, PrState::Open);
     l.tick(now());
 
     let question = question_with_key(&l, "pr-rewritten").expect("the pr-rewritten question");
     assert_eq!(question.task_id.as_deref(), Some(task.as_str()));
     assert_eq!(
         l.api.store.pull_request(&task).unwrap().unwrap().head_sha,
-        OTHER
+        rewritten
     );
 }
-
 #[test]
 fn a_head_that_builds_on_the_adopted_one_raises_nothing() {
     let (l, head, _task) = harness();

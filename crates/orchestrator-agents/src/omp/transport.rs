@@ -249,7 +249,9 @@ impl ChunkReassembler {
             .filter(|&c| c > 0 && c <= MAX_CHUNK_COUNT)
             .ok_or_else(|| "rpc_chunk missing valid count".to_owned())?;
         if index >= count {
-            return Err(format!("rpc_chunk index {index} out of bounds for count {count}"));
+            return Err(format!(
+                "rpc_chunk index {index} out of bounds for count {count}"
+            ));
         }
         let expected_bytes = object
             .get("byteLength")
@@ -331,10 +333,7 @@ impl ChunkReassembler {
 
 /// Minimal standard base64 decoder (avoids adding a new Cargo dependency).
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !bytes.len().is_multiple_of(4) {
         return Err("invalid base64 length".to_owned());
     }
