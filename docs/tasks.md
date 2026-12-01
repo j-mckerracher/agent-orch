@@ -45,6 +45,14 @@ A task moves through Created, Queued, Running, and Verifying. It ends as Succeed
 
 A running task can also go to Waiting (shown as "Waiting for a reply"). Its agent stopped to ask for a decision only you can make, or reported that it is blocked. No agent runs while a task waits, so it uses no tokens and takes no worker slot, but its worktree stays reserved. A decision appears under Needs your decision in Review & Decisions. When you answer it, or when the orchestrator sends the task a message that you approve, the agent continues in the same session, in the same worktree, at the same permission level. Canceling a Waiting task ends it as Canceled at once. A Waiting task cannot be archived.
 
+An implementation task that delivers by pull request can also wait for the pull request its agent opened. The agent pushes its branch, opens the pull request itself, reports the URL and the branch, and ends its turn. The task then waits, and MCAO watches the pull request. The agent is told not to merge or close it, and MCAO never merges or closes a pull request. The pull request is adopted only when it is open, targets the project's base, is at the worktree's commit, and is in the project's repository and not a fork. Otherwise the agent gets a message that names the problem, and the task keeps waiting for a corrected report.
+
+- **Merged:** the task ends as Succeeded. Its worktree goes back to the pool, and the agent's branch is deleted when it still points at the merged commit.
+- **Closed without merging:** the task ends as Failed with the reason "PR #n was closed without merging", and its worktree is kept. Needs your decision asks whether to Keep the work, Retry the task (its agent opens a new pull request), or Discard it. Keep changes nothing.
+- **Head rewritten:** when the pull request's head moves to a commit that does not build on the one MCAO last saw, MCAO asks you to confirm under Needs your decision. The agent does not resume until you answer, and MCAO keeps watching the pull request.
+
+A merge made by the agent itself while it still runs is logged. The task ends as Succeeded once the agent stops.
+
 The agent reports these events by adding lines to a status file that MCAO keeps outside the worktree. A line that says the work is done is only a claim: MCAO still commits the changes and runs the checks. A line that says the agent failed ends the attempt as Failed. A Codex task at the Auto level cannot be continued at the same level, so when it asks for a decision it ends as Failed with that reason instead of waiting. Retry it with the answer added.
 
 ## Machine load
