@@ -448,6 +448,31 @@ impl Repository {
         Ok(())
     }
 
+    /// The primary checkout that every linked worktree was made from. A slot is a linked worktree
+    /// that a Treehouse return deletes, so a project must name this folder instead. Git lists the
+    /// primary first; a bare repository's first entry is marked `bare`.
+    pub fn main_work_tree(&self) -> Result<PathBuf, Error> {
+        let listing = git(
+            "list worktrees",
+            &self.path,
+            ["worktree", "list", "--porcelain"],
+        )?;
+        let first_entry = listing.split("\n\n").next().unwrap_or_default();
+        let mut lines = first_entry.lines();
+        let Some(path) = lines.next().and_then(|line| line.strip_prefix("worktree ")) else {
+            return Err(Error::not_a_repository(
+                self.path.clone(),
+                "git listed no primary work tree".to_owned(),
+            ));
+        };
+        if lines.any(|line| line == "bare") {
+            return Err(Error::BareRepository {
+                path: PathBuf::from(path),
+            });
+        }
+        Ok(PathBuf::from(path))
+    }
+
     /// Whether any work tree of this repository, the primary checkout included, has `branch`
     /// checked out. Git refuses a second checkout of one branch, so a caller asks first.
     pub fn branch_checked_out(&self, branch: &str) -> Result<bool, Error> {
@@ -508,6 +533,9 @@ mod tests {
         // Same bytes, new mtime: git re-hashes a.txt, and the required filter fails when it runs.
         fs::write(root.join("a.txt"), "base\n").unwrap();
         let repository = Repository::new(root).unwrap();
-        assert!(repository.guarded_uncommitted_paths(root).unwrap().is_empty());
+        assert!(repository
+            .guarded_uncommitted_paths(root)
+            .unwrap()
+            .is_empty());
     }
 }
