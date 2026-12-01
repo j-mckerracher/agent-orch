@@ -6,8 +6,10 @@
  *   `approvals.list` when a daemon is bound; PLACEHOLDER fixtures in `?fixture=1` mode).
  *   The panel re-reads the source whenever the connection changes or `AppData` refreshes
  *   `tasks`/`approvals` after a live event, and keeps the last answer on screen meanwhile.
- * - The badge is the `AppData` pending-decision count (approvals plus proposed actions, `pendingDecisionCount`),
- *   the exact value `ReviewCount` and the top bar show, so the three agree. Without both lists loaded
+ * - The badge is the `AppData` pending-decision count (approvals, proposed actions and open questions,
+ *   `pendingDecisionCount`), the exact value `ReviewCount` and the top bar show, so the three agree. The Attention
+ *   body is empty only when every part of that count is zero: it lists approvals and names proposed actions and open
+ *   questions, so it never says "Nothing needs attention" beside a non-zero badge. Without both lists loaded
  *   (including fixture mode) it shows "—", never 0 and never a sample number; the sample attention rows
  *   stay PLACEHOLDER-labeled.
  * - Queued tasks are grouped honestly: "Up next" only for capacity-waiting or source-named next
@@ -47,14 +49,13 @@ import type {
   WaitingReason,
 } from "../../sources/surfaces/types";
 import { heldSets } from "../../sources/surfaces/holds";
-import { basename, canCancel, decisionCountText, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
+import { basename, canCancel, decisionCountText, openQuestions, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
 import { useGate, useServices, useStore, useSurface } from "../services";
 import { Badge, Button, Disclosure, EmptyState, Pill, type Tone } from "../theme";
 import { ErrorNotice, SimulatedReceipts } from "../widgets";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
 import { formatAge, ResourceStrip } from "./ResourceStrip";
-import { useQuestions } from "../views/review/useQuestions";
 import { useRetained } from "../views/workspace/useRetained";
 import "./ActivityPanel.css";
 
@@ -543,22 +544,19 @@ export function ActivityPanel() {
   // bar, so the three cannot disagree. Fixture mode has no AppData list, so it shows "—" rather than a sample number.
   // `more`: the daemon held more proposed actions than it sent, so every count here reads "N+".
   const { more } = appData.proposals;
-  const questions = useQuestions(!fixture);
-  const openQuestionCount = !fixture
-    ? questions.items.filter((question) => question.deferredUntil === null).length
-    : 0;
+  const questionCount = openQuestions(appData.questions.data ?? []).length;
   const attentionTotal =
     appData.approvals.data && appData.proposals.data
       ? pendingDecisionCount(appData.approvals.data, appData.proposals.data, heldSets(appData.holds.data ?? []), appData.questions.data ?? [])
       : null;
   const attentionCount = attentionTotal !== null ? decisionCountText(attentionTotal, more) : null;
-  const attentionWaiting = (attentionTotal !== null && attentionTotal > 0) || openQuestionCount > 0;
+  const attentionWaiting = (attentionTotal !== null && attentionTotal > 0) || questionCount > 0;
   const badge = attentionCount ?? "—";
   // The source lists approvals only; a pending proposed action waits on its card in the conversation.
   const proposalCount = appData.proposals.data ? pendingProposals(appData.proposals.data).length : 0;
   const attentionKnown = !snapshot?.degraded?.approvals;
   const statusLine = snapshot
-    ? `${running.length} running, ${queued.length} queued, ${attentionKnown ? `${decisionCountText(attention.length + proposalCount + openQuestionCount, more)} require attention` : "attention not available"}.`
+    ? `${running.length} running, ${queued.length} queued, ${attentionKnown ? `${decisionCountText(attention.length + proposalCount + questionCount, more)} require attention` : "attention not available"}.`
     : activity.status === "loading"
       ? "Loading workspace activity."
       : `Workspace activity is ${activity.status} (observed ${formatAge(activity.observedAt, activity.ageMs, Date.now())}).`;
@@ -704,10 +702,16 @@ export function ActivityPanel() {
                   <p className="activity-empty" data-testid="activity-attention-degraded">
                     Attention list not available: {snapshot.degraded?.approvals}
                   </p>
-                ) : attention.length === 0 && proposalCount === 0 ? (
-                  <EmptyState title="Nothing needs attention." description="Pending approvals and proposed actions appear here." />
+                ) : attention.length === 0 && proposalCount === 0 && questionCount === 0 ? (
+                  <EmptyState title="Nothing needs attention." description="Pending approvals, questions and proposed actions appear here." />
                 ) : (
                   <>
+                    {questionCount > 0 && (
+                      <p className="activity-note" data-testid="activity-attention-questions">
+                        {decisionCountText(questionCount, false)} open question{questionCount === 1 ? " waits" : "s wait"} for your answer.
+                        Review all decisions lists {questionCount === 1 ? "it" : "them"}.
+                      </p>
+                    )}
                     {proposalCount > 0 && (
                       <p className="activity-note" data-testid="activity-attention-proposals">
                         {decisionCountText(proposalCount, more)} proposed action{proposalCount === 1 ? " waits" : "s wait"} for a decision on{" "}

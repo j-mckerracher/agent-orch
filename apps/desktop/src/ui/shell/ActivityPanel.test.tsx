@@ -199,9 +199,7 @@ describe("live mode", () => {
     expect(within(panel).getByTestId("activity-attention")).not.toHaveClass("activity-group-attention-waiting");
   });
 
-  it("marks the Attention block as waiting for a non-deferred open question even with 0 approvals", async () => {
-    const fake = liveDaemon();
-    fake.approvals = [];
+  function stubQuestion(fake: FakeDaemon, overrides: { deferred_until?: string | null; state?: string } = {}) {
     fake.stub("decisions.list", {
       questions: [
         {
@@ -211,15 +209,48 @@ describe("live mode", () => {
           question: "Ship now?",
           options: ["Yes", "No"],
           deferred_until: null,
-          state: "active",
+          state: "open",
           created_at: "2026-11-29T00:00:00Z",
+          ...overrides,
         },
       ],
     });
+  }
+
+  it("marks the Attention block as waiting for a non-deferred open question even with 0 approvals", async () => {
+    const fake = liveDaemon();
+    fake.approvals = [];
+    stubQuestion(fake);
     const { panel } = await mountPanel(fake);
     await waitFor(() =>
       expect(within(panel).getByTestId("activity-attention")).toHaveClass("activity-group-attention-waiting"),
     );
+  });
+
+  it("names an open question in the Attention body instead of saying nothing needs attention when the badge counts it", async () => {
+    const fake = liveDaemon();
+    fake.approvals = [];
+    stubQuestion(fake);
+    const { panel, user } = await mountPanel(fake);
+    await expandSection(user, panel, "Attention");
+    await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("1"));
+    const attention = within(panel).getByTestId("activity-attention");
+    expect(attention).not.toHaveTextContent("Nothing needs attention.");
+    expect(within(attention).getByTestId("activity-attention-questions")).toHaveTextContent(
+      "1 open question waits for your answer. Review all decisions lists it.",
+    );
+    expect(within(panel).getByTestId("activity-status")).toHaveTextContent("1 require attention");
+  });
+
+  it("keeps the empty Attention state when the only question is deferred, as the badge does not count it", async () => {
+    const fake = liveDaemon();
+    fake.approvals = [];
+    stubQuestion(fake, { deferred_until: "2099-01-01" });
+    const { panel, user } = await mountPanel(fake);
+    await expandSection(user, panel, "Attention");
+    await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("0"));
+    expect(within(panel).getByTestId("activity-attention")).toHaveTextContent("Nothing needs attention.");
+    expect(within(panel).getByTestId("activity-attention")).not.toHaveClass("activity-group-attention-waiting");
   });
 
   it("marks a stalled running task in the activity panel and no other running task", async () => {
