@@ -1,6 +1,13 @@
 import { Dialog } from "../../Dialog";
 import { Button } from "../../theme";
-import { FULL_AGENT_TEXT, FULL_REVIEW_TEXT, FULL_SAVE_TEXT, FULL_SUMMARY, agentTexts } from "./permissionLevel";
+import {
+  FULL_AGENT_TEXT,
+  FULL_AUTONOMY_TEXT,
+  FULL_REVIEW_TEXT,
+  FULL_SAVE_TEXT,
+  FULL_SUMMARY,
+  agentTexts,
+} from "./permissionLevel";
 
 /** The confirmation before Full applies. The task level and the chat mode both use it, so they say the same thing. */
 export function FullConfirmDialog({
@@ -31,6 +38,7 @@ export function FullConfirmDialog({
       }
     >
       <p>{FULL_SUMMARY}</p>
+      <p>{FULL_AUTONOMY_TEXT}</p>
       {agentTexts(FULL_AGENT_TEXT, agent).map(({ agent: id, text }) => (
         <p key={id}>{text}</p>
       ))}

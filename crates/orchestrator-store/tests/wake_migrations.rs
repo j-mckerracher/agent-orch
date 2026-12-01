@@ -292,3 +292,109 @@ fn migration_0115_rebuilds_wake_records_preserving_rows_indexes_and_triggers() {
         assert!(invalid.is_err());
     });
 }
+
+#[test]
+fn migration_0116_admits_wake_origins_and_actors_and_keeps_the_event_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy_dir = directory.path().join("legacy-migrations-0115");
+    fs::create_dir(&legacy_dir).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for entry in fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap().path();
+        let version: u32 = entry
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('_')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        if version <= 115 {
+            fs::copy(&entry, legacy_dir.join(entry.file_name().unwrap())).unwrap();
+        }
+    }
+    let path = directory.path().join("store.sqlite");
+    let digest = "a".repeat(64);
+    let events_dump =
+        "SELECT json_array(sequence, proposal_id, scope, from_state, to_state, actor, \
+        digest) FROM action_proposal_events ORDER BY sequence";
+    let before = runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        Migrator::new(legacy_dir.as_path())
+            .await
+            .unwrap()
+            .run(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO action_proposal_events (proposal_id, scope, from_state, to_state, actor, \
+             digest) VALUES ('p-1', 'conversation:global', 'pending', 'approved', 'agent', ?)",
+        )
+        .bind(&digest)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query_scalar::<_, String>(events_dump)
+            .fetch_all(&mut connection)
+            .await
+            .unwrap()
+    });
+
+    let _store = SqliteStore::new(&path).unwrap();
+    assert_eq!(scalars(&path, events_dump), before);
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .foreign_keys(false);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO action_proposal_events (proposal_id, scope, from_state, to_state, actor, \
+             digest) VALUES ('p-2', 'conversation:global', 'pending', 'approved', 'wake', ?)",
+        )
+        .bind(&digest)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO task_origins (task_id, origin_kind, origin_ref, proposal_id) \
+             VALUES ('t-1', 'wake_turn', 'wake-1', 'p-2')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query("UPDATE action_proposal_events SET actor = 'user'")
+                .execute(&mut connection)
+                .await
+                .is_err()
+        );
+        assert!(sqlx::query(
+            "INSERT INTO task_origins (task_id, origin_kind, origin_ref, proposal_id) \
+             VALUES ('t-2', 'bogus', 'x', 'p-2')"
+        )
+        .execute(&mut connection)
+        .await
+        .is_err());
+    });
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'action_proposal_events' \
+             ORDER BY name"
+        ),
+        vec![
+            "action_proposal_events_no_delete",
+            "action_proposal_events_no_update",
+        ]
+    );
+}

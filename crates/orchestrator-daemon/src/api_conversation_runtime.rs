@@ -514,12 +514,16 @@ pub(crate) fn level_may_propose_actions(level: PermissionLevel) -> bool {
 }
 
 /// Whether a turn at this level may run its actions on its own, without the user's click
-/// (DPES-1108 phase 5). Only Restricted and Auto. A Full turn's proposals stay cards for the user
-/// to approve, as the Full confirmation requires, until the user decides otherwise.
+/// (DPES-1108 phase 8, Section G). Every level does: a turn's autonomous actions run on its own
+/// under the same bounds at each level (the user's words, the web-content guard, the turn cap, the
+/// unattended task policy and the project bounds). The match is exhaustive, so a new level must
+/// decide this too.
 pub(crate) fn level_may_act_unattended(level: PermissionLevel) -> bool {
     match level {
-        PermissionLevel::Restricted | PermissionLevel::Auto => true,
-        PermissionLevel::Extended | PermissionLevel::Full => false,
+        PermissionLevel::Restricted
+        | PermissionLevel::Extended
+        | PermissionLevel::Auto
+        | PermissionLevel::Full => true,
     }
 }
 
@@ -1641,8 +1645,6 @@ impl ConversationService {
                     target,
                     actions,
                     &self.shared.load.read(Instant::now()),
-                    // A turn with no user words: a wake, or a relay of an agent's report.
-                    wake.is_none() && relay.is_none(),
                     &self.runtime.last_known_catalogs(),
                     choice,
                 );

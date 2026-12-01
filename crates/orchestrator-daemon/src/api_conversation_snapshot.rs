@@ -150,8 +150,8 @@ impl Block {
 /// proposals appear, because only then can the agent act on them. `load` is the
 /// machine load gate as it stands now; its line is fixed text, so it is never cut.
 /// Every turn, a wake turn included, lists the shared preferences, its own conversation's
-/// preferences and its own learnings (DPES-1108 phase 6). Tests read a user turn's snapshot
-/// through this; the runtime names the turn's origin with [`build_snapshot_from`].
+/// preferences and its own learnings (DPES-1108 phase 6). Tests read a turn's snapshot through
+/// this; the runtime builds a turn's snapshot with [`build_snapshot_from`].
 #[cfg(test)]
 pub(crate) fn build_snapshot(
     store: &SqliteStore,
@@ -159,28 +159,16 @@ pub(crate) fn build_snapshot(
     actions: bool,
     load: &LoadReading,
 ) -> String {
-    build_snapshot_from(
-        store,
-        &FakeRoots::new(),
-        target,
-        actions,
-        load,
-        true,
-        &[],
-        None,
-    )
+    build_snapshot_from(store, &FakeRoots::new(), target, actions, load, &[], None)
 }
 
-/// [`build_snapshot`] for a turn of a known origin. `from_user` is false for a turn with no
-/// user words to cite (a wake, or a relay of an agent's report): it may run fewer kinds on
-/// its own.
+/// [`build_snapshot`] for a turn that is being run, with the catalogs and the choice it runs at.
 pub(crate) fn build_snapshot_from(
     store: &SqliteStore,
     roots: &dyn ProjectRoots,
     target: &ConversationTarget,
     actions: bool,
     load: &LoadReading,
-    from_user: bool,
     catalogs: &[AgentCatalog],
     selected: Option<&Choice>,
 ) -> String {
@@ -223,13 +211,19 @@ pub(crate) fn build_snapshot_from(
     }
     blocks.push(questions(store, target));
     if let Ok(settings) = store.orchestrator_settings() {
-        // The setting applies to questions raised from now on; each listed question names the stance
-        // it was raised under and the rule that goes with it.
+        // The setting covers worker questions and the orchestrator's own decision.ask alike.
         blocks.push(Block::text(format!(
-            "Question stance for new worker questions: {} ({})",
+            "Question stance for worker questions and your own decisions: {} ({}).",
             settings.question_stance.as_str(),
             stance_rule(settings.question_stance)
         )));
+        if settings.question_stance == orchestrator_core::question::QuestionStance::AlwaysDecide {
+            blocks.push(Block::text(ALWAYS_DECIDE_RULE));
+        } else {
+            blocks.push(Block::text(
+                "Your own decision.ask goes to the user's review queue.",
+            ));
+        }
     }
     blocks.push(reports(store));
     if actions {
@@ -257,7 +251,7 @@ pub(crate) fn build_snapshot_from(
             .map(ActionKind::as_str)
             .collect();
         blocks.push(Block::text(format!("Action kinds: {}", kinds.join(", "))));
-        blocks.push(Block::text(run_at_once(store, target, from_user)));
+        blocks.push(Block::text(run_at_once(store, target)));
         blocks.push(proposals(store, target));
         blocks.extend(refused_actions(store, target));
         blocks.extend(pull_requests(store));
@@ -284,12 +278,15 @@ fn format_selected_chat_model(choice: &Choice) -> String {
     line
 }
 
-/// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch, the authority
-/// model and the turn's origin decide, never the model. Fixed text, so it is never cut. A
-/// settings read error says none, the safe answer. Only kinds the scope offers are listed. A
-/// coordinator turn with no user words may still start a task that serves an open routed
-/// request: the request is that task's origin (DPES-1108 integration).
-fn run_at_once(store: &SqliteStore, target: &ConversationTarget, from_user: bool) -> String {
+/// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides an
+/// ordinary choice itself, and `decision.ask` is refused for one.
+const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (cancel, discard, merge, remove), a sign-in or credential, or uncovered spend or publishing.";
+
+/// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch and the authority
+/// model decide, never the model. A turn has the user's authority until it fetches web content,
+/// which it cannot have done when its snapshot is built, so every autonomous kind the scope offers
+/// is listed. Fixed text, so it is never cut. A settings read error says none, the safe answer.
+fn run_at_once(store: &SqliteStore, target: &ConversationTarget) -> String {
     let settings = match store.orchestrator_settings() {
         Ok(settings) => settings,
         Err(_) => {
@@ -302,21 +299,12 @@ fn run_at_once(store: &SqliteStore, target: &ConversationTarget, from_user: bool
     if !settings.autonomous_actions {
         return "Run at once: none. Every action waits for the user's approval.".to_owned();
     }
-    let mut kinds: Vec<&str> = ActionKind::ALL
+    let kinds: Vec<&str> = ActionKind::ALL
         .into_iter()
         .filter(|kind| kind.authority() == ActionAuthority::Autonomous)
-        .filter(|kind| from_user || kind.acts_on_existing_work())
         .filter(|kind| offered(target, *kind))
         .map(ActionKind::as_str)
         .collect();
-    if !from_user
-        && matches!(
-            target,
-            ConversationTarget::Project(_) | ConversationTarget::Workstream(_)
-        )
-    {
-        kinds.push("task.propose with an open request");
-    }
     format!(
         "Run at once: {}, at most {MAX_AUTONOMOUS_PER_TURN} a reply. Every other kind, a \
          pull-request task, a workstream archive and a memory.set of a preference (shared or \
@@ -1728,7 +1716,6 @@ mod tests {
             &ConversationTarget::Global,
             actions,
             &open_load(),
-            true,
             catalogs,
             None,
         )
@@ -1829,6 +1816,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("{snapshot}"))
                 .to_owned()
         };
+        // Every turn has the user's authority until it fetches web content, so the listing does not
+        // depend on what opened the turn (DPES-1108 Section C).
         let global = ConversationTarget::Global;
         let user = line(&build_snapshot_from(
             &store,
@@ -1836,7 +1825,6 @@ mod tests {
             &global,
             true,
             &load,
-            true,
             &[],
             None,
         ));
@@ -1845,6 +1833,7 @@ mod tests {
             "task.propose",
             "task.retry",
             "task.message",
+            "coordinator.route",
         ] {
             assert!(user.contains(kind), "{user}");
         }
@@ -1857,67 +1846,21 @@ mod tests {
         ] {
             assert!(!user.contains(&format!("{kind},")), "{user}");
         }
-        let wake = line(&build_snapshot_from(
-            &store,
-            &FakeRoots::new(),
-            &global,
-            true,
-            &load,
-            false,
-            &[],
-            None,
-        ));
-        assert!(
-            wake.starts_with(
-                "Run at once: task.retry, decision.ask, decision.answer, decision.escalate, task.message, coordinator.route, at most 5"
-            ),
-            "{wake}"
-        );
-        // Global may route on its own (user or wake turn), never report; a coordinator is the
-        // reverse, and in a wake turn it may still serve an open routed request (DPES-1108
-        // integration).
-        assert!(user.contains("coordinator.route"), "{user}");
+        // Global may route on its own, never report; a coordinator is the reverse.
         assert!(!user.contains("coordinator.report"), "{user}");
         let project = ConversationTarget::Project("p1".to_owned());
-        let coordinator_user = line(&build_snapshot_from(
+        let coordinator = line(&build_snapshot_from(
             &store,
             &FakeRoots::new(),
             &project,
             true,
             &load,
-            true,
             &[],
             None,
         ));
-        assert!(
-            coordinator_user.contains("coordinator.report"),
-            "{coordinator_user}"
-        );
-        assert!(
-            !coordinator_user.contains("coordinator.route"),
-            "{coordinator_user}"
-        );
-        assert!(
-            !coordinator_user.contains("workstream.create"),
-            "{coordinator_user}"
-        );
-        let coordinator_wake = line(&build_snapshot_from(
-            &store,
-            &FakeRoots::new(),
-            &project,
-            true,
-            &load,
-            false,
-            &[],
-            None,
-        ));
-        assert!(
-            coordinator_wake.starts_with(
-                "Run at once: task.retry, decision.ask, decision.answer, decision.escalate, task.message, coordinator.report, \
-                 task.propose with an open request, at most 5"
-            ),
-            "{coordinator_wake}"
-        );
+        assert!(coordinator.contains("coordinator.report"), "{coordinator}");
+        assert!(!coordinator.contains("coordinator.route"), "{coordinator}");
+        assert!(!coordinator.contains("workstream.create"), "{coordinator}");
         store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
                 autonomous_actions: Some(false),
@@ -1930,7 +1873,6 @@ mod tests {
             &global,
             true,
             &load,
-            true,
             &[],
             None,
         ));
@@ -3002,7 +2944,6 @@ mod tests {
             &ConversationTarget::Global,
             true,
             &open_load(),
-            true,
             &[],
             Some(&full),
         );
@@ -3022,7 +2963,6 @@ mod tests {
             &ConversationTarget::Global,
             true,
             &open_load(),
-            true,
             &[],
             Some(&no_effort),
         );
@@ -3037,7 +2977,6 @@ mod tests {
             &ConversationTarget::Global,
             false,
             &open_load(),
-            true,
             &[],
             Some(&full),
         );

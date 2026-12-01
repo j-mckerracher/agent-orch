@@ -228,11 +228,15 @@ impl SqliteStore {
             None,
             key,
             raised_by,
+            QuestionRouting::User,
+            QuestionStance::AlwaysAskUser,
         )
     }
 
     /// Raises a question bound to either `task_id` or `scope` (when `task_id` is `None`),
     /// recording optional structured options, recommended index, conversation scope and turn id.
+    /// `routing` and `stance` are stored as given: the tier that owns the question, and the stance it
+    /// was raised under, which never changes afterwards.
     #[allow(clippy::too_many_arguments)]
     pub fn raise_question_detailed(
         &self,
@@ -245,6 +249,8 @@ impl SqliteStore {
         recommended: Option<usize>,
         key: Option<&str>,
         raised_by: QuestionRaiser,
+        routing: QuestionRouting,
+        stance: QuestionStance,
     ) -> Result<DecisionQuestion, StoreError> {
         let (subject_id, is_task) = match (task_id, scope) {
             (Some(tid), _) => (tid, true),
@@ -321,8 +327,8 @@ impl SqliteStore {
             sqlx::query(
                 "INSERT INTO decision_holds \
                  (id, subject_kind, subject_id, set_by, question, options_json, question_key, \
-                  question_scope, question_turn_id, recommended_option) \
-                 VALUES (?, 'question', ?, ?, ?, ?, ?, ?, ?, ?)",
+                  question_scope, question_turn_id, recommended_option, routing, stance) \
+                 VALUES (?, 'question', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&subject_id)
@@ -333,6 +339,8 @@ impl SqliteStore {
             .bind(&scope)
             .bind(&turn_id)
             .bind(recommended_i64)
+            .bind(routing.as_str())
+            .bind(stance.as_str())
             .execute(&mut *transaction)
             .await?;
             let saved = read_question(&mut transaction, &id)
@@ -499,6 +507,44 @@ impl SqliteStore {
                 );
             }
             Ok(questions)
+        })
+    }
+
+    /// Under "always decide and log" (DPES-1108 Section G), each open question an orchestrator raised
+    /// that sits in the user's review queue goes back to the tier that raised it: the global
+    /// orchestrator for a global or unscoped question, else the dispatching one. Its stance becomes
+    /// always_decide, so escalating it to the user is refused from now on. The questions in `keep`
+    /// stay with the user, as does any question already raised under always_decide. Returns how many
+    /// moved.
+    pub fn reroute_open_orchestrator_questions_for_always_decide(
+        &self,
+        keep: &[String],
+    ) -> Result<u64, StoreError> {
+        let keep = keep.to_vec();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let ids = sqlx::query_scalar::<_, String>(
+                "SELECT id FROM decision_holds WHERE subject_kind = 'question' AND state = 'active' \
+                 AND set_by = 'orchestrator' AND routing = 'user' AND stance <> 'always_decide' \
+                 ORDER BY rowid",
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            let mut moved = 0;
+            for id in ids.iter().filter(|id| !keep.contains(*id)) {
+                moved += sqlx::query(
+                    "UPDATE decision_holds SET stance = 'always_decide', routing = CASE \
+                     WHEN question_scope IS NULL OR question_scope = 'conversation:global' \
+                     THEN 'global_orchestrator' ELSE 'dispatching_orchestrator' END \
+                     WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'",
+                )
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?
+                .rows_affected();
+            }
+            transaction.commit().await?;
+            Ok(moved)
         })
     }
 

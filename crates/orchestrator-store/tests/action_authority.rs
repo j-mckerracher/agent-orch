@@ -113,7 +113,8 @@ fn only_a_user_turn_that_read_no_report_can_be_a_task_origin() {
     store.mark_turn_read_report("relay-turn").unwrap();
     turn(&store, "wake-turn", TurnTrigger::Wake);
 
-    for refused in ["wake-turn", "relay-turn", "no-such-turn"] {
+    // A user turn is an origin whether or not it read a report: reading one takes no authority away.
+    for refused in ["wake-turn", "no-such-turn"] {
         let error = store.record_task_origin("t1", refused, "p-1").unwrap_err();
         assert_eq!(
             AuthorityError::of(&error),
@@ -123,12 +124,12 @@ fn only_a_user_turn_that_read_no_report_can_be_a_task_origin() {
     }
     assert_eq!(store.task_origin("t1").unwrap(), None);
 
-    let origin = store.record_task_origin("t1", "user-turn", "p-1").unwrap();
+    let origin = store.record_task_origin("t1", "relay-turn", "p-1").unwrap();
     assert_eq!(origin.kind, OriginKind::UserTurn);
-    assert_eq!(origin.origin_ref, "user-turn");
+    assert_eq!(origin.origin_ref, "relay-turn");
     // The same origin again is a no-op; a different one is refused.
     assert_eq!(
-        store.record_task_origin("t1", "user-turn", "p-1").unwrap(),
+        store.record_task_origin("t1", "relay-turn", "p-1").unwrap(),
         origin
     );
     let error = store
@@ -298,4 +299,30 @@ fn an_archived_task_leaves_the_local_pull_request_worker_page() {
         .local_pull_request_task_page(0, 10)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn a_wake_turn_is_the_origin_of_the_task_it_starts() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    add_task(&path, "t1", "Queued");
+    turn(&store, "user-turn", TurnTrigger::User);
+    turn(&store, "wake-turn", TurnTrigger::Wake);
+
+    for refused in ["user-turn", "no-such-turn"] {
+        let error = store
+            .record_task_wake_origin("t1", refused, "p-1")
+            .unwrap_err();
+        assert_eq!(
+            AuthorityError::of(&error),
+            Some(AuthorityError::NotUserTurn),
+            "{refused}"
+        );
+    }
+    let origin = store
+        .record_task_wake_origin("t1", "wake-turn", "p-1")
+        .unwrap();
+    assert_eq!(origin.kind, OriginKind::WakeTurn);
+    assert_eq!(origin.origin_ref, "wake-turn");
+    assert_eq!(store.task_origin("t1").unwrap(), Some(origin));
 }

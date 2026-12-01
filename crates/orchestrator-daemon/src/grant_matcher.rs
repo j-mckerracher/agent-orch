@@ -292,7 +292,8 @@ impl DaemonApi {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            if approver != super::authority::AUTONOMOUS_ACTOR && !approver.starts_with("grant:") {
+            if !super::authority::is_autonomous_actor(&approver) && !approver.starts_with("grant:")
+            {
                 continue;
             }
             match self.execute_locked_at(&held, &current, now_ms) {

@@ -7,16 +7,16 @@ use orchestrator_core::orchestrator_action::{parse_block, BlockScope, MAX_AUTONO
 use orchestrator_core::question::MAX_REPLY_BYTES;
 use orchestrator_core::task::{Session, SessionState, WaitReason};
 use orchestrator_store::{
-    ConversationTarget, ProposalState, QuestionRaiser, ReplyKind, TurnBlock, TurnPermission,
-    TurnTrigger,
+    ConversationTarget, OriginKind, ProposalState, QuestionRaiser, ReplyKind, TurnBlock,
+    TurnPermission, TurnTrigger,
 };
 
 use super::actions::project_code;
 use super::actions_task_tests::{
     proposed_task_id, register_project, running_task, submit_queued, ALPHA,
 };
-use super::actions_tests::{call, new_api, proposal, resolve};
-use super::authority::AUTONOMOUS_ACTOR;
+use super::actions_tests::{call, new_api, proposal};
+use super::authority::{AUTONOMOUS_ACTOR, WAKE_AUTONOMOUS_ACTOR};
 use super::conversation_runtime::level_may_act_unattended;
 use super::*;
 use crate::mcp_relay::SECRET_ENV;
@@ -223,40 +223,11 @@ fn a_pull_request_task_stays_a_card_when_chat_pr_delivery_is_on_by_default() {
     assert_eq!(api.store.list().unwrap().len(), 0);
 }
 
-/// A Full turn proposes like any turn, but its cards wait for the user: the orchestrator does not
-/// run them on its own at Full (DPES-1105 round 2). The user's approval still runs each one.
+/// A Full turn runs its autonomous cards on its own, as a turn at any level does (DPES-1108
+/// Section G). Its user-word cards still wait for the user: see `a_full_turns_user_word_cards_stay_pending`.
 #[test]
 fn a_full_user_turn_leaves_its_cards_for_the_user_and_runs_them_on_approval() {
-    let (_directory, api) = new_api();
-    register_project(&api, ALPHA);
-    let code = project_code(ALPHA);
-    let ids = turn_at(
-        &api,
-        "user-1",
-        Opened::User,
-        PermissionLevel::Full,
-        &workstream_objective_and_task(&code),
-    );
-    assert_eq!(ids.len(), 3);
-    assert_eq!(run(&api, "user-1", &ids), 0);
-    for id in &ids {
-        assert_eq!(state(&api, id), ProposalState::Pending, "{id}");
-        assert_eq!(
-            api.autonomous_refusal(&proposal(&api, id)).unwrap(),
-            Some("user_word_required"),
-            "{id}"
-        );
-    }
-    assert!(api.store.list_workstreams(None).unwrap().is_empty());
-    for id in &ids {
-        resolve(&api, id, "approve", &format!("approve-{id}")).unwrap();
-        assert_eq!(state(&api, id), ProposalState::Executed, "{id}");
-        assert_ne!(
-            api.store.proposal_approver(id).unwrap().as_deref(),
-            Some(AUTONOMOUS_ACTOR),
-            "{id}"
-        );
-    }
+    a_user_turn_runs_its_autonomous_cards_at(PermissionLevel::Full);
 }
 
 /// Reads a task's stored report over a turn's own MCP server, as the agent does, and returns the
@@ -292,8 +263,9 @@ fn read_report_over_mcp(api: &DaemonApi, turn: &str, task: &str) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
-/// A report read over the turn's MCP server counts as reading a report: the proposals the same
-/// turn makes do not run on their own and cite no user turn (DPES-1105 round 2).
+/// A report read over the turn's MCP server does not take the turn's authority away (DPES-1108
+/// Section C): the turn's autonomous cards run on their own, as they do without the read, and the
+/// report stays findings, not instructions.
 fn a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(level: PermissionLevel) {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
@@ -316,15 +288,16 @@ fn a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(level: P
 
     let code = project_code(ALPHA);
     let ids = complete_turn(&api, "user-1", &workstream_objective_and_task(&code));
-    assert_eq!(run(&api, "user-1", &ids), 0, "{level:?}");
+    assert_eq!(run(&api, "user-1", &ids), 3, "{level:?}");
     for id in &ids {
-        assert_eq!(state(&api, id), ProposalState::Pending, "{level:?} {id}");
+        assert_eq!(state(&api, id), ProposalState::Executed, "{level:?} {id}");
     }
-    assert_eq!(
-        api.autonomous_refusal(&proposal(&api, &ids[2])).unwrap(),
-        Some("no_user_origin"),
-        "{level:?}"
-    );
+    let origin = api
+        .store
+        .task_origin(&proposed_task_id(&ids[2]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(origin.kind, OriginKind::UserTurn, "{level:?}");
 }
 
 /// A turn that started a web fetch or search keeps its proposals from running on their own, as a
@@ -361,15 +334,17 @@ fn an_auto_turn_that_read_a_report_over_mcp_proposes_without_running_on_its_own(
     a_report_read_over_mcp_keeps_the_proposals_from_running_on_their_own(PermissionLevel::Auto);
 }
 
+/// Every level may run its autonomous cards on its own (DPES-1108 Section G): the level sets the
+/// turn's permission, while the bounds that stay (user words, web content, cap, policy) are separate.
 #[test]
 fn only_restricted_and_auto_may_act_unattended() {
-    for (level, expected) in [
-        (PermissionLevel::Restricted, true),
-        (PermissionLevel::Auto, true),
-        (PermissionLevel::Extended, false),
-        (PermissionLevel::Full, false),
+    for level in [
+        PermissionLevel::Restricted,
+        PermissionLevel::Extended,
+        PermissionLevel::Auto,
+        PermissionLevel::Full,
     ] {
-        assert_eq!(level_may_act_unattended(level), expected, "{level:?}");
+        assert!(level_may_act_unattended(level), "{level:?}");
     }
 }
 
@@ -407,11 +382,24 @@ fn a_full_turns_user_word_cards_stay_pending() {
     user_word_cards_stay_pending_at(PermissionLevel::Full);
 }
 
-/// A wake turn may raise a decision on existing work, but may not create a task or a
-/// workstream: those stay cards. A relay of an agent's report is held to the same rule.
+/// A wake turn and a relay of an agent's report have the user's authority (DPES-1108 Section C):
+/// each runs its autonomous cards on its own, a task among them, and cites its turn as the origin.
 #[test]
 fn a_wake_or_relay_turn_acts_on_existing_work_and_never_creates_a_task() {
-    for (opened, turn_id) in [(Opened::Wake, "wake-1"), (Opened::Relay, "relay-1")] {
+    for (opened, turn_id, approver, origin) in [
+        (
+            Opened::Wake,
+            "wake-1",
+            WAKE_AUTONOMOUS_ACTOR,
+            OriginKind::WakeTurn,
+        ),
+        (
+            Opened::Relay,
+            "relay-1",
+            AUTONOMOUS_ACTOR,
+            OriginKind::UserTurn,
+        ),
+    ] {
         let (_directory, api) = new_api();
         register_project(&api, ALPHA);
         let task = submit_queued(&api, "queued-1", "Queued work.");
@@ -426,16 +414,26 @@ fn a_wake_or_relay_turn_acts_on_existing_work_and_never_creates_a_task() {
                 workstream("New initiative")
             ),
         );
-        assert_eq!(run(&api, turn_id, &ids), 1, "{turn_id}");
-        assert_eq!(state(&api, &ids[0]), ProposalState::Pending, "{turn_id}");
-        assert_eq!(state(&api, &ids[1]), ProposalState::Pending, "{turn_id}");
-        assert_eq!(state(&api, &ids[2]), ProposalState::Executed, "{turn_id}");
-        assert!(api.store.get(&proposed_task_id(&ids[0])).is_err());
+        assert_eq!(run(&api, turn_id, &ids), 3, "{turn_id}");
+        for id in &ids {
+            assert_eq!(state(&api, id), ProposalState::Executed, "{turn_id} {id}");
+        }
+        assert_eq!(
+            api.store.proposal_approver(&ids[0]).unwrap().as_deref(),
+            Some(approver),
+            "{turn_id}"
+        );
+        let task_origin = api
+            .store
+            .task_origin(&proposed_task_id(&ids[0]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(task_origin.kind, origin, "{turn_id}");
     }
 }
 
-/// The restart path holds the same line: a task card from a wake turn that somehow ended up
-/// approved by the orchestrator fails with `no_user_origin` and makes no task.
+/// The restart path holds the same line for a wake turn: a task card the wake made, approved as the
+/// wake, runs when the restart finishes it, and cites the wake turn as its origin (DPES-1108 C).
 #[test]
 fn a_restart_never_runs_a_wake_task_the_orchestrator_approved() {
     let (_directory, api) = new_api();
@@ -448,13 +446,17 @@ fn a_restart_never_runs_a_wake_task_the_orchestrator_approved() {
         &propose_task(&code, "New work.", "LocalReview"),
     );
     api.store
-        .approve_action_proposal(&ids[0], AUTONOMOUS_ACTOR)
+        .approve_action_proposal(&ids[0], WAKE_AUTONOMOUS_ACTOR)
         .unwrap();
     api.reconcile_actions();
     let stored = proposal(&api, &ids[0]);
-    assert_eq!(stored.state, ProposalState::Failed);
-    assert_eq!(stored.error_code.as_deref(), Some("no_user_origin"));
-    assert!(api.store.get(&proposed_task_id(&ids[0])).is_err());
+    assert_eq!(stored.state, ProposalState::Executed, "{stored:?}");
+    let origin = api
+        .store
+        .task_origin(&proposed_task_id(&ids[0]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(origin.kind, OriginKind::WakeTurn);
 }
 
 /// A task for a project that is not registered, or that the user removed, stays a card.
@@ -522,11 +524,11 @@ fn a_turn_runs_at_most_the_cap_and_the_rest_stay_cards() {
 fn a_matched_card_of_an_earlier_turn_is_not_run_by_a_later_turn() {
     let (_directory, api) = new_api();
     let earlier = turn(&api, "wake-1", Opened::Wake, &workstream("Docs"));
-    assert_eq!(run(&api, "wake-1", &earlier), 0);
+    assert_eq!(run(&api, "wake-1", &earlier), 1);
     let later = turn(&api, "user-1", Opened::User, &workstream("Docs"));
     assert_eq!(later, earlier);
     assert_eq!(run(&api, "user-1", &later), 0);
-    assert_eq!(state(&api, &earlier[0]), ProposalState::Pending);
+    assert_eq!(state(&api, &earlier[0]), ProposalState::Executed);
 }
 
 /// A user's departure from the project's default delivery is stored on that task with the
@@ -987,7 +989,6 @@ fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_i
         &target,
         true,
         &api.config.load.read(std::time::Instant::now()),
-        true,
         &[],
         None,
     );
@@ -1029,4 +1030,203 @@ fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_i
     let resumed = api.grant_matcher_tick(now_ms);
     assert_eq!(resumed.reconciled, 1);
     assert_eq!(proposal(&api, &approved.id).state, ProposalState::Executed);
+}
+
+/// A wake turn has the user's authority: its task runs on its own at Auto, Extended and Full, is
+/// approved as the wake, and cites the wake turn as its origin (DPES-1108 Sections C and G).
+#[test]
+fn a_wake_turn_runs_its_task_on_its_own_at_auto_extended_and_full() {
+    for level in [
+        PermissionLevel::Auto,
+        PermissionLevel::Extended,
+        PermissionLevel::Full,
+    ] {
+        let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
+        let code = project_code(ALPHA);
+        let ids = turn_at(
+            &api,
+            "wake-1",
+            Opened::Wake,
+            level,
+            &propose_task(&code, "New work.", "LocalReview"),
+        );
+        assert_eq!(run(&api, "wake-1", &ids), 1, "{level:?}");
+        assert_eq!(state(&api, &ids[0]), ProposalState::Executed, "{level:?}");
+        assert_eq!(
+            api.store.proposal_approver(&ids[0]).unwrap().as_deref(),
+            Some(WAKE_AUTONOMOUS_ACTOR),
+            "{level:?}"
+        );
+        let origin = api
+            .store
+            .task_origin(&proposed_task_id(&ids[0]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(origin.kind, OriginKind::WakeTurn, "{level:?}");
+        assert_eq!(origin.origin_ref, "wake-1", "{level:?}");
+    }
+}
+
+/// A wake or a Full turn that fetched web content acts on nothing on its own, at any level, and
+/// its cards stay pending (DPES-1108 Sections C and G).
+#[test]
+fn a_wake_or_full_turn_that_fetched_the_web_acts_on_nothing() {
+    for (opened, turn_id, level) in [
+        (Opened::Wake, "wake-1", PermissionLevel::Auto),
+        (Opened::User, "full-1", PermissionLevel::Full),
+    ] {
+        let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
+        let code = project_code(ALPHA);
+        begin_turn_at(&api, turn_id, opened, level);
+        api.store.mark_turn_read_web(turn_id).unwrap();
+        let ids = complete_turn(
+            &api,
+            turn_id,
+            &propose_task(&code, "New work.", "LocalReview"),
+        );
+        assert_eq!(run(&api, turn_id, &ids), 0, "{turn_id}");
+        assert_eq!(state(&api, &ids[0]), ProposalState::Pending, "{turn_id}");
+    }
+}
+
+/// The turn cap and the unattended task policy hold for a wake turn: at most
+/// `MAX_AUTONOMOUS_PER_TURN` of its cards run, and a pull-request task stays a card.
+#[test]
+fn a_wake_turn_keeps_the_turn_cap_and_the_pull_request_card() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let cards = (0..=MAX_AUTONOMOUS_PER_TURN)
+        .map(|n| workstream(&format!("Work {n}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ids = turn(&api, "wake-1", Opened::Wake, &cards);
+    assert_eq!(run(&api, "wake-1", &ids), MAX_AUTONOMOUS_PER_TURN);
+    assert_eq!(state(&api, ids.last().unwrap()), ProposalState::Pending);
+
+    let ids = turn(
+        &api,
+        "wake-2",
+        Opened::Wake,
+        &propose_task(&code, "Open a pull request.", "PullRequest"),
+    );
+    assert_eq!(run(&api, "wake-2", &ids), 0);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+}
+
+/// Under "always decide and log" an orchestrator's `decision.ask` for an ordinary choice is refused
+/// with its code and reason, and one that asks for the user's word goes through (DPES-1108 G).
+#[test]
+fn always_decide_refuses_an_ordinary_question_and_passes_one_for_the_users_word() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    let task = submit_queued(&api, "queued-1", "Queued work.");
+    let ids = turn(
+        &api,
+        "user-1",
+        Opened::User,
+        &format!(
+            r#"{{"kind": "decision.ask", "task_id": "{task}", "question": "Which cache layer should it use?"}}, {{"kind": "decision.ask", "task_id": "{task}", "question": "Merge the finished branch into main?"}}"#
+        ),
+    );
+    assert_eq!(run(&api, "user-1", &ids), 2);
+    let refused = proposal(&api, &ids[0]);
+    assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
+    assert_eq!(refused.error_code.as_deref(), Some("always_decide_refused"));
+    assert!(
+        refused
+            .error_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Always decide and log"),
+        "{refused:?}"
+    );
+    assert_eq!(state(&api, &ids[1]), ProposalState::Executed);
+    // The refused question never reached the user's review; the one the user must decide did.
+    let review = api
+        .store
+        .open_questions_for_routing(orchestrator_core::question::QuestionRouting::User)
+        .unwrap();
+    assert_eq!(review.len(), 1, "{review:?}");
+    assert_eq!(review[0].question, "Merge the finished branch into main?");
+    assert_eq!(
+        review[0].stance,
+        orchestrator_core::question::QuestionStance::AlwaysDecide
+    );
+}
+
+/// Which questions pass under "always decide and log": only one that names an action needing the
+/// user's word, a sign-in or credential, or spend or publishing (DPES-1108 Section G).
+#[test]
+fn always_decide_passes_only_a_question_that_names_the_users_word() {
+    use orchestrator_core::question::QuestionOption;
+    assert!(!super::decisions::ask_needs_user_word(
+        "Which cache layer should it use?",
+        &[]
+    ));
+    assert!(super::decisions::ask_needs_user_word(
+        "Merge the finished branch?",
+        &[]
+    ));
+    assert!(super::decisions::ask_needs_user_word(
+        "Which is right?",
+        &[QuestionOption::simple("Cancel the run")]
+    ));
+    assert!(super::decisions::ask_needs_user_word(
+        "Sign in to the registry first?",
+        &[]
+    ));
+    assert!(super::decisions::ask_needs_user_word(
+        "Which host should it deploy to?",
+        &[]
+    ));
+}
+
+/// A user-word card stays a card for a wake and at Full: cancelling work needs the user's word
+/// whatever the turn (DPES-1108 Sections C and G).
+#[test]
+fn a_user_word_card_stays_a_card_for_a_wake_and_at_full() {
+    for (opened, turn_id, level) in [
+        (Opened::Wake, "wake-1", PermissionLevel::Auto),
+        (Opened::User, "full-1", PermissionLevel::Full),
+    ] {
+        let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
+        let task = submit_queued(&api, "queued-1", "Queued work.");
+        let ids = turn_at(
+            &api,
+            turn_id,
+            opened,
+            level,
+            &format!(r#"{{"kind": "task.cancel", "task_id": "{task}"}}"#),
+        );
+        assert_eq!(run(&api, turn_id, &ids), 0, "{turn_id}");
+        assert_eq!(state(&api, &ids[0]), ProposalState::Pending, "{turn_id}");
+    }
+}
+
+/// A wake that read an agent's report keeps its authority: its task still runs on its own (DPES-1108
+/// Section C), because reading a report takes no authority away.
+#[test]
+fn a_wake_that_read_a_report_still_acts_on_its_own() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    begin_turn_at(&api, "wake-1", Opened::Wake, PermissionLevel::Auto);
+    api.store.mark_turn_read_report("wake-1").unwrap();
+    let ids = complete_turn(
+        &api,
+        "wake-1",
+        &propose_task(&code, "New work.", "LocalReview"),
+    );
+    assert_eq!(run(&api, "wake-1", &ids), 1);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Executed);
 }

@@ -369,7 +369,7 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
     );
     assert_eq!(
         api.run_autonomous("c1", &ids, crate::executor::unix_now_ms()),
-        2
+        3
     );
     let made = proposal(&api, &ids[0]);
     assert_eq!(made.state, ProposalState::Executed, "{made:?}");
@@ -382,8 +382,13 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
     assert_eq!(origin.kind, orchestrator_store::OriginKind::RoutedRequest);
     assert_eq!(origin.origin_ref, request);
     assert_eq!(origin.proposal_id, ids[0]);
-    // A wake turn never starts work of its own.
-    assert_eq!(proposal(&api, &ids[1]).state, ProposalState::Pending);
+    // A wake turn starts its own work too, and cites the wake turn as that task's origin (DPES-1108 C).
+    assert_eq!(proposal(&api, &ids[1]).state, ProposalState::Executed);
+    let own = proposal(&api, &ids[1]).result_ref.unwrap();
+    assert_eq!(
+        api.store.task_origin(&own).unwrap().unwrap().kind,
+        orchestrator_store::OriginKind::WakeTurn
+    );
     assert_eq!(proposal(&api, &ids[2]).state, ProposalState::Executed);
     let reports = api.store.coordinator_reports(PROJECT, 10).unwrap();
     assert!(
@@ -667,4 +672,67 @@ fn cutover_01_workstream_and_project_coordinators_under_global() {
     assert!(charter.contains("Owns alpha flow."));
     assert!(charter.contains("Permitted projects:"));
     assert!(charter.contains("Idle by default:"));
+}
+
+/// A user turn at `level` that proposes `actions` on the global conversation, as the runtime opens
+/// and completes it.
+fn global_user_turn_at(
+    api: &DaemonApi,
+    turn: &str,
+    level: PermissionLevel,
+    actions: &str,
+) -> Vec<String> {
+    api.store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            turn,
+            "Route it.",
+            "test-runtime",
+            "1.0.0",
+            orchestrator_store::TurnTrigger::User,
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            turn,
+            TurnPermission {
+                level,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{actions}]}}\n```");
+    let block = parse_block(&held, BlockScope::Global).unwrap();
+    api.store
+        .complete_conversation_turn(turn, TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap()
+}
+
+/// A Full or Extended user turn routes its work to an active coordinator on its own, as a
+/// Restricted or Auto turn does (DPES-1108 Section G).
+#[test]
+fn a_full_or_extended_user_turn_routes_its_work_on_its_own() {
+    for level in [PermissionLevel::Extended, PermissionLevel::Full] {
+        let (_directory, api) = new_api();
+        let code = with_coordinator(&api);
+        let ids = global_user_turn_at(
+            &api,
+            "g-1",
+            level,
+            &format!(
+                r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Fix the nightly export."}}"#
+            ),
+        );
+        assert_eq!(
+            api.run_autonomous("g-1", &ids, crate::executor::unix_now_ms()),
+            1,
+            "{level:?}"
+        );
+        assert_eq!(
+            proposal(&api, &ids[0]).state,
+            ProposalState::Executed,
+            "{level:?}"
+        );
+    }
 }
