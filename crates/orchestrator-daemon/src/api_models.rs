@@ -19,14 +19,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar};
 use std::time::{Duration, Instant};
 
-use orchestrator_agents::{modes, provider_of, AgentCatalog, SelectionError};
+use orchestrator_agents::{modes, provider_of, AgentCatalog, SelectionError, OMP_AGENT};
 use orchestrator_core::contract::ModelSelection;
 
 use super::*;
 use crate::executor::log_safe;
 
 /// Agents listed by `agents.catalog`, in display order.
-const CATALOG_AGENTS: [&str; 3] = ["codex", "claude-code", "github-copilot"];
+const CATALOG_AGENTS: [&str; 4] = ["codex", "claude-code", "github-copilot", OMP_AGENT];
 const READ_PENDING: &str = "the catalog is still being read; retry shortly";
 const CATALOG_CACHE_FILE: &str = "agent-catalog-cache.json";
 

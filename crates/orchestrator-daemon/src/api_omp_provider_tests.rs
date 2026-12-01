@@ -1,0 +1,286 @@
+//! DPES-1234: OMP as a listed agent. The capabilities row, the catalog entry, the sign-in check and the
+//! executor's launcher arms, against a fake `omp` that wraps the `fake_agent` example. The fake-backed tests
+//! are Unix only because the fake is a shell script; the source-resolution and locator tests run everywhere.
+
+use std::fs;
+use std::path::PathBuf;
+
+use orchestrator_agents::omp::ResolvedOmp;
+use orchestrator_agents::OmpSource;
+
+use super::*;
+use crate::executor::tests::Fixture;
+use crate::executor::{resolve_omp_program, ExecutorConfig};
+
+/// Budget for each probe, catalog wait and first exec of a fake on a loaded runner. A budget that runs
+/// out reads as "not installed", so the fake-backed tests allow far more time than a healthy spawn takes.
+#[cfg(unix)]
+const SPAWN_BUDGET: Duration = Duration::from_secs(60);
+
+/// The `fake_agent` example, which `cargo test` builds next to the test binary.
+#[cfg(unix)]
+fn fake_agent() -> PathBuf {
+    let mut path = std::env::current_exe().unwrap();
+    path.pop();
+    path.pop();
+    path.push("examples");
+    path.push(format!("fake_agent{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.exists(),
+        "missing {}; run `cargo build -p orchestrator-daemon --examples`",
+        path.display()
+    );
+    path
+}
+
+/// An `omp` that reports `omp/{version}` for `--version`. Every other call runs the fake, which answers the
+/// `models --json` probe and the OMP RPC handshake.
+#[cfg(unix)]
+fn fake_omp(fixture: &Fixture, version: &str) -> PathBuf {
+    let path = fixture.script(
+        "fake-omp",
+        &format!(
+            "case \"$1\" in\n--version) echo 'omp/{version}'; exit 0;;\nesac\nexec '{agent}' \"$@\"\n",
+            agent = fake_agent().display(),
+        ),
+    );
+    await_executable(&path);
+    path
+}
+
+/// A script this test has just written can fail to exec with `ETXTBSY` while a fork from another test
+/// thread still holds it open for writing. Retries until the kernel accepts the exec, so the probes under
+/// test never meet that race.
+#[cfg(unix)]
+fn await_executable(path: &Path) {
+    use std::process::{Command, Stdio};
+
+    const ETXTBSY: i32 = 26;
+    let deadline = Instant::now() + SPAWN_BUDGET;
+    loop {
+        match Command::new(path)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(_) => return,
+            Err(error) if error.raw_os_error() == Some(ETXTBSY) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("{} cannot be executed: {error}", path.display()),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn api_with_omp(fixture: &Fixture, omp: PathBuf) -> DaemonApi {
+    let missing = fixture.marker("no-such-agent");
+    fixture.api_with(&missing, |config| {
+        config.claude_program = Some(missing.clone());
+        config.omp_program = Some(omp);
+        config.probe_timeout = SPAWN_BUDGET;
+        config.catalog_timeout = SPAWN_BUDGET;
+        config.catalog_wait = SPAWN_BUDGET;
+    })
+}
+
+#[cfg(unix)]
+fn row<'a>(rows: &'a Value, agent: &str) -> &'a Value {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == agent)
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn agent_ids(rows: &Value) -> Vec<&str> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["agent"].as_str().unwrap())
+        .collect()
+}
+
+#[cfg(unix)]
+fn provider_ids(response: &Value) -> Vec<&str> {
+    response["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| provider["id"].as_str().unwrap())
+        .collect()
+}
+
+#[cfg(unix)]
+fn assert_not_installed(omp: &Value) {
+    assert_eq!(omp["installed"], false);
+    assert_eq!(omp["launchable"], false);
+    assert_eq!(omp["version"], Value::Null);
+    assert_eq!(omp["capabilities"], Value::Null);
+}
+
+#[test]
+fn resolve_omp_program_uses_the_located_binary_when_none_is_configured() {
+    let located = ResolvedOmp {
+        program: PathBuf::from("/app/Resources/omp/omp"),
+        source: OmpSource::Bundled,
+    };
+
+    assert_eq!(
+        resolve_omp_program(None, Some(located.clone())),
+        Some(located)
+    );
+    assert_eq!(resolve_omp_program(None, None), None);
+}
+
+#[test]
+fn resolve_omp_program_keeps_the_located_source_only_for_the_same_file() {
+    let bundled = ResolvedOmp {
+        program: PathBuf::from("/app/Resources/omp/omp"),
+        source: OmpSource::Bundled,
+    };
+    let overridden = ResolvedOmp {
+        program: PathBuf::from("/override/omp"),
+        source: OmpSource::Override,
+    };
+
+    assert_eq!(
+        resolve_omp_program(
+            Some(Path::new("/app/Resources/omp/omp")),
+            Some(bundled.clone())
+        ),
+        Some(bundled)
+    );
+    let elsewhere_on_path = ResolvedOmp {
+        program: PathBuf::from("/usr/local/bin/omp"),
+        source: OmpSource::Path,
+    };
+    assert_eq!(
+        resolve_omp_program(Some(Path::new("/override/omp")), Some(elsewhere_on_path)),
+        Some(overridden.clone())
+    );
+    assert_eq!(
+        resolve_omp_program(Some(Path::new("/override/omp")), None),
+        Some(overridden)
+    );
+}
+
+#[test]
+fn locate_agent_returns_the_omp_program_only_while_its_file_exists() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let program = dir.path().join("omp");
+    fs::write(&program, "").unwrap();
+    let mut config = ExecutorConfig::for_data_dir(dir.path());
+
+    config.omp_program = Some(program.clone());
+    assert_eq!(config.locate_agent(OMP_AGENT), Some(program));
+
+    config.omp_program = Some(dir.path().join("no-such-omp"));
+    assert_eq!(config.locate_agent(OMP_AGENT), None);
+}
+
+#[tokio::test]
+async fn read_catalog_for_omp_without_an_executable_is_unknown_and_names_the_gap() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut config = ExecutorConfig::for_data_dir(dir.path());
+    config.omp_program = Some(dir.path().join("no-such-omp"));
+
+    let catalog = config
+        .read_catalog(OMP_AGENT, dir.path(), Duration::from_secs(5))
+        .await;
+
+    let catalog = serde_json::to_value(&catalog).unwrap();
+    assert_eq!(catalog["agent"], "omp");
+    assert_eq!(catalog["state"], "unknown");
+    assert!(catalog["detail"].as_str().unwrap().contains("not found"));
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_capabilities_lists_omp_after_the_three_legacy_rows() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
+
+    let capabilities = api.dispatch("agents.capabilities", Value::Null).unwrap();
+
+    assert_eq!(
+        agent_ids(&capabilities),
+        ["codex", "claude-code", "github-copilot", "omp"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_installed_omp_row_reports_its_binary_source_version_and_capabilities() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
+
+    let capabilities = api.dispatch("agents.capabilities", Value::Null).unwrap();
+    let omp = row(&capabilities, "omp");
+
+    assert_eq!(omp["installed"], true);
+    assert_eq!(omp["launchable"], true);
+    assert_eq!(omp["source"], "override");
+    assert_eq!(omp["version"], "omp/19.4.0");
+    assert_eq!(omp["capabilities"]["streaming"], true);
+    assert_eq!(omp["capabilities"]["approvals"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_omp_older_than_the_minimum_version_is_listed_as_not_installed() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.2.0"));
+
+    let capabilities = api.dispatch("agents.capabilities", Value::Null).unwrap();
+
+    assert_not_installed(row(&capabilities, "omp"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_omp_program_is_listed_as_not_installed() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fixture.marker("no-such-omp"));
+
+    let capabilities = api.dispatch("agents.capabilities", Value::Null).unwrap();
+
+    assert_not_installed(row(&capabilities, "omp"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_catalog_lists_omp_last_with_only_the_models_of_signed_in_providers() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
+
+    let catalog = api.dispatch("agents.catalog", Value::Null).unwrap();
+
+    assert_eq!(agent_ids(&catalog).last(), Some(&"omp"));
+    let omp = row(&catalog, "omp");
+    assert_eq!(omp["state"], "available");
+    let model_ids: Vec<_> = omp["models"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(model_ids, ["anthropic/claude-sonnet-4-5"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn check_sign_in_reads_omp_login_providers_and_narrows_to_one_provider() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
+
+    let all = api.dispatch("agents.check_sign_in", json!({})).unwrap();
+    assert_eq!(provider_ids(&all), ["anthropic", "openai-codex"]);
+
+    let one = api
+        .dispatch("agents.check_sign_in", json!({"provider": "anthropic"}))
+        .unwrap();
+    assert_eq!(provider_ids(&one), ["anthropic"]);
+}
