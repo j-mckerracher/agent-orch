@@ -114,7 +114,7 @@ impl Run {
             program: fake_executable(),
             args: Vec::new(),
             working_dir: self.dir.path().to_owned(),
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
         }
     }
 
@@ -536,7 +536,7 @@ async fn live_handshake_and_thread_start_return_a_uuid_thread() {
                 program: PathBuf::from("codex"),
                 args: Vec::new(),
                 working_dir: dir.path().to_owned(),
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
             },
             MODEL,
             None,

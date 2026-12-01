@@ -7,7 +7,8 @@
 //! is the engine's decision.
 
 use async_trait::async_trait;
-use orchestrator_runtime::SupervisorError;
+use orchestrator_runtime::process_tree::RunMarker;
+use orchestrator_runtime::{GitGuard, SupervisorError};
 use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
@@ -36,9 +37,8 @@ pub struct AgentLaunchRequest {
     pub args: Vec<String>,
     /// Explicit working directory for the child.
     pub working_dir: PathBuf,
-    /// Set only for a task launch below Full, so the child gets the task git guard. See
-    /// `orchestrator_runtime::LaunchRequest::git_guard`.
-    pub git_guard: bool,
+    /// The Git guard the child runs under. See `orchestrator_runtime::LaunchRequest::git_guard`.
+    pub git_guard: GitGuard,
 }
 
 /// Actual feature support of a detected adapter. Unsupported capabilities
@@ -224,6 +224,9 @@ pub trait AgentAdapter: Send + Sync {
 pub trait AgentHandle: Send {
     /// The child's PID (the process-tree root).
     fn pid(&self) -> u32;
+    /// The marker the child and its descendants carry, so a stop can end the
+    /// whole tree. `None` for a handle with no OS process behind it.
+    fn run_marker(&self) -> Option<RunMarker>;
     /// Checks whether the child has exited without consuming its events.
     fn try_exited(&self) -> std::io::Result<bool>;
     /// The next canonical event, or `None` once the process has exited and

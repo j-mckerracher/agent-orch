@@ -19,6 +19,10 @@ tauri = { version = "=2.12.5", features = ["tray-icon"] }
 tauri-plugin-window-state = "=2.5.0"
 tauri-plugin-notification = "=2.8.1"
 tauri-plugin-updater = "=2.14.1"
+# Native confirmation before an explicit quit that would stop running work. Used from Rust only:
+# the webview gets no dialog command and no capability change. 2.9.0 needs tauri 2.13, so the
+# newest release that accepts the pinned tauri 2.12.5 is used.
+tauri-plugin-dialog = "=2.8.4"
 semver = "=1.0.28"
 # Timed `gh` subprocess reads for update discovery (already in the lockfile through tauri).
 tokio = { version = "=1.54.1", features = ["process", "io-util", "time"] }
@@ -37,6 +41,10 @@ orchestrator-private-fs = { path = "../../../crates/orchestrator-private-fs" }
 # Only an updater-enabled build can have two installed instances racing for the installer.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tauri-plugin-single-instance = "=2.5.5"
+
+# Stops a daemon that holds the data directory when the user chooses Stop on quit.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Effective-permission write check and atomic Contents swap when the bundle is

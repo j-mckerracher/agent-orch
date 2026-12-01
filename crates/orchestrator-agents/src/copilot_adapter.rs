@@ -42,7 +42,9 @@ use crate::copilot_usage::read_usage;
 use crate::mcp_wiring::McpWiring;
 use crate::modes::ResolvedMode;
 use crate::routing::RoutableAdapter;
+use crate::task_session::TaskFlags;
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
+use orchestrator_runtime::process_tree::RunMarker;
 
 /// The wire id of this adapter family, as the daemon and the catalog name it.
 pub const COPILOT_AGENT: &str = "github-copilot";
@@ -77,7 +79,7 @@ pub(crate) async fn probe_version(
     limit: Duration,
 ) -> std::result::Result<String, String> {
     let mut supervisor = ChildSupervisor::launch(&LaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program: program.to_path_buf(),
         args: vec!["--version".to_owned()],
         working_dir: std::env::temp_dir(),
@@ -228,8 +230,12 @@ impl CopilotAdapter {
     /// and `git config` by rule. Full passes
     /// `--allow-all`, the user's per-task choice.
     ///
+    /// A worker that owns its pull request (`task`) swaps `git push` for the merge and
+    /// force-push rules, and those hold at Full too (DPES-1108).
+    ///
     /// `agent`, when given, adds its plugin dir and runs it as the workflow
     /// agent at every level.
+    #[allow(clippy::too_many_arguments)]
     pub fn task_args(
         objective: &str,
         usage_file: &Path,
@@ -238,6 +244,7 @@ impl CopilotAdapter {
         credit_cap: bool,
         agent: Option<&WorkflowAgent>,
         cli_guard: &CliGuardProjection,
+        task: TaskFlags,
     ) -> Vec<String> {
         let write_rule = format!("write({}/**)", path_text(worktree));
         let flags = match level {
@@ -264,7 +271,7 @@ impl CopilotAdapter {
                 ("--deny-tool", "memory"),
             ]),
             PermissionLevel::Auto => {
-                let mut flags = auto_flags(worktree, cli_guard);
+                let mut flags = auto_flags(worktree, cli_guard, task);
                 flags.extend(pairs(&[
                     ("--deny-tool", "shell(git remote)"),
                     ("--deny-tool", "shell(git credential)"),
@@ -274,6 +281,11 @@ impl CopilotAdapter {
             }
             PermissionLevel::Full => {
                 let mut flags = vec!["--allow-all".to_owned()];
+                if task.owns_pull_request {
+                    for rule in OWNER_SHELL_DENIALS {
+                        flags.extend(["--deny-tool".to_owned(), rule.to_owned()]);
+                    }
+                }
                 for cli in &cli_guard.denied_clis {
                     flags.extend(["--deny-tool".to_owned(), format!("shell({cli}:*)")]);
                 }
@@ -384,7 +396,7 @@ impl CopilotAdapter {
             return SignInRecord::refused(error.to_string());
         }
         let request = AgentLaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program,
             args,
             working_dir,
@@ -500,6 +512,7 @@ fn conversation_auto_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Ve
         ("--allow-tool", write_rule.as_str()),
         ("--deny-tool", "memory"),
         ("--deny-tool", "shell(git push)"),
+        ("--deny-tool", "shell(gh pr merge)"),
     ]));
     for cli in &cli_guard.denied_clis {
         args.push("--deny-tool".to_owned());
@@ -512,9 +525,21 @@ fn conversation_auto_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Ve
     args
 }
 
+/// What an owner of its pull request may not run: a merge, and a push that rewrites or deletes
+/// history. Copilot matches a `shell(...)` rule against the command's leading words, so a force
+/// flag placed after the remote, and `gh api` merges, cannot be named here; detection covers them.
+const OWNER_SHELL_DENIALS: [&str; 5] = [
+    "shell(gh pr merge)",
+    "shell(git push --force)",
+    "shell(git push -f)",
+    "shell(git push --mirror)",
+    "shell(git push --delete)",
+];
+
 /// The Auto flags for a task run. A task writes its result, so it gets no web access even at
 /// Auto: the URL deny is kept here, and the chat set ([`conversation_auto_flags`]) drops it.
-fn auto_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Vec<String> {
+/// A worker that owns its pull request may push, so it loses the `git push` denial.
+fn auto_flags(scratch: &Path, cli_guard: &CliGuardProjection, task: TaskFlags) -> Vec<String> {
     let write_rule = format!("write({}/**)", path_text(scratch));
     let mut args = vec!["--assisted-approval".to_owned()];
     args.extend(pairs(&[
@@ -522,8 +547,14 @@ fn auto_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Vec<String> {
         ("--allow-tool", write_rule.as_str()),
         ("--deny-tool", "url"),
         ("--deny-tool", "memory"),
-        ("--deny-tool", "shell(git push)"),
     ]));
+    if task.owns_pull_request {
+        for rule in OWNER_SHELL_DENIALS {
+            args.extend(["--deny-tool".to_owned(), rule.to_owned()]);
+        }
+    } else {
+        args.extend(pairs(&[("--deny-tool", "shell(git push)")]));
+    }
     for cli in &cli_guard.denied_clis {
         args.push("--deny-tool".to_owned());
         args.push(format!("shell({cli}:*)"));
@@ -588,6 +619,9 @@ struct CopilotHandle {
 impl AgentHandle for CopilotHandle {
     fn pid(&self) -> u32 {
         self.sup.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.sup.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

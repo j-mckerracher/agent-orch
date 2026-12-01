@@ -5,9 +5,10 @@
 //!
 //! [`AgentRuntime`] answers one conversation turn by launching an installed
 //! agent CLI (Codex, then Claude Code) through the same adapters tasks use.
-//! A message may choose GitHub Copilot (DPES-1105), and
-//! `AGENT_ORCH_CONVERSATION_AGENT` may name it as the default; the default order
-//! never reaches it. The agent is picked from the M7-09 catalog: it must be installed, signed in
+//! A message may choose GitHub Copilot (DPES-1105) or OMP, and
+//! `AGENT_ORCH_CONVERSATION_AGENT` may name Copilot as the default; the default
+//! order never reaches either. OMP runs in its `rpc-ui` mode and takes the turn's
+//! message over that channel, not argv. The agent is picked from the M7-09 catalog: it must be installed, signed in
 //! and launchable, and an optional configured model and effort must be offered
 //! by its catalog. A runtime that is missing or not launchable never receives
 //! a message; the turn fails closed with `runtime_unavailable`.
@@ -31,6 +32,7 @@
 //! [`ConversationRuntime::identity`] only reads the result.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -40,11 +42,13 @@ use std::time::{Duration, Instant};
 use orchestrator_agents::cli_compat::{CliHelp, CompatibilityError, Executable};
 use orchestrator_agents::copilot_adapter::parse_copilot_version;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
+use orchestrator_agents::omp::{build_argv as build_omp_argv, AUTO_V1_CONFIG_YAML};
 use orchestrator_agents::{
     is_web_tool, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentHandle,
-    AgentLaunchRequest, CatalogState, ClaudeCodeAdapter, CodexAdapter, CodexSessionProfile,
-    CopilotAdapter, CopilotRun, CopilotSignIn, McpWiring, SelectionReason, SignInState,
-    TurnOutcome, UsageReport, COPILOT_PINNED_VERSION, MCP_TOOLS,
+    AgentLaunchRequest, ApprovalDecision, CatalogState, ClaudeCodeAdapter, CodexAdapter,
+    CodexSessionProfile, CopilotAdapter, CopilotRun, CopilotSignIn, InteractiveAgentHandle,
+    McpWiring, OmpAdapter, OmpHandle, OmpLaunch, OmpMode, OmpSession, OmpSource, SelectionReason,
+    SignInState, TurnOutcome, UsageReport, COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
 use orchestrator_core::cli_permission::{CliGuardProjection, CliRole};
 use orchestrator_core::orchestrator_action::TASK_AGENTS;
@@ -71,6 +75,11 @@ const MCP_CONFIG_FLAG: &str = "--mcp-config";
 pub(crate) const CODEX: &str = "codex";
 pub(crate) const CLAUDE: &str = "claude-code";
 pub(crate) const GITHUB_COPILOT: &str = "github-copilot";
+pub(crate) const OMP: &str = "omp";
+/// The Auto config an OMP process reads, written into that process's own directory.
+const OMP_AUTO_CONFIG: &str = "auto-v1.yml";
+/// How long an OMP process may take to exit once its turn has ended, before it is cancelled.
+const OMP_CLOSE_GRACE: Duration = Duration::from_secs(10);
 
 /// Versions of the agent CLIs whose conversation output this runtime has been
 /// checked against. Compatibility is checked independently of this list.
@@ -225,12 +234,17 @@ fn valid_version(version: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '_' | '-'))
 }
 
-/// The version in `--version` output: `codex-cli 0.167.0` and
-/// `2.1.311 (Claude Code)` both yield the first token that starts with a digit.
+/// The version in `--version` output: `codex-cli 0.167.0`, `2.1.311 (Claude Code)` and `omp/19.4.0`
+/// each yield their first version token, a token that starts with a digit or follows a `name/`.
 fn parse_version(output: &str) -> Option<String> {
     output
         .split_whitespace()
-        .find(|token| token.starts_with(|c: char| c.is_ascii_digit()))
+        .find_map(|token| {
+            let version = token.rsplit_once('/').map_or(token, |(_, version)| version);
+            version
+                .starts_with(|c: char| c.is_ascii_digit())
+                .then_some(version)
+        })
         .filter(|token| valid_version(token))
         .map(str::to_owned)
 }
@@ -267,6 +281,9 @@ struct ConfiguredDefault {
     model: Option<String>,
     effort: Option<String>,
 }
+
+/// How long shutdown waits for cancelled turns to unregister before it sweeps their process trees.
+const TURN_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) struct AgentRuntime {
     exec: ExecutorConfig,
@@ -397,6 +414,13 @@ impl AgentRuntime {
     }
 
     fn program_of(&self, agent: &str) -> PathBuf {
+        if agent == OMP {
+            // The program the start of a turn checks against, so the two never disagree.
+            return self
+                .exec
+                .locate_agent(OMP)
+                .unwrap_or_else(|| PathBuf::from("omp"));
+        }
         let configured = match agent {
             CODEX => self.exec.codex_program.clone(),
             GITHUB_COPILOT => self.exec.copilot_program.clone(),
@@ -457,7 +481,11 @@ impl AgentRuntime {
         let Some(name) = defaults.default_agent.as_deref() else {
             return Ok(environment(vec![CODEX, CLAUDE]));
         };
-        let Some(agent) = super::canonical_agent_id(name).and_then(chat_agent) else {
+        // OMP is selectable only: a Settings default that names it is refused, as before.
+        let Some(agent) = super::canonical_agent_id(name)
+            .and_then(chat_agent)
+            .filter(|agent| *agent != OMP)
+        else {
             eprintln!(
                 "orchestrator-daemon: default agent {} in Settings is not a chat agent",
                 log_safe(name)
@@ -755,6 +783,8 @@ impl AgentRuntime {
                 CodexAdapter::new().with_program(program).detect().await
             } else if agent == GITHUB_COPILOT {
                 CopilotAdapter::new().with_program(program).detect().await
+            } else if agent == OMP {
+                OmpAdapter::with_program(program).detect().await
             } else {
                 ClaudeCodeAdapter::new()
                     .with_program(program)
@@ -777,8 +807,16 @@ impl ConversationRuntime for AgentRuntime {
     }
 
     fn shutdown(&self) {
-        self.closing.store(true, Ordering::Release);
+        self.closing.store(true, Ordering::SeqCst);
         self.sessions.retire_all(SESSION_SHUTDOWN_HANDOFF);
+        // Turns still running on detached threads were cancelled by the service. Wait briefly for
+        // them to unregister, so a turn that was starting has its record before the sweep reads it.
+        let deadline = Instant::now() + TURN_SHUTDOWN_WAIT;
+        while self.running.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // End the process trees of any turn that is still running, so none outlives the daemon.
+        orphans::reap(&self.config.agents);
         self.versions.wait_idle(VERSION_SHUTDOWN_GRACE);
     }
 
@@ -915,6 +953,11 @@ impl ConversationRuntime for AgentRuntime {
         }
         let mode = request.mode.clone().ok_or(RuntimeFailure::Unavailable)?;
         let slot = Slot::take(&self.running).ok_or(RuntimeFailure::Busy)?;
+        // Checked after the slot is taken: shutdown sets `closing`, then waits for slots to clear.
+        // A turn either holds a slot that shutdown waits for, or sees `closing` and is refused.
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(RuntimeFailure::Unavailable);
+        }
         // A turn that may keep its agent alive runs in the conversation's session. Any other turn,
         // or a session that cannot start, runs one-shot below.
         // A declined turn keeps its place and its request, and runs one-shot below.
@@ -971,12 +1014,31 @@ impl ConversationRuntime for AgentRuntime {
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
                 program: selected.program.clone(),
                 args,
                 working_dir,
             };
             (launch, Some(run), None)
+        } else if selected.agent == OMP {
+            // OMP keeps its session state and Auto config in the turn directory, which stays private
+            // even at Full; a Full turn's repo is only its working directory.
+            let dir = TurnDir::create(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
+            stage_omp_dir(&mode, dir.path()).map_err(|_| RuntimeFailure::Failed)?;
+            let args = omp_chat_argv(
+                selected.model.as_deref(),
+                selected.effort.as_deref(),
+                &mode,
+                dir.path(),
+            );
+            let working_dir = custom_dir.unwrap_or_else(|| dir.path().to_path_buf());
+            let launch = AgentLaunchRequest {
+                git_guard: orchestrator_runtime::GitGuard::None,
+                program: selected.program.clone(),
+                args,
+                working_dir,
+            };
+            (launch, None, Some(dir))
         } else {
             // A directory per turn, so a write one turn makes cannot be read by
             // the next. A Full turn with a repo or home working directory starts there instead.
@@ -997,7 +1059,7 @@ impl ConversationRuntime for AgentRuntime {
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
                 program: selected.program.clone(),
                 args,
                 working_dir,
@@ -1014,6 +1076,11 @@ impl ConversationRuntime for AgentRuntime {
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(4);
+        let message = if selected.agent == OMP {
+            with_denied_clis(prompt.joined(), mode.tier, &cli_guard)
+        } else {
+            String::new()
+        };
         let turn = Turn {
             agent: selected.agent,
             launch,
@@ -1026,6 +1093,7 @@ impl ConversationRuntime for AgentRuntime {
             _turn_dir: turn_dir,
             _mcp: mcp.map(|(server, _)| server),
             sign_in: self.exec.copilot_sign_in.clone(),
+            message,
             unverified: !self.verified(&request.identity),
         };
         let thread_sink = sink.clone();
@@ -1199,7 +1267,7 @@ pub(super) struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
     fn take(running: &Arc<AtomicUsize>) -> Option<Self> {
-        let taken = running.fetch_add(1, Ordering::AcqRel);
+        let taken = running.fetch_add(1, Ordering::SeqCst);
         if taken >= MAX_RUNNING_TURNS {
             running.fetch_sub(1, Ordering::AcqRel);
             return None;
@@ -1238,6 +1306,7 @@ fn chat_agent(name: &str) -> Option<&'static str> {
         CODEX => Some(CODEX),
         CLAUDE => Some(CLAUDE),
         GITHUB_COPILOT => Some(GITHUB_COPILOT),
+        OMP => Some(OMP),
         _ => None,
     }
 }
@@ -1289,23 +1358,7 @@ fn conversation_args(
 ) -> Option<Vec<String>> {
     let (model, effort) = (selected.model.as_deref(), selected.effort.as_deref());
     if selected.agent == CODEX {
-        let mut joined = prompt.joined();
-        if mode.tier == PermissionLevel::Auto && !cli_guard.denied_clis.is_empty() {
-            let list = cli_guard
-                .denied_clis
-                .iter()
-                .map(|cli| format!("`{cli}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let note = format!(
-                "\nThese CLIs are restricted by policy until the user grants them: {list}."
-            );
-            if let Some(at) = joined.find(INSTRUCTIONS_END) {
-                joined.insert_str(at, &note);
-            } else {
-                joined.push_str(&note);
-            }
-        }
+        let joined = with_denied_clis(prompt.joined(), mode.tier, cli_guard);
         CodexAdapter::args_for_conversation_mcp(mode, &joined, model, effort, mcp)
     } else {
         ClaudeCodeAdapter::args_for_conversation_mcp(
@@ -1359,6 +1412,7 @@ pub(super) async fn check_chat_provider(
                     config.copilot_credit_cap,
                     &CliGuardProjection::default(),
                 ),
+                OMP => Some(omp_chat_argv(None, None, &mode, Path::new("."))),
                 _ => None,
             };
             if let Some(args) = args {
@@ -1947,12 +2001,14 @@ struct Turn {
     agents: PathBuf,
     /// The Copilot run directory, held until the turn's handle drops.
     run: Option<CopilotRun>,
-    /// The Codex or Claude Code turn directory, held until the turn's handle drops.
+    /// The Codex, Claude Code or OMP turn directory, held until the turn's handle drops.
     _turn_dir: Option<TurnDir>,
     /// The read-only MCP server of this turn. Dropping it closes the port and drops the
     /// secret, whether the turn ends, is cancelled, times out or panics.
     _mcp: Option<McpTurnServer>,
     sign_in: Arc<CopilotSignIn>,
+    /// The message an OMP process takes over its RPC channel. Empty for the others, which take it in argv.
+    message: String,
     /// An unverified version whose output ends with no text fails the turn: a
     /// clean exit with no reply is not something the runtime can tell apart from
     /// an output shape it does not read (DPES-1106).
@@ -2378,17 +2434,84 @@ fn flush_thinking(co: &mut Coalescer, out: &dyn TurnOutput, open: &mut bool) {
     }
 }
 
+/// The process of a one-shot turn, whichever agent runs it. It derefs to the agent's handle, so the
+/// turn reads it the same way. An OMP process stays concrete, so its confirmations can be answered.
+enum OneShot {
+    Agent(Box<dyn AgentHandle>),
+    Omp(Box<OmpHandle>),
+}
+
+impl Deref for OneShot {
+    type Target = dyn AgentHandle;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Agent(handle) => &**handle,
+            Self::Omp(handle) => &**handle,
+        }
+    }
+}
+
+impl DerefMut for OneShot {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Agent(handle) => &mut **handle,
+            Self::Omp(handle) => &mut **handle,
+        }
+    }
+}
+
+impl OneShot {
+    /// Denies an approval the agent asked for, on the channel a session answers it on. Only an OMP
+    /// process takes such an answer, so any other process refuses it.
+    async fn deny(&mut self, approval_id: Uuid) -> Result<(), AgentError> {
+        match self {
+            Self::Omp(handle) => {
+                let denial = ApprovalDecision::Deny {
+                    reason: super::conversation_session::APPROVAL_DENIED.to_owned(),
+                };
+                handle.respond_approval(approval_id, denial).await
+            }
+            Self::Agent(_) => Err(AgentError::Protocol(
+                "this process takes no approval answer".to_owned(),
+            )),
+        }
+    }
+}
+
 async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
     if !turn.executable.matches(&turn.launch.program) {
         sink.fail(RuntimeFailure::RuntimeChanged);
         return;
     }
     let spawned = if turn.agent == CODEX {
-        CodexAdapter::new().spawn(turn.launch).await
+        CodexAdapter::new()
+            .spawn(turn.launch)
+            .await
+            .map(OneShot::Agent)
     } else if turn.agent == GITHUB_COPILOT {
-        spawn_copilot(turn.launch, turn.run).await
+        spawn_copilot(turn.launch, turn.run)
+            .await
+            .map(OneShot::Agent)
+    } else if turn.agent == OMP {
+        // Starting the process and sending it the prompt run within the turn's deadline, and stop when the
+        // turn is cancelled. The spawn's handle is dropped on either, which kills the process.
+        let started = tokio::select! {
+            started = tokio::time::timeout(turn.timeout, spawn_omp_turn(turn.launch, &turn.message)) => started,
+            () = wait_for_cancel(&turn.cancelled) => return,
+        };
+        match started {
+            Ok(spawned) => spawned.map(|handle| OneShot::Omp(Box::new(handle))),
+            Err(_) => {
+                sink.fail(RuntimeFailure::Timeout);
+                return;
+            }
+        }
     } else {
-        ClaudeCodeAdapter::new().spawn(turn.launch).await
+        ClaudeCodeAdapter::new()
+            .spawn(turn.launch)
+            .await
+            .map(OneShot::Agent)
     };
     // Declared before `handle` so the record is removed only after the handle
     // has dropped and the agent's process group is gone.
@@ -2410,35 +2533,56 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
             return;
         }
     };
-    _record = orphans::AgentRecord::register(&turn.agents, handle.pid());
+    _record =
+        orphans::AgentRecord::register(&turn.agents, handle.pid(), handle.run_marker().as_ref());
     let mut state = PumpState::new();
-    let ended = pump(
-        &mut *handle,
-        Run {
-            agent: turn.agent,
-            ends: Ends::AtExit,
-            timeout: turn.timeout,
-            cancelled: &turn.cancelled,
-            commands: &mut turn.cmd_rx,
-        },
-        sink,
-        &mut state,
-    )
-    .await;
+    let ended = loop {
+        let ended = pump(
+            &mut *handle,
+            Run {
+                agent: turn.agent,
+                // An OMP process stays up after its turn, so the turn ends at the agent's report and the
+                // process is closed after it, below.
+                ends: if turn.agent == OMP {
+                    Ends::AtTurnEnd
+                } else {
+                    Ends::AtExit
+                },
+                timeout: turn.timeout,
+                cancelled: &turn.cancelled,
+                commands: &mut turn.cmd_rx,
+            },
+            sink,
+            &mut state,
+        )
+        .await;
+        let Ended::Approval(approval_id) = ended else {
+            break ended;
+        };
+        // An OMP confirmation is denied on its channel, and the turn goes on, as a session's does. Any
+        // other approval, or a refused answer, ends the turn below.
+        if turn.agent != OMP || handle.deny(approval_id).await.is_err() {
+            break Ended::Approval(approval_id);
+        }
+    };
     // The turn ended as the pump says. A one-shot turn ends when its process does, so an
     // agent-reported end still waits for the exit before the turn is closed.
-    match ended {
+    let reported = match ended {
         Ended::Stopped => return,
-        // A one-shot turn never waits on an approval: the process is stopped instead.
+        // A one-shot turn never waits on an approval it cannot answer: the process is stopped instead.
         Ended::Approval(_) => {
             let _ = handle.cancel().await;
             drain(&mut *handle, sink, &mut state);
             sink.fail(RuntimeFailure::Failed);
             return;
         }
-        Ended::Exited | Ended::Turn(_) => {}
-    }
-    let exit = handle.wait().await;
+        Ended::Exited => None,
+        Ended::Turn(outcome) => Some(outcome),
+    };
+    let exit = match reported {
+        Some(outcome) if turn.agent == OMP => close_omp_turn(&mut *handle, outcome).await,
+        _ => handle.wait().await,
+    };
     drain(&mut *handle, sink, &mut state);
     if turn.agent == GITHUB_COPILOT {
         if let Ok(exit) = &exit {
@@ -2482,8 +2626,122 @@ pub(super) fn session_argv(
         // The app-server's argv is fixed by its protocol, so its session takes no flags. The
         // profile is the level's sandbox and approval policy, applied when the session starts.
         CODEX => CodexSessionProfile::for_level(mode.tier).map(|_| Vec::new()),
+        OMP => Some(omp_chat_argv(model, effort, mode, working_dir)),
         _ => None,
     }
+}
+
+/// The argv of one OMP chat process at `mode`, with its state kept in `dir`. The message is not in
+/// argv: OMP takes it over its RPC channel. `build_argv` reads neither the program nor where it came
+/// from, so neither is set here; the caller launches the program.
+fn omp_chat_argv(
+    model: Option<&str>,
+    effort: Option<&str>,
+    mode: &ResolvedMode,
+    dir: &Path,
+) -> Vec<String> {
+    build_omp_argv(&OmpLaunch {
+        program: PathBuf::new(),
+        source: OmpSource::Path,
+        model: model.map(str::to_owned),
+        thinking: effort.map(str::to_owned),
+        mode: OmpMode::RpcUi,
+        resolved_mode: mode.clone(),
+        session: Some(OmpSession {
+            session_dir: dir.to_path_buf(),
+            resume_session_id: None,
+        }),
+        auto_config_path: (mode.tier == PermissionLevel::Auto).then(|| dir.join(OMP_AUTO_CONFIG)),
+        append_system_prompt: None,
+    })
+}
+
+/// Writes the Auto config into an OMP process's own directory, where the Auto argv names it. Other
+/// levels name no config and write nothing.
+pub(super) fn stage_omp_dir(mode: &ResolvedMode, dir: &Path) -> std::io::Result<()> {
+    if mode.tier == PermissionLevel::Auto {
+        std::fs::write(dir.join(OMP_AUTO_CONFIG), AUTO_V1_CONFIG_YAML)?;
+    }
+    Ok(())
+}
+
+/// Starts an OMP chat process and sends it the turn's message, which OMP reads from its RPC channel.
+/// The caller bounds this with the turn's deadline: dropping the handle kills the process.
+async fn spawn_omp_turn(
+    launch: AgentLaunchRequest,
+    message: &str,
+) -> Result<OmpHandle, AgentError> {
+    let mut handle = OmpAdapter::with_program(launch.program.clone())
+        .spawn_interactive(launch)
+        .await?;
+    handle.send_turn(message).await?;
+    Ok(handle)
+}
+
+/// Waits for an OMP process to exit after its turn. A process still running after the grace period is
+/// cancelled, and the turn keeps the outcome it reported.
+async fn close_omp_turn(
+    handle: &mut dyn AgentHandle,
+    outcome: TurnOutcome,
+) -> Result<AgentExit, AgentError> {
+    if let Ok(exit) = tokio::time::timeout(OMP_CLOSE_GRACE, handle.wait()).await {
+        return exit;
+    }
+    let _ = handle.cancel().await;
+    let _ = tokio::time::timeout(OMP_CLOSE_GRACE, handle.wait()).await;
+    Ok(omp_exit_after_grace(outcome))
+}
+
+/// The exit of an OMP process that outlived its grace period. It follows the outcome the turn reported,
+/// as the adapter's own exit does, so a failed or interrupted reply is never recorded as completed.
+fn omp_exit_after_grace(outcome: TurnOutcome) -> AgentExit {
+    match outcome {
+        TurnOutcome::Success => AgentExit::Completed {
+            code: None,
+            last_message: None,
+        },
+        TurnOutcome::Failure => AgentExit::Failed {
+            code: None,
+            reason: Some("turn ended with failure".to_owned()),
+        },
+        TurnOutcome::Interrupted => AgentExit::Failed {
+            code: None,
+            reason: Some("turn interrupted".to_owned()),
+        },
+    }
+}
+
+/// Resolves once the turn is cancelled. The flag is polled as the pump polls it.
+async fn wait_for_cancel(cancelled: &AtomicBool) {
+    while !cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Names the CLIs policy holds back until the user grants them, inside the instructions. Only Auto
+/// names them, and only when the policy lists some. Codex and OMP get this note, since neither argv
+/// can deny a CLI.
+pub(super) fn with_denied_clis(
+    joined: String,
+    tier: PermissionLevel,
+    cli_guard: &CliGuardProjection,
+) -> String {
+    if tier != PermissionLevel::Auto || cli_guard.denied_clis.is_empty() {
+        return joined;
+    }
+    let list = cli_guard
+        .denied_clis
+        .iter()
+        .map(|cli| format!("`{cli}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let note = format!("\nThese CLIs are restricted by policy until the user grants them: {list}.");
+    let mut joined = joined;
+    match joined.find(INSTRUCTIONS_END) {
+        Some(at) => joined.insert_str(at, &note),
+        None => joined.push_str(&note),
+    }
+    joined
 }
 
 /// Closes a session turn that the agent did not complete, with the code a one-shot turn gives:
@@ -2964,6 +3222,173 @@ mod tests {
         assert_eq!(parse_version(&format!("x 1{}", "0".repeat(80))), None);
     }
 
+    fn omp_level(level: PermissionLevel) -> ResolvedMode {
+        modes::resolve("omp", &ModeRequest::Legacy(level)).expect("omp level")
+    }
+
+    #[test]
+    fn omp_version_banner_yields_its_version_token() {
+        assert_eq!(parse_version("omp/19.4.0\n").as_deref(), Some("19.4.0"));
+        assert_eq!(
+            parse_version("omp/19.4.0 (bundled)\n").as_deref(),
+            Some("19.4.0")
+        );
+    }
+
+    #[test]
+    fn omp_is_a_chat_agent_and_pi_is_not() {
+        assert_eq!(chat_agent("omp"), Some(OMP));
+        assert_eq!(chat_agent("pi"), None);
+    }
+
+    #[test]
+    fn each_omp_level_maps_to_its_approval_mode_and_only_auto_names_a_config() {
+        let dir = Path::new("/scratch/session-1");
+        let state = dir.to_string_lossy().into_owned();
+        let config = dir.join(OMP_AUTO_CONFIG).to_string_lossy().into_owned();
+        let argv = |level| omp_chat_argv(None, None, &omp_level(level), dir);
+        assert_eq!(
+            argv(PermissionLevel::Restricted),
+            [
+                "--mode",
+                "rpc-ui",
+                "--approval-mode",
+                "always-ask",
+                "--tools",
+                "read,grep,find",
+                "--session-dir",
+                state.as_str(),
+            ]
+        );
+        assert_eq!(
+            argv(PermissionLevel::Extended),
+            [
+                "--mode",
+                "rpc-ui",
+                "--approval-mode",
+                "write",
+                "--session-dir",
+                state.as_str(),
+            ]
+        );
+        assert_eq!(
+            argv(PermissionLevel::Auto),
+            [
+                "--mode",
+                "rpc-ui",
+                "--approval-mode",
+                "write",
+                "--config",
+                config.as_str(),
+                "--session-dir",
+                state.as_str(),
+            ]
+        );
+        assert_eq!(
+            argv(PermissionLevel::Full),
+            [
+                "--mode",
+                "rpc-ui",
+                "--approval-mode",
+                "yolo",
+                "--session-dir",
+                state.as_str(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_omp_plan_turn_passes_its_plan_flag_model_and_thinking_level() {
+        let chosen = BTreeMap::from([
+            ("permission".to_owned(), "auto".to_owned()),
+            ("work".to_owned(), "plan".to_owned()),
+        ]);
+        let mode = modes::resolve("omp", &ModeRequest::Chosen(chosen)).expect("omp auto plan");
+        let dir = Path::new("/scratch/session-1");
+        let argv = omp_chat_argv(
+            Some("anthropic/claude-sonnet-4-5"),
+            Some("medium"),
+            &mode,
+            dir,
+        );
+        let config = dir.join(OMP_AUTO_CONFIG).to_string_lossy().into_owned();
+        let state = dir.to_string_lossy().into_owned();
+        assert_eq!(
+            argv,
+            [
+                "--mode",
+                "rpc-ui",
+                "--approval-mode",
+                "write",
+                "--config",
+                config.as_str(),
+                "--plan",
+                "--model",
+                "anthropic/claude-sonnet-4-5",
+                "--thinking",
+                "medium",
+                "--session-dir",
+                state.as_str(),
+            ]
+        );
+    }
+
+    #[test]
+    fn stage_omp_dir_writes_the_auto_config_only_for_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_omp_dir(&omp_level(PermissionLevel::Restricted), dir.path()).unwrap();
+        assert!(!dir.path().join(OMP_AUTO_CONFIG).exists());
+        stage_omp_dir(&omp_level(PermissionLevel::Auto), dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(OMP_AUTO_CONFIG)).unwrap(),
+            AUTO_V1_CONFIG_YAML
+        );
+    }
+
+    #[test]
+    fn an_omp_exit_past_its_grace_keeps_the_outcome_its_turn_reported() {
+        assert!(matches!(
+            omp_exit_after_grace(TurnOutcome::Success),
+            AgentExit::Completed { .. }
+        ));
+        assert!(matches!(
+            omp_exit_after_grace(TurnOutcome::Failure),
+            AgentExit::Failed { .. }
+        ));
+        assert!(matches!(
+            omp_exit_after_grace(TurnOutcome::Interrupted),
+            AgentExit::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn denied_clis_are_noted_inside_the_instructions_only_at_auto() {
+        let guard = CliGuardProjection {
+            denied_clis: vec!["gh".into()],
+            allowed_clis: Vec::new(),
+        };
+        let joined = format!("instructions{INSTRUCTIONS_END}message");
+        let noted = format!(
+            "instructions\nThese CLIs are restricted by policy until the user grants them: `gh`.{INSTRUCTIONS_END}message"
+        );
+        assert_eq!(
+            with_denied_clis(joined.clone(), PermissionLevel::Auto, &guard),
+            noted
+        );
+        assert_eq!(
+            with_denied_clis(joined.clone(), PermissionLevel::Restricted, &guard),
+            joined
+        );
+        assert_eq!(
+            with_denied_clis(
+                joined.clone(),
+                PermissionLevel::Auto,
+                &CliGuardProjection::default()
+            ),
+            joined
+        );
+    }
+
     #[test]
     fn pins_accept_known_agents_with_a_plain_version_only() {
         let pins = parse_pins("codex@0.168.0, claude-code@3.0.0-rc1,pi@1.0.0,codex@,codex@x1,junk");
@@ -3026,6 +3451,9 @@ mod tests {
     impl AgentHandle for Script {
         fn pid(&self) -> u32 {
             0
+        }
+        fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+            None
         }
         fn try_exited(&self) -> std::io::Result<bool> {
             Ok(self.events.is_empty())
@@ -3799,6 +4227,48 @@ except the user's preferences listed there",
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_settings_default_of_omp_stays_unavailable_because_omp_is_never_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path());
+        set_default_agent(&store, OMP);
+        let runtime = settings_runtime(dir.path(), store.clone());
+        assert!(matches!(
+            runtime.select_configured(),
+            Outcome::Decided(Selection::Missing(RuntimeFailure::Unavailable))
+        ));
+    }
+
+    #[test]
+    fn an_environment_agent_of_omp_is_refused_because_omp_is_never_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ConversationConfig::for_data_dir(dir.path());
+        config.agent = Some(OMP.to_owned());
+        config.model = None;
+        config.effort = None;
+        let runtime = AgentRuntime::new(
+            ExecutorConfig::for_data_dir(dir.path()),
+            Arc::default(),
+            config,
+            store_in(dir.path()),
+        );
+        assert!(matches!(
+            runtime.select_configured(),
+            Outcome::Decided(Selection::Missing(RuntimeFailure::Unavailable))
+        ));
+    }
+
+    #[test]
+    fn an_unset_default_tries_codex_then_claude_and_never_omp() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = settings_runtime(dir.path(), store_in(dir.path()));
+        let agents = runtime
+            .configured_default()
+            .ok()
+            .map(|default| default.agents);
+        assert_eq!(agents, Some(vec![CODEX, CLAUDE]));
     }
 
     #[test]

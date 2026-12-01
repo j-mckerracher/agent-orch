@@ -1212,8 +1212,12 @@ impl ConversationService {
         self.runtime.prepare(choice)
     }
 
-    /// See [`ConversationRuntime::shutdown`].
+    /// See [`ConversationRuntime::shutdown`]. Every running turn is cancelled first, so its
+    /// agent is ended before the runtime sweeps what it started.
     pub(crate) fn shutdown(&self) {
+        for control in self.shared.controls().values() {
+            control.cancel();
+        }
         self.runtime.shutdown();
     }
 

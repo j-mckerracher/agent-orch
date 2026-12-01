@@ -16,6 +16,7 @@ use crate::contract::{
 };
 use crate::routing::RoutableAdapter;
 use crate::usage::UsageReport;
+use orchestrator_runtime::process_tree::RunMarker;
 
 /// Parent variables Codex needs beyond the baseline allowlist.
 const PROVIDER_ENV: &[&str] = &[
@@ -123,6 +124,9 @@ struct CodexHandle {
 impl AgentHandle for CodexHandle {
     fn pid(&self) -> u32 {
         self.sup.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.sup.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

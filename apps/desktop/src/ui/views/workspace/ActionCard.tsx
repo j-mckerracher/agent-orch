@@ -14,8 +14,10 @@ import {
   openTaskId,
   openWorkstreamId,
   overrideLines,
+  projectFolderField,
   requestErrorText,
   viewOf,
+  type ProjectFolders,
   type WorkstreamNames,
 } from "./actionCardModel";
 import "./ActionCard.css";
@@ -24,6 +26,8 @@ export interface ActionCardProps {
   proposal: ActionProposal;
   parent: ActionProposal | null;
   names: WorkstreamNames;
+  /** Each project's full folder by its code; empty when the daemon sends no codes. */
+  projectFolders: ProjectFolders;
   /** The workstream this conversation belongs to; null for Global. */
   scope: string | null;
   /** Where a task's page is, or null while the app has not listed that task. A project id is needed, and the card holds none. */
@@ -49,6 +53,7 @@ export function ActionCard({
   proposal,
   parent,
   names,
+  projectFolders,
   scope,
   taskRoute,
   live,
@@ -81,6 +86,8 @@ export function ActionCard({
   const approvedBy = approvedByText(proposal);
   const onItsOwn = doneOnItsOwnText(proposal);
   const fields = fieldsOf(proposal, names, parent);
+  const folder = projectFolderField(proposal, projectFolders);
+  const detailFields = folder === null ? fields : [...fields, folder];
   // "Nothing runs until you approve." is the card's resting message; every other message says why something is off or what happened.
   const restingMessage = view.state === "pending" && view.message.tone === "info";
   const messageNotice = (
@@ -108,6 +115,7 @@ export function ActionCard({
       ref={articleRef}
       tabIndex={-1}
       className="ws-action-card"
+      data-proposal-id={proposal.id}
       aria-live="off"
       aria-labelledby={headingId}
       aria-describedby={pillId}
@@ -128,6 +136,7 @@ export function ActionCard({
         ))}
       </dl>
       {!restingMessage && messageNotice}
+      {view.detail !== null && <p className="ws-action-detail">{view.detail}</p>}
       {notice !== null && <Notice tone="info">{notice}</Notice>}
       {error !== null && (
         <Notice tone="bad" role="alert">
@@ -174,7 +183,7 @@ export function ActionCard({
       )}
       <Disclosure summary="Details" className="ws-action-details">
         <dl className="ws-action-fields">
-          {fields.map((item) => (
+          {detailFields.map((item) => (
             <div key={item.label} className="ws-action-field">
               <dt>{item.label}</dt>
               <dd>

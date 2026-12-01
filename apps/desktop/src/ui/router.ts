@@ -4,6 +4,9 @@
  *
  * The review view (`#/review`) opens one candidate with `?task=<id>` and can start filtered to one project with
  * `?project=<id>`. The old project-scoped form `#/project/<id>/review/<task>` is read as that route.
+ *
+ * The workspace view (`#/workspace`) can open with `?proposal=<id>` to bring one approval card into view. Other views
+ * ignore it.
  */
 import { Store } from "../daemon/store";
 
@@ -29,7 +32,7 @@ const isGlobalView = (segment: string | undefined): segment is GlobalView =>
   GLOBAL_VIEWS.includes(segment as GlobalView);
 
 export type Route =
-  | { name: "global"; view: GlobalView; workstreamId?: string; taskId?: string; projectId?: string; settingsPage?: string }
+  | { name: "global"; view: GlobalView; workstreamId?: string; taskId?: string; projectId?: string; settingsPage?: string; proposalId?: string }
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "tasks"; projectId: string; filter: TaskFilter }
@@ -46,11 +49,12 @@ export const DEFAULT_ROUTE: Route = { name: "global", view: "workspace" };
 export function formatRoute(route: Route): string {
   switch (route.name) {
     case "global":
-      // The selected workstream, task and settings page are only meaningful on their own views (DPES-1105, DPES-1044).
+      // The selected workstream, task, settings page and proposal are only meaningful on their own views (DPES-1105, DPES-1044).
       if (route.workstreamId !== undefined && route.view === "workstreams") return `#/workstreams?workstream=${enc(route.workstreamId)}`;
       if (route.taskId !== undefined && (route.view === "agents" || route.view === "review")) return `#/${route.view}?task=${enc(route.taskId)}`;
       if (route.view === "review" && route.projectId !== undefined) return `#/review?project=${enc(route.projectId)}`;
       if (route.settingsPage !== undefined && route.view === "settings") return `#/settings?page=${enc(route.settingsPage)}`;
+      if (route.proposalId !== undefined && route.view === "workspace") return `#/workspace?proposal=${enc(route.proposalId)}`;
       return `#/${route.view}`;
     case "projects":
       return "#/projects";
@@ -89,6 +93,8 @@ export function parseRoute(hash: string): Route {
     }
     const workstreamId = parts[0] === "workstreams" ? params.get("workstream") : null;
     if (workstreamId) return { name: "global", view: parts[0], workstreamId };
+    const proposalId = parts[0] === "workspace" ? params.get("proposal") : null;
+    if (proposalId) return { name: "global", view: parts[0], proposalId };
     const taskId = parts[0] === "agents" ? params.get("task") : null;
     if (taskId) return { name: "global", view: parts[0], taskId };
     // A bare `#/settings` (an old link) opens the first page.

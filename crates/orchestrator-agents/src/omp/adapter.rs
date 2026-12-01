@@ -32,6 +32,7 @@ use crate::omp::{OmpMode, REQUIRED_PROTOCOL_VERSION};
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::{input_summary, result_summary};
 use crate::usage::UsageReport;
+use orchestrator_runtime::process_tree::RunMarker;
 
 const STARTUP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -674,6 +675,9 @@ impl OmpHandle {
 impl AgentHandle for OmpHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

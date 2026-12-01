@@ -48,7 +48,7 @@ fn launch_request<P: Provider>(provider: &P, dir: &Path) -> AgentLaunchRequest {
         program: provider.program(),
         args: Vec::new(),
         working_dir: dir.to_path_buf(),
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
     }
 }
 
@@ -498,7 +498,7 @@ pub async fn missing_program_is_a_launch_error<P: Provider>(provider: &P) {
         program: dir.path().join("no-such-agent"),
         args: Vec::new(),
         working_dir: dir.path().to_path_buf(),
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
     };
     assert!(matches!(
         provider.launch(request).await,

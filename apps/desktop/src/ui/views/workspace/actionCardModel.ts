@@ -4,7 +4,7 @@
  * guesses an outcome.
  */
 import { APPROVER_REQUIRED_NOTICE, presentError, type DaemonError } from "../../../daemon/errors";
-import type { ActionProposal } from "../../../sources/surfaces/types";
+import type { ActionProposal, QuestionItem } from "../../../sources/surfaces/types";
 import { parseInstant } from "../../../sources/surfaces/instant";
 import type { Tone } from "../../theme";
 import { formatHoldDay } from "../review/holdDates";
@@ -154,7 +154,8 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     invalid: "The request is outside this conversation, or the note is not valid. Nothing was reported.",
   },
   "project.register": {
-    invalid: "The folder is not a git repository, or it is already a project. Nothing was added.",
+    invalid:
+      "The folder is not a Git repository with a working tree (a bare repository cannot be a project), or it is already a project. Nothing was added.",
     conflict: "A project with this folder is registered already. Nothing was added.",
   },
   "task.archive": {
@@ -188,6 +189,8 @@ const DENIAL_TEXT: Readonly<Record<string, string>> = {
   shared_preferences_read_only:
     "Shared preferences are read-only here. Report it to the global conversation, or set it in Settings.",
   no_local_preferences_here: "The global conversation has no local preferences. Use a shared preference instead.",
+  project_unavailable:
+    "The project's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
 };
 
 const DENIAL_FALLBACK = "The app refused this task. Nothing was created.";
@@ -261,6 +264,8 @@ export interface CardView {
   state: CardState;
   pill: { tone: Tone; text: string };
   message: { tone: Tone; text: string };
+  /** The daemon's reason for a failure, shown apart from the summary. Null when the card did not fail or the daemon sent none. */
+  detail: string | null;
   approve: Control;
   reject: Control;
 }
@@ -399,6 +404,38 @@ export function actionPhrase(p: ActionProposal, names: WorkstreamNames): string 
   const heading = headingOf(p.kind, p.params);
   if (heading === null) return `action ${p.kind}`;
   return `${heading.toLowerCase()} ${subjectOf(p, names)}`.trim();
+}
+
+/** The heading and subject that name a proposal's card. The row title and the Ask about this draft both read them, so they agree. */
+export function proposalHeadline(p: ActionProposal, names: WorkstreamNames): { heading: string; subject: string; phrase: string } {
+  const heading = cardTitle(p.kind, p.params).replace(/^Proposed: /, "");
+  const phrase = actionPhrase(p, names);
+  return { heading, subject: phrase.slice(heading.length).trim(), phrase };
+}
+
+/**
+ * The opening of an Ask about this draft for a proposal. It quotes the card so the agent knows which one is meant. The
+ * state word tells the agent whether the card is still waiting for a decision.
+ */
+export function discussDraft(p: ActionProposal, names: WorkstreamNames): string {
+  const { heading, subject } = proposalHeadline(p, names);
+  const label = subject === "" ? heading : `${heading}: ${subject}`;
+  const state = stateOf(p);
+  const card = state === "unknown" ? "card" : `${state} card`;
+  return `About your ${card} "${label}" (proposal ${p.id}): `;
+}
+
+const QUOTED_QUESTION_CHARS = 120;
+
+/**
+ * The opening of an Ask about this draft for a question. The quote is one line, so a question with line breaks cannot
+ * split the draft, and it is cut to the length Review shows for a proposal's work.
+ */
+export function questionDraft(q: QuestionItem): string {
+  const line = q.question.trim().replace(/\s+/g, " ");
+  const chars = Array.from(line);
+  const quoted = chars.length <= QUOTED_QUESTION_CHARS ? line : `${chars.slice(0, QUOTED_QUESTION_CHARS - 1).join("").trimEnd()}…`;
+  return `About your question "${quoted}" (question ${q.id}): `;
 }
 
 /**
@@ -639,6 +676,19 @@ export function failureText(p: ActionProposal): string {
   return code === null ? "The action failed." : `The action failed (${code}).`;
 }
 
+/** Each project's full folder by its `p-xxxxxxxx` code. Only rows that carry a code are listed, so an older daemon gives none. */
+export type ProjectFolders = ReadonlyMap<string, string>;
+
+export function projectFoldersOf(rows: readonly { id: string; code?: string }[]): ProjectFolders {
+  return new Map(rows.flatMap((row) => (row.code ? [[row.code, row.id] as const] : [])));
+}
+
+/** The full folder of the project a proposal names, shown in its Details. Null when no row carries that project's code. */
+export function projectFolderField(p: ActionProposal, folders: ProjectFolders): Field | null {
+  const folder = folders.get(text(p.params.project));
+  return folder === undefined ? null : { label: "Project folder", value: folder };
+}
+
 /** A short grant id is enough to tell two apart; the full id is never shown. */
 const GRANT_LABEL_CHARS = 10;
 
@@ -823,6 +873,7 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
     state: "pending",
     pill: { tone: "info", text: "Pending approval" },
     message: { tone: approveBlock === null ? "info" : "warn", text: (approveBlock ?? "Nothing runs until you approve.") + webNote },
+    detail: null,
     approve: { enabled: approveBlock === null, reason: approveBlock },
     reject: { enabled: rejectEnabled, reason: rejectEnabled ? null : approveBlock },
   };
@@ -830,7 +881,7 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
 
 function closedView(state: CardState, pill: CardView["pill"], message: CardView["message"]): CardView {
   const off: Control = { enabled: false, reason: null };
-  return { state, pill, message, approve: off, reject: off };
+  return { state, pill, message, detail: null, approve: off, reject: off };
 }
 
 /** What the card shows for a proposal: the pill, the message, and whether each decision is on. */
@@ -859,11 +910,13 @@ export function viewOf(p: ActionProposal, parent: ActionProposal | null, ctx: Vi
       );
     case "rejected":
       return closedView(state, { tone: "neutral", text: "Rejected" }, { tone: "neutral", text: "You rejected this. Nothing was changed." });
-    case "failed":
+    case "failed": {
       // A denial is the app's refusal, not a fault: a warning, and nothing for the user to retry or approve.
-      return isDenied(p)
+      const view = isDenied(p)
         ? closedView(state, { tone: "warn", text: "Denied" }, { tone: "warn", text: failureText(p) })
         : closedView(state, { tone: "bad", text: "Failed" }, { tone: "bad", text: failureText(p) });
+      return { ...view, detail: p.errorDetail ?? null };
+    }
     case "superseded":
       return closedView(
         state,

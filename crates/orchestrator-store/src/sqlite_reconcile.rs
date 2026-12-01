@@ -45,9 +45,23 @@ impl SqliteStore {
         session_id: &str,
         identity: &ProcessIdentity,
     ) -> Result<(), StoreError> {
+        self.record_session_identity_with_marker(task_id, session_id, identity, None)
+    }
+
+    /// Records a launch-time identity together with the run marker its processes
+    /// carry. The marker is part of the recorded identity, so a repeat must match
+    /// both and a conflict fails without overwriting.
+    pub fn record_session_identity_with_marker(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        identity: &ProcessIdentity,
+        run_marker: Option<&str>,
+    ) -> Result<(), StoreError> {
         let task_id = task_id.to_owned();
         let session_id = session_id.to_owned();
         let identity = *identity;
+        let run_marker = run_marker.map(str::to_owned);
         if identity.pid == 0 || identity.process_group == Some(0) {
             return Err(invalid_identity("PID and process group must be nonzero"));
         }
@@ -74,7 +88,7 @@ impl SqliteStore {
             }
 
             let existing = sqlx::query(
-                "SELECT pid, process_group, start_time_micros, platform \
+                "SELECT pid, process_group, start_time_micros, platform, run_marker \
                  FROM session_process_identities WHERE task_id = ? AND session_id = ?",
             )
             .bind(&task_id)
@@ -82,7 +96,8 @@ impl SqliteStore {
             .fetch_optional(&mut *transaction)
             .await?;
             if let Some(row) = existing {
-                if decode_identity(row)? == identity {
+                let stored_marker: Option<String> = row.try_get("run_marker")?;
+                if decode_identity(row)? == identity && stored_marker == run_marker {
                     transaction.commit().await?;
                     return Ok(());
                 }
@@ -91,8 +106,8 @@ impl SqliteStore {
 
             sqlx::query(
                 "INSERT INTO session_process_identities \
-                 (task_id, session_id, pid, process_group, start_time_micros, platform) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                 (task_id, session_id, pid, process_group, start_time_micros, platform, run_marker) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&task_id)
             .bind(&session_id)
@@ -100,6 +115,7 @@ impl SqliteStore {
             .bind(identity.process_group.map(i64::from))
             .bind(start_time_micros)
             .bind(platform)
+            .bind(run_marker)
             .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;
@@ -113,18 +129,84 @@ impl SqliteStore {
         task_id: &str,
         session_id: &str,
     ) -> Result<Option<ProcessIdentity>, StoreError> {
+        Ok(self
+            .session_process(task_id, session_id)?
+            .map(|(identity, _)| identity))
+    }
+
+    /// Loads a session identity with its run marker. The marker is `None` for an
+    /// identity recorded before markers existed.
+    pub fn session_process(
+        &self,
+        task_id: &str,
+        session_id: &str,
+    ) -> Result<Option<(ProcessIdentity, Option<String>)>, StoreError> {
         let task_id = task_id.to_owned();
         let session_id = session_id.to_owned();
         self.call(move |pool| async move {
             let row = sqlx::query(
-                "SELECT pid, process_group, start_time_micros, platform \
+                "SELECT pid, process_group, start_time_micros, platform, run_marker \
                  FROM session_process_identities WHERE task_id = ? AND session_id = ?",
             )
             .bind(task_id)
             .bind(session_id)
             .fetch_optional(&pool)
             .await?;
-            row.map(decode_identity).transpose()
+            row.map(|row| -> Result<_, StoreError> {
+                let run_marker: Option<String> = row.try_get("run_marker")?;
+                Ok((decode_identity(row)?, run_marker))
+            })
+            .transpose()
+        })
+    }
+
+    /// Records the run marker of a verification about to start for `task_id`. A later record replaces it.
+    pub fn record_verification_marker(
+        &self,
+        task_id: &str,
+        run_marker: &str,
+    ) -> Result<(), StoreError> {
+        let task_id = task_id.to_owned();
+        let run_marker = run_marker.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query(
+                "INSERT OR REPLACE INTO verification_run_markers (task_id, run_marker) VALUES (?, ?)",
+            )
+            .bind(task_id)
+            .bind(run_marker)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Clears the marker of `task_id`'s verification once its processes are swept.
+    pub fn clear_verification_marker(&self, task_id: &str) -> Result<(), StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query("DELETE FROM verification_run_markers WHERE task_id = ?")
+                .bind(task_id)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+    }
+
+    /// Returns and clears every verification marker. Called once at startup, before any verification
+    /// of this process exists: the markers belong to runs that a stopped daemon left in flight.
+    pub fn take_verification_run_markers(&self) -> Result<Vec<String>, StoreError> {
+        self.call(|pool| async move {
+            let mut transaction = pool.begin().await?;
+            let markers = sqlx::query_scalar::<_, String>(
+                "SELECT run_marker FROM verification_run_markers ORDER BY task_id",
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            sqlx::query("DELETE FROM verification_run_markers")
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+            Ok(markers)
         })
     }
 }

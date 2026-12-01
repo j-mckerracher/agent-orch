@@ -307,6 +307,21 @@ impl GitHub for FakeGitHub {
         Ok(found.map(|(_, number)| number))
     }
 
+    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError> {
+        let state = self.lock();
+        Ok(state
+            .pulls
+            .iter()
+            .filter(|((r, number), view)| {
+                r == repo
+                    && view.head_sha == sha
+                    && view.state == PrState::Open
+                    && !state.cross_repository.contains(&(r.clone(), *number))
+            })
+            .map(|((_, number), _)| *number)
+            .max())
+    }
+
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {
         let mut state = self.lock();
         state.calls.push(Call::View {

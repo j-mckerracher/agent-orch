@@ -242,7 +242,7 @@ pub(super) fn with_project_merge_methods(store: &SqliteStore, block: ActionBlock
 /// The mode a project lands by and the merge method it allows, as submit resolves them: the
 /// project's saved row in full, else the machine default's mode with the default method. A
 /// store that cannot be read is an error, so nothing is assumed.
-pub(super) fn landing_of(
+pub(crate) fn landing_of(
     store: &SqliteStore,
     project_id: &str,
 ) -> Result<(ProjectMode, MergeMethod), StoreError> {

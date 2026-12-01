@@ -120,7 +120,8 @@ impl Fixture {
             copilot_credit_cap: false,
             // Never probe a real copilot from a test: a missing path is a fact.
             copilot_program: Some(self.root.path().join("no-such-copilot")),
-            omp_program: None,
+            // Never probe a real omp from a test: a missing path is a fact.
+            omp_program: Some(self.root.path().join("no-such-omp")),
             treehouse_program: test_treehouse_program(),
             copilot_sign_in: Default::default(),
             compatibility: Default::default(),
@@ -1902,6 +1903,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             None,
             channel,
             &CliGuardProjection::default(),
+            task_session::TaskFlags::default(),
         )
         .map(|(_, args)| args)
     };
@@ -1956,7 +1958,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
 }
 
 /// The git guard reaches a task below Full only. Full is unrestricted, and chat's launch sets
-/// `git_guard: false` where it builds its request.
+/// `git_guard: orchestrator_runtime::GitGuard::None` where it builds its request.
 #[test]
 fn the_git_guard_is_for_tasks_below_full_only() {
     let job = |permission| Job {
@@ -1970,6 +1972,7 @@ fn the_git_guard_is_for_tasks_below_full_only() {
         permission,
         worktree: PathBuf::from("."),
         in_place: false,
+        owns_pull_request: false,
         base_commit: String::new(),
         slot: None,
         status_dir: PathBuf::new(),
@@ -1982,9 +1985,70 @@ fn the_git_guard_is_for_tasks_below_full_only() {
         PermissionLevel::Extended,
         PermissionLevel::Auto,
     ] {
-        assert!(job(permission).git_guard(), "{permission:?}");
+        assert_eq!(
+            job(permission).git_guard(),
+            orchestrator_git::GitGuard::Local,
+            "{permission:?}"
+        );
     }
-    assert!(!job(PermissionLevel::Full).git_guard());
+    assert_eq!(
+        job(PermissionLevel::Full).git_guard(),
+        orchestrator_git::GitGuard::None
+    );
+}
+
+/// An owner is allowed `gh` for its pull request, and keeps every other guarded CLI denied.
+#[test]
+fn an_owner_is_allowed_gh_and_keeps_the_other_guarded_clis_denied() {
+    let guard = CliGuardProjection {
+        denied_clis: vec!["gh".to_owned(), "kubectl".to_owned()],
+        allowed_clis: Vec::new(),
+    };
+    let owned = allow_gh_to_owner(guard);
+    assert_eq!(owned.denied_clis, ["kubectl"]);
+    assert_eq!(owned.allowed_clis, ["gh"]);
+}
+
+/// A grant that already allows `gh` lists it once for an owner.
+#[test]
+fn an_owner_granted_gh_lists_it_once() {
+    let guard = CliGuardProjection {
+        denied_clis: Vec::new(),
+        allowed_clis: vec!["gh".to_owned()],
+    };
+    assert_eq!(allow_gh_to_owner(guard).allowed_clis, ["gh"]);
+}
+
+/// An owner of its pull request pushes through `gh`, at Auto and at Full alike.
+#[test]
+fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {
+    let owner = |permission| Job {
+        task_id: "t".into(),
+        project_id: "p".into(),
+        attempt_id: "a".into(),
+        session_id: "s".into(),
+        agent: "claude-code".into(),
+        objective: "o".into(),
+        model_selection: None,
+        permission,
+        worktree: PathBuf::from("."),
+        in_place: false,
+        owns_pull_request: true,
+        base_commit: String::new(),
+        slot: None,
+        status_dir: PathBuf::new(),
+        session: JobSession::New(String::new()),
+        diag: orchestrator_diagnostics::Diagnostics::memory(),
+        output: Default::default(),
+    };
+    for permission in [PermissionLevel::Auto, PermissionLevel::Full] {
+        assert_eq!(
+            owner(permission).git_guard(),
+            orchestrator_git::GitGuard::Push,
+            "{permission:?}"
+        );
+        assert!(owner(permission).task_flags().owns_pull_request);
+    }
 }
 
 /// A launched task grants its slot's four git directories at every level, and never the shared
@@ -2559,6 +2623,17 @@ fn launch_event_and_task_record_report_the_level() {
 /// Leaves `task_id` Running with a Running session, as a daemon that died
 /// mid-run would. `identity` is the recorded agent process, if any.
 fn seed_interrupted_run(store: &SqliteStore, fixture: &Fixture, task_id: &str, pid: Option<u32>) {
+    seed_run_with_marker(store, fixture, task_id, pid.map(|pid| (pid, None)));
+}
+
+/// Seeds a task with one Running session. `process` is the session's PID and the run marker it
+/// carries, when it has a process at all.
+fn seed_run_with_marker(
+    store: &SqliteStore,
+    fixture: &Fixture,
+    task_id: &str,
+    process: Option<(u32, Option<&RunMarker>)>,
+) {
     create_task(store, fixture, &queued_contract(fixture, task_id));
     store.transition(task_id, TaskEvent::Admit).unwrap();
     let worktrees = fixture.data().join("worktrees");
@@ -2617,10 +2692,15 @@ fn seed_interrupted_run(store: &SqliteStore, fixture: &Fixture, task_id: &str, p
             },
         )
         .unwrap();
-    if let Some(pid) = pid {
+    if let Some((pid, marker)) = process {
         let identity = capture_process_identity(pid).unwrap();
         store
-            .record_session_identity(task_id, &session, &identity)
+            .record_session_identity_with_marker(
+                task_id,
+                &session,
+                &identity,
+                marker.map(RunMarker::as_str),
+            )
             .unwrap();
     }
     store
@@ -3420,6 +3500,50 @@ fn restart_reports_the_orphan_it_stopped_and_the_runs_it_interrupted() {
     executor.shutdown();
 }
 
+#[cfg(unix)]
+#[test]
+fn shutdown_ends_the_marked_processes_of_a_running_session() {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
+    fixture.register(&store);
+    let marker = RunMarker::new_unique();
+    let mut leader = Command::new("/bin/sh")
+        .args(["-c", "sleep 300 & wait"])
+        .env(RUN_MARKER_ENV, marker.as_str())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let leader_pid = leader.id();
+    seed_run_with_marker(
+        &store,
+        &fixture,
+        "running",
+        Some((leader_pid, Some(&marker))),
+    );
+    let config = fixture.config(&data, &succeeding_agent(&fixture));
+    // The gate stays closed, so recovery cannot stop the run before shutdown does.
+    let stop_gate = StopGate::default();
+    *stop_gate.write().unwrap() = true;
+    let executor = Executor::start_gated(
+        store.clone(),
+        config,
+        stop_gate,
+        Arc::default(),
+        SlotGate::default(),
+    )
+    .unwrap();
+
+    executor.shutdown();
+
+    wait_until("the leader to exit", || {
+        leader.try_wait().unwrap().is_some()
+    });
+    wait_until("the marked child to leave the leader's group", || {
+        !orchestrator_runtime::supervisor::process_group_alive(leader_pid)
+    });
+}
+
 #[test]
 fn restart_gate_refusal_is_reported_once_with_its_blocker() {
     let fixture = Fixture::new();
@@ -3733,8 +3857,10 @@ fn queue_snapshot_orders_the_queue_from_the_executors_fairness_cursor() {
     assert_eq!(result["queued"][0]["position"], 1);
     assert_eq!(result["queued"][0]["waiting_reason"], "global_cap");
     api.shutdown();
-    fs::write(&release, "go").unwrap();
-    wait_state(&api, "p1", "Succeeded");
+    // Shutdown stops the running agent, so its run is left Running for the next start's reconcile
+    // gate and is not settled as Succeeded.
+    let store = SqliteStore::new(&data.join("store.sqlite")).unwrap();
+    assert_eq!(store.get("p1").unwrap().state, TaskState::Running);
 }
 
 mod usage_paths {
@@ -3754,6 +3880,9 @@ mod usage_paths {
     impl AgentHandle for ScriptedHandle {
         fn pid(&self) -> u32 {
             0
+        }
+        fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+            None
         }
         fn try_exited(&self) -> std::io::Result<bool> {
             Ok(false)
@@ -3849,6 +3978,7 @@ mod usage_paths {
             permission: Default::default(),
             worktree: PathBuf::new(),
             in_place: false,
+            owns_pull_request: false,
             base_commit: String::new(),
             slot: None,
             status_dir: PathBuf::new(),
@@ -4074,6 +4204,7 @@ mod usage_paths {
             permission: PermissionLevel::Restricted,
             worktree: PathBuf::from("."),
             in_place: false,
+            owns_pull_request: false,
             base_commit: String::new(),
             slot: None,
             status_dir: PathBuf::new(),
@@ -5152,6 +5283,9 @@ mod steer_paths {
         fn pid(&self) -> u32 {
             0
         }
+        fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+            None
+        }
         fn try_exited(&self) -> std::io::Result<bool> {
             Ok(false)
         }
@@ -5290,6 +5424,7 @@ mod steer_paths {
                     permission: Default::default(),
                     worktree: PathBuf::new(),
                     in_place: false,
+                    owns_pull_request: false,
                     base_commit: String::new(),
                     slot: None,
                     status_dir: PathBuf::new(),

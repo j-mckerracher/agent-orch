@@ -119,6 +119,78 @@ describe("Review queue in fixture mode", () => {
     expect(screen.getByText(`Global orchestrator · ${"a".repeat(118)}🚀…`)).toBeTruthy();
   });
 
+  it("shows a failed action's detail under its Resolved row, and no detail line when the daemon sent none", async () => {
+    const pending = (id: string, title: string) => ({
+      id,
+      turn_id: "turn-1",
+      index: 0,
+      kind: "workstream.create",
+      params: { title, summary: "" },
+      digest: `digest-${id}`,
+      depends_on: null,
+      state: "pending",
+      result_ref: null,
+      error_code: null,
+      target: null,
+      scope: { kind: "global" },
+      created_at: "2026-11-30T02:24:00Z",
+      updated_at: "2026-11-30T02:24:00Z",
+    });
+    const detail = "The base cannot be selected. Re-register the repository at its real checkout.";
+    const listed = [pending("proposal-1", "Post-MVP work"), pending("proposal-2", "Side quest")];
+    await connected((f) => {
+      f.stub("actions.pending", { proposals: listed, more: false });
+      f.stub("actions.resolve", (params: Record<string, unknown>) => {
+        const wire = listed.find((item) => item.id === params.proposal_id)!;
+        return {
+          proposal: {
+            ...wire,
+            state: "failed",
+            error_code: "invalid",
+            ...(wire.id === "proposal-1" ? { error_detail: detail } : {}),
+          },
+        };
+      });
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Approve: create workstream Post-MVP work" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Approve: create workstream Side quest" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Resolved" }));
+
+    const withDetail = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
+    expect(within(withDetail).getByText(detail)).toBeTruthy();
+    const withoutDetail = (await screen.findByText("Create workstream: Side quest")).closest("li")!;
+    expect(withoutDetail.querySelector(".rq-detail")).toBeNull();
+  });
+
+  it("names the full folder of a row's project in its Details, from the project rows", async () => {
+    await connected((f) => {
+      f.projects = [{ id: "/work/motif-mcao-cloud", code: "p-6d9c819f", coordinator_active: true }];
+      f.stub("actions.pending", {
+        proposals: [
+          {
+            id: "route-1",
+            turn_id: "turn-1",
+            index: 0,
+            kind: "coordinator.route",
+            params: { project: "p-6d9c819f", work: "Recover the tasks." },
+            digest: "d".repeat(64),
+            depends_on: null,
+            state: "pending",
+            result_ref: null,
+            error_code: null,
+            target: { project_name: "motif-mcao-cloud", coordinator_active: true },
+            scope: { kind: "global" },
+            created_at: "2026-11-30T02:24:00Z",
+            updated_at: "2026-11-30T02:24:00Z",
+          },
+        ],
+        more: false,
+      });
+    });
+    const row = (await screen.findByText(/Global orchestrator · Recover the tasks/)).closest("li")!;
+    expect(within(row).getByText("/work/motif-mcao-cloud")).toBeTruthy();
+  });
+
   it("refresh_is_busy_while_it_reads_and_then_says_the_pending_decisions_were_refreshed", async () => {
     mount(createServices());
     await screen.findByText(/Pull request 42/);

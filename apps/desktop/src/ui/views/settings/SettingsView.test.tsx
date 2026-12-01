@@ -415,6 +415,11 @@ describe("Agent dispatch defaults", () => {
   });
 });
 
+/** The list row for one repository, found by its folder name. */
+function repositoryRow(list: HTMLElement, folder: string): HTMLElement {
+  return within(list).getByText(folder).closest("li") as HTMLElement;
+}
+
 describe("Settings page, live", () => {
   it("registers a local repository from Settings and shows it in the repository list", async () => {
     const { fake, services } = await connected();
@@ -490,6 +495,23 @@ describe("Settings page, live", () => {
     expect(fake.callsTo("projects.register")).toHaveLength(0);
   });
 
+  it.each([
+    ["Open project: repo-b", { name: "project", projectId: "/work/repo-b" }],
+    ["Project defaults: repo-a", { name: "defaults", projectId: "/work/repo-a" }],
+  ])("%s from the repository's own row goes to that repository's page", async (buttonName, expectedRoute) => {
+    const { services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/repo-a" }, { id: "/work/repo-b" }];
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await within(region).findByRole("list", { name: "Registered repositories" });
+
+    await user.click(within(region).getByRole("button", { name: buttonName }));
+
+    expect(services.router.getSnapshot()).toEqual(expectedRoute);
+  });
+
   it("deletes a registered repository after confirmation and cancels without calling the daemon", async () => {
     const { fake, services } = await connected(OPEN, (daemon) => {
       daemon.projects = [{ id: "/work/repo-a" }, { id: "/work/repo-b" }];
@@ -532,6 +554,159 @@ describe("Settings page, live", () => {
     );
     expect(screen.getByRole("dialog", { name: "Delete repository?" })).toBeInTheDocument();
     expect(fake.callsTo("projects.remove")).toHaveLength(1);
+  });
+
+  it("marks each flagged repository with why it is flagged, and leaves a healthy one unmarked", async () => {
+    const { services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [
+        { id: "/work/gone", root_state: "missing" },
+        { id: "/work/plain", root_state: "not_git" },
+        { id: "/work/slot", root_state: "linked_worktree" },
+        { id: "/work/healthy" },
+      ];
+    });
+    page(services, "repositories");
+    const list = await within(await screen.findByRole("region", { name: "Your repositories" })).findByRole("list", {
+      name: "Registered repositories",
+    });
+    expect(within(repositoryRow(list, "gone")).getByText("Folder missing")).toBeInTheDocument();
+    expect(within(repositoryRow(list, "plain")).getByText("Not a Git repository")).toBeInTheDocument();
+    expect(within(repositoryRow(list, "slot")).getByText("Linked worktree")).toBeInTheDocument();
+    expect(repositoryRow(list, "healthy")).not.toHaveTextContent(/Folder missing|Not a Git repository|Linked worktree/);
+  });
+
+  it("removes only the missing and worktree repositories after confirmation, and leaves the others", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [
+        { id: "/work/gone", root_state: "missing" },
+        { id: "/work/plain", root_state: "not_git" },
+        { id: "/work/slot", root_state: "linked_worktree" },
+        { id: "/work/healthy" },
+      ];
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree projects (2)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove 2 repositories" }));
+
+    expect(await within(region).findByText("Removed 2 of 2.")).toBeInTheDocument();
+    expect(fake.callsTo("projects.remove").map((call) => call.params)).toEqual([
+      expect.objectContaining({ project_id: "/work/gone" }),
+      expect.objectContaining({ project_id: "/work/slot" }),
+    ]);
+    const list = within(region).getByRole("list", { name: "Registered repositories" });
+    await waitFor(() => expect(list).not.toHaveTextContent("/work/gone"));
+    expect(list).toHaveTextContent("/work/plain");
+    expect(list).toHaveTextContent("/work/healthy");
+  });
+
+  it("keeps removing past a repository with active work, and names the one it could not remove", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [
+        { id: "/work/busy", root_state: "missing" },
+        { id: "/work/gone", root_state: "missing" },
+      ];
+      daemon.failNext("projects.remove", { code: -32011, message: "active tasks" });
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree projects (2)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove 2 repositories" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Removed 1 of 2. busy: Cannot delete this repository while it has active tasks or pending approvals.",
+    );
+    expect(fake.callsTo("projects.remove")).toHaveLength(2);
+    expect(screen.getByRole("dialog", { name: "Remove flagged repositories?" })).toBeInTheDocument();
+  });
+
+  it("counts a repository another window already removed as removed", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/gone", root_state: "missing" }];
+      daemon.failNext("projects.remove", { code: -32010, message: "project not found" });
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree projects (1)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove 1 repository" }));
+
+    expect(await within(region).findByText("Removed 1 of 1.")).toBeInTheDocument();
+    expect(fake.callsTo("projects.remove")).toHaveLength(1);
+  });
+
+  it("a retry leaves alone a repository that was repaired before it runs", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [
+        { id: "/work/busy", root_state: "missing" },
+        { id: "/work/gone", root_state: "missing" },
+      ];
+      daemon.failNext("projects.remove", { code: -32011, message: "active tasks" });
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree projects (2)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove 2 repositories" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Removed 1 of 2.");
+
+    fake.projects = fake.projects.map((row) => (row.id === "/work/busy" ? { id: row.id } : row));
+    await act(async () => services.data.refreshAll());
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    expect(await within(region).findByText("Removed 0 of 0.")).toBeInTheDocument();
+    expect(fake.callsTo("projects.remove")).toHaveLength(2);
+    expect(within(region).getByRole("list", { name: "Registered repositories" })).toHaveTextContent("/work/busy");
+  });
+
+  it("reads the list again when every repository was already gone, so those rows leave it", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/gone", root_state: "missing" }];
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await within(region).findByRole("list", { name: "Registered repositories" });
+    fake.projects = [];
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree projects (1)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove 1 repository" }));
+
+    expect(await within(region).findByText("Removed 1 of 1.")).toBeInTheDocument();
+    expect(await within(region).findByText("None yet. Add the first repository.")).toBeInTheDocument();
+  });
+
+  it("disables removing all flagged repositories with the approver notice when this app did not start the service", async () => {
+    const { services } = await connected(OPEN, (daemon) => {
+      daemon.approver = false;
+      daemon.projects = [{ id: "/work/gone", root_state: "missing" }];
+    });
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    const bulk = await within(region).findByRole("button", { name: "Remove all missing and worktree projects (1)" });
+    expect(bulk).toBeDisabled();
+    expect(bulk).toHaveAccessibleDescription(APPROVER_REQUIRED_NOTICE);
+  });
+
+  it("a repository the daemon refuses as invalid says why, in the dialog", async () => {
+    const { services } = await connected(OPEN, (daemon) => {
+      daemon.failNext("projects.register", { code: -32602, message: "A bare repository cannot be a project. Register its working tree instead." });
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(within(region).getByRole("button", { name: "Add repository" }));
+    await user.type(screen.getByLabelText("Repository path"), "/work/bare.git");
+    await user.click(screen.getByRole("button", { name: "Register repository" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("A bare repository cannot be a project. Register its working tree instead.");
   });
 
   it("disables repository delete with the approver notice when this app did not start the service", async () => {

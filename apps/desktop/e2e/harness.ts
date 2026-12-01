@@ -235,6 +235,18 @@ export function noAgentsEnv(): Record<string, string> {
   };
 }
 
+/**
+ * The fake agent as an OMP program. Its `--version` answers in OMP's banner at a version the launch gate accepts
+ * (19.3.0 or later). The fake's own banner names codex, and it reads one version for the whole daemon, which the codex
+ * pin in fakeAgentEnv depends on, so only the OMP program carries this banner.
+ */
+function fakeOmpProgram(): string {
+  const program = join(workRoot(), "fake-omp");
+  const script = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "omp/19.4.0"; exit 0; fi\nexec "${fakeAgentBinary()}" "$@"\n`;
+  writeFileSync(program, script, { mode: 0o700 });
+  return program;
+}
+
 /** Environment that makes the deterministic fake the only installed agent, pinned at its version. */
 export function fakeAgentEnv(): Record<string, string> {
   const missing = absentAgent();
@@ -243,7 +255,7 @@ export function fakeAgentEnv(): Record<string, string> {
     AGENT_ORCH_CLAUDE_PROGRAM: missing,
     AGENT_ORCH_PI_PROGRAM: missing,
     AGENT_ORCH_COPILOT_PROGRAM: missing,
-    AGENT_ORCH_OMP_PROGRAM: fakeAgentBinary(),
+    AGENT_ORCH_OMP_PROGRAM: fakeOmpProgram(),
     AGENT_ORCH_CONVERSATION_PINS: "codex@0.0.0-fake",
   };
 }

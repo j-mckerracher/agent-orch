@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use orchestrator_runtime::{ChildSupervisor, LaunchRequest, SupervisionEvent};
+use orchestrator_runtime::{ChildSupervisor, GitGuard, LaunchRequest, SupervisionEvent};
 
 fn env_dump_request(env_names: &[&str]) -> LaunchRequest {
     #[cfg(unix)]
@@ -13,7 +13,7 @@ fn env_dump_request(env_names: &[&str]) -> LaunchRequest {
     #[cfg(windows)]
     let (program, args) = ("cmd.exe", vec!["/C".to_owned(), "set".to_owned()]);
     LaunchRequest {
-        git_guard: false,
+        git_guard: GitGuard::None,
         program: PathBuf::from(program),
         args,
         working_dir: std::env::current_dir().expect("current directory"),
@@ -85,11 +85,11 @@ async fn children_receive_only_the_allowlisted_environment() {
 }
 
 /// The task git guard reaches a child only when the launch asks for it. Chat and Full task
-/// launches pass `git_guard: false` and get none of it.
+/// launches pass `GitGuard::None` and get none of it.
 #[tokio::test]
 async fn the_task_git_guard_reaches_only_a_guarded_launch() {
     let mut guarded = env_dump_request(&[]);
-    guarded.git_guard = true;
+    guarded.git_guard = GitGuard::Local;
     let names = child_environment(&guarded).await;
     for wanted in [
         "GIT_TERMINAL_PROMPT",
@@ -108,4 +108,19 @@ async fn the_task_git_guard_reaches_only_a_guarded_launch() {
     let plain = child_environment(&env_dump_request(&[])).await;
     assert!(!has(&plain, "GIT_CONFIG_KEY_1"), "{plain:?}");
     assert!(!has(&plain, "GIT_AUTHOR_NAME"), "{plain:?}");
+}
+
+/// An owner's launch carries the push guard's third config entry, the one the local guard lacks:
+/// its helper is `gh`, after the reset of the inherited ones.
+#[tokio::test]
+async fn the_push_guard_reaches_an_owner_launch_with_a_third_config_entry() {
+    let mut owner = env_dump_request(&[]);
+    owner.git_guard = GitGuard::Push;
+    let names = child_environment(&owner).await;
+    for wanted in ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"] {
+        assert!(
+            has(&names, wanted),
+            "owner launch lacks {wanted}: {names:?}"
+        );
+    }
 }
