@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../../../daemon/errors";
-import type { ActionProposal } from "../../../sources/surfaces/types";
+import type { ActionProposal, QuestionItem } from "../../../sources/surfaces/types";
 import {
   actionPhrase,
   approvedByText,
   cardTitle,
+  discussDraft,
   doneOnItsOwnText,
   failureText,
   fieldsOf,
@@ -13,6 +14,9 @@ import {
   openWorkstreamId,
   outcomeAnnouncement,
   overrideLines,
+  projectFolderField,
+  projectFoldersOf,
+  questionDraft,
   requestErrorText,
   viewOf,
 } from "./actionCardModel";
@@ -353,6 +357,57 @@ const waitingTask = proposal({
 });
 const executedOf = (p: ActionProposal, over: Partial<ActionProposal> = {}): ActionProposal => ({ ...p, state: "executed", ...over });
 
+describe("failure detail", () => {
+  const detail = "The base cannot be selected. Re-register the repository at its real checkout.";
+  const failed = proposal({ state: "failed", errorCode: "invalid", errorDetail: detail });
+
+  it("shows the daemon's detail apart from the summary, which does not change", () => {
+    const view = viewOf(failed, null, LIVE);
+    expect(view.detail).toBe(detail);
+    expect(view.message.text).toBe(failureText(failed));
+  });
+
+  it("has no detail when the daemon sent none", () => {
+    expect(viewOf({ ...failed, errorDetail: null }, null, LIVE).detail).toBeNull();
+    expect(viewOf(proposal({ state: "failed", errorCode: "invalid" }), null, LIVE).detail).toBeNull();
+  });
+
+  it("keeps the detail on a denied proposal, the refusal's own reason", () => {
+    const denied = proposal({ state: "failed", errorCode: "action_denied", denial: "project_unavailable", errorDetail: detail });
+    expect(viewOf(denied, null, LIVE).detail).toBe(detail);
+  });
+
+  it("shows no detail on a card that has not failed", () => {
+    expect(viewOf({ ...create, errorDetail: detail }, null, LIVE).detail).toBeNull();
+  });
+
+  it("says a bare repository cannot be a project when the registration is refused as invalid", () => {
+    expect(failureText(proposal({ kind: "project.register", state: "failed", errorCode: "invalid" }))).toBe(
+      "The folder is not a Git repository with a working tree (a bare repository cannot be a project), or it is already a project. Nothing was added.",
+    );
+  });
+});
+
+describe("project folder", () => {
+  const routed = proposal({ kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Recover the tasks." } });
+
+  it("names the full folder of the project a card names, when a project row carries its code", () => {
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toEqual({
+      label: "Project folder",
+      value: "/work/alpha",
+    });
+  });
+
+  it("names no folder when no project row carries the card's code, as an older daemon sends them", () => {
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha" }]))).toBeNull();
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/beta", code: "p-00000000" }]))).toBeNull();
+  });
+
+  it("names no folder for a proposal that names no project", () => {
+    expect(projectFolderField(create, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toBeNull();
+  });
+});
+
 describe("task card copy", () => {
   it("names each task kind's heading and button phrase", () => {
     expect(cardTitle("task.propose", {})).toBe("Proposed: Create task");
@@ -577,6 +632,10 @@ describe("task card copy", () => {
     ["execution_not_authorized", "This task asks for cloud execution, which is not allowed for this task. Nothing was created."],
     ["execution_target_missing", "This task did not specify whether to run locally or in the cloud. Nothing was created."],
     ["contract_invalid", "The task text is not valid. Nothing was created. Ask the orchestrator to propose again."],
+    [
+      "project_unavailable",
+      "The project's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
+    ],
     ["a_key_from_a_newer_daemon", "The app refused this task. Nothing was created."],
   ])("explains the %s denial in plain words", (denial, expected) => {
     expect(viewOf({ ...denied, denial }, null, LIVE).message).toEqual({ tone: "warn", text: expected });
@@ -858,5 +917,83 @@ describe("coordinator route and report card copy", () => {
     expect(failureText(failedWith(route, "not_found"))).toMatch(/no active coordinator/);
     expect(failureText(failedWith(report, "conflict"))).toMatch(/already answered/);
     expect(viewOf(route, null, { ...LIVE, approver: false }).approve).toMatchObject({ enabled: false, reason: APPROVER_REQUIRED_NOTICE });
+  });
+});
+
+describe("Ask about this drafts", () => {
+  const question = (over: Partial<QuestionItem> = {}): QuestionItem => ({
+    id: "question-1",
+    taskId: null,
+    taskTitle: "",
+    scope: "conversation:global",
+    turnId: null,
+    question: "Which branch should the fix go on?",
+    options: [],
+    recommended: null,
+    deferredUntil: null,
+    state: "open",
+    askedAt: at,
+    ...over,
+  });
+
+  it("quotes a global proposal's card with its heading, subject and id", () => {
+    expect(discussDraft(create, NAMES)).toBe('About your pending card "Create workstream: Post-MVP work" (proposal proposal-1): ');
+  });
+
+  it("quotes a project proposal's card by the project it routes to", () => {
+    const route = proposal({ id: "proposal-7", kind: "coordinator.route", params: { project: "alpha", work: "Fix the login redirect" } });
+    expect(discussDraft(route, NAMES)).toBe(
+      'About your pending card "Route work to the project coordinator: alpha" (proposal proposal-7): ',
+    );
+  });
+
+  it("names a workstream update by its workstream's title", () => {
+    const update = proposal({ id: "proposal-8", kind: "workstream.update", params: { workstream_id: "ws-1" } });
+    expect(discussDraft(update, NAMES)).toBe('About your pending card "Update workstream: Alpha stream" (proposal proposal-8): ');
+  });
+
+  it.each(["approved", "executed", "rejected", "failed", "superseded", "expired"])("says the card is %s", (state) => {
+    expect(discussDraft(proposal({ state }), NAMES)).toBe(
+      `About your ${state} card "Create workstream: Post-MVP work" (proposal proposal-1): `,
+    );
+  });
+
+  it("drops the state word for a state this app version does not know", () => {
+    expect(discussDraft(proposal({ state: "archived" }), NAMES)).toBe(
+      'About your card "Create workstream: Post-MVP work" (proposal proposal-1): ',
+    );
+  });
+
+  it("quotes only the heading when the card has no subject", () => {
+    expect(discussDraft(proposal({ params: { title: "", summary: "" } }), NAMES)).toBe(
+      'About your pending card "Create workstream" (proposal proposal-1): ',
+    );
+  });
+
+  it("quotes a question with its id", () => {
+    expect(questionDraft(question())).toBe('About your question "Which branch should the fix go on?" (question question-1): ');
+  });
+
+  it("keeps a question of exactly 120 characters whole", () => {
+    const exact = "a".repeat(120);
+    expect(questionDraft(question({ question: exact }))).toBe(`About your question "${exact}" (question question-1): `);
+  });
+
+  it("cuts a longer question to 119 characters and an ellipsis", () => {
+    expect(questionDraft(question({ question: `${"a".repeat(119)} ${"b".repeat(10)}` }))).toBe(
+      `About your question "${"a".repeat(119)}…" (question question-1): `,
+    );
+  });
+
+  it("cuts a question by code point so an emoji is never split", () => {
+    expect(questionDraft(question({ question: "😀".repeat(121) }))).toBe(
+      `About your question "${"😀".repeat(119)}…" (question question-1): `,
+    );
+  });
+
+  it("puts a question with line breaks on one line", () => {
+    expect(questionDraft(question({ question: "Which branch?\n\n  Main or dev?" }))).toBe(
+      'About your question "Which branch? Main or dev?" (question question-1): ',
+    );
   });
 });

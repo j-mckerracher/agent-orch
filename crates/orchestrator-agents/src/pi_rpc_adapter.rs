@@ -26,6 +26,7 @@ use crate::contract::{
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::{input_summary, result_summary};
 use crate::usage::{pi_message_end_usage, UsageReport};
+use orchestrator_runtime::process_tree::RunMarker;
 
 /// Pi's RPC protocol facts verified by [`PiRpcAdapter::detect_protocol`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,7 +105,7 @@ impl PiRpcAdapter {
         .collect();
         let mut handle = self
             .spawn_rpc(AgentLaunchRequest {
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
                 program,
                 args,
                 working_dir,
@@ -424,6 +425,9 @@ impl AgentHandle for PiRpcHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
     }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
+    }
 
     fn try_exited(&self) -> std::io::Result<bool> {
         self.supervisor.try_exited()
@@ -678,7 +682,7 @@ fn ensure_rpc_mode(args: &mut Vec<String>) -> Result<()> {
 
 async fn read_cli_version(program: &Path, working_dir: &Path) -> Result<String> {
     let mut supervisor = ChildSupervisor::launch(&LaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program: program.to_path_buf(),
         args: vec!["--version".to_owned()],
         working_dir: working_dir.to_path_buf(),

@@ -135,6 +135,22 @@ The home directory is the folder a task runs in when it is not clear which proje
 
 A task in the home directory runs in that folder itself, not in a separate worktree. An Implement task there can write to the folder directly. The task only reports back: nothing is reviewed or landed afterwards, and its Delivery is fixed to ReportOnly. Tasks started there at the same time share the folder. The folder is listed on the Projects page.
 
+## Repositories
+
+**Your repositories** lists each registered repository by its full path. To register one, click **Add repository** and enter the full path of a Git repository on this machine. A bare repository cannot be registered.
+
+A row that cannot run tasks shows a marker:
+
+- **Folder missing**: the folder is no longer on this machine.
+- **Not a Git repository**: the folder is still there, but it is not a Git repository now.
+- **Linked worktree**: the folder is a worktree of another repository. Register that repository's main checkout instead.
+
+Tasks for a row marked Folder missing or Not a Git repository are refused until you fix the folder or remove the row.
+
+To remove one repository, click **Delete** on its row. To remove every row marked Folder missing or Linked worktree, click **Remove all missing and worktree projects (N)**, where N is how many there are, then click **Remove N repositories** in the confirmation. Rows marked Not a Git repository are not part of that button; delete them one at a time. Nothing is removed on its own.
+
+Removing a repository archives it. Its files on disk are not touched, and its past task history stays. To use it again, click **Add repository** and enter its path. Delete and the bulk button need you to be the approver for this app, as the approver notice on the page says.
+
 ## Chat options
 
 - "Let the orchestrator propose tasks that end in a pull request": you still approve each task.
@@ -171,7 +187,7 @@ Ready scout reports trigger a Global update without waiting for a periodic check
 
 ## When settings are locked
 
-Standing approvals, preferences, and project defaults are locked if the running daemon was not started by this app. Close the app and reopen it once the daemon has stopped, about a minute after running work finishes.
+Standing approvals, preferences, and project defaults are locked if the running daemon was not started by this app. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.
 
 ## Background animation
 

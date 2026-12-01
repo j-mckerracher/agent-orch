@@ -14,6 +14,7 @@
 
 use crate::bridge::{Bridge, InstallGuard};
 use crate::launch;
+use crate::quit;
 use orchestrator_ipc::{Capability, Client};
 use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError};
 use semver::Version;
@@ -581,12 +582,14 @@ fn stop_daemon_and_install(
         lock,
     } = handoff;
     drop(lock);
+    // The restart is the app's own exit: it must not be held for the quit prompt.
+    quit::allow_exit(app);
     app.request_restart();
     guard.keep_closed();
     Ok(())
 }
 
-fn is_contention(error: &DataDirectoryLockError) -> bool {
+pub(crate) fn is_contention(error: &DataDirectoryLockError) -> bool {
     matches!(
         error,
         DataDirectoryLockError::AlreadyHeld { .. } | DataDirectoryLockError::LegacyLockHeld { .. }

@@ -112,7 +112,7 @@ Pure helper `resolve_omp(bundled, override_path, path_lookup) -> Option<Resolved
 
 | MCAO Level | OMP Flags | Notes |
 |---|---|---|
-| Restricted | `--approval-mode always-ask --tools read,grep,find,ls` | Read-only tool set; headless dialogs fail closed. |
+| Restricted | `--approval-mode always-ask --tools read,grep,find` | Read-only tool set; headless dialogs fail closed. `ls` is left out because OMP 19.4.0 exits 2 on it. |
 | Extended | `--approval-mode write` | Shell calls fail closed. |
 | Auto | `--approval-mode write --config <data>/omp/auto-v1.yml` | Config sets `tools.approval: { bash: allow, browser: deny, computer: deny, eval: deny }`. Paired with git guard and worktree. Not a sandbox. |
 | Full | `--approval-mode yolo` | Unrestricted tool execution. |

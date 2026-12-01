@@ -155,9 +155,10 @@ test("System Usage stays reachable and unclipped in the activity card at 960 CSS
   await expect(activity.getByRole("button", { name: /^Workspace activity/ })).toHaveAttribute("aria-expanded", "true");
   const usage = activity.getByTestId("resource-strip");
   await expect(usage).toHaveAttribute("open", "");
-  for (const section of ["activity-queue", "activity-attention", "activity-slots"]) {
+  for (const section of ["activity-queue", "activity-slots"]) {
     await expect(activity.getByTestId(section)).not.toHaveAttribute("open");
   }
+  await expect(activity.getByTestId("activity-attention")).toHaveAttribute("href", "#/review");
 
   for (const name of resourceLabels) {
     await expect(usage.getByText(name, { exact: true })).toBeVisible();

@@ -1,6 +1,16 @@
 # Project defaults
 
-Each project has defaults that apply to its tasks. Edit them on the project page under "Defaults for this project", then click Save project defaults.
+Each project has defaults that apply to its tasks. Edit them on the project page's Defaults tab, under "Defaults for this project", then click Save project defaults.
+
+## Open a project's defaults
+
+Use any of these paths:
+
+- Click Projects in the sidebar, click Open on the project, then click the Defaults tab.
+- Click Settings in the sidebar, choose Repositories, then click Defaults on the repository's row.
+- In the Orchestrator Workspace, choose the project's coordinator and click Project settings under its name.
+
+On the Projects page, a filter box appears when more than 10 projects are registered. It matches the project name or any part of its path.
 
 ## Delivery mode
 
@@ -88,4 +98,4 @@ The [home directory](settings.md#home-directory) is a project whose tasks run in
 
 ## When the form is locked
 
-The form is read-only if the running daemon was not started by this app. Close the app and reopen it once the daemon has stopped, about a minute after running work finishes.
+The form is read-only if the running daemon was not started by this app. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.

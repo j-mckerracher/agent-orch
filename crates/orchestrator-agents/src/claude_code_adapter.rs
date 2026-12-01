@@ -32,6 +32,7 @@ use crate::contract::{
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::{input_summary, result_summary};
 use crate::usage::{claude_context_window, claude_result_usage, UsageReport};
+use orchestrator_runtime::process_tree::RunMarker;
 
 const ALLOWED_TOOLS: &str = "Read,Edit,Write";
 
@@ -160,6 +161,9 @@ struct ClaudeCodeHandle {
 impl AgentHandle for ClaudeCodeHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

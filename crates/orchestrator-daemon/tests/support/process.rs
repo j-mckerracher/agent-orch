@@ -212,6 +212,14 @@ impl Daemon {
         kill_tree(&mut self.child);
     }
 
+    /// Sends SIGTERM, the stop a service manager delivers.
+    #[cfg(unix)]
+    pub fn terminate(&mut self) {
+        // SAFETY: the pid is this test's own daemon child, still running, so the
+        // signal reaches that one process.
+        let _ = unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+    }
+
     pub fn wait_for_exit(&mut self) {
         let deadline = Instant::now() + STOP;
         while self.child.try_wait().unwrap().is_none() {
@@ -247,6 +255,8 @@ fn daemon_command<V: AsRef<std::ffi::OsStr> + Copy>(
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", &layout.home)
         .env("USERPROFILE", &layout.home)
+        // No probe may run the real omp on PATH: a daemon start reads every agent's catalog.
+        .env("AGENT_ORCH_OMP_PROGRAM", layout.data.join("no-such-omp"))
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(log.try_clone().unwrap())

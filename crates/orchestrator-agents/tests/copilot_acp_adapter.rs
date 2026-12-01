@@ -73,7 +73,7 @@ fn launch(dir: &tempfile::TempDir) -> AgentLaunchRequest {
         program: fake_path(FAKE.path()),
         args: Vec::new(),
         working_dir: dir.path().to_path_buf(),
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
     }
 }
 

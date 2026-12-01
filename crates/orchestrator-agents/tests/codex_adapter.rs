@@ -183,7 +183,7 @@ async fn spawn_adapter(mode: &str) -> orchestrator_agents::Result<Box<dyn AgentH
     let adapter = orchestrator_agents::CodexAdapter::new().with_program(fake_exe());
     adapter
         .spawn(AgentLaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program: fake_exe(),
             args: vec![mode.to_string()],
             working_dir: WORKDIR.clone(),
@@ -276,7 +276,7 @@ fn oversized_stdout_and_stderr_lines_are_truncated_with_a_marker() {
 
     with_runtime(async {
         let mut sup = ChildSupervisor::launch(&LaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program: fake_exe(),
             args: vec!["oversized".into()],
             working_dir: WORKDIR.clone(),
@@ -308,13 +308,24 @@ fn oversized_stdout_and_stderr_lines_are_truncated_with_a_marker() {
     });
 }
 
+async fn wait_until_stopped(pid: u32) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while is_process_running(pid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "descendant {pid} survived the agent's exit"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[test]
 fn stream_lines_are_not_returned_after_exit_when_a_descendant_keeps_pipes_open() {
     with_runtime(async {
         let temp = tempfile::tempdir().expect("tempdir");
         let marker = temp.path().join("release-descendant");
         let mut sup = ChildSupervisor::launch(&LaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program: fake_exe(),
             args: vec![
                 "exit-with-descendant".into(),
@@ -353,12 +364,9 @@ fn stream_lines_are_not_returned_after_exit_when_a_descendant_keeps_pipes_open()
                 cancelled: false
             }
         ));
-        assert!(
-            is_process_running(descendant),
-            "descendant should still be alive"
-        );
-        std::fs::write(&marker, "release").expect("release descendant");
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        // The supervisor stops a finished agent's descendants before it reports the exit, so the
+        // descendant cannot write to the pipes after the exit event.
+        wait_until_stopped(descendant).await;
         assert_eq!(sup.next_event().await, None);
     });
 }
@@ -477,7 +485,7 @@ fn supervisor_cancel_kills_descendants() {
     // blocks. Canceling must kill the whole tree, not just the child.
     with_runtime(async {
         let mut sup = ChildSupervisor::launch(&LaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program: fake_exe(),
             args: vec!["hang-spawn".into()],
             working_dir: WORKDIR.clone(),
