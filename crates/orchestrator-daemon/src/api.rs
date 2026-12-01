@@ -30,7 +30,7 @@ use orchestrator_core::policy_layers::TaskChoice;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
-use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 use orchestrator_core::verification_selection::select_verification_commands;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
@@ -1959,7 +1959,33 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
+        value["waiting_on"] = self.waiting_on(record)?;
         Ok(value)
+    }
+
+    /// What a waiting task waits for, as the desktop names it (DPES-1108): the pull request its worker
+    /// opened, with its number once MCAO has adopted it. Null for every other task, and for a waiting
+    /// task whose last wait is a question or a blocker, which the wait reason already names.
+    fn waiting_on(&self, record: &orchestrator_store::TaskRecord) -> Result<Value, RpcError> {
+        let last_wait = record.events.iter().rev().find(|event| {
+            matches!(
+                event,
+                AuditEvent::WorkerNeedsDecision
+                    | AuditEvent::WorkerBlocked
+                    | AuditEvent::WorkerAwaitingPullRequest
+            )
+        });
+        if record.state != TaskState::Waiting
+            || last_wait != Some(&AuditEvent::WorkerAwaitingPullRequest)
+        {
+            return Ok(Value::Null);
+        }
+        let number = self
+            .store
+            .pull_request(&record.contract.id)
+            .map_err(map_store_error)?
+            .map(|row| row.number);
+        Ok(json!({"kind": "pull_request", "number": number}))
     }
 
     fn get_task(&self, params: Value) -> Result<Value, RpcError> {

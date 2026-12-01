@@ -12,18 +12,27 @@
 //! The pass runs on the landing thread after the feedback pass, on its own schedule, at most
 //! [`PR_WATCH_READS_PER_TICK`] pull requests a pass. A rate limit pauses it. A read that fails
 //! stores nothing and is tried again at the watch interval.
+//!
+//! Two caps bound the resumes (migration 0111). A failing check may resume the worker
+//! `pr_resume_max_per_check` times in a row, and a pull request may cause `pr_resume_max_per_pr`
+//! resumes in all. A pass that would pass a cap queues nothing, stops the watch, and asks the user
+//! through the `pr-cap` question. Keeping going resets the counts and queues the pending events at
+//! once; stopping fails the wait and keeps the worktree; cancelling cancels the task.
 
 use std::collections::BTreeSet;
 
 use orchestrator_core::brief::render_pull_request_events;
 use orchestrator_core::landing::{CheckState, PrState};
+use orchestrator_core::orchestrator_action::is_disallowed_objective_char;
 use orchestrator_core::pr_feedback::{
     FailedCheck, Feedback, FeedbackFault, PullRequestEvent, MAX_LISTED_CHECKS,
 };
+use orchestrator_core::question::{QuestionOption, MAX_QUESTION_BYTES};
 use orchestrator_git::github::{CheckDetail, GitHubError, PullRequestView};
-use orchestrator_store::{PullRequestMessage, PullRequestRow, SessionWindow};
+use orchestrator_store::{PullRequestMessage, PullRequestRow, PullRequestWatch, SessionWindow};
 use sha2::{Digest, Sha256};
 
+use super::idempotency;
 use super::landing::{lock, trim, BACKOFF_CAP_MS};
 use super::*;
 
@@ -41,7 +50,7 @@ const MAX_TASK_KEY_CHARS: usize = 64;
 const TIMESTAMP_CHARS: usize = 20;
 
 /// Why one watch read stopped before it wrote anything.
-enum Stop {
+pub(super) enum Stop {
     Host(GitHubError),
     Feedback(FeedbackFault),
     Local(&'static str),
@@ -257,6 +266,7 @@ pub(super) fn build_message(
         items,
         ci_sha,
         conflict_sha,
+        failing_checks: BTreeSet::new(),
     })
 }
 
@@ -293,6 +303,294 @@ fn digest_hex(text: &str) -> String {
         .collect()
 }
 
+/// The question a watch at a cap raises. Its open question is found by this key within its task.
+pub(super) const CAP_QUESTION_KEY: &str = "pr-cap";
+/// The answers a cap question offers, in order. [`CAP_ANSWERS`] says what each does.
+pub(super) const KEEP_GOING: &str = "Keep going";
+pub(super) const STOP_WATCHING: &str = "Stop and leave the PR to me";
+pub(super) const CANCEL_TASK: &str = "Cancel";
+const CAP_ANSWERS: &str = " Keep going resumes the worker with the pending events and clears the \
+    counts. Stop and leave the PR to me fails the task and keeps its worktree. Cancel cancels the task.";
+/// Evidence items a cap question names before it counts the rest.
+const MAX_CAP_EVIDENCE: usize = 3;
+
+/// The caps on how often pull-request events resume a worker (migration 0111).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ResumeCaps {
+    /// Resumes in a row one failing check may cause.
+    pub(super) per_check: u32,
+    /// Resumes a pull request may cause in all.
+    pub(super) per_pull_request: u32,
+}
+
+/// A cap a resume would pass. The watch stops at it: the store records `reason`, nothing is queued,
+/// and the question asks the user.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Cap {
+    pub(super) reason: &'static str,
+    pub(super) question: String,
+}
+
+impl Cap {
+    /// A cap with the evidence it stopped on. The answers stay whole; the evidence is cut to fit.
+    pub(super) fn new(reason: &'static str, evidence: &str) -> Self {
+        let room = MAX_QUESTION_BYTES - CAP_ANSWERS.len();
+        let mut question = evidence.to_owned();
+        if question.len() > room {
+            let mut end = room;
+            while !question.is_char_boundary(end) {
+                end -= 1;
+            }
+            question.truncate(end);
+        }
+        question.push_str(CAP_ANSWERS);
+        Self { reason, question }
+    }
+}
+
+/// The cap a pass's resume would pass, if it would pass one: a failing check whose streak has reached
+/// the per-check cap, or a pull request whose resumes have reached the per-pull-request cap. A pass
+/// that queues no events passes no cap. Pure, so the rules read without a store.
+pub(super) fn cap_reached(
+    number: u64,
+    caps: ResumeCaps,
+    watch: Option<&PullRequestWatch>,
+    checks: &[CheckDetail],
+    events: &[PullRequestEvent],
+) -> Option<Cap> {
+    if events.is_empty() {
+        return None;
+    }
+    let reports_failure = events
+        .iter()
+        .any(|event| matches!(event, PullRequestEvent::ChecksFailed { .. }));
+    let breached = if reports_failure {
+        breached_checks(caps.per_check, watch, checks)
+    } else {
+        Vec::new()
+    };
+    if !breached.is_empty() {
+        let evidence = per_check_evidence(number, caps.per_check, &breached);
+        return Some(Cap::new("per_check_cap", &evidence));
+    }
+    let resumes = watch.map_or(0, |watch| watch.resumes_total);
+    (resumes >= caps.per_pull_request).then(|| {
+        let evidence = per_pull_request_evidence(number, caps.per_pull_request, resumes, events);
+        Cap::new("per_pull_request_cap", &evidence)
+    })
+}
+
+/// The failing checks whose streak has reached `cap`, with their streaks.
+fn breached_checks<'a>(
+    cap: u32,
+    watch: Option<&PullRequestWatch>,
+    checks: &'a [CheckDetail],
+) -> Vec<(&'a CheckDetail, u32)> {
+    failing(checks)
+        .into_iter()
+        .filter_map(|check| {
+            let streak = watch
+                .and_then(|watch| watch.check_streaks.get(&check.name))
+                .copied()
+                .unwrap_or(0);
+            (streak >= cap).then_some((check, streak))
+        })
+        .collect()
+}
+
+fn per_check_evidence(number: u64, cap: u32, breached: &[(&CheckDetail, u32)]) -> String {
+    let named: Vec<String> = breached
+        .iter()
+        .map(|(check, streak)| {
+            format!(
+                "{} failed {streak} resumes in a row{}",
+                quoted(&check.name),
+                link_of(check.link.as_deref())
+            )
+        })
+        .collect();
+    format!(
+        "PR #{number}: {}. The cap is {cap} resumes in a row for one check.",
+        listed(&named, 0)
+    )
+}
+
+fn per_pull_request_evidence(
+    number: u64,
+    cap: u32,
+    resumes: u32,
+    events: &[PullRequestEvent],
+) -> String {
+    format!(
+        "PR #{number} has caused {resumes} resumes, the most MCAO allows ({cap}). Pending: {}.",
+        pending_summary(events)
+    )
+}
+
+/// The events of a pass in words, for the question.
+fn pending_summary(events: &[PullRequestEvent]) -> String {
+    let mut parts = Vec::new();
+    let mut feedback = 0;
+    for event in events {
+        match event {
+            PullRequestEvent::ChecksFailed { checks, more, .. } => {
+                let names: Vec<String> = checks
+                    .iter()
+                    .map(|check| {
+                        format!("{}{}", quoted(&check.name), link_of(check.link.as_deref()))
+                    })
+                    .collect();
+                parts.push(format!("failed checks {}", listed(&names, *more)));
+            }
+            PullRequestEvent::Conflict { base_branch, .. } => {
+                parts.push(format!("a conflict with {}", plain(base_branch)));
+            }
+            _ => feedback += 1,
+        }
+    }
+    if feedback > 0 {
+        parts.push(format!("{feedback} review or comment items"));
+    }
+    parts.join("; ")
+}
+
+/// The first evidence items, joined, and how many more there are: the items past the first
+/// [`MAX_CAP_EVIDENCE`], plus `extra` that were not given.
+fn listed(items: &[String], extra: usize) -> String {
+    let shown = items.len().min(MAX_CAP_EVIDENCE);
+    let more = items.len() - shown + extra;
+    let mut text = items[..shown].join("; ");
+    if more > 0 {
+        text.push_str(&format!(" and {more} more"));
+    }
+    text
+}
+
+/// The checks of the head that failed.
+pub(super) fn failing(checks: &[CheckDetail]) -> Vec<&CheckDetail> {
+    checks
+        .iter()
+        .filter(|check| check.state == CheckState::Failed)
+        .collect()
+}
+
+/// The checks that passed on the head and did not also fail there. Their streaks start over.
+fn passed_checks(checks: &[CheckDetail]) -> BTreeSet<String> {
+    let failed: BTreeSet<&str> = failing(checks)
+        .iter()
+        .map(|check| check.name.as_str())
+        .collect();
+    checks
+        .iter()
+        .filter(|check| check.state == CheckState::Passed && !failed.contains(check.name.as_str()))
+        .map(|check| check.name.clone())
+        .collect()
+}
+
+/// The message with the checks it reports as failing, when it reports CI at all. Queuing it counts one
+/// resume in each of their streaks.
+fn counting_failures(
+    mut message: PullRequestMessage,
+    checks: &[CheckDetail],
+) -> PullRequestMessage {
+    if message.ci_sha.is_some() {
+        message.failing_checks = failing(checks)
+            .iter()
+            .map(|check| check.name.clone())
+            .collect();
+    }
+    message
+}
+
+/// Remote text as a question shows it: the characters a question refuses are removed.
+pub(super) fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| !is_disallowed_objective_char(*c))
+        .collect()
+}
+
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", plain(text))
+}
+
+fn link_of(link: Option<&str>) -> String {
+    link.map_or_else(String::new, |link| format!(" ({})", plain(link)))
+}
+
+impl DaemonApi {
+    /// The caps the settings name.
+    pub(super) fn resume_caps(&self) -> Result<ResumeCaps, StoreError> {
+        let settings = self.store.orchestrator_settings()?;
+        Ok(ResumeCaps {
+            per_check: settings.pr_resume_max_per_check,
+            per_pull_request: settings.pr_resume_max_per_pr,
+        })
+    }
+
+    /// Stops a watch at its cap and asks the user. Nothing is asked when the task no longer waits for
+    /// its pull request. A question still open for the task already asks, so no second one is raised.
+    /// The id carries the time, so a question closed without an answer is followed by a new one at the
+    /// next pass that still meets the cap; the watch never waits with nothing to answer.
+    pub(super) fn stop_at_cap(&self, task_id: &str, cap: &Cap, now_ms: u64) {
+        match self.store.stop_pull_request_watch(task_id, cap.reason) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "pull_request_cap_not_recorded",
+                    &[("task", task_id)],
+                );
+                return;
+            }
+        }
+        if self.cap_question_open(task_id) {
+            return;
+        }
+        self.config.diagnostics.info(
+            LOG,
+            "pull_request_capped",
+            &[("task", task_id), ("reason", cap.reason)],
+        );
+        let id = idempotency::stable_id(
+            CAP_QUESTION_KEY,
+            &format!("{task_id}\n{}\n{now_ms}", cap.reason),
+        );
+        let options: Vec<QuestionOption> = [KEEP_GOING, STOP_WATCHING, CANCEL_TASK]
+            .into_iter()
+            .map(|label| QuestionOption::from(label.to_owned()))
+            .collect();
+        if self
+            .ask_inner(
+                &id,
+                Some(task_id),
+                None,
+                None,
+                &cap.question,
+                &options,
+                None,
+                Some(CAP_QUESTION_KEY),
+            )
+            .is_err()
+        {
+            self.config.diagnostics.warn(
+                LOG,
+                "pull_request_question_not_raised",
+                &[("task", task_id)],
+            );
+        }
+    }
+
+    fn cap_question_open(&self, task_id: &str) -> bool {
+        self.store.open_questions().is_ok_and(|questions| {
+            questions.iter().any(|question| {
+                question.task_id.as_deref() == Some(task_id)
+                    && question.key.as_deref() == Some(CAP_QUESTION_KEY)
+            })
+        })
+    }
+}
+
 impl DaemonApi {
     /// One pass of the pull request watch at `now_ms`: reads the due pull requests of the tasks
     /// that wait for theirs, and queues a message for each that has new events. Returns the number
@@ -308,7 +606,7 @@ impl DaemonApi {
         let mut reads = 0;
         for row in due {
             reads += 1;
-            let outcome = self.pr_watch_one(&row);
+            let outcome = self.pr_watch_one(&row, now_ms);
             if let Err(stop) = &outcome {
                 self.config.diagnostics.warn(
                     LOG,
@@ -361,8 +659,9 @@ impl DaemonApi {
         Ok(due.into_iter().map(|(_, row)| row).collect())
     }
 
-    /// Reads one watched pull request, plans what is new, and records the pass.
-    fn pr_watch_one(&self, row: &PullRequestRow) -> Result<(), Stop> {
+    /// Reads one watched pull request, plans what is new, and records the pass. A pass whose resume
+    /// would pass a cap queues nothing, and stops the watch at that cap.
+    pub(super) fn pr_watch_one(&self, row: &PullRequestRow, now_ms: u64) -> Result<(), Stop> {
         let task = row.task_id.as_str();
         let repo = self.repo_for_project(&row.project_id).map_err(Stop::Host)?;
         let viewer = self.viewer_login()?;
@@ -387,6 +686,9 @@ impl DaemonApi {
             .store
             .pull_request_watch(task)
             .map_err(|_| Stop::Local("watch_unreadable"))?;
+        let caps = self
+            .resume_caps()
+            .map_err(|_| Stop::Local("caps_unreadable"))?;
         let plan = plan(&Observed {
             view: &view,
             checks: &checks,
@@ -399,14 +701,28 @@ impl DaemonApi {
                 .as_ref()
                 .and_then(|w| w.conflict_reported_sha.as_deref()),
         });
-        let message = build_message(task, &view.head_sha, &plan.events);
+        let cap = cap_reached(row.number, caps, watch.as_ref(), &checks, &plan.events);
+        let message = match cap {
+            Some(_) => None,
+            None => build_message(task, &view.head_sha, &plan.events)
+                .map(|message| counting_failures(message, &checks)),
+        };
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return Ok(());
         };
         let queued = self
             .store
-            .record_pull_request_pass(task, &view.head_sha, &plan.absorbed, message.as_ref())
+            .record_pull_request_pass(
+                task,
+                &view.head_sha,
+                &plan.absorbed,
+                &passed_checks(&checks),
+                message.as_ref(),
+            )
             .map_err(|_| Stop::Local("pass_not_recorded"))?;
+        if let Some(cap) = &cap {
+            self.stop_at_cap(task, cap, now_ms);
+        }
         if queued {
             self.config.diagnostics.info(
                 LOG,

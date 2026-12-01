@@ -1561,8 +1561,9 @@ fn is_project_code(code: &str) -> bool {
 /// Whether `c` may not appear in a proposed task objective: any control
 /// character except tab, LF and CR, the bidirectional formatting controls, and
 /// the characters that render as nothing. The first two are the set
-/// `contract::check_free_text` refuses; a test keeps them in step.
-pub(crate) fn is_disallowed_objective_char(c: char) -> bool {
+/// `contract::check_free_text` refuses; a test keeps them in step. A question
+/// refuses the same characters, so remote text put into one is filtered with it.
+pub fn is_disallowed_objective_char(c: char) -> bool {
     let bidi_control = matches!(
         c,
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'

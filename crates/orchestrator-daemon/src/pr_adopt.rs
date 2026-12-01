@@ -33,6 +33,7 @@ use super::idempotency;
 use super::landing::{lock, seen_of, trim, Watched};
 use super::landing_api::is_own_upstream;
 use super::pr_create::head_branch_ok;
+use super::pr_watch::{plain, Cap, CANCEL_TASK, CAP_QUESTION_KEY, KEEP_GOING, STOP_WATCHING};
 use super::wake_events::wait_note_digest;
 use super::DaemonApi;
 
@@ -390,15 +391,19 @@ impl DaemonApi {
     }
 
     /// Acts on the answer to a pull request question. `Retry` retries a task whose pull request closed,
-    /// and `Discard` discards its work. `Keep` and `Keep watching` change nothing. A refused action is
-    /// logged, and the answer stands.
+    /// and `Discard` discards its work. `Keep` and `Keep watching` change nothing. The answers to a cap
+    /// question go to `capped_pull_request_answered`. A refused action is logged, and the answer stands.
     pub(super) fn pull_request_answered(&self, question: &DecisionQuestion, answer: &str) {
-        if question.key.as_deref() != Some("pr-closed") {
-            return;
-        }
         let Some(task_id) = question.task_id.as_deref() else {
             return;
         };
+        if question.key.as_deref() == Some(CAP_QUESTION_KEY) {
+            self.capped_pull_request_answered(task_id, answer);
+            return;
+        }
+        if question.key.as_deref() != Some("pr-closed") {
+            return;
+        }
         let outcome = match answer.trim() {
             "Retry" => self.retry_task_inner(task_id).map(|_| ()),
             "Discard" => self.discard_task_locked(task_id).map(|_| ()),
@@ -413,12 +418,88 @@ impl DaemonApi {
         }
     }
 
+    /// Acts on the answer to a watch that stopped at a cap. `Keep going` starts the caps over and queues
+    /// the pending events now, with the reply the answer queued, so the worker resumes once with both.
+    /// `Stop and leave the PR to me` fails the wait and keeps the worktree. `Cancel` cancels the task.
+    /// A refused action is logged, and the answer stands.
+    fn capped_pull_request_answered(&self, task_id: &str, answer: &str) {
+        let applied = match answer.trim() {
+            KEEP_GOING => self.keep_watching(task_id),
+            STOP_WATCHING => self.stop_watching(task_id),
+            CANCEL_TASK => self.cancel_task_inner(task_id).is_ok(),
+            _ => return,
+        };
+        if !applied {
+            self.config.diagnostics.warn(
+                LOG,
+                "pull_request_answer_not_applied",
+                &[("task", task_id)],
+            );
+        }
+    }
+
+    /// Starts the caps of a stopped watch over, and runs one pass of it at once. A pass that cannot read
+    /// the pull request leaves the events for the next pass, which queues them.
+    fn keep_watching(&self, task_id: &str) -> bool {
+        let Ok(Some(row)) = self.store.pull_request(task_id) else {
+            return false;
+        };
+        if self.store.reset_pull_request_caps(task_id).is_err() {
+            return false;
+        }
+        let now_ms = u64::try_from(self.holds_now_ms()).unwrap_or(0);
+        self.pr_watch_one(&row, now_ms).is_ok()
+    }
+
+    /// Ends the wait of a stopped watch in failure. The worktree is kept, as for a closed pull request.
+    fn stop_watching(&self, task_id: &str) -> bool {
+        let Ok(Some(row)) = self.store.pull_request(task_id) else {
+            return false;
+        };
+        let reason = format!(
+            "MCAO stopped watching PR #{} at its resume cap, and left the PR to you",
+            row.number
+        );
+        matches!(
+            self.store.close_pull_request_wait(task_id, &reason),
+            Ok(true)
+        )
+    }
+
+    /// The cap a refusal would pass. A task whose watch has caused as many resumes as the per-pull-request
+    /// cap allows gets no more refusals: its claim waits, and the question asks the user.
+    fn refusal_cap(&self, claim: &PullRequestClaim, reason: &'static str) -> Option<Cap> {
+        let caps = self.resume_caps().ok()?;
+        let resumes = self
+            .store
+            .pull_request_watch(&claim.task_id)
+            .ok()?
+            .map_or(0, |watch| watch.resumes_total);
+        if resumes < caps.per_pull_request {
+            return None;
+        }
+        let evidence = format!(
+            "The pull request you reported ({}) for branch {} was refused. This task has caused \
+             {resumes} resumes, the most MCAO allows ({}). Refused because {}.",
+            plain(&claim.url),
+            plain(&claim.head_branch),
+            caps.per_pull_request,
+            explain(reason)
+        );
+        Some(Cap::new("per_pull_request_cap", &evidence))
+    }
+
     /// Refuses a claim and tells its worker why, in one orchestrator message. The message's key takes
     /// the refusal's time, since a worker that fixes a claim and reports it again may be refused again,
     /// and a message key is never reused, delivered or not. A refusal that cannot be recorded is tried
-    /// again later.
+    /// again later. A refusal past the per-pull-request cap is held, and the claim is checked again later.
     fn refuse_claim(&self, claim: &PullRequestClaim, reason: &'static str, now_ms: u64) {
         let key = claim_key(claim);
+        if let Some(cap) = self.refusal_cap(claim, reason) {
+            self.stop_at_cap(&claim.task_id, &cap, now_ms);
+            self.check_again(&key, now_ms);
+            return;
+        }
         let message_key = format!(
             "pr-refused:{}",
             wait_note_digest(&format!("{}\n{}\n{now_ms}", claim.attempt_id, claim.url))
