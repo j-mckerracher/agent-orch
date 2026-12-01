@@ -1927,6 +1927,7 @@ fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_co
             orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
             orchestrator_store::ReplyKind::Message => ReplyKind::Message,
             orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
+            orchestrator_store::ReplyKind::PullRequestEvents => ReplyKind::PullRequestEvents,
         },
         question: reply.question.clone(),
         text: reply.text.clone(),

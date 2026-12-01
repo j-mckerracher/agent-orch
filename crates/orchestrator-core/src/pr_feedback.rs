@@ -195,6 +195,75 @@ pub fn keys_of(feedback: &Feedback) -> BTreeSet<String> {
     keys
 }
 
+/// Most failed checks one `ChecksFailed` event names. The rest are counted, so one red head stays
+/// one short event (DPES-1108).
+pub const MAX_LISTED_CHECKS: usize = 5;
+
+/// A check that failed on the head of a pull request, as the watch reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedCheck {
+    pub name: String,
+    pub workflow: Option<String>,
+    /// The check's own page, when GitHub gives one.
+    pub link: Option<String>,
+}
+
+/// One event the watch of a worker's pull request reports (DPES-1108). A check or a conflict is about
+/// the head; the others are about one item of the forge, which keeps its key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PullRequestEvent {
+    /// Every check of `head_sha` has finished and at least one failed. `more` counts the failed
+    /// checks beyond `checks`.
+    ChecksFailed {
+        head_sha: String,
+        checks: Vec<FailedCheck>,
+        more: usize,
+    },
+    /// The head does not merge into `base_branch` any more.
+    Conflict {
+        head_sha: String,
+        base_branch: String,
+    },
+    /// A reviewer's review that asks for a change, or a review with a body.
+    Review {
+        id: String,
+        author: Option<String>,
+        state: ReviewState,
+        body: String,
+        url: String,
+    },
+    /// A conversation comment on the pull request.
+    Comment {
+        id: String,
+        author: Option<String>,
+        body: String,
+        url: String,
+    },
+    /// A comment in an unresolved review thread, with the thread's place in the code.
+    ThreadComment {
+        id: String,
+        thread_id: String,
+        path: String,
+        line: Option<u32>,
+        author: Option<String>,
+        body: String,
+        url: String,
+    },
+}
+
+impl PullRequestEvent {
+    /// The key of the item this event reports, spelled as [`keys_of`] spells it. A check or a
+    /// conflict reports the head rather than an item, so it has none.
+    pub fn item_key(&self) -> Option<String> {
+        match self {
+            Self::Review { id, .. } => Some(format!("review:{id}")),
+            Self::Comment { id, .. } => Some(format!("comment:{id}")),
+            Self::ThreadComment { id, .. } => Some(format!("thread_comment:{id}")),
+            Self::ChecksFailed { .. } | Self::Conflict { .. } => None,
+        }
+    }
+}
+
 /// The wait after `failures` consecutive failed reads: [`BACKOFF_BASE_MS`] doubled per failure,
 /// capped at [`BACKOFF_CAP_MS`].
 pub fn backoff_ms(failures: u32) -> u64 {
