@@ -26,6 +26,7 @@ use crate::audit_canonical::{self, Json};
 use crate::audit_envelope::{
     validate_context, AgentRole, IdentitySource, ProjectionError, ResolvedIdentity, TrustedContext,
 };
+use crate::siem_spool::QuarantinedEvent;
 use crate::{SqliteStore, StoreError};
 
 pub const CONFIG_FILE: &str = "siem-export.json";
@@ -85,6 +86,10 @@ pub struct ExportConfig {
     /// Holds pull request delivery until the spool is armed and writable. See `delivery_sink_ready`.
     #[serde(default)]
     pub required: bool,
+    /// Sets aside a journal row that cannot be projected and exports the rows after it, instead
+    /// of stalling export at that row. The receiver never sees the row. See `siem_quarantined`.
+    #[serde(default)]
+    pub quarantine_poison_rows: bool,
     pub endpoint: String,
     pub signing_principal_id: String,
     pub signing_key_id: String,
@@ -202,6 +207,7 @@ pub struct Exporter {
     signing_key_id: String,
     key: SigningKey,
     agent: ureq::Agent,
+    quarantine_poison_rows: bool,
 }
 
 impl Exporter {
@@ -244,14 +250,30 @@ impl Exporter {
             signing_key_id: config.signing_key_id,
             key,
             agent,
+            quarantine_poison_rows: config.quarantine_poison_rows,
         })
     }
 
     /// Projects new journal rows, then sends the oldest unacknowledged batch once. When projection
     /// refuses a row, the records already spooled ahead of it are delivered first, and the
-    /// refusal is returned afterwards.
+    /// refusal is returned afterwards. With `quarantine_poison_rows`, a row refused for its own
+    /// content is set aside instead and does not stop the step.
     pub fn run_once(&self) -> Result<Step, ExportError> {
-        if let Err(refusal) = self.store.siem_project_pending(&self.context) {
+        self.run_once_reporting(|_| {})
+    }
+
+    fn run_once_reporting(
+        &self,
+        on_quarantine: impl FnMut(&QuarantinedEvent),
+    ) -> Result<Step, ExportError> {
+        let failure = if self.quarantine_poison_rows {
+            let report = self.store.siem_project_pending_quarantining(&self.context);
+            report.quarantined.iter().for_each(on_quarantine);
+            report.failure
+        } else {
+            self.store.siem_project_pending(&self.context).err()
+        };
+        if let Some(refusal) = failure {
             while let Step::Acked(_) = self.send_oldest_batch()? {}
             return Err(refusal.into());
         }
@@ -318,7 +340,17 @@ impl Exporter {
 
     fn run_forever(self, diagnostics: &Diagnostics) {
         loop {
-            let pause = match self.run_once() {
+            let pause = match self.run_once_reporting(|row| {
+                diagnostics.error(
+                    "siem_export",
+                    "row_quarantined",
+                    &[
+                        ("journal_sequence", &row.journal_sequence.to_string()),
+                        ("kind", &row.kind),
+                        ("reason", &row.reason),
+                    ],
+                );
+            }) {
                 Ok(Step::Acked(_)) => Duration::ZERO,
                 Ok(Step::Idle) => IDLE_POLL,
                 Ok(Step::RetryAfter(delay)) => {

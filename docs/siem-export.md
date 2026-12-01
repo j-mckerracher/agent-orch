@@ -27,6 +27,7 @@ Create `siem-export.json` in the data directory. Without the file, or with `"ena
 | --- | --- |
 | `enabled` | `true` to export. Default `false`. |
 | `required` | `true` holds pull request delivery until the spool is armed and writable. Default `false`. See [Required sink](#required-sink). |
+| `quarantine_poison_rows` | `true` sets aside a journal row that cannot be projected and exports the rows after it. Default `false`. See [Stalls are deliberate](#stalls-are-deliberate). |
 | `endpoint` | Receiver URL. `https`, or `http` only to `127.0.0.1`, `localhost`, or `[::1]`. No user name or password in the URL. |
 | `signing_principal_id`, `signing_key_id` | Written into each batch header so the receiver can pick the verification key. |
 | `key_path` | File holding the base64 of a 32-byte Ed25519 seed. The file holds the key; the config never does. |
@@ -51,7 +52,14 @@ Export fails closed and keeps strict order, so one bad item blocks everything af
 - A journal row that cannot be projected (for example, a stored task contract with an empty agent) or whose task row is missing stops projection at that row. Rows before it stay spooled and are still delivered and acknowledged, in order. Nothing at or after the refused row is spooled or sent. The refusal is logged and retried every 5 minutes until the row can be projected.
 - A record the receiver answers with `quarantined` or `rejected` is resent every 5 minutes.
 
-There is no quarantine or skip policy yet. That is a follow-up.
+### Quarantine a poison row (opt in)
+
+Set `"quarantine_poison_rows": true` to stop one bad row from blocking export. A row MCAO refuses for its own content (a missing event ID or timestamp, a stored contract that does not project, a missing or unreadable task row) is copied into the `siem_quarantine` table with the refusal reason, and export carries on with the next row. MCAO logs an `siem_export` `row_quarantined` error with the journal sequence, the event kind, and the reason.
+
+- **The receiver never sees a quarantined row.** Spool `seq` and the hash chain stay contiguous, so the receiver cannot detect the gap. `siem_quarantine` is the only record that the row was skipped. Check it, and tell your SIEM team, when you turn this on.
+- **The row is kept.** The table holds the journal payload, so the row survives audit rotation. A quarantined row is never retried or resent. Reading it back is `SqliteStore::siem_quarantined`.
+- **A store failure is not quarantined.** A failed read or write stops export at that row, because the same row may project on the next run.
+- **Off by default.** Without the setting the stall above applies, and nothing is skipped.
 
 ## Audit rotation and export
 

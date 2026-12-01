@@ -237,6 +237,88 @@ fn refused_journal_row_delivers_the_rows_before_it_and_sends_nothing_after_it() 
     ));
 }
 
+#[test]
+fn stalled_export_quarantines_nothing_unless_the_operator_opts_in() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    seed_task_with_empty_agent(&store, &site.dir.path().join("store.sqlite"));
+    add_session_to(&store, POISON_TASK, "poison-attempt", "session-poison");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+
+    assert!(matches!(
+        exporter.run_once(),
+        Err(ExportError::Store(StoreError::SiemSpool(_)))
+    ));
+    assert!(store
+        .siem_quarantined()
+        .expect("read quarantine")
+        .is_empty());
+}
+
+#[test]
+fn quarantined_row_is_recorded_and_export_continues_past_it_on_an_unbroken_chain() {
+    let site = Site::new();
+    set_member(site.dir.path(), "quarantine_poison_rows", json!(true));
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    for index in 0..3 {
+        add_session(&store, &format!("session-{index}"));
+    }
+    seed_task_with_empty_agent(&store, &site.dir.path().join("store.sqlite"));
+    add_session_to(&store, POISON_TASK, "poison-attempt", "session-poison");
+    let refused = store.latest_event_sequence().expect("latest sequence");
+    add_session(&store, "session-after-refused-row");
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+
+    assert!(matches!(exporter.run_once(), Ok(Step::Acked(_))));
+
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 1);
+    let delivered = events(&batches[0]);
+    let sessions: Vec<&str> = delivered
+        .iter()
+        .filter_map(|event| event["data"]["session_id"].as_str())
+        .collect();
+    assert!(sessions.contains(&"session-after-refused-row"));
+    assert!(!sessions.contains(&"session-poison"));
+    assert_eq!(
+        event_seqs(&batches[0]),
+        (0..delivered.len() as u64).collect::<Vec<u64>>()
+    );
+    let quarantined = store.siem_quarantined().expect("read quarantine");
+    assert!(!quarantined.is_empty());
+    assert!(quarantined.iter().all(|row| row.task_id == POISON_TASK));
+    assert!(quarantined
+        .iter()
+        .any(|row| row.journal_sequence == refused));
+    assert!(quarantined.iter().all(|row| !row.reason.is_empty()));
+}
+
+#[test]
+fn quarantined_row_stays_recorded_after_audit_rotation_drops_it_from_the_journal() {
+    let site = Site::new();
+    set_member(site.dir.path(), "quarantine_poison_rows", json!(true));
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    seed_task_with_empty_agent(&store, &site.dir.path().join("store.sqlite"));
+    add_session_to(&store, POISON_TASK, "poison-attempt", "session-poison");
+    let refused = store.latest_event_sequence().expect("latest sequence");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    exporter.run_once().expect("export past the refused row");
+    let before = store.siem_quarantined().expect("read quarantine");
+
+    store
+        .rotate_audit_chain(refused)
+        .expect("a quarantined row is projected, so rotation may drop it");
+
+    assert_eq!(store.siem_quarantined().expect("read quarantine"), before);
+    assert!(before.iter().any(|row| row.journal_sequence == refused));
+}
+
 #[cfg(unix)]
 #[test]
 fn key_file_readable_by_others_refuses_start_without_arming_the_spool() {
