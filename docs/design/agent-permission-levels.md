@@ -2,7 +2,7 @@
 
 Status: design, revision 4. Chats are implemented (PR A, #80). Tasks are implemented by PR C (DPES-1105). The live check with signed-in CLIs has not run; it is a follow-up, not a gate.
 
-Levels: Restricted, Extended, Auto (default), Full. Agents: Codex, Claude Code, GitHub Copilot, OMP (task profiles `omp:<level>:task:v1`; its argv is in `omp-backend.md` section 4).
+Levels: Restricted, Extended, Auto (default), Full. Agents: Codex, Claude Code, GitHub Copilot, OMP (its argv is in `omp-backend.md` section 4).
 
 Basis: `motif-mcao/main` at `cc2b17d36`. PR #75 (removes the Copilot sandbox gate) and PR #76 (test counts) are in flight. CLI facts come from help text only: `codex-cli 0.167.2`, `claude 2.1.311`, `copilot 1.0.109`. No CLI was run for a prompt or turn.
 
@@ -137,7 +137,7 @@ The safe outcome is always denial. A turn never retries at another level and nev
 
 ## Default, scope, persistence and confirmation
 
-- **Default.** Auto for chats and tasks, for all three agents (D1) and for OMP. The task form starts at Auto and can be changed at submit.
+- **Default.** Auto for chats and tasks, for all three agents (D1). The task form starts at Auto and can be changed at submit.
 - **Chip.** The model picker chip beside the composer ends with the level the next message will use. Its visible label is short, for example `Codex · default · medium · Auto`, so it fits beside the conversation target at 960 CSS px without wrapping or clipping. A word that is default in both parts reads once (`Codex · default · Auto`). The accessible name and the panel carry the full words (`Codex · default model · medium · Auto`). A fixture agent's chip drops its placeholder qualifier, because the placeholder badge already says so. The level is chosen in the chip's panel, which lists the four levels. Extended, and on an older daemon every level but Restricted, stay listed disabled with the reason. The daemon-reported level of the last turn is shown below the composer row. The task form (PR C) takes the same control, and task lists show each task's level. The always-visible indicator and the one-click switch to Restricted were removed at the user's request (DPES-1105, after the PR #82 review), so the chip and its panel are the only place the level is shown and changed.
 - **Auto disclosure (removed).** The "What automatic review does" disclosure and its per-agent texts (Codex, Claude, Copilot) were removed from the UI at the user's request (DPES-1105). The Full confirmation still says that automatic review at Auto is not a guarantee.
 - **Full.** Confirmation each time Full is chosen, for chats and for each task submit. Focus starts on Cancel. Text: Codex: "Codex runs with your own ~/.codex settings. MCAO adds no sandbox or approval flags, so the settings in that config decide what runs." Claude: "Claude Code skips its permission checks and uses your own Claude settings and hooks. It can run any tool your account allows." Copilot: "Copilot can run any shell command, edit any file your account can, reach any URL, and use your own Copilot settings and hooks. No OS sandbox is applied. Copilot cannot ask you anything during the run." Tasks add: "This task runs unattended after you submit. Objective: `<text>`. Worktree: `<path>`."

@@ -30,7 +30,7 @@ const LABELS: Record<Form, string> = {
   policy: "Change execution policy",
 };
 
-const AGENTS = ["codex", "claude-code", "github-copilot", "omp"] as const;
+const AGENTS = ["codex", "claude-code", "github-copilot"] as const;
 const KINDS: readonly TaskKind[] = ["Implement", "Investigate"];
 const DELIVERIES: readonly DeliveryPolicy[] = ["ReportOnly", "LocalReview", "PullRequest"];
 /** ReadOnly is refused for a new contract, so it is never offered. */

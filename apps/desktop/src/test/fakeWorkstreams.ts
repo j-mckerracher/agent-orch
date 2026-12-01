@@ -22,7 +22,7 @@ const IDEMPOTENCY_CONFLICT = -32013;
 /** States a plan edit may replace; Remove refuses only these two. */
 const REPLACEABLE = new Set(["Created", "Queued", "Failed", "VerificationFailed"]);
 const IN_FLIGHT = new Set(["Running", "Verifying"]);
-const PLAN_AGENTS = new Set(["codex", "claude-code", "github-copilot", "pi", "omp"]);
+const PLAN_AGENTS = new Set(["codex", "claude-code", "github-copilot", "pi"]);
 
 const GATE_MOVES: Record<string, string[]> = {
   pending: ["verified", "failed"],

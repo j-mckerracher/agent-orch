@@ -122,7 +122,6 @@ Composer modes (`modes.rs`) expose one `omp` table with:
 - `permission` group (`restricted`, `extended`, `auto`, `full`)
 - `work` group (`default`, `plan`)
 - Profile format: `omp:<level>:v1` for `work=default` and `omp:<level>+plan:v1` for `work=plan`, matching `modes::resolve` so `choices_of_profile` reconstructs the work mode (retired profiles resolve to `None`).
-- Task profile (`permission.rs` `task_profile`): `omp:<level>:task:v1` for `restricted`, `extended`, `auto` and `full`, recorded on the task's launch event. It is not a chat option, so `choices_of_profile` returns `None` for it, as it does for the Codex and Claude Code task profiles.
 
 ## 5. Daemon RPC Shapes
 

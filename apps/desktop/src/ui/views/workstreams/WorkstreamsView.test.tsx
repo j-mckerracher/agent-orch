@@ -889,25 +889,6 @@ describe("live mutations", () => {
       expect(call).not.toHaveProperty("model_selection");
     });
 
-    it("lists OMP after the three legacy agents, and reassigns a task to it", async () => {
-      const fake = planDaemon();
-      const { user } = await mountPlan(fake);
-      const form = await open(user, "Reassign", "Reassign task");
-      await user.selectOptions(within(form).getByLabelText("Task to reassign"), "a4");
-      const agent = within(form).getByLabelText("Agent");
-      expect(within(agent).getAllByRole("option").map((option) => option.textContent)).toEqual([
-        "Choose an agent",
-        "Codex (retired) (current)",
-        "Claude Code (retired)",
-        "GitHub Copilot (retired)",
-        "OMP",
-      ]);
-      await user.selectOptions(agent, "omp");
-      await user.click(within(form).getByRole("button", { name: "Reassign task" }));
-      expect(await screen.findByText(/Reassign task a4 to OMP: recorded by the daemon/)).toBeInTheDocument();
-      expect(paramsOf(fake, "workstreams.reassign_task")[0]).toMatchObject({ workstream_id: "ws-a", task_id: "a4", agent: "omp" });
-    });
-
     it("starts the permission from the level the task ran with, as its record states it", async () => {
       const fake = planDaemon();
       fake.tasks.find((task) => task.contract.id === "a4")!.permission_level = "auto";
