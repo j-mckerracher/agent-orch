@@ -2407,7 +2407,7 @@
    "an_expired_request_uuid_rotates_once_and_a_stale_rotation_is_refused",
    "a_queue_of_5000_cloud_tasks_is_counted_and_paged_in_bounded_windows",
    "a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_rolls_back",
-   "migration_0108_keeps_every_proposal_and_leaves_its_detail_null",
+   "migration_0110_keeps_every_proposal_and_leaves_its_detail_null",
    "a_failure_detail_longer_than_the_column_is_cut_to_the_column_limit",
    "the_column_refuses_a_raw_detail_longer_than_the_limit_and_takes_one_at_the_limit",
    "a_token_in_a_failure_detail_is_stored_as_redacted",

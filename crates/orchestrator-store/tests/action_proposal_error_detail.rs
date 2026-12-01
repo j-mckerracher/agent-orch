@@ -172,10 +172,10 @@ fn text_of_length(length: usize) -> String {
 }
 
 #[test]
-fn migration_0108_keeps_every_proposal_and_leaves_its_detail_null() {
+fn migration_0110_keeps_every_proposal_and_leaves_its_detail_null() {
     let directory = tempfile::tempdir().unwrap();
     let path = store_path(directory.path());
-    migrate_to(&path, 107);
+    migrate_to(&path, 109);
     insert_proposals_before_the_detail_column(&path);
 
     let _store = open(directory.path());

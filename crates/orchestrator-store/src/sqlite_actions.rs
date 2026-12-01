@@ -147,7 +147,7 @@ pub struct ActionProposal {
     pub denial: Option<String>,
     /// Why the action failed, in words the orchestrator and the user can act on. Stored
     /// redacted and bounded to 1024 characters. Null when the failure carried no detail, and
-    /// for every proposal that failed before migration 0108.
+    /// for every proposal that failed before migration 0110.
     pub error_detail: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -216,7 +216,7 @@ pub enum ActionOutcome<'a> {
     },
 }
 
-/// The longest failure detail the store keeps, in characters. Migration 0108 refuses longer text.
+/// The longest failure detail the store keeps, in characters. Migration 0110 refuses longer text.
 const ERROR_DETAIL_MAX_CHARS: usize = 1024;
 
 /// The detail as the store keeps it: credentials masked, cut to the column limit with a
