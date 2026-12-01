@@ -52,6 +52,7 @@
    "wrapper_sends_workstream_methods_with_the_capability",
    "authenticated_request_resets_idle_deadline",
    "a_daemon_that_stops_ends_the_relay_with_a_remote_close",
+   "pipelined_requests_all_get_replies_when_replies_outgrow_the_socket_buffers",
    "unsubscribed_connection_does_not_keep_the_server_alive",
    "a_call_longer_than_the_idle_timeout_does_not_stop_the_server",
    "server_idles_out_after_its_last_subscriber_leaves",
