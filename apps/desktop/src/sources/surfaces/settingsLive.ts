@@ -77,6 +77,7 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
     }),
     ...(wire.orchestrator_rules === undefined ? {} : { orchestratorRules: wire.orchestrator_rules }),
     ...(wire.retention === undefined ? {} : { retention: mapRetention(wire.retention) }),
+    ...(wire.question_stance === undefined ? {} : { questionStance: wire.question_stance }),
     ...(wire.unattended_pr_tasks === undefined ? {} : { unattendedPrTasks: wire.unattended_pr_tasks }),
     ...(wire.unattended_full_permission === undefined ? {} : { unattendedFullPermission: wire.unattended_full_permission }),
     ...(wire.default_task_permission === undefined ? {} : { defaultTaskPermission: wire.default_task_permission }),
@@ -104,7 +105,7 @@ function patchOf(patch: Partial<LoadLimits>): Partial<LoadLimitsWire> {
 /** Only the fields present are sent, and a group with no field is left out: the daemon refuses an empty group. */
 export function groupsPatchOf(
   patch: GroupsPatch,
-): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests" | "work_paused"> {
+): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests" | "work_paused" | "question_stance"> {
   const { supervision: s, wakeLimits: w } = patch;
   const supervision = {
     ...(s?.baseIntervalSecs === undefined ? {} : { base_interval_secs: s.baseIntervalSecs }),
@@ -131,6 +132,7 @@ export function groupsPatchOf(
     // `null` is kept: it clears the rules.
     ...(patch.orchestratorRules === undefined ? {} : { orchestrator_rules: patch.orchestratorRules }),
     ...(patch.retention === undefined ? {} : { retention: retentionWireOf(patch.retention) }),
+    ...(patch.questionStance === undefined ? {} : { question_stance: patch.questionStance }),
     ...(patch.unattendedPrTasks === undefined ? {} : { unattended_pr_tasks: patch.unattendedPrTasks }),
     ...(patch.unattendedFullPermission === undefined ? {} : { unattended_full_permission: patch.unattendedFullPermission }),
     ...(patch.defaultTaskPermission === undefined ? {} : { default_task_permission: patch.defaultTaskPermission }),

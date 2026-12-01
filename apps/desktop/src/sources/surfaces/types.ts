@@ -38,7 +38,7 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, LoginResponse, TaskKind, TaskState } from "../../daemon/types";
+import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, LoginResponse, QuestionStance, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
@@ -950,6 +950,8 @@ export interface GroupsPatch {
   orchestratorRules?: string | null;
   /** Record retention, sent whole (DPES-1220). */
   retention?: RetentionSettings;
+  /** How orchestrators handle worker questions. */
+  questionStance?: QuestionStance;
   /** Whether the orchestrator may start a pull-request task without an approval card. */
   unattendedPrTasks?: boolean;
   /** Whether the orchestrator may start a Full-permission task without an approval card. */
@@ -985,6 +987,8 @@ export interface SettingsSnapshot {
   orchestratorRules?: string | null;
   /** How long each kind of record is kept (DPES-1220). Absent from a daemon that cannot change it. */
   retention?: RetentionSettings;
+  /** How orchestrators handle worker questions. Absent from an older daemon. */
+  questionStance?: QuestionStance;
   /** Absent from a daemon that cannot change it. */
   unattendedPrTasks?: boolean;
   /** Absent from a daemon that cannot change it. */

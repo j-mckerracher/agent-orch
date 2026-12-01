@@ -7,7 +7,7 @@ import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
-import { AUTO_PR_LABEL, AUTONOMOUS_LABEL, CHAT_PR_LABEL, DEFAULT_PERMISSION_LABEL, MCP_LABEL, UNATTENDED_FULL_LABEL, UNATTENDED_PR_LABEL } from "./AutonomySection";
+import { AUTO_PR_LABEL, AUTONOMOUS_LABEL, CHAT_PR_LABEL, DEFAULT_PERMISSION_LABEL, MCP_LABEL, QUESTION_STANCE_LABEL, UNATTENDED_FULL_LABEL, UNATTENDED_PR_LABEL } from "./AutonomySection";
 
 const BASE: SettingsWire = {
   load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
@@ -43,6 +43,7 @@ async function connected(wire: SettingsWire, approver: boolean | null = true) {
     if (typeof params.unattended_full_permission === "boolean") current = { ...current, unattended_full_permission: params.unattended_full_permission };
     if (typeof params.auto_create_pull_requests === "boolean") current = { ...current, auto_create_pull_requests: params.auto_create_pull_requests };
     if (typeof params.default_task_permission === "string") current = { ...current, default_task_permission: params.default_task_permission as SettingsWire["default_task_permission"] };
+    if (typeof params.question_stance === "string") current = { ...current, question_stance: params.question_stance as SettingsWire["question_stance"] };
     const mcp = params.mcp as { enabled?: unknown } | undefined;
     if (typeof mcp?.enabled === "boolean") current = { ...current, mcp: { enabled: mcp.enabled } };
     return current;
@@ -196,5 +197,37 @@ describe("Autonomy switches", () => {
     await waitFor(() => expect(within(select.closest<HTMLElement>(".settings-row")!).getByRole("status")).toHaveTextContent("Saved."));
     expect(fake.callsTo("settings.set")).toEqual([{ method: "settings.set", params: { idempotency_key: expect.any(String), default_task_permission: "full" } }]);
     expect(screen.getByRole("combobox", { name: DEFAULT_PERMISSION_LABEL })).toHaveValue("full");
+  });
+
+  it("autonomy_question_stance_is_left_out_when_the_daemon_does_not_send_it", async () => {
+    const { services } = await connected(ALL);
+    renderSettingsPage(services, "permissions");
+    await toggle(AUTONOMOUS_LABEL);
+    expect(screen.queryByRole("radiogroup", { name: QUESTION_STANCE_LABEL })).not.toBeInTheDocument();
+  });
+
+  it("autonomy_question_stance_lists_four_choices_with_always_ask_me_first_and_shows_the_saved_one", async () => {
+    const { services } = await connected({ ...ALL, question_stance: "always_ask_user" });
+    renderSettingsPage(services, "permissions");
+    const group = await screen.findByRole("radiogroup", { name: QUESTION_STANCE_LABEL });
+    expect(within(group).getAllByRole("radio").map((radio) => radio.parentElement?.textContent)).toEqual([
+      "Always ask me",
+      "Escalate judgment calls",
+      "Decide when confident",
+      "Always decide and log",
+    ]);
+    expect(within(group).getByRole("radio", { name: "Always ask me" })).toBeChecked();
+  });
+
+  it("autonomy_question_stance_saves_the_moment_it_is_chosen_and_sends_only_that_setting", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected({ ...ALL, question_stance: "always_ask_user" });
+    renderSettingsPage(services, "permissions");
+    const group = await screen.findByRole("radiogroup", { name: QUESTION_STANCE_LABEL });
+    const alwaysDecide = within(group).getByRole("radio", { name: "Always decide and log" });
+    await user.click(alwaysDecide);
+    await waitFor(() => expect(within(group.closest<HTMLElement>(".settings-switch")!).getByRole("status")).toHaveTextContent("Saved."));
+    expect(fake.callsTo("settings.set")).toEqual([{ method: "settings.set", params: { idempotency_key: expect.any(String), question_stance: "always_decide" } }]);
+    expect(screen.getByRole("radio", { name: "Always decide and log" })).toBeChecked();
   });
 });

@@ -395,6 +395,8 @@ mod tests {
             ActionKind::WorkstreamCreate,
             ActionKind::DecisionHold,
             ActionKind::DecisionAsk,
+            ActionKind::DecisionAnswer,
+            ActionKind::DecisionEscalate,
             ActionKind::TaskMessage,
             ActionKind::MemorySet,
             ActionKind::CoordinatorRoute,

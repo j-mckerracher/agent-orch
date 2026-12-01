@@ -48,6 +48,7 @@ use orchestrator_core::load_gate::{
 use orchestrator_core::orchestrator_action::UnattendedTaskPolicy;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::policy_layers::PolicyDefaults;
+use orchestrator_core::question::QuestionStance;
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_store::{
     DispatchDefaults, LoadPatch, McpPatch, OrchestratorSettings, SettingsPatch, SupervisionPatch,
@@ -136,6 +137,9 @@ struct SetParams {
     /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_paused: Option<bool>,
+    /// How orchestrators handle worker questions (from always deciding and logging to always asking the user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question_stance: Option<QuestionStance>,
 }
 
 /// The worker limits group of `settings.set` (migration 0101). It names both fields, so a partial
@@ -426,6 +430,7 @@ impl DaemonApi {
             && request.worker_limits.is_none()
             && request.auto_create_pull_requests.is_none()
             && request.work_paused.is_none()
+            && request.question_stance.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -554,6 +559,7 @@ impl DaemonApi {
                     worker_limits,
                     auto_create_pull_requests: request.auto_create_pull_requests,
                     work_paused: request.work_paused,
+                    question_stance: request.question_stance,
                 };
                 let mut fields = Vec::new();
                 fields.extend(request.load.iter().flat_map(LoadParams::fields));
@@ -574,6 +580,9 @@ impl DaemonApi {
                 }
                 if let Some(value) = request.autonomous_actions {
                     fields.push(("autonomous_actions", value.to_string()));
+                }
+                if let Some(value) = request.question_stance {
+                    fields.push(("question_stance", value.as_str().to_owned()));
                 }
                 if let Some(value) = request.mcp.as_ref().and_then(|mcp| mcp.enabled) {
                     fields.push(("mcp_enabled", value.to_string()));
@@ -740,6 +749,7 @@ impl DaemonApi {
             },
             "auto_create_pull_requests": settings.auto_create_pull_requests,
             "work_paused": settings.work_paused,
+            "question_stance": settings.question_stance.as_str(),
         }))
     }
 }

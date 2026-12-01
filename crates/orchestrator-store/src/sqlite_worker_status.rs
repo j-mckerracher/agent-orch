@@ -1108,6 +1108,7 @@ pub(crate) async fn queue_reply_if_waiting(
     task_id: &str,
     question_id: &str,
     kind: crate::sqlite_questions::ClosingKind,
+    author: &str,
 ) -> Result<(), StoreError> {
     let Some(attempt_id) = waiting_attempt(transaction, task_id).await? else {
         return Ok(());
@@ -1116,16 +1117,17 @@ pub(crate) async fn queue_reply_if_waiting(
         crate::sqlite_questions::ClosingKind::Answer => ReplyKind::Answer,
         crate::sqlite_questions::ClosingKind::Reconcile => ReplyKind::Reconcile,
     };
-    // Only the user's own RPCs close a question (`decisions.answer`, `decisions.reconcile`), so
-    // the reply is the user's.
+    // The author is whoever closed the question: the user through `decisions.answer` or
+    // `decisions.reconcile`, or an orchestrator through `decision.answer`.
     sqlx::query(
         "INSERT INTO task_messages (task_id, attempt_id, kind, question_id, author) \
-         VALUES (?, ?, ?, ?, 'user')",
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(task_id)
     .bind(&attempt_id)
     .bind(kind.as_str())
     .bind(question_id)
+    .bind(author)
     .execute(&mut **transaction)
     .await?;
     bump_task_version(transaction, task_id).await
@@ -1161,16 +1163,34 @@ async fn raise_worker_question(
             return Ok(());
         }
     }
+    let stance_raw: String =
+        sqlx::query_scalar("SELECT question_stance FROM orchestrator_settings WHERE id = 1")
+            .fetch_one(&mut **transaction)
+            .await?;
+    let stance = orchestrator_core::question::QuestionStance::parse(&stance_raw)
+        .ok_or_else(|| corrupt(format!("unknown question stance {stance_raw:?}")))?;
+    let has_coordinator: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workstream_tasks WHERE task_id = ?) \
+         OR EXISTS (SELECT 1 FROM tasks t JOIN coordinator_scopes cs \
+                    ON cs.project_id = t.coordinator_project_id AND cs.removed = 0 \
+                    WHERE t.id = ?)",
+    )
+    .bind(task_id)
+    .bind(task_id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    let routing = orchestrator_core::question::initial_question_routing(stance, has_coordinator);
     sqlx::query(
         "INSERT INTO decision_holds \
-         (id, subject_kind, subject_id, set_by, question, options_json, question_key) \
-         VALUES (?, 'question', ?, ?, ?, '[]', ?)",
+         (id, subject_kind, subject_id, set_by, question, options_json, question_key, routing) \
+         VALUES (?, 'question', ?, ?, ?, '[]', ?, ?)",
     )
     .bind(&question.id)
     .bind(task_id)
     .bind(QuestionRaiser::Worker.as_str())
     .bind(&question.question)
     .bind(&question.key)
+    .bind(routing.as_str())
     .execute(&mut **transaction)
     .await?;
     Ok(())

@@ -15,10 +15,11 @@
 
 use orchestrator_agents::modes::ModeRequest;
 use orchestrator_core::permission::PermissionLevel;
-use orchestrator_core::question::QuestionOption;
+use orchestrator_core::question::{escalate_question_routing, QuestionOption, QuestionRouting};
 use orchestrator_store::{
-    ClosingKind, ConversationError, ConversationTarget, CoordinatorFact, DecisionQuestion,
-    NewCoordinatorFact, QuestionError, QuestionRaiser, MAX_CONVERSATION_MESSAGE_BYTES,
+    ClosingKind, ConversationError, ConversationTarget, CoordinatorFact, CoordinatorTarget,
+    DecisionQuestion, DecisionRecord, NewCoordinatorFact, NewWakeRecord, QuestionError,
+    QuestionRaiser, WakeKind, MAX_CONVERSATION_MESSAGE_BYTES,
 };
 
 use super::holds::hold_end_ms;
@@ -253,6 +254,181 @@ impl DaemonApi {
         }
     }
 
+    /// Executes an orchestrator's `decision.answer`: verifies the question is open and routed to
+    /// this conversation's tier, closes it with the orchestrator's answer, logs the decision in
+    /// `decision_log`, and wakes the scheduler so the waiting worker resumes.
+    pub(super) fn orchestrator_answer_question(
+        &self,
+        question_id: &str,
+        answer: &str,
+        reason: &str,
+        scope: &str,
+        idempotency_key: &str,
+    ) -> Result<String, super::actions::ActionError> {
+        let Some(question) = self.store.decision_question(question_id)? else {
+            return Err(RpcError::NotFound.into());
+        };
+        if !question.is_open() {
+            return Err(RpcError::Conflict.into());
+        }
+        let target = super::wake::target_of(scope).ok_or(RpcError::InvalidParams)?;
+        self.verify_question_ownership(&question, &target)?;
+        let closed = self
+            .store
+            .answer_question_as_orchestrator(question_id, answer)
+            .map_err(map_question_error)?;
+        self.log_question_decision(
+            &closed,
+            &target,
+            idempotency_key,
+            "answered_question",
+            &format!("answer: {answer} | reason: {reason}"),
+        );
+        self.record_question_fact(&closed, CoordinatorFact::QuestionAnswered);
+        self.wake_resumes();
+        Ok(format!("answered:{}", closed.id))
+    }
+
+    /// Executes an orchestrator's `decision.escalate`: verifies ownership, advances routing to the
+    /// next tier (dispatching orchestrator -> global orchestrator -> user, unless `always_decide`
+    /// forbids escalating to the user), logs the escalation, and wakes the global orchestrator when
+    /// escalated there.
+    pub(super) fn orchestrator_escalate_question(
+        &self,
+        question_id: &str,
+        reason: &str,
+        scope: &str,
+        idempotency_key: &str,
+    ) -> Result<String, super::actions::ActionError> {
+        let Some(question) = self.store.decision_question(question_id)? else {
+            return Err(RpcError::NotFound.into());
+        };
+        if !question.is_open() {
+            return Err(RpcError::Conflict.into());
+        }
+        let target = super::wake::target_of(scope).ok_or(RpcError::InvalidParams)?;
+        self.verify_question_ownership(&question, &target)?;
+        let settings = self.store.orchestrator_settings()?;
+        let next = escalate_question_routing(question.routing, settings.question_stance)
+            .map_err(|_| super::actions::ActionError::Code("action_denied"))?;
+        let updated = self
+            .store
+            .escalate_question(question_id, next)
+            .map_err(map_question_error)?;
+        self.log_question_decision(
+            &updated,
+            &target,
+            idempotency_key,
+            "escalated_question",
+            &format!("to {}: {reason}", next.as_str()),
+        );
+        match next {
+            QuestionRouting::GlobalOrchestrator => {
+                let cursor = self.store.wake_cursor().unwrap_or(0);
+                let task_id = updated.task_id.clone().unwrap_or_default();
+                let notice = format!(
+                    "Task {} escalated question {} from its dispatching orchestrator: {} (reason: {})",
+                    task_id,
+                    updated.id,
+                    super::wake_events::redact(&updated.question),
+                    super::wake_events::redact(reason),
+                );
+                let _ = self.store.record_wake_events(
+                    &[NewWakeRecord {
+                        scope: "conversation:global".to_owned(),
+                        kind: WakeKind::WorkerNeedsDecision,
+                        subject: task_id.clone(),
+                        dedupe_key: format!("escalated:{}:global", updated.id),
+                        notice,
+                        needs_model: true,
+                        stalled_task_id: None,
+                        task_id: Some(task_id.clone()),
+                    }],
+                    settings.mode,
+                    cursor,
+                );
+            }
+            QuestionRouting::User => {
+                self.record_question_fact(&updated, CoordinatorFact::QuestionRaised);
+            }
+            QuestionRouting::DispatchingOrchestrator => {}
+        }
+        Ok(format!("escalated:{}:{}", updated.id, next.as_str()))
+    }
+
+    /// Confirms that `target` is the orchestrator tier that currently owns `question`.
+    fn verify_question_ownership(
+        &self,
+        question: &DecisionQuestion,
+        target: &ConversationTarget,
+    ) -> Result<(), super::actions::ActionError> {
+        // Only a worker's question is routed to an orchestrator, and a worker's question names its task.
+        let Some(task_id) = question.task_id.as_deref() else {
+            return Err(RpcError::Forbidden.into());
+        };
+        match (question.routing, target) {
+            (QuestionRouting::GlobalOrchestrator, ConversationTarget::Global) => Ok(()),
+            (QuestionRouting::DispatchingOrchestrator, ConversationTarget::Project(project_id)) => {
+                let owner = self.store.task_supervisor(task_id)?;
+                if matches!(&owner, Some((CoordinatorTarget::Project(p), _)) if p == project_id) {
+                    Ok(())
+                } else {
+                    Err(RpcError::Forbidden.into())
+                }
+            }
+            (
+                QuestionRouting::DispatchingOrchestrator,
+                ConversationTarget::Workstream(workstream_id),
+            ) => {
+                let owner = self.store.task_supervisor(task_id)?;
+                if matches!(&owner, Some((CoordinatorTarget::Workstream(w), _)) if w == workstream_id)
+                {
+                    Ok(())
+                } else {
+                    Err(RpcError::Forbidden.into())
+                }
+            }
+            _ => Err(RpcError::Forbidden.into()),
+        }
+    }
+
+    fn log_question_decision(
+        &self,
+        question: &DecisionQuestion,
+        target: &ConversationTarget,
+        idempotency_key: &str,
+        decision: &str,
+        detail: &str,
+    ) {
+        let (scope_kind, scope_id, workstream_id) = match target {
+            ConversationTarget::Global => ("global", None, None),
+            ConversationTarget::Project(id) => ("project", Some(id.clone()), None),
+            ConversationTarget::Workstream(id) => {
+                ("workstream", Some(id.clone()), Some(id.clone()))
+            }
+        };
+        let record = DecisionRecord {
+            id: idempotency::stable_id("decision", &format!("{decision}:{idempotency_key}")),
+            scope_kind: scope_kind.to_owned(),
+            scope_id,
+            task_id: question.task_id.clone(),
+            workstream_id,
+            actor: "orchestrator".to_owned(),
+            decision: decision.to_owned(),
+            reason: Some(format!(
+                "question {}: {}",
+                question.id,
+                super::wake_events::redact(detail)
+            )),
+            created_at_ms: crate::executor::unix_now_ms(),
+        };
+        if self.store.record_decision(&record).is_err() {
+            self.config
+                .diagnostics
+                .warn("decisions", "question_decision_not_recorded", &[]);
+        }
+    }
+
     fn question_wire(&self, question: &DecisionQuestion, now_ms: i64) -> Value {
         // A task that cannot be read still lists its question: the user may need to reconcile it.
         let (task_title, project) = match question.task_id.as_deref() {
@@ -297,6 +473,7 @@ impl DaemonApi {
             "recommended": question.recommended,
             "key": question.key,
             "raised_by": question.raised_by.as_str(),
+            "routing": question.routing.as_str(),
             "state": state,
             "deferred_until": question
                 .deferred_until

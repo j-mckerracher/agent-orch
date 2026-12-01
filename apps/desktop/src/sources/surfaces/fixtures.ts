@@ -630,6 +630,7 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     dispatchDefaults: { defaultAgent: null, providers: {} },
     orchestratorRules: null,
     retention: DEFAULT_RETENTION,
+    questionStance: "always_ask_user",
     // The permission and worker settings are the daemon's defaults: no unattended switches, Auto, and 10 workers each.
     unattendedPrTasks: false,
     unattendedFullPermission: false,

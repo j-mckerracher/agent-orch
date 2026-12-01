@@ -205,7 +205,16 @@ pub(crate) fn build_snapshot_from(
     blocks.push(workstreams(store, actions));
     blocks.extend(tasks(store));
     blocks.push(approvals(store));
+    if let Some(routed) = orchestrator_questions(store, target) {
+        blocks.push(routed);
+    }
     blocks.push(questions(store, target));
+    if let Ok(settings) = store.orchestrator_settings() {
+        blocks.push(Block::text(format!(
+            "Question stance: {}",
+            settings.question_stance.as_str()
+        )));
+    }
     blocks.push(reports(store));
     if actions {
         let provider = match store.orchestrator_settings() {
@@ -1196,6 +1205,66 @@ fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
     }
 }
 
+/// Open worker questions routed to this orchestrator tier.
+fn orchestrator_questions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
+    use orchestrator_core::question::QuestionRouting;
+    use orchestrator_store::CoordinatorTarget;
+
+    let routing = match target {
+        ConversationTarget::Global => QuestionRouting::GlobalOrchestrator,
+        ConversationTarget::Project(_) | ConversationTarget::Workstream(_) => {
+            QuestionRouting::DispatchingOrchestrator
+        }
+    };
+    let Ok(open) = store.open_questions_for_routing(routing) else {
+        return Some(Block::unavailable("Questions waiting for you"));
+    };
+    let items: Vec<String> = open
+        .iter()
+        // A question routed away from the user is a worker's, so it always names a task.
+        .filter_map(|question| {
+            question
+                .task_id
+                .as_deref()
+                .map(|task_id| (question, task_id))
+        })
+        .filter(|(_, task_id)| match target {
+            ConversationTarget::Global => true,
+            ConversationTarget::Project(project_id) => {
+                let owner = store.task_supervisor(task_id);
+                matches!(&owner, Ok(Some((CoordinatorTarget::Project(p), _))) if p == project_id)
+            }
+            ConversationTarget::Workstream(workstream_id) => {
+                let owner = store.task_supervisor(task_id);
+                matches!(
+                    &owner,
+                    Ok(Some((CoordinatorTarget::Workstream(w), _))) if w == workstream_id
+                )
+            }
+        })
+        .map(|(question, task_id)| {
+            format!(
+                "- question {} on task {} '{}'",
+                field(&question.id, TEXT_BYTES),
+                field(task_id, TEXT_BYTES),
+                redacted_field(&question.question, TASK_OBJECTIVE_BYTES),
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(Block {
+        head: format!(
+            "Questions routed to you (use decision.answer or decision.escalate): {}",
+            items.len()
+        ),
+        total: items.len(),
+        items,
+        rank: RANK_REPORTS,
+    })
+}
+
 fn reports(store: &SqliteStore) -> Block {
     let Ok(unrelayed) = newest_unrelayed_reports(store, REPORT_UNRELAYED_LINES) else {
         return Block::unavailable("Scout reports");
@@ -1718,7 +1787,7 @@ mod tests {
         ));
         assert!(
             wake.starts_with(
-                "Run at once: task.retry, decision.ask, task.message, coordinator.route, at most 5"
+                "Run at once: task.retry, decision.ask, decision.answer, decision.escalate, task.message, coordinator.route, at most 5"
             ),
             "{wake}"
         );
@@ -1760,7 +1829,7 @@ mod tests {
         ));
         assert!(
             coordinator_wake.starts_with(
-                "Run at once: task.retry, decision.ask, task.message, coordinator.report, \
+                "Run at once: task.retry, decision.ask, decision.answer, decision.escalate, task.message, coordinator.report, \
                  task.propose with an open request, at most 5"
             ),
             "{coordinator_wake}"
@@ -1802,7 +1871,7 @@ mod tests {
                 "objective.revise, task.propose, task.cancel, task.retry, workstream.link_task, ",
                 "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
                 "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
-                "decision.hold, decision.ask, task.message, memory.set, coordinator.route\n"
+                "decision.hold, decision.ask, decision.answer, decision.escalate, task.message, memory.set, coordinator.route\n"
             )),
             "{actions}"
         );
@@ -3003,7 +3072,10 @@ mod tests {
             .unwrap();
         let global = snapshot_for_global(&store);
         assert!(global.contains("pending_attention"), "{global}");
-        assert!(!global.contains("hunter2"), "short credential leaked: {global}");
+        assert!(
+            !global.contains("hunter2"),
+            "short credential leaked: {global}"
+        );
         let coord = build_snapshot(
             &store,
             &ConversationTarget::Project("alpha".into()),
@@ -3032,7 +3104,12 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        set_memory(&store, MemoryKind::Preference, &MemoryScope::Global, &pref_refs);
+        set_memory(
+            &store,
+            MemoryKind::Preference,
+            &MemoryScope::Global,
+            &pref_refs,
+        );
         for i in 0..20 {
             make_task_in(
                 &store,

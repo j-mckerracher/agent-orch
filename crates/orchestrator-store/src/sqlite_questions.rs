@@ -14,7 +14,9 @@
 use std::fmt;
 use std::io;
 
-use orchestrator_core::question::{check_question_detailed, check_reply, QuestionOption};
+use orchestrator_core::question::{
+    check_question_detailed, check_reply, QuestionOption, QuestionRouting,
+};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
@@ -25,7 +27,7 @@ use crate::{SqliteStore, StoreError};
 /// 2100-01-01 in milliseconds; migration 0064 bounds `until_ms` by the same number.
 const MAX_UNTIL_MS: i64 = 4_102_444_800_000;
 const COLUMNS: &str = "id, subject_id, set_by, state, created_at, question, options_json, \
-     question_key, question_scope, question_turn_id, recommended_option";
+     question_key, question_scope, question_turn_id, recommended_option, routing";
 
 /// Who raised a question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +98,8 @@ pub struct DecisionQuestion {
     pub recommended: Option<usize>,
     pub key: Option<String>,
     pub raised_by: QuestionRaiser,
+    /// Which tier currently owns this question (`dispatching_orchestrator`, `global_orchestrator`, or `user`).
+    pub routing: QuestionRouting,
     pub created_at: String,
     /// `None` while the question is open.
     pub closing: Option<QuestionClosing>,
@@ -209,7 +213,8 @@ impl SqliteStore {
         key: Option<&str>,
         raised_by: QuestionRaiser,
     ) -> Result<DecisionQuestion, StoreError> {
-        let wrapped: Vec<QuestionOption> = options.iter().cloned().map(QuestionOption::from).collect();
+        let wrapped: Vec<QuestionOption> =
+            options.iter().cloned().map(QuestionOption::from).collect();
         self.raise_question_detailed(
             id,
             Some(task_id),
@@ -262,7 +267,8 @@ impl SqliteStore {
             .map_err(|_| QuestionError::BadQuestion)?;
         let options_json = serde_json::to_string(options)
             .map_err(|_| corrupt("question options do not serialize".to_owned()))?;
-        let (id, subject_id, question) = (id.to_owned(), subject_id.to_owned(), question.to_owned());
+        let (id, subject_id, question) =
+            (id.to_owned(), subject_id.to_owned(), question.to_owned());
         let scope = scope.map(str::to_owned);
         let turn_id = turn_id.map(str::to_owned);
         let key = key.map(str::to_owned);
@@ -341,17 +347,53 @@ impl SqliteStore {
         question_id: &str,
         answer: &str,
     ) -> Result<DecisionQuestion, StoreError> {
-        self.close_question(question_id, ClosingKind::Answer, answer)
+        self.close_question(question_id, ClosingKind::Answer, answer, "user")
     }
 
-    /// Closes an open question as moot, with the evidence that it no longer matters. The
-    /// record says reconcile, never answer.
+    /// Closes an open question with an orchestrator's answer and queues the reply for the worker.
+    pub fn answer_question_as_orchestrator(
+        &self,
+        question_id: &str,
+        answer: &str,
+    ) -> Result<DecisionQuestion, StoreError> {
+        self.close_question(question_id, ClosingKind::Answer, answer, "orchestrator")
+    }
+
+    /// Moves an open question to a higher routing tier (e.g. dispatching orchestrator -> global
+    /// orchestrator -> user).
+    pub fn escalate_question(
+        &self,
+        question_id: &str,
+        to: QuestionRouting,
+    ) -> Result<DecisionQuestion, StoreError> {
+        let question_id = question_id.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            open_question(&mut transaction, &question_id).await?;
+            sqlx::query(
+                "UPDATE decision_holds SET routing = ? \
+                 WHERE id = ? AND subject_kind = 'question' AND state = 'active'",
+            )
+            .bind(to.as_str())
+            .bind(&question_id)
+            .execute(&mut *transaction)
+            .await?;
+            let saved = read_question(&mut transaction, &question_id)
+                .await?
+                .ok_or_else(|| corrupt("the escalated question is missing".to_owned()))?;
+            transaction.commit().await?;
+            Ok(saved)
+        })
+    }
+
+    /// Closes an open question as moot, with evidence that it no longer matters.
+    /// The record says reconcile, never answer.
     pub fn reconcile_question(
         &self,
         question_id: &str,
         evidence: &str,
     ) -> Result<DecisionQuestion, StoreError> {
-        self.close_question(question_id, ClosingKind::Reconcile, evidence)
+        self.close_question(question_id, ClosingKind::Reconcile, evidence, "user")
     }
 
     /// Defers an open question to the end of `until_date` (UTC), which `until_ms` must be and
@@ -404,14 +446,24 @@ impl SqliteStore {
         })
     }
 
-    /// Every open question, deferred or not, oldest first. This is `decisions.list`.
+    /// Every open question routed to the user, deferred or not, oldest first. This is `decisions.list`.
     pub fn open_questions(&self) -> Result<Vec<DecisionQuestion>, StoreError> {
-        self.call(|pool| async move {
+        self.open_questions_for_routing(QuestionRouting::User)
+    }
+
+    /// Every open question currently routed to `routing`, oldest first.
+    pub fn open_questions_for_routing(
+        &self,
+        routing: QuestionRouting,
+    ) -> Result<Vec<DecisionQuestion>, StoreError> {
+        let routing = routing.as_str();
+        self.call(move |pool| async move {
             let mut connection = pool.acquire().await?;
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT id FROM decision_holds WHERE subject_kind = 'question' \
-                 AND state = 'active' ORDER BY rowid",
+                 AND state = 'active' AND routing = ? ORDER BY rowid",
             )
+            .bind(routing)
             .fetch_all(&mut *connection)
             .await?;
             let mut questions = Vec::with_capacity(ids.len());
@@ -464,9 +516,7 @@ impl SqliteStore {
                 let placeholders = std::iter::repeat_n("?", chunk.len())
                     .collect::<Vec<_>>()
                     .join(", ");
-                let sql = format!(
-                    "SELECT id, project_id FROM tasks WHERE id IN ({placeholders})"
-                );
+                let sql = format!("SELECT id, project_id FROM tasks WHERE id IN ({placeholders})");
                 let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
                 for id in chunk {
                     query = query.bind(id);
@@ -487,6 +537,7 @@ impl SqliteStore {
         question_id: &str,
         kind: ClosingKind,
         text: &str,
+        recorded_by: &'static str,
     ) -> Result<DecisionQuestion, StoreError> {
         check_reply(text).map_err(|_| QuestionError::BadReply)?;
         let (question_id, text) = (question_id.to_owned(), text.to_owned());
@@ -495,11 +546,12 @@ impl SqliteStore {
             open_question(&mut transaction, &question_id).await?;
             sqlx::query(
                 "INSERT INTO decision_answers (hold_id, kind, text, recorded_by) \
-                 VALUES (?, ?, ?, 'user')",
+                 VALUES (?, ?, ?, ?)",
             )
             .bind(&question_id)
             .bind(kind.as_str())
             .bind(&text)
+            .bind(recorded_by)
             .execute(&mut *transaction)
             .await?;
             sqlx::query(
@@ -519,6 +571,7 @@ impl SqliteStore {
                     task_id,
                     &question_id,
                     kind,
+                    recorded_by,
                 )
                 .await?;
             }
@@ -620,6 +673,7 @@ async fn read_question(
 
 fn question_from_row(row: &SqliteRow) -> Result<DecisionQuestion, StoreError> {
     let set_by: String = row.try_get("set_by")?;
+    let routing_raw: String = row.try_get("routing")?;
     let options_json: String = row.try_get("options_json")?;
     let subject_id: String = row.try_get("subject_id")?;
     let question_scope: Option<String> = row.try_get("question_scope")?;
@@ -645,6 +699,8 @@ fn question_from_row(row: &SqliteRow) -> Result<DecisionQuestion, StoreError> {
         key: row.try_get("question_key")?,
         raised_by: QuestionRaiser::parse(&set_by)
             .ok_or_else(|| corrupt(format!("unknown question raiser {set_by:?}")))?,
+        routing: QuestionRouting::parse(&routing_raw)
+            .ok_or_else(|| corrupt(format!("unknown question routing {routing_raw:?}")))?,
         created_at: crate::instant::instant(&row, "created_at")?,
         closing: None,
         deferred_until: None,

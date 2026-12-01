@@ -905,3 +905,193 @@ fn conversation_scoped_decision_ask_lists_and_delivers_answer_to_conversation() 
         page.entries
     );
 }
+
+#[test]
+fn worker_questions_route_to_dispatching_then_global_then_user_and_respect_stance() {
+    use super::actions_task_tests::running_task;
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_core::task::{Session, SessionState, WaitReason};
+    use orchestrator_store::{SettingsPatch, WorkerQuestion};
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let ws_created = call(
+        &api,
+        "workstreams.create",
+        json!({
+            "title": "Routing WS",
+            "summary": "Testing routing",
+            "idempotency_key": "ws-route-1"
+        }),
+    )
+    .unwrap();
+    let ws_id = ws_created["id"].as_str().unwrap().to_owned();
+
+    let park_worker = |key: &str, link_ws: Option<&str>, qid: &str, text: &str| -> String {
+        let task_id = running_task(&api, key);
+        if let Some(ws) = link_ws {
+            api.store.link_task(ws, &task_id, None).unwrap();
+        }
+        api.store
+            .add_session(
+                &task_id,
+                &Session {
+                    id: "session-1".into(),
+                    attempt_id: "attempt-1".into(),
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .unwrap();
+        api.store
+            .update_session_state(&task_id, "session-1", SessionState::Running)
+            .unwrap();
+        api.store
+            .enter_waiting(
+                &task_id,
+                "attempt-1",
+                "session-1",
+                WaitReason::Decision,
+                &[WorkerQuestion {
+                    id: qid.to_owned(),
+                    question: text.to_owned(),
+                    key: Some(format!("k-{qid}")),
+                }],
+            )
+            .unwrap();
+        task_id
+    };
+
+    // The default stance sends every question to the user, as before routing existed.
+    assert_eq!(
+        api.store.orchestrator_settings().unwrap().question_stance,
+        QuestionStance::AlwaysAskUser
+    );
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(QuestionStance::DecideWhenConfident),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 1. decide_when_confident: a workstream-owned task routes to its dispatching orchestrator.
+    let _t_ws = park_worker(
+        "s-ws",
+        Some(&ws_id),
+        "q-ws-1",
+        "Should I use option A or B?",
+    );
+    let q = api.store.decision_question("q-ws-1").unwrap().unwrap();
+    assert_eq!(q.routing, QuestionRouting::DispatchingOrchestrator);
+    // Not shown on the user Reviews page yet.
+    assert!(listed(&api).is_empty());
+
+    // Wrong orchestrator (Global) cannot answer or escalate a dispatching_orchestrator question.
+    assert!(api
+        .orchestrator_answer_question(
+            "q-ws-1",
+            "Use A",
+            "context",
+            "conversation:global",
+            "wrong-1"
+        )
+        .is_err());
+
+    // Dispatching workstream orchestrator escalates -> moves to global_orchestrator and wakes global.
+    let ws_scope = format!("conversation:workstream:{ws_id}");
+    let esc1 = api
+        .orchestrator_escalate_question("q-ws-1", "Need global priority", &ws_scope, "esc-1")
+        .unwrap();
+    assert_eq!(esc1, "escalated:q-ws-1:global_orchestrator");
+    assert_eq!(
+        api.store
+            .decision_question("q-ws-1")
+            .unwrap()
+            .unwrap()
+            .routing,
+        QuestionRouting::GlobalOrchestrator
+    );
+    assert!(listed(&api).is_empty());
+
+    // Under always_decide, Global is forbidden from escalating to the user.
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(QuestionStance::AlwaysDecide),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(api
+        .orchestrator_escalate_question(
+            "q-ws-1",
+            "Try to pass to user",
+            "conversation:global",
+            "esc-blocked"
+        )
+        .is_err());
+
+    // Switching back to decide_when_confident allows Global to escalate to User -> appears on Reviews page.
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(QuestionStance::DecideWhenConfident),
+            ..Default::default()
+        })
+        .unwrap();
+    let esc2 = api
+        .orchestrator_escalate_question(
+            "q-ws-1",
+            "Product call for user",
+            "conversation:global",
+            "esc-2",
+        )
+        .unwrap();
+    assert_eq!(esc2, "escalated:q-ws-1:user");
+    assert_eq!(listed_len(&api), 1);
+
+    // 2. Orchestrator answering a question routed to it closes it, logs the decision, and queues worker reply.
+    let t_ans = park_worker("s-ans", None, "q-global-1", "Which port?");
+    assert_eq!(
+        api.store
+            .decision_question("q-global-1")
+            .unwrap()
+            .unwrap()
+            .routing,
+        QuestionRouting::GlobalOrchestrator
+    );
+    let answered = api
+        .orchestrator_answer_question(
+            "q-global-1",
+            "Use port 8080.",
+            "Matches existing service config",
+            "conversation:global",
+            "ans-1",
+        )
+        .unwrap();
+    assert_eq!(answered, "answered:q-global-1");
+    assert!(!api
+        .store
+        .decision_question("q-global-1")
+        .unwrap()
+        .unwrap()
+        .is_open());
+    assert!(api.store.tasks_ready_to_resume().unwrap().contains(&t_ans));
+    let decisions = api.store.recent_decisions("global", None, 10).unwrap();
+    assert!(decisions.iter().any(|d| d.decision == "answered_question"));
+
+    // 3. Under always_ask_user, worker questions route directly to User (Reviews page).
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(QuestionStance::AlwaysAskUser),
+            ..Default::default()
+        })
+        .unwrap();
+    let _t_user = park_worker("s-user", Some(&ws_id), "q-user-1", "Approve budget?");
+    assert_eq!(
+        api.store
+            .decision_question("q-user-1")
+            .unwrap()
+            .unwrap()
+            .routing,
+        QuestionRouting::User
+    );
+    assert_eq!(listed_len(&api), 2);
+}
