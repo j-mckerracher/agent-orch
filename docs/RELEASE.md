@@ -25,8 +25,9 @@ and publish jobs are described in [release-ci.md](release-ci.md).
 
 `PR Validate` is skipped on the release pull request, because release-please generates its branch
 name and body and they do not match the pull request template. `release-please.yml` authenticates
-with `GH_CROSS_REPO_TOKEN` (falling back to `github.token` when unset) so pull request checks run
-automatically instead of waiting for manual approval.
+with `GH_CROSS_REPO_TOKEN` so pull request checks run automatically; when that secret is unset, it
+falls back to `github.token`, which holds the checks at awaiting approval until a reviewer approves
+them and waits for them to pass before merging.
 
 ## Versioning
 
@@ -72,6 +73,9 @@ the first release section, where release-please leaves it unchanged.
   (see `.github/CODEOWNERS`).
 - The repository variable `ALLOW_UNSIGNED_RELEASE` set to `true`. Releases are unsigned today, and a
   `v*` tag build fails without this variable (see [Unsigned releases](release-ci.md#unsigned-releases)).
+- The repository secret `GH_CROSS_REPO_TOKEN` with `contents: write`, `issues: write`, and
+  `pull-requests: write` on this repository so release pull request checks run without manual
+  approval (otherwise `release-please.yml` falls back to `github.token`).
 - `main` is green before you merge the release pull request: the latest `ci.yml` and `audit.yml` runs
   on `main` passed.
 
