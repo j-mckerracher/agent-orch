@@ -1,5 +1,5 @@
 /** The composer shared by the workspace and the task window: pinned input, round send button, Enter to send. */
-import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Button } from "../theme";
 import "./chat.css";
 
@@ -41,6 +41,8 @@ export interface ChatComposerProps {
   interrupting?: boolean;
   /** Messages queued behind the active turn, oldest-to-newest. */
   queued?: ReadonlyArray<{ id: string; text: string }>;
+  /** A new non-null value moves focus into the box with the caret at the end. Ordinary renders never move focus. */
+  focusToken?: string | null;
 }
 
 export function ChatComposer({
@@ -62,6 +64,7 @@ export function ChatComposer({
   onInterrupt,
   interrupting = false,
   queued,
+  focusToken,
 }: ChatComposerProps) {
   const blockedId = useId();
   const textareaId = useId();
@@ -71,6 +74,14 @@ export function ChatComposer({
   const cursorIndex = useRef<number | null>(null);
   const savedDraft = useRef("");
   const describedBy = blocked ? blockedId : undefined;
+
+  // Keyed on the token alone, so a re-render with the same token keeps the caret where the person left it.
+  useEffect(() => {
+    const box = textareaRef.current;
+    if (!box || !focusToken) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }, [focusToken]);
 
   const maxComposerHeight = () =>
     Math.min(COMPOSER_MAX_HEIGHT, Math.max(COMPOSER_MIN_HEIGHT, Math.round(window.innerHeight * 0.5)));

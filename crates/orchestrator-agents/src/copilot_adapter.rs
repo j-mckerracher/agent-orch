@@ -43,6 +43,7 @@ use crate::mcp_wiring::McpWiring;
 use crate::modes::ResolvedMode;
 use crate::routing::RoutableAdapter;
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
+use orchestrator_runtime::process_tree::RunMarker;
 
 /// The wire id of this adapter family, as the daemon and the catalog name it.
 pub const COPILOT_AGENT: &str = "github-copilot";
@@ -588,6 +589,9 @@ struct CopilotHandle {
 impl AgentHandle for CopilotHandle {
     fn pid(&self) -> u32 {
         self.sup.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.sup.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

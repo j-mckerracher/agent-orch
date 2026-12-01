@@ -495,6 +495,23 @@ describe("Settings page, live", () => {
     expect(fake.callsTo("projects.register")).toHaveLength(0);
   });
 
+  it.each([
+    ["Open project: repo-b", { name: "project", projectId: "/work/repo-b" }],
+    ["Project defaults: repo-a", { name: "defaults", projectId: "/work/repo-a" }],
+  ])("%s from the repository's own row goes to that repository's page", async (buttonName, expectedRoute) => {
+    const { services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/repo-a" }, { id: "/work/repo-b" }];
+    });
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await within(region).findByRole("list", { name: "Registered repositories" });
+
+    await user.click(within(region).getByRole("button", { name: buttonName }));
+
+    expect(services.router.getSnapshot()).toEqual(expectedRoute);
+  });
+
   it("deletes a registered repository after confirmation and cancels without calling the daemon", async () => {
     const { fake, services } = await connected(OPEN, (daemon) => {
       daemon.projects = [{ id: "/work/repo-a" }, { id: "/work/repo-b" }];

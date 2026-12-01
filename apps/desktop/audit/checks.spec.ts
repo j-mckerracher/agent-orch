@@ -86,12 +86,14 @@ test.describe("RC-02 workspace activity is a top-right popover, not a docked pan
     await expect(page.getByRole("button", { name: /^Workspace activity/ })).toBeVisible();
   });
 
-  test("workspace-06: execution queue, attention and agent slots start collapsed", async ({ page }) => {
+  test("workspace-06: execution queue and agent slots start collapsed; attention is a link to Review", async ({ page }) => {
     await openApp(page, "#/workspace", "populated", "desktop");
     await openWorkspaceActivity(page);
-    for (const name of [/^Execution queue/, /^Attention/, /^Agent slots/]) {
+    for (const name of [/^Execution queue/, /^Agent slots/]) {
       expect(await detailsOpen(page, name), `${name} should start collapsed`).toBe(false);
     }
+    expect(await detailsOpen(page, /^Attention/), "Attention must not be a disclosure").toBe("missing");
+    await expect(page.getByRole("link", { name: /^Attention/ })).toHaveAttribute("href", "#/review");
   });
 
   test("workspace-07: queue rows are compact disclosure rows (48px or less)", async ({ page }) => {

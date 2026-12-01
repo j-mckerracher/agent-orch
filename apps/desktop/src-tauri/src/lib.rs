@@ -8,12 +8,15 @@
 //! Lifecycle: closing a window closes only that window's connections. On
 //! macOS the app stays running after its last window closes and reopening
 //! (dock click) makes a new window, which reconnects and reauthenticates. On
-//! Windows closing the window exits the app; launching it again reconnects.
-//! Neither path asks the daemon to stop.
+//! Windows closing the last window quits the app; launching it again reconnects.
+//! Closing a window only drops its connections. An explicit quit (see `quit`),
+//! including closing the last Windows window, asks when work is running, and
+//! Stop, the default answer, stops the daemon and every agent it started.
 
 mod bridge;
 mod launch;
 mod notifications;
+mod quit;
 mod updates;
 mod window_geometry;
 
@@ -129,6 +132,7 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -141,7 +145,10 @@ pub fn run() {
         .plugin(window_geometry::plugin())
         .manage(Bridge::from_environment())
         .manage(updates::Operation::default())
+        .manage(quit::QuitState::default())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            quit::install_terminate_hook(app.handle());
             let service = notifications::create_tray(app.handle())
                 .map_err(|_| "Unable to create the notification tray.".to_owned())
                 .and_then(|()| Service::new(app.handle().clone(), launch::data_dir()))
@@ -162,10 +169,11 @@ pub fn run() {
             desktop_update_check,
             desktop_update_install
         ])
-        .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                window.state::<Bridge>().close_window(window.label());
-            }
+        .on_window_event(|window, event| match event {
+            WindowEvent::Destroyed => window.state::<Bridge>().close_window(window.label()),
+            #[cfg(not(target_os = "macos"))]
+            WindowEvent::CloseRequested { api, .. } => quit::on_close_requested(window, api),
+            _ => {}
         })
         .build(context)
         .expect("error while building tauri application")

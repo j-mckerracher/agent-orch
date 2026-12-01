@@ -108,14 +108,41 @@
   color: var(--ink);
 }
 
+/* Attention is a link to Review, not a disclosure. It matches a section summary row: same box, with an arrow where
+   the other rows show the disclosure chevron so the titles line up. */
+.activity-panel .activity-attention-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 8px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.activity-panel .activity-attention-link::before {
+  content: "→";
+  flex: none;
+  color: var(--blue);
+}
+
+.activity-panel .activity-attention-link:hover {
+  background: var(--soft-strong);
+}
+
 /* Gently flash yellow when at least one item awaits the user. */
-.activity-panel .activity-group-attention-waiting > summary {
+.activity-panel .activity-group-attention-waiting > summary,
+.activity-panel .activity-attention-link.activity-group-attention-waiting {
   background: var(--amber-bg);
   color: var(--amber);
   animation: activity-attention-pulse 3s ease-in-out infinite;
 }
 
-.activity-panel .activity-group-attention-waiting > summary .ui-disclosure-count {
+.activity-panel .activity-group-attention-waiting > summary .ui-disclosure-count,
+.activity-panel .activity-attention-link.activity-group-attention-waiting .ui-disclosure-count {
   color: var(--amber);
 }
 
@@ -271,13 +298,6 @@
   flex-wrap: wrap;
   gap: 4px;
   justify-content: flex-end;
-}
-
-.activity-review-all {
-  display: inline-block;
-  margin: 2px 0 6px;
-  color: var(--blue);
-  font-size: 11px;
 }
 
 .activity-controls {

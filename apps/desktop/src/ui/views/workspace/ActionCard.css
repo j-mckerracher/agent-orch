@@ -89,3 +89,25 @@
   min-height: 0;
   font-size: 12px;
 }
+
+/* Marks the card that "Ask about this" opened; the class is removed about two seconds later. */
+.ws-action-card--flash {
+  animation: ws-action-card-flash 2s ease-out;
+}
+
+@keyframes ws-action-card-flash {
+  from {
+    box-shadow: 0 0 0 4px var(--focus);
+  }
+  to {
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+/* Without motion the ring stays still for the same two seconds, so the card is still marked. */
+@media (prefers-reduced-motion: reduce) {
+  .ws-action-card--flash {
+    animation: none;
+    box-shadow: 0 0 0 4px var(--focus);
+  }
+}

@@ -112,6 +112,14 @@ function loadDrafts(storage: DraftStorage): DraftsSnapshot | null {
 }
 
 /**
+ * Adds `text` to a draft without discarding what the person already typed. A blank draft becomes `text`; a written one
+ * keeps its words and gets `text` after a blank line.
+ */
+export function appendDraft(existing: string, text: string): string {
+  return existing.trim() === "" ? text : `${existing}\n\n${text}`;
+}
+
+/**
  * Drafts survive navigation and disconnects. With a `storage`, they also
  * survive closing and reopening the window; they hold form text only.
  */

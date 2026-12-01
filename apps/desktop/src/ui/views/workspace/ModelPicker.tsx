@@ -221,9 +221,10 @@ export function ModelPicker({
     ? providers.map((item) => providerNote(item, signIn, modeIdsOf(item))).filter((note): note is string => note !== null)
     : [];
   const choosable = (item: ModelProvider) => blockOf(item, signIn, modeIdsOf(item)) === null;
-  // A provider that cannot be chosen is listed but never chosen. Live, Copilot is never the default: the daemon's
-  // default is Codex, then Claude Code. A chosen or restored provider is shown even when it cannot be chosen now.
-  const defaultChoosable = (item: ModelProvider) => item.launchable && (!live || item.id !== COPILOT);
+  // A provider that cannot be chosen is listed but never chosen. Live, Copilot and OMP are never the default: the
+  // daemon's default is Codex, then Claude Code, and OMP is selectable only. A chosen or restored provider is shown
+  // even when it cannot be chosen now.
+  const defaultChoosable = (item: ModelProvider) => item.launchable && (!live || (item.id !== COPILOT && item.id !== "omp"));
   const pinnedProvider = providers.find((item) => item.id === pinned?.agent);
   const provider: ModelProvider | undefined = pinned === null ? providers.find(defaultChoosable) : pinnedProvider;
   const models = provider?.models.status === "ok" ? provider.models.value : [];

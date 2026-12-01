@@ -12,6 +12,9 @@
 //!
 //! - `[fake:fail]` exits non-zero without finishing the turn.
 //! - `[fake:hang]` starts the turn and never finishes it.
+//! - `[fake:detach-hang]` starts three children that leave the turn's process group, then never
+//!   finishes the turn; `[fake:detach]` starts them and exits. `FAKE_AGENT_PID_FILE` then lists
+//!   the turn's pid and the three child pids, one per line.
 //! - `[fake:slow]` replies in five pieces, 200 ms apart.
 //! - `[fake:control]` replies with control, bidirectional and invisible characters.
 //! - `[fake:flood]` replies with more text than a turn may store.
@@ -509,6 +512,62 @@ fn omp_rpc(args: &[String]) {
 }
 
 /// Answers `--version`, or misbehaves as `AGENT_ORCH_FAKE_VERSION_MODE` says.
+/// Starts three children that leave the turn's process group: one in its own
+/// group, one in its own session, and one that stays in the turn's group. Writes
+/// the turn's pid and the three child pids to `FAKE_AGENT_PID_FILE`, one per
+/// line. With `stay` the turn keeps running; without it the turn exits at once.
+// The children are never waited on by design: they must outlive this turn, and stopping them is
+// the daemon's job under test.
+#[cfg(unix)]
+#[allow(clippy::zombie_processes)]
+fn detach_children(stay: bool) {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let sleeper = || {
+        let mut command = std::process::Command::new("/bin/sleep");
+        command
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    let own_group = sleeper()
+        .process_group(0)
+        .spawn()
+        .expect("spawn own-group child");
+    let mut own_session = sleeper();
+    // SAFETY: setsid runs in the forked child before exec and touches no state
+    // shared with the parent.
+    unsafe {
+        own_session.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let own_session = own_session.spawn().expect("spawn own-session child");
+    let shared_group = sleeper().spawn().expect("spawn group child");
+    if let Some(path) = std::env::var_os("FAKE_AGENT_PID_FILE") {
+        let pids = [
+            std::process::id(),
+            own_group.id(),
+            own_session.id(),
+            shared_group.id(),
+        ];
+        let text: String = pids.iter().map(|pid| format!("{pid}\n")).collect();
+        let _ = std::fs::write(path, text);
+    }
+    if stay {
+        std::thread::sleep(Duration::from_secs(600));
+    }
+}
+
+#[cfg(not(unix))]
+fn detach_children(_stay: bool) {}
+
 fn version_probe(version: &str) {
     match std::env::var("AGENT_ORCH_FAKE_VERSION_MODE").as_deref() {
         Ok("fail") => {
@@ -751,6 +810,12 @@ fn turn(args: &[String], prompt: &str, dialect: Dialect) {
     if message.contains("[fake:fail]") {
         eprintln!("fake_agent: failing on request");
         std::process::exit(3);
+    } else if message.contains("[fake:detach-hang]") {
+        detach_children(true);
+        return;
+    } else if message.contains("[fake:detach]") {
+        detach_children(false);
+        return;
     } else if message.contains("[fake:hang]") {
         std::thread::sleep(Duration::from_secs(600));
         return;

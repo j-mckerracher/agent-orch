@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use orchestrator_agents::cli_compat::Executable;
 use orchestrator_agents::{
     AgentAdapter, AgentCapabilities, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
-    COPILOT_AGENT,
+    COPILOT_AGENT, OMP_AGENT,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
@@ -1640,7 +1640,8 @@ impl DaemonApi {
                 .map(|(_, caps)| caps.clone())
         });
         let limit = self.config.probe_timeout;
-        let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat) =
+        let omp = self.config.resolved_omp();
+        let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat, omp_chat, omp_probe) =
             runtime.block_on(async {
                 tokio::join!(
                     probe(limit, codex.detect()),
@@ -1655,6 +1656,8 @@ impl DaemonApi {
                     conversation_agent::check_chat_provider(&self.config, "codex"),
                     conversation_agent::check_chat_provider(&self.config, "claude-code"),
                     conversation_agent::check_chat_provider(&self.config, COPILOT_AGENT),
+                    conversation_agent::check_chat_provider(&self.config, OMP_AGENT),
+                    probe_omp(omp.as_ref(), &self.config.data_dir, limit),
                 )
             });
         if let (Some(executable), Ok(caps)) = (copilot_executable, &copilot) {
@@ -1675,6 +1678,11 @@ impl DaemonApi {
                 copilot_entry(copilot, &sign_in),
                 COPILOT_AGENT,
                 copilot_chat
+            ),
+            omp_entry(
+                omp.as_ref().map(|resolved| resolved.source),
+                omp_probe,
+                omp_chat,
             ),
         ]))
     }
@@ -1745,29 +1753,11 @@ impl DaemonApi {
             .enable_all()
             .build()
             .map_err(|_| RpcError::Internal)?;
-        use orchestrator_agents::AgentHandle;
         let providers = runtime.block_on(async move {
-            let adapter = orchestrator_agents::OmpAdapter::with_program(program.clone());
-            let mut handle = adapter
-                .spawn_omp(
-                    orchestrator_agents::AgentLaunchRequest {
-                        program,
-                        args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
-                        working_dir: cwd,
-                        git_guard: false,
-                    },
-                    orchestrator_agents::OmpMode::RpcUi,
-                )
+            let data = crate::executor::omp_login_providers(program, cwd)
                 .await
                 .map_err(|_| RpcError::Internal)?;
-            let resp = handle
-                .send_command(json!({ "type": "get_login_providers" }))
-                .await
-                .map_err(|_| RpcError::Internal)?;
-            let _ = handle.cancel().await;
-            let _ = handle.wait().await;
-            let mut list = resp
-                .data
+            let mut list = data
                 .as_ref()
                 .and_then(orchestrator_agents::omp::parse_login_providers)
                 .unwrap_or_default();
@@ -1776,6 +1766,7 @@ impl DaemonApi {
             }
             Ok::<_, RpcError>(list)
         })?;
+        self.catalog_cache.forget(OMP_AGENT);
         serde_json::to_value(orchestrator_agents::omp::CheckSignInResponse { providers })
             .map_err(|_| RpcError::Internal)
     }
@@ -1847,6 +1838,7 @@ impl DaemonApi {
                 detail: resp.error,
             })
         })?;
+        self.catalog_cache.forget(OMP_AGENT);
         serde_json::to_value(response).map_err(|_| RpcError::Internal)
     }
 
@@ -3042,6 +3034,47 @@ fn with_chat_compatibility(
     entry
 }
 
+/// Runs OMP's version gate under the probe timeout and reports the capabilities `detect` would report,
+/// with the version it read. `detect` runs the same gate but drops the version.
+async fn probe_omp(
+    resolved: Option<&orchestrator_agents::omp::ResolvedOmp>,
+    cwd: &Path,
+    limit: Duration,
+) -> orchestrator_agents::Result<(String, AgentCapabilities)> {
+    let Some(resolved) = resolved else {
+        return Err(orchestrator_agents::AgentError::NotFound(
+            "the omp executable was not found".to_owned(),
+        ));
+    };
+    let adapter = orchestrator_agents::OmpAdapter::with_program(resolved.program.clone());
+    let version = probe(limit, adapter.check_version(cwd)).await?;
+    Ok((version, adapter.capabilities()))
+}
+
+/// The OMP row. It is launchable only where its binary passed the version gate, and it names the binary's
+/// source and the version it read, which the desktop shows. Its mode checks count only past that gate, so
+/// a failed gate is never reported as installed.
+fn omp_entry(
+    source: Option<orchestrator_agents::OmpSource>,
+    probed: orchestrator_agents::Result<(String, AgentCapabilities)>,
+    chat: Option<
+        Vec<(
+            &'static str,
+            Result<(), orchestrator_agents::cli_compat::CompatibilityError>,
+        )>,
+    >,
+) -> Value {
+    let launchable = probed.is_ok();
+    let version = probed.as_ref().ok().map(|(version, _)| version.clone());
+    let mut entry = agent_entry(OMP_AGENT, launchable, probed.map(|(_, caps)| caps));
+    if launchable {
+        entry = with_chat_compatibility(entry, OMP_AGENT, chat);
+    }
+    entry["source"] = json!(source);
+    entry["version"] = json!(version);
+    entry
+}
+
 /// Copilot additionally carries the cached sign-in record.
 fn copilot_entry(
     detected: orchestrator_agents::Result<orchestrator_agents::AgentCapabilities>,
@@ -3297,6 +3330,10 @@ mod queue_tests;
 #[cfg(test)]
 #[path = "api_settings_tests.rs"]
 mod settings_tests;
+
+#[cfg(test)]
+#[path = "api_omp_provider_tests.rs"]
+mod omp_provider_tests;
 
 #[cfg(test)]
 #[path = "api_storage_tests.rs"]
