@@ -47,7 +47,7 @@ import { ReturnBrief } from "./ReturnBrief";
 import { RoutedInStrip } from "./RoutedInStrip";
 import { CoordinatorStrip } from "./CoordinatorStrip";
 import { REMOVE_OPEN_WORK_TEXT, scopeLockReason } from "./coordinatorModel";
-import { newerRecord } from "./actionCardModel";
+import { newerRecord, projectFoldersOf } from "./actionCardModel";
 import { DEFAULT_PERMISSION_LEVEL } from "./permissionLevel";
 import { effectiveMode, modeLabels, modeOffer, modesDiffer, readSavedMode, saveMode } from "./modeChoice";
 import { GLOBAL_TARGET, parseTargetKey, projectLabel, targetId, targetKey, type TargetOption } from "./targets";
@@ -89,6 +89,7 @@ export function WorkspaceView() {
   const route = useStore(router);
   const proposalId = route.name === "global" && route.view === "workspace" ? route.proposalId : undefined;
   const { projects: projectList, tasks: taskList } = useStore(data);
+  const projectFolders = useMemo(() => projectFoldersOf(projectList.data ?? []), [projectList.data]);
   const gate = useGate();
   const monitoring = useMonitoring();
   const live = surfaces.conversation.provenance.kind === "daemon";
@@ -252,6 +253,7 @@ export function WorkspaceView() {
         option={option}
         options={options}
         workstreamNames={workstreamNames}
+        projectFolders={projectFolders}
         taskRoute={taskRoute}
         live={live}
         monitoring={monitoring}
@@ -370,6 +372,7 @@ interface ConversationProps {
   option: TargetOption;
   options: readonly TargetOption[];
   workstreamNames: ReadonlyMap<string, string>;
+  projectFolders: ReadonlyMap<string, string>;
   taskRoute: (taskId: string) => Route | null;
   live: boolean;
   /** Monitoring mode and counts, read by the Workspace view (DPES-1105 Phase 3). */
@@ -415,6 +418,7 @@ function Conversation({
   option,
   options,
   workstreamNames,
+  projectFolders,
   taskRoute,
   live,
   monitoring,
@@ -824,6 +828,7 @@ function Conversation({
         proposal={p}
         parent={parent}
         names={workstreamNames}
+        projectFolders={projectFolders}
         scope={target.kind === "workstream" ? target.workstreamId : null}
         taskRoute={taskRoute}
         live={live}

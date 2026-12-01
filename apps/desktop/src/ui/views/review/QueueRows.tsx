@@ -12,9 +12,11 @@ import {
   fieldsOf,
   newerRecord,
   overrideLines,
+  projectFolderField,
   proposalHeadline,
   requestErrorText,
   viewOf,
+  type ProjectFolders,
   type WorkstreamNames,
 } from "../workspace/actionCardModel";
 import { checkLine, checksSummary, mergeableText, mergeStateText, plainRemote, prStateText, prStateTone, shortSha, agoText } from "./pullsModel";
@@ -29,6 +31,8 @@ import type { PullsModel } from "./usePulls";
 export interface RowEnv {
   fixture: boolean;
   names: WorkstreamNames;
+  /** Each project's full folder by its code, for a proposal row's Details. */
+  projectFolders: ProjectFolders;
   /** Proposed actions: whether the daemon takes a decision now, and who may take it. */
   canDecide: boolean;
   connected: boolean;
@@ -86,10 +90,12 @@ function Release({ item, env, label }: { item: QueueItem; env: RowEnv; label: st
   );
 }
 
-function FieldList({ proposal, names }: { proposal: ActionProposal; names: WorkstreamNames }) {
+function FieldList({ proposal, names, folders }: { proposal: ActionProposal; names: WorkstreamNames; folders: ProjectFolders }) {
+  const folder = projectFolderField(proposal, folders);
+  const fields = folder === null ? fieldsOf(proposal, names, null) : [...fieldsOf(proposal, names, null), folder];
   return (
     <dl className="rq-fields">
-      {fieldsOf(proposal, names, null).map((field) => (
+      {fields.map((field) => (
         <div key={field.label}>
           <dt>{field.label}</dt>
           <dd>
@@ -195,6 +201,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
           {view.message.text}
         </Notice>
       )}
+      {view.detail !== null && <p className="rq-detail">{view.detail}</p>}
       {approvedBy !== null && <p className="rq-note">{approvedBy}</p>}
       {overrideLines(proposal).map((line) => (
         <p key={line} className="rq-note">
@@ -208,7 +215,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
         </Notice>
       )}
       <Disclosure summary="Details">
-        <FieldList proposal={proposal} names={env.names} />
+        <FieldList proposal={proposal} names={env.names} folders={env.projectFolders} />
       </Disclosure>
     </Row>
   );

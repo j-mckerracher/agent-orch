@@ -12,6 +12,7 @@ import { basename, decisionCountText, pendingDecisionCount } from "../../format"
 import { useGate, useServices, useStore, useSurface } from "../../services";
 import { Button, EmptyState } from "../../theme";
 import { asDaemonError, presentError } from "../../../daemon/errors";
+import { projectFoldersOf } from "../workspace/actionCardModel";
 import { useActionDecisions } from "../workspace/useActionDecisions";
 import { useRetained } from "../workspace/useRetained";
 import { WsTabs } from "../workstreams/WsTabs";
@@ -131,6 +132,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   const env: RowEnv = {
     fixture: client.provenance === "fixture",
     names: NO_NAMES,
+    projectFolders: projectFoldersOf(registered.data ?? []),
     canDecide: !live || (gate.can("orchestrator_actions") && gate.connection.approver),
     connected: !live || gate.connected,
     approver: !live || gate.connection.approver,

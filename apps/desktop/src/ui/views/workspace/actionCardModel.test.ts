@@ -14,6 +14,8 @@ import {
   openWorkstreamId,
   outcomeAnnouncement,
   overrideLines,
+  projectFolderField,
+  projectFoldersOf,
   questionDraft,
   requestErrorText,
   viewOf,
@@ -355,6 +357,57 @@ const waitingTask = proposal({
 });
 const executedOf = (p: ActionProposal, over: Partial<ActionProposal> = {}): ActionProposal => ({ ...p, state: "executed", ...over });
 
+describe("failure detail", () => {
+  const detail = "The base cannot be selected. Re-register the repository at its real checkout.";
+  const failed = proposal({ state: "failed", errorCode: "invalid", errorDetail: detail });
+
+  it("shows the daemon's detail apart from the summary, which does not change", () => {
+    const view = viewOf(failed, null, LIVE);
+    expect(view.detail).toBe(detail);
+    expect(view.message.text).toBe(failureText(failed));
+  });
+
+  it("has no detail when the daemon sent none", () => {
+    expect(viewOf({ ...failed, errorDetail: null }, null, LIVE).detail).toBeNull();
+    expect(viewOf(proposal({ state: "failed", errorCode: "invalid" }), null, LIVE).detail).toBeNull();
+  });
+
+  it("keeps the detail on a denied proposal, the refusal's own reason", () => {
+    const denied = proposal({ state: "failed", errorCode: "action_denied", denial: "project_unavailable", errorDetail: detail });
+    expect(viewOf(denied, null, LIVE).detail).toBe(detail);
+  });
+
+  it("shows no detail on a card that has not failed", () => {
+    expect(viewOf({ ...create, errorDetail: detail }, null, LIVE).detail).toBeNull();
+  });
+
+  it("says a bare repository cannot be a project when the registration is refused as invalid", () => {
+    expect(failureText(proposal({ kind: "project.register", state: "failed", errorCode: "invalid" }))).toBe(
+      "The folder is not a Git repository with a working tree (a bare repository cannot be a project), or it is already a project. Nothing was added.",
+    );
+  });
+});
+
+describe("project folder", () => {
+  const routed = proposal({ kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Recover the tasks." } });
+
+  it("names the full folder of the project a card names, when a project row carries its code", () => {
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toEqual({
+      label: "Project folder",
+      value: "/work/alpha",
+    });
+  });
+
+  it("names no folder when no project row carries the card's code, as an older daemon sends them", () => {
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha" }]))).toBeNull();
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/beta", code: "p-00000000" }]))).toBeNull();
+  });
+
+  it("names no folder for a proposal that names no project", () => {
+    expect(projectFolderField(create, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toBeNull();
+  });
+});
+
 describe("task card copy", () => {
   it("names each task kind's heading and button phrase", () => {
     expect(cardTitle("task.propose", {})).toBe("Proposed: Create task");
@@ -579,6 +632,10 @@ describe("task card copy", () => {
     ["execution_not_authorized", "This task asks for cloud execution, which is not allowed for this task. Nothing was created."],
     ["execution_target_missing", "This task did not specify whether to run locally or in the cloud. Nothing was created."],
     ["contract_invalid", "The task text is not valid. Nothing was created. Ask the orchestrator to propose again."],
+    [
+      "project_unavailable",
+      "The project's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
+    ],
     ["a_key_from_a_newer_daemon", "The app refused this task. Nothing was created."],
   ])("explains the %s denial in plain words", (denial, expected) => {
     expect(viewOf({ ...denied, denial }, null, LIVE).message).toEqual({ tone: "warn", text: expected });
