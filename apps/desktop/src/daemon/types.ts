@@ -249,6 +249,8 @@ export interface ProjectRow {
   archived?: true;
   /** Why the project's folder cannot run tasks; omitted when the folder is fine. Absent from older daemons. */
   root_state?: "missing" | "not_git" | "linked_worktree";
+  /** The `p-xxxxxxxx` code a proposal names the project by. Absent from older daemons. */
+  code?: string;
 }
 
 /** `projects.remove` result (user-only). `removed` is false when already archived. */

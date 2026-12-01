@@ -644,6 +644,19 @@ export function failureText(p: ActionProposal): string {
   return code === null ? "The action failed." : `The action failed (${code}).`;
 }
 
+/** Each project's full folder by its `p-xxxxxxxx` code. Only rows that carry a code are listed, so an older daemon gives none. */
+export type ProjectFolders = ReadonlyMap<string, string>;
+
+export function projectFoldersOf(rows: readonly { id: string; code?: string }[]): ProjectFolders {
+  return new Map(rows.flatMap((row) => (row.code ? [[row.code, row.id] as const] : [])));
+}
+
+/** The full folder of the project a proposal names, shown in its Details. Null when no row carries that project's code. */
+export function projectFolderField(p: ActionProposal, folders: ProjectFolders): Field | null {
+  const folder = folders.get(text(p.params.project));
+  return folder === undefined ? null : { label: "Project folder", value: folder };
+}
+
 /** A short grant id is enough to tell two apart; the full id is never shown. */
 const GRANT_LABEL_CHARS = 10;
 

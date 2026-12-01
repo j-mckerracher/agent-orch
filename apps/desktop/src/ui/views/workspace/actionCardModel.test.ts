@@ -13,6 +13,8 @@ import {
   openWorkstreamId,
   outcomeAnnouncement,
   overrideLines,
+  projectFolderField,
+  projectFoldersOf,
   requestErrorText,
   viewOf,
 } from "./actionCardModel";
@@ -381,6 +383,26 @@ describe("failure detail", () => {
     expect(failureText(proposal({ kind: "project.register", state: "failed", errorCode: "invalid" }))).toBe(
       "The folder is not a Git repository with a working tree (a bare repository cannot be a project), or it is already a project. Nothing was added.",
     );
+  });
+});
+
+describe("project folder", () => {
+  const routed = proposal({ kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Recover the tasks." } });
+
+  it("names the full folder of the project a card names, when a project row carries its code", () => {
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toEqual({
+      label: "Project folder",
+      value: "/work/alpha",
+    });
+  });
+
+  it("names no folder when no project row carries the card's code, as an older daemon sends them", () => {
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha" }]))).toBeNull();
+    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/beta", code: "p-00000000" }]))).toBeNull();
+  });
+
+  it("names no folder for a proposal that names no project", () => {
+    expect(projectFolderField(create, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toBeNull();
   });
 });
 
