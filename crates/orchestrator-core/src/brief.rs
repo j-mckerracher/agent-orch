@@ -9,7 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::assignment_profile::AssignmentProfile;
-use crate::contract::{is_bidi_control, TaskContract, TaskKind};
+use crate::contract::{TaskContract, TaskKind};
+use crate::orchestrator_action::is_disallowed_objective_char;
 use crate::permission::PermissionLevel;
 use crate::pr_feedback::{FailedCheck, PullRequestEvent, ReviewState, MAX_LISTED_CHECKS};
 use crate::question::MAX_PULL_REQUEST_TEXT_BYTES;
@@ -579,13 +580,14 @@ fn body_of(body: &str) -> String {
     data(body, QUOTED_BODY_BYTES)
 }
 
-/// Remote text as one JSON string: controls other than line breaks and tabs, and bidirectional
-/// controls, are removed, and the text is cut to `max` bytes at a character boundary first. The
-/// quotes around it are what tells the worker it is data.
+/// Remote text as one JSON string. The characters the store refuses in a message are removed first,
+/// the same rule `check_pull_request_text` applies: controls, bidirectional controls and invisible
+/// characters such as the line separator. The text is then cut to `max` bytes at a character
+/// boundary. The quotes around it are what tells the worker it is data.
 fn data(value: &str, max: usize) -> String {
     let visible: String = value
         .chars()
-        .filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !is_bidi_control(*c))
+        .filter(|c| !is_disallowed_objective_char(*c))
         .collect();
     let cut = &visible[..floor_char_boundary(&visible, max)];
     serde_json::to_string(cut).unwrap_or_else(|_| "\"\"".to_owned())
@@ -637,6 +639,7 @@ mod tests {
     use crate::contract::{AutonomyPolicy, DeliveryPolicy, VerificationPolicy};
     use crate::permission::PermissionLevel;
     use crate::pr_feedback::ReviewState;
+    use crate::question::check_pull_request_text;
     use crate::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
 
     /// A Claude Auto environment: a checked shell, the given working copy, no staged files.
@@ -1085,20 +1088,18 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_message_removes_controls_and_bidirectional_characters_from_remote_text() {
+    fn a_pull_request_message_removes_controls_bidi_and_invisible_characters_from_remote_text() {
         let rendered = render_pull_request_events(&[comment_event(
             1,
-            "ok\u{7}\u{202E}evil\tend\u{2066}".into(),
+            "ok\u{7}\u{202E}evil\tend\u{2066}\u{2028}\u{200B}!".into(),
         )]);
         assert!(
-            rendered.text.contains(r#""okevil\tend""#),
+            rendered.text.contains(r#""okevil\tend!""#),
             "{}",
             rendered.text
         );
-        assert!(!rendered
-            .text
-            .chars()
-            .any(|c| c == '\u{7}' || is_bidi_control(c)));
+        assert!(!rendered.text.chars().any(is_disallowed_objective_char));
+        assert!(check_pull_request_text(&rendered.text).is_ok());
     }
 
     #[test]
@@ -1280,7 +1281,11 @@ mod tests {
             assert!(!rendered
                 .text
                 .chars()
-                .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c)));
+                .any(|c| (c.is_control() && c != '\n') || is_disallowed_objective_char(c)));
+            assert!(
+                check_pull_request_text(&rendered.text).is_ok(),
+                "the store accepts every message the renderer makes"
+            );
         }
     }
 }
