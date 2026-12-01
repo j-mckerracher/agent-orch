@@ -17,10 +17,11 @@ Versioning and the steps to release are in [RELEASE.md](RELEASE.md).
 Every third-party action is pinned to a commit SHA. Workflows set top-level `permissions: {}`, and
 each job grants only what it uses: `contents: read` for the builds, `contents: write` for `publish`
 in `release.yml` (it publishes the release), `contents`, `issues` and `pull-requests: write` for the
-release-please job, and `actions: write` plus `contents: write` for the job in `release-please.yml`
-that tags and starts the release. Secrets are mapped only into the `Package` step of `release.yml`.
-`ci.yml` and `audit.yml` cancel a superseded run only for a pull request; a scheduled or `main`
-run always completes.
+release-please job (which limits only the `github.token` fallback), and `actions: write` plus
+`contents: write` for the job in `release-please.yml` that tags and starts the release. Signing and
+updater secrets are mapped only into the `Package` step of `release.yml`, and `GH_CROSS_REPO_TOKEN`
+is mapped only into the `release-please` step of `release-please.yml`. `ci.yml` and `audit.yml`
+cancel a superseded run only for a pull request; a scheduled or `main` run always completes.
 
 ## Gates
 
