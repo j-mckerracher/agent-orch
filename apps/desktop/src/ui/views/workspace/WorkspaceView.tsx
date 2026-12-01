@@ -948,6 +948,11 @@ function Conversation({
           }
         >
           <p className="ws-scope">{option.scope}</p>
+          {target.kind === "project" && live && (
+            <p className="ws-scope">
+              <NavLink to={{ name: "defaults", projectId: target.projectId }}>Project settings</NavLink>
+            </p>
+          )}
           {target.kind !== "project" && (
             <MonitoringChip
               model={monitoring}

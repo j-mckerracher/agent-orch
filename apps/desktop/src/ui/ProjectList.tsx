@@ -11,8 +11,17 @@ function isAbsolutePath(path: string): boolean {
   return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 }
 
+/** Short lists are scanned by eye; the filter appears only once they outgrow that. */
+const FILTER_THRESHOLD = 10;
+
+/** The display name is the last segment of the id, so matching the id matches the name and the path. */
+function matchesFilter(projectId: string, filter: string): boolean {
+  return projectId.toLowerCase().includes(filter.trim().toLowerCase());
+}
+
 export function ProjectList() {
   const { data, router, drafts } = useServices();
+  const [filter, setFilter] = useState("");
   const { projects } = useStore(data);
   const { registerPath } = useStore(drafts);
   const gate = useGate();
@@ -80,16 +89,32 @@ export function ProjectList() {
         emptyText="No repositories registered."
         onRetry={() => void data.refreshAll()}
       >
-        {(rows) => (
-          <ul aria-label="Projects" className="ps-list">
-            {rows.map((row) => (
-              <li key={row.id} className="ps-project-row">
-                <strong>{basename(row.id)}</strong> <code>{row.id}</code>{" "}
-                <Button onClick={() => router.navigate({ name: "project", projectId: row.id })}>Open</Button>
-              </li>
-            ))}
-          </ul>
-        )}
+        {(rows) => {
+          const filterable = rows.length > FILTER_THRESHOLD;
+          const shown = filterable ? rows.filter((row) => matchesFilter(row.id, filter)) : rows;
+          return (
+            <>
+              {filterable && (
+                <label>
+                  Filter projects
+                  <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} />
+                </label>
+              )}
+              {shown.length === 0 ? (
+                <p role="status">No projects match “{filter.trim()}”.</p>
+              ) : (
+                <ul aria-label="Projects" className="ps-list">
+                  {shown.map((row) => (
+                    <li key={row.id} className="ps-project-row">
+                      <strong>{basename(row.id)}</strong> <code>{row.id}</code>{" "}
+                      <Button onClick={() => router.navigate({ name: "project", projectId: row.id })}>Open</Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          );
+        }}
       </LoadableRegion>
     </main>
   );
