@@ -5,6 +5,40 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.79](https://github.com/mc-innersource/motif-mcao/compare/v0.1.78...v0.1.79) (2026-12-01)
+
+
+### Features
+
+* **agents:** DPES-1234 - Add a Harness picker and working OMP sign-in ([b5104d3](https://github.com/mc-innersource/motif-mcao/commit/b5104d31734e3b33b6ee01f07b55828a5dbcbca4))
+* **desktop:** DPES-1234 - Add a Harness picker and a fixed Provider list ([92965c9](https://github.com/mc-innersource/motif-mcao/commit/92965c93627e99ca9ebe21184ba28da0a5afc595))
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1105 - Treat an empty action block as no block ([a4be1bf](https://github.com/mc-innersource/motif-mcao/commit/a4be1bf1c04ef0985c0bcb97b36218f91a6c1d10))
+* **daemon:** DPES-1105 - Treat an empty action block as no block ([a9914e8](https://github.com/mc-innersource/motif-mcao/commit/a9914e85641f37b280a235c51d7711fd1da3ec26))
+* **daemon:** DPES-1234 - Report failed sign-ins and bound the provider probe ([a3fa0e3](https://github.com/mc-innersource/motif-mcao/commit/a3fa0e3c100d964452223ae00665a8a848c01a56))
+* **daemon:** DPES-1234 - Route OMP sign-in RPCs and keep the login flow alive ([678782b](https://github.com/mc-innersource/motif-mcao/commit/678782b4b906818cc85943094b5d5cf8f59524b5))
+* **desktop:** DPES-1234 - Show what OMP sends and surface failed sign-ins ([2e14bb4](https://github.com/mc-innersource/motif-mcao/commit/2e14bb4a035827134ad8195114abc1b3e0e8d416))
+
+
+### Documentation
+
+* Document empty action block as no block ([fad121a](https://github.com/mc-innersource/motif-mcao/commit/fad121ac59188a43112d5ec068d7204d21191a93))
+* Document empty action block as no block (DPES-1105) ([9accea6](https://github.com/mc-innersource/motif-mcao/commit/9accea6b3dc3411b23969da87d4d7321642ea692))
+
+
+### Tests
+
+* **daemon:** DPES-1105 - Pin an empty action block as no block ([ba90c00](https://github.com/mc-innersource/motif-mcao/commit/ba90c00ca676c3863826b7d279e35d3b32fb1104))
+
+
+### CI
+
+* **docs-sync:** Skip merges of its own docs/ pull requests ([0956ebb](https://github.com/mc-innersource/motif-mcao/commit/0956ebba4908bc8d9b9f307a3406ec50a83bfb9e))
+* **docs-sync:** Skip merges of its own docs/ pull requests ([d4f859f](https://github.com/mc-innersource/motif-mcao/commit/d4f859f74bb21a5a2fbdd856832506fc86978950))
+
 ## [0.1.78](https://github.com/mc-innersource/motif-mcao/compare/v0.1.77...v0.1.78) (2026-12-01)
 
 
