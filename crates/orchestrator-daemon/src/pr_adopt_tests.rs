@@ -14,8 +14,8 @@ use orchestrator_store::{ProjectDefaultsRow, Store};
 use super::landing_tests::{landing, now, view, Landing, BRANCH, NUMBER, OTHER};
 use super::*;
 
-const URL: &str = "https://github.com/acme/widgets/pull/7";
-const WORKER_BRANCH: &str = "feat/DPES-1108_pr-wait";
+pub(super) const URL: &str = "https://github.com/acme/widgets/pull/7";
+pub(super) const WORKER_BRANCH: &str = "feat/DPES-1108_pr-wait";
 /// Long enough for a claim to pass the wait for the host to list its pull request.
 const AFTER_THE_PENDING_WINDOW_MS: u64 = 11 * 60 * 1000;
 
@@ -170,7 +170,7 @@ fn waiting_task(api: &DaemonApi, project: &str, id: &str, branch: &str, url: &st
 }
 
 /// A harness whose project is a committed work tree on GitHub with a waiting pull request task.
-fn harness() -> (Landing, String, String) {
+pub(super) fn harness() -> (Landing, String, String) {
     let l = landing();
     let head = commit_head(&l.project);
     set_base(&l.api, &l.project);

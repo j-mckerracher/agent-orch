@@ -105,6 +105,12 @@ pub(super) struct Schedule {
     pub(super) claim_due: BTreeMap<String, u64>,
     /// When each returned receipt may next be read, keyed as `pr_settle_due` is (`api_pr_settle`).
     pub(super) returned_due: BTreeMap<String, u64>,
+    /// No watch read of this waiting pull request's task before this time (`pr_watch`).
+    pub(super) pr_watch_due: BTreeMap<String, u64>,
+    /// No watch pass at all before this time: a rate limit answered it (`pr_watch`).
+    pub(super) pr_watch_paused_until_ms: u64,
+    /// The login the worker posts as, read once per daemon run (`pr_watch`).
+    pub(super) viewer: Option<String>,
 }
 
 /// The landing thread's handle, signal and schedule, kept by the API.
@@ -172,6 +178,7 @@ impl DaemonApi {
                         api.adopt_pull_requests(now_ms);
                         api.landing_tick(now_ms);
                         api.feedback_tick(now_ms);
+                        api.pr_watch_tick(now_ms);
                     }));
                     if passed.is_err() {
                         api.config
