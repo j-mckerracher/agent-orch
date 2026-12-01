@@ -7,10 +7,12 @@
 //! closes the client stream: it never sends `shutdown`, so a client going away
 //! is not a daemon stop.
 //!
-//! One worker thread owns the stream. It alternates between draining queued
-//! outgoing messages and polling for incoming bytes with a short timeout.
-//! Incoming bytes are reassembled across polls, so a timeout in the middle of
-//! a frame cannot corrupt framing.
+//! One worker thread owns the stream. It alternates between writing whatever
+//! queued bytes the socket takes and polling for incoming bytes, each with a
+//! short timeout. Neither side waits on the other for longer than one poll, so
+//! a daemon that is writing is never stuck behind a relay that is only writing.
+//! Incoming bytes are reassembled across polls, so a timeout in the middle of a
+//! frame cannot corrupt framing.
 
 use crate::approver::ApproverSecret;
 use crate::client::read_token;
@@ -25,7 +27,7 @@ use std::io;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Seconds-scale: a first pipe or socket use on a loaded Windows host (virus
 /// scan, cold start) can take longer than two seconds. A wedged daemon delays
@@ -191,7 +193,7 @@ impl Relay {
         let (commands, queue) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("orchestrator-ipc-relay".into())
-            .spawn(move || run(stream, queue, on_event))
+            .spawn(move || run(stream, queue, WRITE_TIMEOUT, on_event))
             .map_err(|_| RelayError::Io)?;
         Ok((
             Self {
@@ -234,41 +236,136 @@ fn connect_error(error: TransportError) -> RelayError {
     }
 }
 
+/// Encoded frames the socket has not taken yet. A short write keeps its place, so the next
+/// write resumes mid-frame and framing stays intact.
+#[derive(Default)]
+struct Outgoing {
+    bytes: Vec<u8>,
+    sent: usize,
+}
+
+impl Outgoing {
+    fn push(&mut self, frame: Vec<u8>) {
+        self.bytes.extend_from_slice(&frame);
+    }
+
+    /// Drops the sent prefix, so a backlog that never fully drains does not keep every byte ever
+    /// sent. Moving the tail only once half the buffer is sent keeps the copying amortized.
+    fn compact(&mut self) {
+        if self.is_empty() {
+            self.bytes.clear();
+            self.sent = 0;
+        } else if self.sent >= self.bytes.len() / 2 {
+            self.bytes.drain(..self.sent);
+            self.sent = 0;
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.sent == self.bytes.len()
+    }
+
+    /// Writes what the socket takes within its timeout. Returns 0 when it takes nothing.
+    fn write_some(&mut self, stream: &mut Box<dyn IpcStream>) -> io::Result<usize> {
+        match io::Write::write(stream, &self.bytes[self.sent..]) {
+            Ok(written) => {
+                self.sent += written;
+                self.compact();
+                Ok(written)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(0)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 fn run(
     mut stream: Box<dyn IpcStream>,
     queue: Receiver<Command>,
+    write_timeout: Duration,
     mut on_event: impl FnMut(RelayEvent),
 ) {
     let mut frames = Reassembler::default();
-    // Only a write changes the socket's timeout; the poll timeout is restored after it. The
-    // poll loop never reconfigures the socket: on macOS setsockopt fails with EINVAL once the
-    // daemon has closed the stream, and that failure used to end the relay as a local I/O
-    // error instead of a remote close.
+    let mut outgoing = Outgoing::default();
+    // Set once and never again: on macOS setsockopt fails with EINVAL after the daemon has
+    // closed the stream, and that failure would read as a local I/O error, not a remote close.
     let reason = 'serve: {
         if stream.set_timeouts(POLL_TIMEOUT).is_err() {
             break 'serve CloseReason::Io;
         }
+        // Last time bytes moved in either direction while output was waiting. Output that
+        // waits for `WRITE_TIMEOUT` with no movement means the daemon is wedged.
+        let mut progress = Instant::now();
+        let mut closing = false;
         loop {
-            loop {
+            while !closing {
                 match queue.try_recv() {
                     Ok(Command::Send(message)) => {
-                        if stream.set_timeouts(WRITE_TIMEOUT).is_err()
-                            || protocol::write(&mut stream, &message).is_err()
-                            || stream.set_timeouts(POLL_TIMEOUT).is_err()
-                        {
+                        let Ok(frame) = protocol::encode(&message) else {
                             break 'serve CloseReason::Io;
+                        };
+                        if outgoing.is_empty() {
+                            progress = Instant::now();
                         }
+                        outgoing.push(frame);
                     }
-                    Ok(Command::Close) | Err(TryRecvError::Disconnected) => {
-                        break 'serve CloseReason::Local;
-                    }
+                    Ok(Command::Close) | Err(TryRecvError::Disconnected) => closing = true,
                     Err(TryRecvError::Empty) => break,
                 }
             }
+            // A reply that is already buffered is handed over before any socket wait. A blocked
+            // write would otherwise cost one poll interval per reply, and a daemon that is
+            // writing while it waits on us can time out.
+            match frames.take_frame() {
+                Ok(Some(message)) => {
+                    progress = Instant::now();
+                    on_event(RelayEvent::Message(message));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(reason) => break 'serve reason,
+            }
+            // Writing continues while the socket takes bytes, for at most one poll interval, so a
+            // large request does not wait for a read poll between slices.
+            let burst = Instant::now();
+            while !outgoing.is_empty() {
+                match outgoing.write_some(&mut stream) {
+                    Ok(0) => break,
+                    Ok(_) => progress = Instant::now(),
+                    Err(_) => break 'serve CloseReason::Io,
+                }
+                if burst.elapsed() >= POLL_TIMEOUT {
+                    break;
+                }
+            }
+            // Close waits for queued output to reach the socket, so a send made before it is
+            // still delivered.
+            if closing && outgoing.is_empty() {
+                break 'serve CloseReason::Local;
+            }
             match frames.poll(&mut stream) {
-                Poll::Frame(message) => on_event(RelayEvent::Message(message)),
-                Poll::Idle => {}
+                Poll::Frame(message) => {
+                    progress = Instant::now();
+                    on_event(RelayEvent::Message(message));
+                }
+                Poll::Idle { received } => {
+                    if received {
+                        progress = Instant::now();
+                    }
+                }
                 Poll::Closed(reason) => break 'serve reason,
+            }
+            if !outgoing.is_empty() && progress.elapsed() >= write_timeout {
+                break 'serve CloseReason::Io;
             }
         }
     };
@@ -281,7 +378,10 @@ fn run(
 
 enum Poll {
     Frame(Value),
-    Idle,
+    /// No complete frame yet. `received` is true when bytes arrived before the poll timed out.
+    Idle {
+        received: bool,
+    },
     Closed(CloseReason),
 }
 
@@ -292,6 +392,7 @@ struct Reassembler {
 
 impl Reassembler {
     fn poll(&mut self, stream: &mut Box<dyn IpcStream>) -> Poll {
+        let mut received = false;
         loop {
             match self.take_frame() {
                 Ok(Some(message)) => return Poll::Frame(message),
@@ -301,7 +402,10 @@ impl Reassembler {
             let mut chunk = [0u8; 8192];
             match io::Read::read(stream, &mut chunk) {
                 Ok(0) => return Poll::Closed(CloseReason::Remote),
-                Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
+                Ok(read) => {
+                    received = true;
+                    self.buffer.extend_from_slice(&chunk[..read]);
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error)
                     if matches!(
@@ -309,7 +413,7 @@ impl Reassembler {
                         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                     ) =>
                 {
-                    return Poll::Idle;
+                    return Poll::Idle { received };
                 }
                 Err(_) => return Poll::Closed(CloseReason::Io),
             }
@@ -344,3 +448,7 @@ impl Reassembler {
 #[cfg(test)]
 #[path = "relay_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "relay_stream_tests.rs"]
+mod stream_tests;

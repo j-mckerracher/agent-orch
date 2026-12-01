@@ -7,6 +7,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -76,24 +77,31 @@ impl RpcHandler for Journal {
 }
 
 fn serve(dir: &Path, journal: &Arc<Journal>) -> JoinHandle<()> {
+    serve_handler(dir, journal.clone())
+}
+
+fn serve_handler(dir: &Path, handler: Arc<dyn RpcHandler>) -> JoinHandle<()> {
     let dir = dir.to_path_buf();
-    let journal = journal.clone();
     thread::spawn(move || {
         Server::serve_with_handler(
             ServerConfig::new(dir, "relay-test")
                 .with_idle_timeout(Duration::from_secs(60))
                 .with_stream_timeout(Duration::from_secs(1)),
-            journal,
+            handler,
         )
         .unwrap();
     })
 }
 
 fn open(dir: &Path) -> (Relay, Value, Receiver<RelayEvent>) {
+    open_requesting(dir, &[Capability::Events])
+}
+
+fn open_requesting(dir: &Path, requested: &[Capability]) -> (Relay, Value, Receiver<RelayEvent>) {
     let deadline = Instant::now() + WAIT;
     loop {
         let (sender, receiver) = mpsc::channel();
-        match Relay::open(dir, &[Capability::Events], move |event| {
+        match Relay::open(dir, requested, move |event| {
             let _ = sender.send(event);
         }) {
             Ok((relay, welcome)) => return (relay, welcome, receiver),
@@ -248,6 +256,85 @@ fn a_wrong_token_is_an_authentication_failure() {
     let (relay, _, _events) = open(dir.path());
     relay.close();
     let mut client = Client::connect_with_capabilities(dir.path(), &[Capability::Events]).unwrap();
+    client.shutdown().unwrap();
+    daemon.join().unwrap();
+}
+
+const PIPELINED_REQUESTS: u64 = 12;
+const REQUEST_PADDING: usize = 8 * 1024;
+const REPLY_BYTES: usize = 128 * 1024;
+
+/// Replies to every request with a payload larger than a pipe or socket buffer. The first
+/// dispatch waits for `release`, so the daemon reads nothing until the test has queued every
+/// request. The wait is bounded, so a request that never dispatches fails the test instead of
+/// hanging it.
+struct Bulk {
+    release: Mutex<Receiver<()>>,
+    held: AtomicBool,
+}
+
+impl RpcHandler for Bulk {
+    fn capabilities(&self) -> Vec<Capability> {
+        vec![Capability::Projects]
+    }
+
+    fn dispatch(&self, _: &str, params: Value) -> Result<Value, RpcError> {
+        if !self.held.swap(true, Ordering::SeqCst) {
+            let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+        }
+        Ok(json!({"index": params["index"], "payload": "x".repeat(REPLY_BYTES)}))
+    }
+
+    fn events_after(&self, _: i64, _: usize) -> Result<Vec<IpcEvent>, RpcError> {
+        Ok(Vec::new())
+    }
+
+    fn keep_alive(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn pipelined_requests_all_get_replies_when_replies_outgrow_the_socket_buffers() {
+    let dir = TempDir::new().unwrap();
+    let (release, held) = mpsc::channel();
+    let handler = Arc::new(Bulk {
+        release: Mutex::new(held),
+        held: AtomicBool::new(false),
+    });
+    let daemon = serve_handler(dir.path(), handler);
+    let (relay, _, events) = open_requesting(dir.path(), &[Capability::Projects]);
+
+    for id in 1..=PIPELINED_REQUESTS {
+        relay
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "projects.list",
+                "params": {"index": id, "pad": "p".repeat(REQUEST_PADDING)},
+            }))
+            .unwrap();
+    }
+    let _ = release.send(());
+
+    for id in 1..=PIPELINED_REQUESTS {
+        match next(&events) {
+            RelayEvent::Message(message) => {
+                assert_eq!(message["id"], json!(id));
+                assert_eq!(message["result"]["index"], json!(id));
+                assert_eq!(
+                    message["result"]["payload"].as_str().map(str::len),
+                    Some(REPLY_BYTES)
+                );
+            }
+            other => panic!("expected the reply to request {id}, got {other:?}"),
+        }
+    }
+    relay.close();
+    assert_eq!(next(&events), RelayEvent::Closed(CloseReason::Local));
+
+    let mut client =
+        Client::connect_with_capabilities(dir.path(), &[Capability::Projects]).unwrap();
     client.shutdown().unwrap();
     daemon.join().unwrap();
 }

@@ -301,6 +301,12 @@ fn read_part(
 }
 
 pub(crate) fn write<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<(), FrameError> {
+    stream.write_all(&encode(value)?)?;
+    Ok(())
+}
+
+/// The whole frame as bytes, for a caller that writes it in slices.
+pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(value).map_err(|_| FrameError::MalformedJson)?;
     if body.len() > MAX_BODY {
         return Err(FrameError::Oversized {
@@ -308,10 +314,11 @@ pub(crate) fn write<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<
             maximum: MAX_BODY,
         });
     }
-    stream.write_all(&VERSION.to_be_bytes())?;
-    stream.write_all(&(body.len() as u32).to_be_bytes())?;
-    stream.write_all(&body)?;
-    Ok(())
+    let mut frame = Vec::with_capacity(HEADER_LEN + body.len());
+    frame.extend_from_slice(&VERSION.to_be_bytes());
+    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&body);
+    Ok(frame)
 }
 #[cfg(test)]
 #[path = "protocol_tests.rs"]
