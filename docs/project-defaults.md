@@ -76,4 +76,4 @@ The [home directory](settings.md#home-directory) is a project whose tasks run in
 
 ## When the form is locked
 
-The form is read-only if the running daemon was not started by this app. Close the app and reopen it once the daemon has stopped, about a minute after running work finishes.
+The form is read-only if the running daemon was not started by this app. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.

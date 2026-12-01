@@ -1,6 +1,6 @@
 //! Daemon launch for the desktop host. The daemon is an independent process:
-//! the host starts it on demand, detached, and never stops it. Closing the
-//! app, or the host exiting, must not end agent work.
+//! the host starts it on demand, detached. Closing a window or the host exiting
+//! does not end agent work; an explicit quit does, after it asks (see `quit`).
 //!
 //! The approver secret goes to the daemon on its stdin pipe and nowhere else:
 //! not its arguments, its environment or a file, all of which another process
@@ -77,8 +77,8 @@ pub fn spawn(
     Ok(child)
 }
 
-/// The launch command. Nothing secret is part of it; a test reads its arguments
-/// and environment.
+/// The launch command. Nothing secret is part of it, and an agent's run marker
+/// is removed from it; a test reads its arguments and environment.
 fn daemon_command(program: &Path, data_dir: &Path, stdout: Stdio, stderr: Stdio) -> Command {
     let mut command = Command::new(program);
     command
@@ -88,6 +88,9 @@ fn daemon_command(program: &Path, data_dir: &Path, stdout: Stdio, stderr: Stdio)
         .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(stderr);
+    // The daemon can be launched from inside an agent's environment. Its inherited
+    // marker would let a cleanup of that agent's process tree match the daemon.
+    command.env_remove("MCAO_RUN");
     detach(&mut command);
     command
 }
@@ -208,7 +211,26 @@ mod tests {
         assert_eq!(args, ["--data-dir", "data", "--approver-stdin"]);
         assert!(args.iter().all(|arg| !arg.contains(&wire)));
         let envs: Vec<_> = command.get_envs().collect();
-        assert!(envs.is_empty(), "the launch sets no environment: {envs:?}");
+        assert!(
+            envs.iter().all(|(_, value)| value.is_none()),
+            "the launch sets no variable, it only removes one: {envs:?}"
+        );
+    }
+
+    #[test]
+    fn the_daemon_drops_an_inherited_agent_run_marker() {
+        let command = daemon_command(
+            Path::new("orchestrator-daemon"),
+            Path::new("data"),
+            Stdio::null(),
+            Stdio::null(),
+        );
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(key, value)| *key == "MCAO_RUN" && value.is_none()),
+            "the daemon must not inherit an agent run marker: {envs:?}"
+        );
     }
 
     #[test]

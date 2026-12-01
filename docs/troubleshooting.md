@@ -12,7 +12,7 @@ The app could not start the daemon. A release build runs the `orchestrator-daemo
 
 ### Authentication failed or incompatible version
 
-The app and the running daemon disagree on the token or the version. Try quitting the app, waiting about a minute for an idle daemon to exit, and reopening it.
+The app and the running daemon disagree on the token or the version. Quit the app and choose **Stop** if it asks, then reopen it. If you chose **Keep running in the background**, wait about a minute for the idle daemon to exit before reopening.
 
 ## A chat gets no reply
 
@@ -42,11 +42,11 @@ The scheduler runs at most two tasks at once, and two per project. New tasks als
 
 ## Settings or approvals are locked
 
-The running daemon was not started by this app, so the app cannot approve for it. Close the app and reopen it about a minute after running work finishes.
+The running daemon was not started by this app, so the app cannot approve for it. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.
 
 ## A CLI command says the data lock is busy
 
-Another process, such as the daemon, holds the data directory. The CLI waits about 2 seconds. Quit the app or use a different `--data-dir`.
+Another process, such as the daemon, holds the data directory. The CLI waits about 2 seconds. Quit the app (choose **Stop** if it asks) or use a different `--data-dir`.
 
 ## The CLI refuses to write under the checkout
 

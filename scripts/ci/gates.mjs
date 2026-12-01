@@ -39,7 +39,7 @@ export const UNPROVEN_ROWS = [
   "unproven-e2e-windows: the desktop e2e suite needs a Unix socket and is not run on Windows",
   "unproven-tauri-webview-click-path: webview and React click path through the approval flow",
   "unproven-gui-install-launch: installing the installer and launching the app",
-  "unproven-gui-task-survives-close: a daemon-owned task surviving window close and reopen",
+  "unproven-gui-task-survives-close: a daemon-owned task surviving a window close (macOS) or Keep running on quit (Windows), then reopen",
   "unproven-gui-event-reconnect: event-stream reconnect at the saved cursor after reopen",
   "unproven-stale-token-relaunch-timing: stale-token relaunch timing on Windows",
   "unproven-daemon-idle-behaviour: 60 s idle exit and subscription keep-alive on the real app",
