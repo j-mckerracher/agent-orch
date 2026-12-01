@@ -8,10 +8,8 @@
  *   `tasks`/`approvals` after a live event, and keeps the last answer on screen meanwhile.
  * - The badge is the `AppData` pending-decision count (approvals, proposed actions and open questions,
  *   `pendingDecisionCount`), the exact value `ReviewCount` and the top bar show, so the three agree. The Attention
- *   body is empty only when every part of that count is zero: it lists approvals and names proposed actions and open
- *   questions, so it never says "Nothing needs attention" beside a non-zero badge. Without both lists loaded
- *   (including fixture mode) it shows "—", never 0 and never a sample number; the sample attention rows
- *   stay PLACEHOLDER-labeled.
+ *   row is a link to the Review page that carries the same count; it never expands. Without both lists loaded
+ *   (including fixture mode) the count shows "—", never 0 and never a sample number.
  * - Queued tasks are grouped honestly: "Up next" only for capacity-waiting or source-named next
  *   tasks, "Waiting" for known blockers, "Unclassified" when the daemon reports no reason.
  * - Slots come from the live `queue.snapshot` (`limits.max_concurrent_workers`) and read "not available"
@@ -28,8 +26,9 @@
  * is open, so it never covers the conversation; for that reason a press or focus outside does not close it (no
  * `usePopover`). Escape inside the panel collapses it and returns focus to the trigger. The card grows with its
  * content and scrolls inside itself past 90% of the column height (`ActivityPanel.css`). The sections are direct
- * children of `.activity-sections`: Execution queue, Attention, Agent slots, then System Usage (`ResourceStrip`,
- * expanded). The other sections and every queue row start collapsed. This component renders no landmark.
+ * children of `.activity-sections`: Execution queue, Attention (a link to Review, not a disclosure), Agent slots,
+ * then System Usage (`ResourceStrip`, expanded). Execution queue, Agent slots and every queue row start collapsed.
+ * This component renders no landmark.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
@@ -38,7 +37,6 @@ import { asDaemonError, type DaemonError } from "../../daemon/errors";
 import { notOk, observation } from "../../sources/surfaces/result";
 import type {
   ActivitySnapshot,
-  AttentionItem,
   Measured,
   Provenance,
   QueueEntry,
@@ -51,7 +49,7 @@ import type {
 import { heldSets } from "../../sources/surfaces/holds";
 import { basename, canCancel, decisionCountText, openQuestions, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
 import { useGate, useServices, useStore, useSurface } from "../services";
-import { Badge, Button, Disclosure, EmptyState, Pill, type Tone } from "../theme";
+import { Badge, Button, Disclosure, Pill, type Tone } from "../theme";
 import { ErrorNotice, SimulatedReceipts } from "../widgets";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
@@ -111,13 +109,6 @@ function Placeholder({ id }: { id: "D11" | "D12" }) {
 
 function unavailableText<T>(value: Measured<T>): string {
   return value.status === "ok" ? "" : value.reason;
-}
-
-/** Pending approvals are P1/P2 in fixtures; a live daemon reports no priority. */
-function PriorityPill({ priority }: { priority: AttentionItem["priority"] }) {
-  if (priority === "P1") return <Pill tone="bad">P1</Pill>;
-  if (priority === "P2") return <Pill tone="warn">P2</Pill>;
-  return <Pill tone="neutral">Priority not reported</Pill>;
 }
 
 interface StopControl {
@@ -253,23 +244,6 @@ function TaskGroup({
         </ul>
       )}
     </div>
-  );
-}
-
-function AttentionRow({ item }: { item: AttentionItem }) {
-  return (
-    <li className="activity-row" data-testid={`activity-attention-${item.approvalId}`}>
-      <div className="activity-row-main">
-        <span className="activity-row-pills">
-          <PriorityPill priority={item.priority} />
-        </span>
-        <span className="activity-row-title">{item.kind}</span>
-        <span className="activity-row-meta">
-          {item.projectId ? `${basename(item.projectId)} · ` : ""}
-          {item.taskId}
-        </span>
-      </div>
-    </li>
   );
 }
 
@@ -593,16 +567,16 @@ export function ActivityPanel() {
       : unavailableText(snapshot.slots);
   const budget = formatBudget(usage);
 
+  const attentionLabel =
+    attentionCount === null
+      ? fixture
+        ? "attention count not available (sample data is not counted)"
+        : "attention count not available"
+      : `${attentionCount} require attention`;
   const count = (
     <span className="activity-badge" data-testid="activity-badge">
       <span aria-hidden="true">{badge}</span>
-      <span className="activity-visually-hidden">
-        {attentionCount === null
-          ? fixture
-            ? "attention count not available (sample data is not counted)"
-            : "attention count not available"
-          : `${attentionCount} require attention`}
-      </span>
+      <span className="activity-visually-hidden">{attentionLabel}</span>
     </span>
   );
 
@@ -686,52 +660,17 @@ export function ActivityPanel() {
             )}
           </Disclosure>
 
-          <Disclosure
-            summary="Attention"
-            count={badge}
-            className={attentionWaiting ? "activity-group activity-group-attention-waiting" : "activity-group"}
+          <NavLink
+            to={{ name: "global", view: "review" }}
+            className={attentionWaiting ? "activity-group activity-attention-link activity-group-attention-waiting" : "activity-group activity-attention-link"}
             data-testid="activity-attention"
           >
-            {fixture && <Placeholder id="D11" />}
-            {snapshot ? (
-              <>
-                <NavLink to={{ name: "global", view: "review" }} className="activity-review-all">
-                  Review all decisions
-                </NavLink>
-                {!attentionKnown ? (
-                  <p className="activity-empty" data-testid="activity-attention-degraded">
-                    Attention list not available: {snapshot.degraded?.approvals}
-                  </p>
-                ) : attention.length === 0 && proposalCount === 0 && questionCount === 0 ? (
-                  <EmptyState title="Nothing needs attention." description="Pending approvals, questions and proposed actions appear here." />
-                ) : (
-                  <>
-                    {questionCount > 0 && (
-                      <p className="activity-note" data-testid="activity-attention-questions">
-                        {decisionCountText(questionCount, false)} open question{questionCount === 1 ? " waits" : "s wait"} for your answer.
-                        Review all decisions lists {questionCount === 1 ? "it" : "them"}.
-                      </p>
-                    )}
-                    {proposalCount > 0 && (
-                      <p className="activity-note" data-testid="activity-attention-proposals">
-                        {decisionCountText(proposalCount, more)} proposed action{proposalCount === 1 ? " waits" : "s wait"} for a decision on{" "}
-                        {proposalCount === 1 ? "its card" : "their cards"}. Review all decisions lists {proposalCount === 1 ? "it" : "them"}.
-                      </p>
-                    )}
-                    {attention.length > 0 && (
-                      <ul className="activity-list">
-                        {attention.map((item) => (
-                          <AttentionRow key={item.approvalId} item={item} />
-                        ))}
-                      </ul>
-                    )}
-                  </>
-                )}
-              </>
-            ) : (
-              <p className="activity-empty">Attention list not available.</p>
-            )}
-          </Disclosure>
+            <span className="ui-disclosure-title">Attention</span>
+            <span className="ui-disclosure-count" aria-hidden="true">
+              {badge}
+            </span>
+            <span className="activity-visually-hidden"> {attentionLabel}</span>
+          </NavLink>
 
           <Disclosure
             summary="Agent slots"

@@ -11,12 +11,14 @@ export function NavLink({
   to,
   current = false,
   className,
+  "data-testid": testId,
   children,
 }: {
   to: Route;
   /** `true`/`"page"` renders `aria-current="page"`; `"true"` marks an ancestor of the current page. */
   current?: boolean | "page" | "true";
   className?: string;
+  "data-testid"?: string;
   children: ReactNode;
 }) {
   const { router } = useServices();
@@ -24,6 +26,7 @@ export function NavLink({
     <a
       href={formatRoute(to)}
       className={className}
+      data-testid={testId}
       aria-current={current === "true" ? "true" : current ? "page" : undefined}
       onClick={(event) => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
