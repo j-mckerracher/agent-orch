@@ -469,6 +469,30 @@ describe("ModelPicker and OMP (DPES-1234)", () => {
     expect(screen.getByRole("button", { name: "Model settings: omp · unavailable" })).toBeInTheDocument();
     expect(onChoiceChange).toHaveBeenLastCalledWith(null);
   });
+
+  it("does not show OMP as the default when Codex, Claude Code and Copilot cannot launch, and an explicit pick is honored", async () => {
+    const user = userEvent.setup();
+    const onChoiceChange = vi.fn<(choice: ModelChoice | null) => void>();
+    const codex = { ...provider("codex", "Codex"), launchable: false, detail: "the codex executable was not found" };
+    const claude = { ...provider("claude-code", "Claude Code"), launchable: false, detail: "the claude executable was not found" };
+    render(
+      <ModelPicker
+        catalog={catalog([codex, claude, copilot({ launchable: false, detail: "the copilot executable was not found" }), omp()])}
+        provenance={provenance}
+        onChoiceChange={onChoiceChange}
+      />,
+    );
+    expect(onChoiceChange).toHaveBeenLastCalledWith(null);
+    await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    const select = screen.getByRole("combobox", { name: "Provider" });
+    expect(select).toHaveValue("");
+    expect(within(select).getByRole("option", { name: "Codex (not launchable)" })).toBeDisabled();
+    expect(within(select).getByRole("option", { name: "OMP" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Model settings/ })).not.toHaveAccessibleName(/OMP/);
+    await user.selectOptions(select, "omp");
+    await waitFor(() => expect(onChoiceChange).toHaveBeenLastCalledWith({ agent: "omp" }));
+    expect(select).toHaveValue("omp");
+  });
 });
 
 describe("ModelPicker and chat modes", () => {
@@ -577,6 +601,7 @@ describe("ModelPicker and chat modes", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "omp");
     expect(await screen.findByText(/Anthropic: not signed in/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => {
