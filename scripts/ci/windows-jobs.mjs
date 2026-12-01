@@ -2,7 +2,8 @@
 // change (scripts/ci/assignment-profile.mjs). The functions are pure and tested in windows-jobs.test.mjs. The CLI is what
 // .github/workflows/ci.yml calls:
 //
-//   node scripts/ci/windows-jobs.mjs select --event <github.event_name>
+//   node scripts/ci/windows-jobs.mjs select --event <github.event_name> [--action <event action> --head-sha <sha>
+//       --base-sha <sha> --pr <number> --branch <head ref> --repo <owner/name>]
 //       key=value lines for $GITHUB_OUTPUT (the groups, and `macos`: a JSON list of the macOS jobs to run);
 //       the reason goes to stderr
 //   node scripts/ci/windows-jobs.mjs gates <job-id>
@@ -13,13 +14,15 @@
 //       the gate names one macOS job runs
 //
 // Only a pull request is classified by its changed files: a docs-only change runs no group, and any other change runs
-// every group. Every other event (a push to main, a manual run, a release call) runs every Windows gate. The harness
-// job always runs. A job that is not selected is skipped, and the aggregator accepts a skipped job only when its group
-// was not selected; a selected job must succeed.
+// every group. A follow-up push (`synchronize`) runs the groups that its delta since the last green run reaches instead
+// (scripts/ci/pr-delta.mjs). Every other event (a push to main, a manual run, a release call) runs every Windows gate.
+// The harness job always runs. A job that is not selected is skipped, and the aggregator accepts a skipped job only when
+// its group was not selected; a selected job must succeed.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { classifyChangedPaths } from "./assignment-profile.mjs";
+import { groupsForDeltaFiles, lastGreenDelta } from "./pr-delta.mjs";
 
 // Each job runs its gates in gates.mjs order. A gate that needs another gate must share its job, or
 // run-gates would run it without the prerequisite; windows-jobs.test.mjs checks that.
@@ -86,11 +89,17 @@ const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: tr
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
 
 // A pull request whose changes the assignment-profile policy classifies as docs-only selects no group. Any other change,
-// and any change the policy cannot classify, selects every group.
-export function selectGroups({ eventName, changedFiles }) {
+// and any change the policy cannot classify, selects every group. A follow-up push with a known delta selects only the
+// groups that delta reaches, when the change set itself is classified; every other pull request selects every group.
+export function selectGroups({ eventName, changedFiles, eventAction, deltaFiles }) {
   if (eventName !== "pull_request") return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
   const { profile, reason } = classifyChangedPaths(changedFiles);
-  return { ...(profile === "docs-only" ? NONE : ALL), reason };
+  if (profile === "docs-only") return { ...NONE, reason };
+  if (profile !== null && eventAction === "synchronize" && Array.isArray(deltaFiles)) {
+    const delta = groupsForDeltaFiles(deltaFiles);
+    return { ...delta, reason: `incremental synchronize: ${delta.reason}` };
+  }
+  return { ...ALL, reason };
 }
 
 // The outputs the `changes` job reports: a group is true only when it is selected and something will run for it.
@@ -148,13 +157,34 @@ const optionValue = (argv, name) => {
   return argv[i + 1];
 };
 
-function cli(argv) {
+// A flag's value, or undefined when the flag is absent or empty (a push has no action, pull request or head).
+const optionalValue = (argv, name) => {
+  const i = argv.indexOf(name);
+  return i === -1 ? undefined : argv[i + 1] || undefined;
+};
+
+async function cli(argv) {
   const [command, ...rest] = argv;
   if (command === "select") {
     const eventName = optionValue(rest, "--event");
+    const eventAction = optionalValue(rest, "--action");
+    const pullRequest = eventName === "pull_request";
+    const deltaFiles = pullRequest && eventAction === "synchronize"
+      ? (await lastGreenDelta({
+        workflow: "ci.yml",
+        repo: optionalValue(rest, "--repo"),
+        branch: optionalValue(rest, "--branch"),
+        prNumber: optionalValue(rest, "--pr"),
+        headSha: optionalValue(rest, "--head-sha"),
+        baseSha: optionalValue(rest, "--base-sha"),
+        token: process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN,
+      })).files
+      : undefined;
     const picked = selectGroups({
       eventName,
-      changedFiles: eventName === "pull_request" ? changedFilesFromGit() : null,
+      changedFiles: pullRequest ? changedFilesFromGit() : null,
+      eventAction,
+      deltaFiles,
     });
     process.stderr.write(`${picked.reason}\n`);
     const outputs = groupOutputs(picked);
@@ -185,10 +215,12 @@ function cli(argv) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  try {
-    process.exitCode = cli(process.argv.slice(2));
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exitCode = 2;
-  }
+  (async () => {
+    try {
+      process.exitCode = await cli(process.argv.slice(2));
+    } catch (error) {
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 2;
+    }
+  })();
 }

@@ -41,7 +41,7 @@ The Windows list is the published runbook
 
 | Gate | Command | Where |
 | --- | --- | --- |
-| `node-self-tests` | `node --test "scripts/**/*.test.mjs"` (112 tests on both; the exit code is in `node-self-tests.result.json`) | both |
+| `node-self-tests` | `node --test "scripts/**/*.test.mjs"` (202 tests on both; the exit code is in `node-self-tests.result.json`) | both |
 | `daemon-build` | `cargo build --locked -p orchestrator-daemon --bins --examples` | both |
 | `ipc-tests` | `cargo test --locked -p orchestrator-ipc` (55 tests) | both |
 | `windows-transport-tests` | `cargo test --locked -p orchestrator-ipc windows_transport` (13 tests) | Windows |
@@ -85,11 +85,36 @@ The rules are the assignment-profile policy's (`docs/assignment-profile-policy-v
 
 A docs-only pull request runs no group and no macOS leg. The harness still runs on every event, as the existing contract requires. The aggregator fails on a failed selected job and on a failed job it did not select, while a skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from `release.yml` run every Windows job. The macOS gates run as three parallel legs of the `macos` matrix job (`macos: engine`, `macos: crates`, `macos: desktop`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`), so no leg runs much over eight minutes. A pull request that is not docs-only runs all three legs, and every other event runs them too. `gates (macos)` is the one verdict over them. It fails if the selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes `orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests` already run whole.
 
+The rules above choose every group for a pull request's first run and for a follow-up push without a verified baseline. A
+follow-up push with one chooses its groups and legs from its own delta instead (see [Follow-up pushes](#follow-up-pushes)).
+
 To force every Windows job on a pull request, start a manual run of `ci` on its branch:
 `gh workflow run ci.yml --ref <branch>`. That run is a full run. There is no label trigger: a `labeled` event would
 cancel the run in progress for the same ref, and its skipped checks would replace earlier results.
 
 **What a docs-only pull request does not run, and where it is caught.** It runs no Windows group and no macOS leg. The risk is a file the rules class as prose that is not prose. The rules keep `docs/evidence/**`, `docs/third-party/**`, and Markdown whose name marks it as behavioral or as an example out of that class, and they send every path they do not recognize to a full run. A push to `main` and the nightly schedule run every job, so such a file is caught after the merge, at the latest within a day.
+
+### Follow-up pushes
+
+A push to an open pull request (`synchronize`) runs only what its own change reaches, and only against a verified
+baseline: the head of the newest successful run of the same workflow on the same pull request. That run qualifies when
+its head is an ancestor of the new head and its base commit was committed before the run was created, so a base that
+moved since then runs everything. `scripts/ci/pr-delta.mjs` decides for `security.yml` and `lint.yml`, and
+`scripts/ci/windows-jobs.mjs` for `ci.yml`.
+
+- `ci.yml` runs the groups that the delta's paths reach (`groupsForDeltaFiles`).
+- `security.yml` skips its gate when the delta is ordinary prose, which Lint's gitleaks still reads.
+- `lint.yml` skips its validators unless the delta holds a Markdown, YAML, or `.github/` file. A label change on an
+  unchanged head skips them the same way.
+
+Every other case runs everything: `opened`, `reopened`, no baseline, a path no table maps, or a delta git cannot read.
+A run that GitHub does not link to the pull request, such as a fork's, has no baseline. An error during the lookup runs
+the gate.
+
+Two limits remain. A base commit pushed with an older committer date than the baseline run is not seen as a move, and
+neither is a retarget to a branch whose tip predates the run. A Lint run that an approved hotfix exception skipped counts
+as green, so it can serve as a baseline. On a busy base branch the base often moves between pushes, and then every push
+runs everything.
 
 ### Cargo cache (Windows)
 

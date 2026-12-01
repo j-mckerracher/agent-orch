@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { gatesFor } from "./gates.mjs";
 import { GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, groupOutputs, macosJobs, selectGroups, windowsVerdict } from "./windows-jobs.mjs";
 
@@ -60,6 +62,50 @@ test("an input the policy cannot classify runs every gate, even beside documenta
 
 test("an unreadable change set runs every gate", () => {
   assert.deepEqual(pick(selectGroups({ eventName: "pull_request", changedFiles: null })), ALL);
+});
+
+// A follow-up push selects the groups its own delta reaches. The full change set here has code in two areas.
+const CODE_PR = ["apps/desktop/src/App.tsx", "crates/orchestrator-git/src/lib.rs"];
+const followUp = (deltaFiles, changedFiles = CODE_PR, eventAction = "synchronize") =>
+  pick(selectGroups({ eventName: "pull_request", changedFiles, eventAction, deltaFiles }));
+
+test("a follow-up push runs only the groups its own delta reaches", () => {
+  assert.deepEqual(followUp(["apps/desktop/src/App.tsx"]), { ...NONE, desktop: true }, "frontend only");
+  assert.deepEqual(followUp(["crates/orchestrator-git/src/lib.rs"]), { ...NONE, engine: true, tauri: true, package: true }, "crates only");
+  assert.deepEqual(followUp(["apps/desktop/src-tauri/src/main.rs"]), { ...NONE, tauri: true, package: true }, "Tauri host only");
+  assert.deepEqual(followUp(["docs/cli.md"]), NONE, "prose only");
+  assert.deepEqual(followUp([]), NONE, "nothing changed since the last green run");
+});
+
+test("a follow-up push runs every gate when its delta holds a global input or a path no table maps", () => {
+  assert.deepEqual(followUp([".github/workflows/ci.yml"]), ALL, "global workflow");
+  assert.deepEqual(followUp(["Cargo.lock"]), ALL, "lockfile");
+  assert.deepEqual(followUp(["assets/logo.png"]), ALL, "unmapped path");
+});
+
+test("a follow-up push without a verified baseline or a readable change set runs every gate", () => {
+  assert.deepEqual(followUp(undefined), ALL, "no baseline");
+  assert.deepEqual(followUp(null), ALL, "unreadable delta");
+  assert.deepEqual(followUp(["docs/cli.md"], null), ALL, "unreadable change set");
+});
+
+test("only a follow-up push narrows: a new or reopened pull request runs every gate", () => {
+  assert.deepEqual(followUp(["docs/cli.md"], CODE_PR, "opened"), ALL);
+  assert.deepEqual(followUp(["docs/cli.md"], CODE_PR, "reopened"), ALL);
+});
+
+test("a pull request that is docs-only overall runs no group, whatever its delta", () => {
+  assert.deepEqual(followUp(["crates/orchestrator-git/src/lib.rs"], ["docs/cli.md"]), NONE);
+});
+
+test("the select command writes the group outputs for a push", () => {
+  const cli = fileURLToPath(new URL("./windows-jobs.mjs", import.meta.url));
+  const out = execFileSync(process.execPath, [cli, "select", "--event", "push"], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+  });
+  const expected = groupOutputs(selectGroups({ eventName: "push" }));
+  for (const group of GROUPS) assert.match(out, new RegExp(`^${group}=${expected[group]}$`, "m"), group);
+  assert.match(out, /^macos=\["engine","crates","desktop"\]$/m);
 });
 
 // Every Windows gate must run in some job, no job may name a gate that is not a Windows gate, and a gate's
