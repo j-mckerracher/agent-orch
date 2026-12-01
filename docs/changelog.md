@@ -5,6 +5,136 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.77](https://github.com/mc-innersource/motif-mcao/compare/v0.1.76...v0.1.77) (2026-12-01)
+
+
+### Features
+
+* **agents:** DPES-1234 - Map OMP task permission profiles ([8e6e855](https://github.com/mc-innersource/motif-mcao/commit/8e6e85570c1dd5ae97fed3076bd568d0bf31d19b))
+* **core:** DPES-1108 - Give pull request messages their own byte limit ([152b688](https://github.com/mc-innersource/motif-mcao/commit/152b6883e0eae5e722aff93e5f8fe489c01868a9))
+* **core:** DPES-1108 - Render events of a worker's pull request ([35fa72b](https://github.com/mc-innersource/motif-mcao/commit/35fa72b2522a75909e2d4070534d8bf91df06ea2))
+* **daemon:** DPES-1106 - Keep failure reasons and refuse missing roots ([4edd4a7](https://github.com/mc-innersource/motif-mcao/commit/4edd4a7cd3f84349ada28f9c7222add8f4eb1988))
+* **daemon:** DPES-1106 - Read project roots through a seam, list codes ([d65de8e](https://github.com/mc-innersource/motif-mcao/commit/d65de8efa46a6e636efe19aa69df9b84625790f5))
+* **daemon:** DPES-1108 - Resume a waiting worker on pull request events ([8bb78e1](https://github.com/mc-innersource/motif-mcao/commit/8bb78e1de730fe522b29dd2de4745cd68c58b378))
+* **daemon:** DPES-1108 - Resume a worker on pull request events ([336584e](https://github.com/mc-innersource/motif-mcao/commit/336584e1ea126ecf878f67a6ac4fb5953d77cacc))
+* **daemon:** DPES-1108 - Stop the pull request watch at its caps ([b7a324c](https://github.com/mc-innersource/motif-mcao/commit/b7a324c949e7298cd4665aeaad79f4242a739c04))
+* **daemon:** DPES-1234 - List OMP as a provider and run its chat turns ([07e4382](https://github.com/mc-innersource/motif-mcao/commit/07e4382cd056deda3c88e623c45e8a4e06716c08))
+* **daemon:** DPES-1234 - Make OMP a selectable chat provider ([e3c1307](https://github.com/mc-innersource/motif-mcao/commit/e3c1307196fa583633d966745368832d83d2b728))
+* **desktop:** DPES-1106 - Flag stale projects and remove them in bulk ([c801d85](https://github.com/mc-innersource/motif-mcao/commit/c801d856a9d4b276febe6bb92f35e77acbbe3085))
+* **desktop:** DPES-1106 - Show a card's full project folder ([bc654e4](https://github.com/mc-innersource/motif-mcao/commit/bc654e43f3087526cda7c6c2edf208353f92d754))
+* **desktop:** DPES-1106 - Show failed action detail and flag stale projects ([2c04f39](https://github.com/mc-innersource/motif-mcao/commit/2c04f393cfd2041c5f3e6d7b4bd86633b93ec33b))
+* **desktop:** DPES-1106 - Show failed action detail under the card ([ffa48d4](https://github.com/mc-innersource/motif-mcao/commit/ffa48d495150c7e2820a02b38fc00f5c36aeb03e))
+* **desktop:** DPES-1108 - Add Ask about this drafts and proposal route ([8614c32](https://github.com/mc-innersource/motif-mcao/commit/8614c32fb58d84d6d0a52312d26d094149fa0d46))
+* **desktop:** DPES-1108 - Add Ask about this drafts and proposal route ([82a6280](https://github.com/mc-innersource/motif-mcao/commit/82a6280e6156f3b0526518d2c8239666af07a3c4))
+* **desktop:** DPES-1108 - Name the pull request a waiting task waits for ([9747992](https://github.com/mc-innersource/motif-mcao/commit/974799249ce509ddab1604dec7e78adf240e9271))
+* **desktop:** DPES-1108 - Scroll to and focus the Ask about this card ([c835cbb](https://github.com/mc-innersource/motif-mcao/commit/c835cbbe3d0cff73de03a963d2c1d2a2ee9151dc))
+* **desktop:** DPES-1108 - Scroll to and focus the Ask about this card ([8ae74ee](https://github.com/mc-innersource/motif-mcao/commit/8ae74ee49f2c6ce225b8aa8811032fee3fdc18f5))
+* **desktop:** DPES-1234 - Offer OMP in the task reassign picker ([b0108b7](https://github.com/mc-innersource/motif-mcao/commit/b0108b714a777b56f113bf5d1b6929010b02172e))
+* **desktop:** DPES-940 - Make project pages and defaults easy to reach ([a5e645b](https://github.com/mc-innersource/motif-mcao/commit/a5e645bffc1a7a4da3ca61af9fcb5f51c394f692))
+* **desktop:** DPES-940 - Make project pages and defaults easy to reach ([2da9228](https://github.com/mc-innersource/motif-mcao/commit/2da9228106be7eb3f4a55079c1b8fe0ed3ef135e))
+* **git:** DPES-1106 - Name the primary checkout of a linked worktree ([b4869ab](https://github.com/mc-innersource/motif-mcao/commit/b4869ab34e1276b3105a820fc5e58f15da03cff4))
+* **git:** DPES-1108 - Read all checks and unfiltered feedback ([c72af70](https://github.com/mc-innersource/motif-mcao/commit/c72af70590ebdc774ec20a84024af00444b0ff0f))
+* **landing:** DPES-1108 - Adopt the pull request a worker opened ([b14ce86](https://github.com/mc-innersource/motif-mcao/commit/b14ce86cfcf954f8877fb6f1e20ef00e6e0654eb))
+* **landing:** DPES-1108 - End a pull request wait on merge or close ([4cd0a5c](https://github.com/mc-innersource/motif-mcao/commit/4cd0a5c7d4fb3e5b22950b75f0e1fe59a1920903))
+* **lifecycle:** DPES-1108 - Park a task that awaits its pull request ([715b0ce](https://github.com/mc-innersource/motif-mcao/commit/715b0ce2c2160db8d5e00c3434fad09137666c41))
+* **pr:** DPES-1108 - Adopt the PR a worker already opened ([a5d35a1](https://github.com/mc-innersource/motif-mcao/commit/a5d35a12189f07e7fde19d28699a3097a0b490d2))
+* **store:** DPES-1106 - Keep why a failed proposal failed ([48386d4](https://github.com/mc-innersource/motif-mcao/commit/48386d42632e3307045f88b0b7582d3dfc0a42c2))
+* **store:** DPES-1108 - Count the resumes a pull request causes ([dd1c6f7](https://github.com/mc-innersource/motif-mcao/commit/dd1c6f74b3b8b13c0c7223f4d2a18cb526843e29))
+* **store:** DPES-1108 - Record the pull request watch and its messages ([9fc7c1a](https://github.com/mc-innersource/motif-mcao/commit/9fc7c1a13e0a5640a72fba4ff6375d15f94018d8))
+* **watch:** DPES-1108 - Cap PR resumes and name the waiting PR ([9c3f0a6](https://github.com/mc-innersource/motif-mcao/commit/9c3f0a6aefa22497f9c7df1ebc6373d301185039))
+* **worker:** DPES-1108 - Wait for the pull request a worker opened ([3e5bf0c](https://github.com/mc-innersource/motif-mcao/commit/3e5bf0cf54994d66b3884a0c9013e7647b41595d))
+* **workers:** DPES-1108 - Let owning workers push and open PRs ([1e2e202](https://github.com/mc-innersource/motif-mcao/commit/1e2e2021a1a37c57818488cbc256166d31e8df2a))
+* **workers:** DPES-1108 - Let owning workers push, open and adopt PRs ([d7513ab](https://github.com/mc-innersource/motif-mcao/commit/d7513ab6ae693026119a1a3f31a6e73fcda60319))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1234 - Drop ls from the OMP Restricted tool list ([b51a5d3](https://github.com/mc-innersource/motif-mcao/commit/b51a5d35ad17c165953aa59642d7e30ea756357d))
+* **agents:** DPES-1234 - Keep OMP out of task submission for now ([06f1bc4](https://github.com/mc-innersource/motif-mcao/commit/06f1bc48a19e6d7eeb42819759488ba92fd46f23))
+* **cli:** DPES-1106 - Use the primary checkout as the run project ([637b8d8](https://github.com/mc-innersource/motif-mcao/commit/637b8d87765e31b2ffc6792f7171561d296117ea))
+* **core:** DPES-1108 - Strip invisible characters from pull request text ([607756a](https://github.com/mc-innersource/motif-mcao/commit/607756abc96ec754387cccfe9fb771161b379556))
+* **daemon:** DPES-1106 - Address PR review comments and CI failures ([2df8084](https://github.com/mc-innersource/motif-mcao/commit/2df8084e50a3737c7b3e05bb9f1655b6e9f9fb98))
+* **daemon:** DPES-1106 - Close shutdown races found in review ([6d082e0](https://github.com/mc-innersource/motif-mcao/commit/6d082e0796657492233db1b8a03f3eeef753fdad))
+* **daemon:** DPES-1106 - Drop an inherited run marker at daemon start ([6b9b760](https://github.com/mc-innersource/motif-mcao/commit/6b9b760b40a3480986e7731534d5fea32aae9e70))
+* **daemon:** DPES-1106 - Keep and show why a failed action failed ([d1da4f2](https://github.com/mc-innersource/motif-mcao/commit/d1da4f21943c9f34f51d8e43f044409b80134021))
+* **daemon:** DPES-1106 - Make two daemon tests match the stop contract ([4a9e421](https://github.com/mc-innersource/motif-mcao/commit/4a9e4213d3d6e820c606787c01d710fcd060b339))
+* **daemon:** DPES-1106 - Stop all MCAO-started processes on daemon stop ([3b764fa](https://github.com/mc-innersource/motif-mcao/commit/3b764faf4ed7d608a83f892b987923868fa542a8))
+* **daemon:** DPES-1106 - Stop all MCAO-started processes on daemon stop ([20608ef](https://github.com/mc-innersource/motif-mcao/commit/20608ef096757a9543d35c5c41e2f5185b5ef6f7))
+* **daemon:** DPES-1108 - Fix remaining CI test and markdownlint failures ([512a262](https://github.com/mc-innersource/motif-mcao/commit/512a262121aa3d4b972e0505f5f41762de587b10))
+* **daemon:** DPES-1108 - Merge main and address review and CI findings ([ce228de](https://github.com/mc-innersource/motif-mcao/commit/ce228de2ce7e612a55735977c2a6dbdd1e408284))
+* **daemon:** DPES-1234 - Check OMP compatibility, refresh its catalog ([528df97](https://github.com/mc-innersource/motif-mcao/commit/528df97178632f24c8ae4139597cbc72d68a5571))
+* **daemon:** DPES-1234 - Gate Unix-only OMP test imports ([20f687b](https://github.com/mc-innersource/motif-mcao/commit/20f687b021698616832d17dfb260b1dbfa076de4))
+* **daemon:** DPES-1234 - Keep OMP turn outcomes, deny confirmations ([1c1789f](https://github.com/mc-innersource/motif-mcao/commit/1c1789ff7737a1f5d42af860b22ac8c5282cd85b))
+* **desktop:** DPES-1105 - Check the Attention link in the geometry test ([116e894](https://github.com/mc-innersource/motif-mcao/commit/116e894ce73002d913bd04ee511a0b072ea561c3))
+* **desktop:** DPES-1105 - Expect three placeholder badges in the panel ([6044cc8](https://github.com/mc-innersource/motif-mcao/commit/6044cc84d2ca898e24466b78ec835efd5619ed22))
+* **desktop:** DPES-1105 - Link the Attention row to Review ([05af8ea](https://github.com/mc-innersource/motif-mcao/commit/05af8ea2280964f95a7dd20ea5e84ca9d0acadad))
+* **desktop:** DPES-1105 - Link the Attention row to Review ([be7d1fb](https://github.com/mc-innersource/motif-mcao/commit/be7d1fbee040a3d3459f70db1956e681e806e0e0))
+* **desktop:** DPES-1105 - Name the Attention link with an aria-label ([0379d92](https://github.com/mc-innersource/motif-mcao/commit/0379d92be905cb952da5cb2f75842a6a2b946807))
+* **desktop:** DPES-1106 - Keep the agent run marker out of the daemon ([b307076](https://github.com/mc-innersource/motif-mcao/commit/b3070765c8c8f9e34a95a1ae80d4760d8b7537ab))
+* **desktop:** DPES-1106 - Retry only rows still flagged ([f0e1de6](https://github.com/mc-innersource/motif-mcao/commit/f0e1de64b1ff129737f14d764dbe2ca337640e35))
+* **desktop:** DPES-1106 - Signal only the verified daemon on quit ([f5f2d47](https://github.com/mc-innersource/motif-mcao/commit/f5f2d47de2d77e131faceb9d0f9d77e2d04b86df))
+* **desktop:** DPES-1106 - Stop running work when quitting ([e48bb5d](https://github.com/mc-innersource/motif-mcao/commit/e48bb5df52af30c9c11fc4e34456f77a680dd50e))
+* **desktop:** DPES-1106 - Stop running work when quitting ([98d4953](https://github.com/mc-innersource/motif-mcao/commit/98d4953212ae82c5bd30881b33c1b62ea6192d80))
+* **desktop:** DPES-1108 - Clear the previous card's flash on a new ask ([65e8e13](https://github.com/mc-innersource/motif-mcao/commit/65e8e1304eaf8aac9516fcc46c75f8339054bbca))
+* **desktop:** DPES-1234 - Do not default the picker to OMP ([1a117da](https://github.com/mc-innersource/motif-mcao/commit/1a117da02b3214d8b2bf25efb611a4bf5f30e890))
+* **desktop:** DPES-940 - Show Project settings outside the actions menu ([b67b6e1](https://github.com/mc-innersource/motif-mcao/commit/b67b6e152a0ecaa769c39b696c253f4dcf032605))
+* **docs-sync:** Address PR [#1590](https://github.com/mc-innersource/motif-mcao/issues/1590) review findings in docs-sync workflow ([f258d14](https://github.com/mc-innersource/motif-mcao/commit/f258d148e4789e167386f20a4a206c80fb80808c))
+* **docs-sync:** Address PR [#1590](https://github.com/mc-innersource/motif-mcao/issues/1590) review findings in docs-sync workflow ([730e115](https://github.com/mc-innersource/motif-mcao/commit/730e1151665a8215b3ecccb3f0f370296a1814e8))
+* **landing:** DPES-1108 - Recheck claims the worker reports again ([cded60c](https://github.com/mc-innersource/motif-mcao/commit/cded60c06824e5bcbb172c801e295d6368f55162))
+* **store:** DPES-1106 - Renumber migration 0110 and fix post-merge test call ([ffdf080](https://github.com/mc-innersource/motif-mcao/commit/ffdf0803272bbd55eebf6e1bf770435829e42f6f))
+* **watch:** DPES-1108 - Address PR review comments and CI failures ([7f3877c](https://github.com/mc-innersource/motif-mcao/commit/7f3877cef11e1b492ec5d7a2606cd77fc8c7054a))
+* **watch:** DPES-1108 - Merge main, renumber migrations, and fix remaining CI test failures ([3cf5c79](https://github.com/mc-innersource/motif-mcao/commit/3cf5c79240d1d9a94d04540df084de161a95646b))
+* **workers:** DPES-1108 - Address PR [#1483](https://github.com/mc-innersource/motif-mcao/issues/1483) review findings ([712e5c6](https://github.com/mc-innersource/motif-mcao/commit/712e5c6b9959a97163222b3f5d4696120e802829))
+* **workers:** DPES-1108 - Address PR [#1483](https://github.com/mc-innersource/motif-mcao/issues/1483) review findings ([2723b0e](https://github.com/mc-innersource/motif-mcao/commit/2723b0e7bb7b879a114683142d988db3abae7337))
+* **workers:** DPES-1108 - Address PR [#1578](https://github.com/mc-innersource/motif-mcao/issues/1578) review findings and test setup ([057bcb3](https://github.com/mc-innersource/motif-mcao/commit/057bcb3342e286464b0dd1e22a0b9e47c6babb8a))
+
+
+### Upgrades
+
+* **sidecar:** DPES-1106 - Bump cross-spawn to 7.1.2 ([42e26d7](https://github.com/mc-innersource/motif-mcao/commit/42e26d7362a65004bfff0a4cb82404ca4d339217))
+
+
+### Documentation
+
+* **agents:** DPES-1234 - Record OMP task profiles and Restricted tools ([d5ecde3](https://github.com/mc-innersource/motif-mcao/commit/d5ecde3e8b4fa7b620144546998f91747ef6cf99))
+* **design:** Deduplicate Not verified locally heading ([8cba3f7](https://github.com/mc-innersource/motif-mcao/commit/8cba3f7cbabf04cd16aae13ef4e6ff99723181db))
+* **design:** DPES-1108 - Defer the owner rules to their own change ([a253788](https://github.com/mc-innersource/motif-mcao/commit/a253788f086d391979396e2a193710d54a44384c))
+* DPES-1106 - Explain failed proposals and worktree projects ([1d26f44](https://github.com/mc-innersource/motif-mcao/commit/1d26f44cfda95d42a902aa8f7e89af6c334f8af2))
+* DPES-1108 - Record worker-owned pull request decisions ([6f037c3](https://github.com/mc-innersource/motif-mcao/commit/6f037c38edd65669496ecf2de8d4428af5a1e511))
+* **settings:** DPES-1106 - Document repository markers and removal ([ba5032e](https://github.com/mc-innersource/motif-mcao/commit/ba5032e7b347904da3578c2a4fcd564457f0d2ff))
+* **tasks:** DPES-1108 - Describe the events that resume a worker ([de543bf](https://github.com/mc-innersource/motif-mcao/commit/de543bfb3a14f32025f49173e1023568b6398f1c))
+* **tasks:** DPES-1108 - Describe the pull request wait ([78bb09a](https://github.com/mc-innersource/motif-mcao/commit/78bb09a4de38d32a9bb4723a50ad33f5a8606115))
+* **tasks:** DPES-1108 - Document the resume caps and the pull request owners ([9cb04aa](https://github.com/mc-innersource/motif-mcao/commit/9cb04aa8dccd27e0356a4269e46cde73fea92e91))
+* **workers:** DPES-1108 - Disambiguate duplicate heading for markdownlint ([73422cd](https://github.com/mc-innersource/motif-mcao/commit/73422cd9b07091116935fb315578f9c1799f2a72))
+
+
+### Tests
+
+* **ci:** DPES-1106 - List the new tests in the CI name files ([8dd26de](https://github.com/mc-innersource/motif-mcao/commit/8dd26de101abdc182e2d38f09dc32fbb28bc7049))
+* **daemon:** DPES-1106 - Cover not-git and linked roots with stubs ([6f0ee67](https://github.com/mc-innersource/motif-mcao/commit/6f0ee67b7d4f46ee2a4a8a2dab178cfd2367a905))
+* **daemon:** DPES-1106 - Fix remaining store, daemon, and desktop e2e assertions ([37a8da7](https://github.com/mc-innersource/motif-mcao/commit/37a8da7eb437ba3325f3d54ac2776ae26c3a7254))
+* **daemon:** DPES-1234 - Pin the OMP program in daemon test harnesses ([6472cda](https://github.com/mc-innersource/motif-mcao/commit/6472cda1d8ca31b56012fb72c2767e66bac9ab94))
+* **desktop:** DPES-1106 - Expect error detail in mapped proposals ([144d68c](https://github.com/mc-innersource/motif-mcao/commit/144d68cec0511cf21944eb66bb479ad3134d9397))
+* **worker:** DPES-1108 - Keep a pull request wait through a restart ([bc7bdce](https://github.com/mc-innersource/motif-mcao/commit/bc7bdce0395c6de93ada0662dc489757f29cd679))
+
+
+### CI
+
+* **docs-sync:** Add agentic workflow to keep documentation up to date ([dd55c31](https://github.com/mc-innersource/motif-mcao/commit/dd55c319bbac0e58b8b6ea0850cb3ce8e6b0ddcb))
+* **docs-sync:** Add agentic workflow to keep documentation up to date ([a641ce7](https://github.com/mc-innersource/motif-mcao/commit/a641ce7dfe3b4661d84631a903a787827903f001))
+* **docs-sync:** Set persist-credentials false on safe_outputs checkout ([4f9fb35](https://github.com/mc-innersource/motif-mcao/commit/4f9fb35fb5a6c4acf1695ae89a702330715ba252))
+* **lint:** Fix docs-sync.lock.yml zizmor ignore line number ([30fa060](https://github.com/mc-innersource/motif-mcao/commit/30fa060575856df7a0e3d5070bf3434a38e42d72))
+* **runtime:** Add compiled lockfile for nightly CI runtime budget workflow ([7d0a2f2](https://github.com/mc-innersource/motif-mcao/commit/7d0a2f2eb42e8a9511d432676a91bcf8d8e186f1))
+* **runtime:** Add nightly CI runtime budget agentic workflow ([eb2f5da](https://github.com/mc-innersource/motif-mcao/commit/eb2f5dad2b46e9e71776cbbc034305a6d0b29298))
+* **runtime:** Add nightly CI runtime budget agentic workflow ([6fba1c8](https://github.com/mc-innersource/motif-mcao/commit/6fba1c821c0d0ab647b874143b6e34d5edb972b2))
+* **runtime:** Address PR [#1641](https://github.com/mc-innersource/motif-mcao/issues/1641) review findings in nightly CI budget workflow ([7c955c7](https://github.com/mc-innersource/motif-mcao/commit/7c955c7efbef671b3de82f0abfde74bc0645ff02))
+* **runtime:** Instruct nightly workflow to split slow test sets ([5f64e47](https://github.com/mc-innersource/motif-mcao/commit/5f64e47b9c673c1af7e3a7bb67678487aedd41bd))
+* **runtime:** Set persist-credentials false on safe_outputs checkout ([419f8f2](https://github.com/mc-innersource/motif-mcao/commit/419f8f27da3a98cb2602e6814d8c2f764ade90c0))
+* **runtime:** Update compiled lockfile hash after prompt edit ([ddd5149](https://github.com/mc-innersource/motif-mcao/commit/ddd514997b16b95116b871a2ab528334ecb27066))
+* **testing:** Add nightly test quality review agentic workflow ([d4741df](https://github.com/mc-innersource/motif-mcao/commit/d4741df888ca479018ac90609ed009e7ded9d7ae))
+* **testing:** Add nightly test quality review agentic workflow ([50655de](https://github.com/mc-innersource/motif-mcao/commit/50655de26fe0689ca491765b681bb15530b2da20))
+* **testing:** Set persist-credentials false on safe_outputs checkout ([8fc7f10](https://github.com/mc-innersource/motif-mcao/commit/8fc7f10d68f470801d0662f2dfcbb653666a75bf))
+
 ## [0.1.76](https://github.com/mc-innersource/motif-mcao/compare/v0.1.75...v0.1.76) (2026-12-01)
 
 
