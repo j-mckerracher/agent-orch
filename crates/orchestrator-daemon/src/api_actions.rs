@@ -26,7 +26,7 @@ use orchestrator_store::{
     TaskOverride, TaskRecord, WaitError, WorkstreamStoreError,
 };
 
-use super::authority::AUTONOMOUS_ACTOR;
+use super::authority::is_autonomous_actor;
 use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
 use super::projects_defaults::envelope_for;
 use super::workstreams::{
@@ -44,6 +44,11 @@ const PROPOSAL_BYTES: usize = 256 * 1024;
 const TARGET_TITLE_BYTES: usize = 80;
 /// Failure code for a proposal the daemon will not run as stored.
 const INVALID: &str = "invalid";
+/// The refusal of an orchestrator's `decision.ask` for an ordinary choice under "always decide and
+/// log" (DPES-1108 Section G).
+const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
+/// What that refusal tells the orchestrator and the user.
+const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide ordinary choices yourself and record them in the decision log. Use decision.ask only for actions that need the user's word (cancel, discard, merge, remove), sign-in or credentials, or uncovered spend/publishing.";
 /// A `memory.set` that would grow its document past the budget (DPES-1108 phase 6).
 const OVER_BUDGET: &str = "over_budget";
 /// Failure codes of a proposal a grant approved but that did not start: the grant was revoked,
@@ -84,6 +89,8 @@ pub(super) enum ActionError {
     Retry,
     /// A refusal with its own stable code, such as `over_budget`.
     Code(&'static str),
+    /// A refusal with its own code and the words that say why, such as `always_decide_refused`.
+    Refused(&'static str, &'static str),
 }
 
 impl ActionError {
@@ -94,6 +101,7 @@ impl ActionError {
             Self::Rpc(error) => rpc_error_code(error),
             Self::Retry => "internal",
             Self::Code(code) => code,
+            Self::Refused(code, _) => code,
         }
     }
 
@@ -106,6 +114,7 @@ impl ActionError {
                 | RpcError::InvalidParamsNewRequestId(detail)
                 | RpcError::SteerRefused(detail),
             ) => Some(detail.clone()),
+            Self::Refused(_, detail) => Some((*detail).to_owned()),
             _ => None,
         }
     }
@@ -211,8 +220,8 @@ struct ProposeExec {
     unattended: bool,
 }
 
-/// The origin [`ProposeExec`] writes for the task it makes: the user turn, or the open routed
-/// request a coordinator's task serves (DPES-1108 integration).
+/// The origin [`ProposeExec`] writes for the task it makes: the user turn, the wake turn that made
+/// it, or the open routed request a coordinator's task serves (DPES-1108 integration, phase 8).
 #[derive(Clone)]
 enum TaskOriginPlan {
     UserTurn {
@@ -221,6 +230,10 @@ enum TaskOriginPlan {
     },
     RoutedRequest {
         request_id: String,
+        proposal_id: String,
+    },
+    WakeTurn {
+        turn_id: String,
         proposal_id: String,
     },
 }
@@ -939,6 +952,12 @@ impl ProposeExec {
             }) => api
                 .store
                 .record_task_routed_origin(task_id, request_id, proposal_id),
+            Some(TaskOriginPlan::WakeTurn {
+                turn_id,
+                proposal_id,
+            }) => api
+                .store
+                .record_task_wake_origin(task_id, turn_id, proposal_id),
         };
         recorded.map(|_| ()).map_err(authority_error)
     }
@@ -1668,7 +1687,7 @@ impl DaemonApi {
         }
         // A proposal the orchestrator approved itself is checked again here, so a restart that
         // finishes it applies the same bounds as the live pass (DPES-1108 phase 5).
-        let autonomous = approver == AUTONOMOUS_ACTOR;
+        let autonomous = is_autonomous_actor(&approver);
         // No user watched a grant's or the orchestrator's own approval: it runs unattended.
         let unattended = autonomous || grant_id.is_some();
         if unattended {
@@ -1684,7 +1703,7 @@ impl DaemonApi {
         }
         if autonomous {
             if let Some(code) = self.autonomous_refusal(proposal)? {
-                return self.fail_autonomous(proposal, code);
+                return self.record_failed(proposal, code, None, &approver);
             }
         }
         let parent = match &proposal.depends_on {
@@ -2146,7 +2165,8 @@ impl DaemonApi {
                     .map_err(|()| "internal")?;
                 if autonomous {
                     // The origin a task the orchestrator starts itself cites: the open routed
-                    // request a coordinator's task serves, else the user turn. No origin, no task.
+                    // request a coordinator's task serves, else the user turn, else the wake turn
+                    // that made it. No origin, no task.
                     exec.origin = Some(match (&request_id, &words) {
                         (Some(request_id), _) => TaskOriginPlan::RoutedRequest {
                             request_id: request_id.clone(),
@@ -2156,6 +2176,12 @@ impl DaemonApi {
                             turn_id: proposal.turn_id.clone(),
                             proposal_id: proposal.id.clone(),
                         },
+                        (None, None) if self.wake_has_authority(&proposal.turn_id) => {
+                            TaskOriginPlan::WakeTurn {
+                                turn_id: proposal.turn_id.clone(),
+                                proposal_id: proposal.id.clone(),
+                            }
+                        }
                         (None, None) => return Err(AutonomyRefusal::NoUserOrigin.code().into()),
                     });
                 }
@@ -2229,16 +2255,34 @@ impl DaemonApi {
                 until: hold.until,
                 idempotency_key: key,
             }),
-            Action::DecisionAsk(ask) => Execution::AskDecision(AskParams {
-                task_id: ask.task_id,
-                scope: proposal.scope.clone(),
-                turn_id: proposal.turn_id.clone(),
-                question: ask.question,
-                options: ask.options,
-                recommended: ask.recommended,
-                key: ask.key,
-                idempotency_key: key,
-            }),
+            Action::DecisionAsk(ask) => {
+                // Under "always decide and log" an ordinary choice is the orchestrator's to make;
+                // only a question that needs the user's word, a sign-in or uncovered spend gets
+                // through (DPES-1108 Section G).
+                let stance = self
+                    .store
+                    .orchestrator_settings()
+                    .map_err(|_| "internal")?
+                    .question_stance;
+                if stance == orchestrator_core::question::QuestionStance::AlwaysDecide
+                    && !super::decisions::ask_needs_user_word(&ask.question, &ask.options)
+                {
+                    return Err(ActionError::Refused(
+                        ALWAYS_DECIDE_REFUSED,
+                        ALWAYS_DECIDE_DETAIL,
+                    ));
+                }
+                Execution::AskDecision(AskParams {
+                    task_id: ask.task_id,
+                    scope: proposal.scope.clone(),
+                    turn_id: proposal.turn_id.clone(),
+                    question: ask.question,
+                    options: ask.options,
+                    recommended: ask.recommended,
+                    key: ask.key,
+                    idempotency_key: key,
+                })
+            }
             Action::DecisionAnswer(answer) => Execution::AnswerDecision(AnswerDecisionParams {
                 question_id: answer.question_id,
                 answer: answer.answer,
@@ -2628,9 +2672,10 @@ impl DaemonApi {
                 .as_deref()
                 .and_then(|actor| actor.strip_prefix("grant:"))
                 .map_or(Value::Null, |id| Value::String(id.to_owned())),
-            // The orchestrator ran it on its own, under the authority model (DPES-1108 phase 5).
-            // The card's turn is its origin.
-            "autonomous": approved_by.as_deref() == Some(AUTONOMOUS_ACTOR),
+            // Who approved it. `autonomous` means the orchestrator or a wake ran it on its own
+            // (DPES-1108 phases 5 and 8); the card's turn is its origin.
+            "approved_by": approved_by,
+            "autonomous": approved_by.as_deref().is_some_and(is_autonomous_actor),
             "overrides": self.proposal_overrides(proposal),
             "target": self.proposal_target(proposal),
             // Whether the turn that made the proposal was handed a scout report.

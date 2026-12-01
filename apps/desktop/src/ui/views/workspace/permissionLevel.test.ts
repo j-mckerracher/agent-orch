@@ -4,6 +4,7 @@ import type { PermissionLevel } from "../../../sources/surfaces/types";
 import {
   DEFAULT_PERMISSION_LEVEL,
   FULL_AGENT_TEXT,
+  FULL_AUTONOMY_TEXT,
   FULL_REVIEW_TEXT,
   TASK_PREFERENCE_KEY,
   agentTexts,
@@ -76,6 +77,11 @@ describe("the wording", () => {
   it("says Full has no review step and that automatic review is not a guarantee", () => {
     expect(FULL_REVIEW_TEXT).toContain("no automatic review step");
     expect(FULL_REVIEW_TEXT).toContain("not a guarantee");
+  });
+
+  it("says Full runs the orchestrator's own actions unasked, except those that need the user's word", () => {
+    expect(FULL_AUTONOMY_TEXT).toContain("runs its proposed actions without asking");
+    expect(FULL_AUTONOMY_TEXT).toContain("cancel, discard, merge, remove");
   });
 
   it("names each agent's own Full consequences", () => {

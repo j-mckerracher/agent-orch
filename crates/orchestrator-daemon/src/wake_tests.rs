@@ -199,6 +199,27 @@ struct Fixture {
     wake: Arc<WakeService>,
 }
 
+/// Sets the global heartbeat's open-work and idle intervals, in minutes.
+fn set_heartbeat(store: &SqliteStore, open_work: u32, idle: u32) {
+    use orchestrator_store::{SettingsPatch, SupervisionPatch};
+    let patch = SettingsPatch {
+        supervision: SupervisionPatch {
+            open_work_check_minutes: Some(open_work),
+            idle_check_minutes: Some(idle),
+            ..SupervisionPatch::default()
+        },
+        ..SettingsPatch::default()
+    };
+    store.update_orchestrator_settings(&patch).unwrap();
+}
+
+/// A fixture whose heartbeat runs at its defaults, for the heartbeat's own tests.
+fn heartbeat_fixture() -> Fixture {
+    let f = fixture();
+    set_heartbeat(&f.api.store, 15, 60);
+    f
+}
+
 fn fixture() -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let mut api = DaemonApi::new(directory.path()).unwrap();
@@ -218,6 +239,9 @@ fn fixture() -> Fixture {
             settings: json!({}),
         })
         .unwrap();
+    // The global heartbeat has tests of its own (`heartbeat_fixture`). Every other test keeps the
+    // timing it was written for, so the heartbeat is held back past any test's clock here.
+    set_heartbeat(&api.store, 1440, 1440);
     let clock = Arc::new(ManualClock::new(crate::executor::unix_now_ms()));
     let pulse = Arc::new(ActivityBoard::default());
     let wake = Arc::new(service(&api, &clock, &pulse));
@@ -1143,11 +1167,11 @@ fn the_wake_block_is_short_and_outside_the_preamble() {
     user_send(&f, "u-1").unwrap();
     let user = f.probe.last().prompt;
 
-    assert!(wake.contains("automatic update from the app"));
-    assert!(!user.contains("automatic update from the app"));
+    assert!(wake.contains("automatic check-in from the app"));
+    assert!(!user.contains("automatic check-in from the app"));
 
     // A work check is the batch that is offered the quiet token. The block with the offer stays
-    // under 600 bytes.
+    // under 1024 bytes.
     let check = fixture();
     run_task(&check, "t-1", "working");
     tick(&check);
@@ -1158,10 +1182,10 @@ fn the_wake_block_is_short_and_outside_the_preamble() {
     tick(&check);
     start_batch(&check);
     let heartbeat = check.probe.last().prompt;
-    let block_start = heartbeat.find("This is an automatic update").unwrap();
-    let anchor = "MCAO_QUIET and nothing else.";
+    let block_start = heartbeat.find("This is an automatic check-in").unwrap();
+    let anchor = "and nothing needs the user.";
     let block_end = heartbeat[block_start..].find(anchor).unwrap() + anchor.len();
-    assert!(block_end < 600, "{block_end}");
+    assert!(block_end < 1024, "{block_end}");
 }
 
 #[test]
@@ -1477,7 +1501,10 @@ fn the_quiet_offer_is_absent_when_the_batch_holds_an_outcome() {
 
     let prompt = f.probe.last().prompt;
 
-    assert!(prompt.contains("automatic update from the app"), "{prompt}");
+    assert!(
+        prompt.contains("automatic check-in from the app"),
+        "{prompt}"
+    );
     assert!(!prompt.contains("MCAO_QUIET"), "{prompt}");
 }
 
@@ -1490,6 +1517,192 @@ fn the_quiet_offer_is_present_for_a_pure_work_check() {
     let prompt = f.probe.last().prompt;
 
     assert!(prompt.contains("MCAO_QUIET"), "{prompt}");
+}
+
+// ---- the global open-work heartbeat (DPES-1108 Section D) -----------------------------------
+
+/// Each kind of open work keeps the global conversation on its fifteen-minute check.
+#[test]
+fn open_work_of_each_kind_gets_a_fifteen_minute_global_check() {
+    use orchestrator_store::QuestionRaiser;
+    let kinds: [(&str, fn(&Fixture)); 4] = [
+        ("queued", |f| queue_task(f, "q-1", "Queued work")),
+        ("waiting", |f| {
+            worker_waits(f, "w-1", "Pick the cache", "Which cache?")
+        }),
+        ("failed", |f| fail_task(f, "f-1", "Fix the parser")),
+        ("question", |f| {
+            worker_waits(f, "w-1", "Pick the cache", "Which cache?");
+            f.api
+                .store
+                .raise_question(
+                    "q-1",
+                    "w-1",
+                    "Which cache?",
+                    &[],
+                    None,
+                    QuestionRaiser::Worker,
+                )
+                .unwrap();
+        }),
+    ];
+    for (kind, open) in kinds {
+        let f = heartbeat_fixture();
+        f.probe.replying(Some(QUIET_TOKEN));
+        tick(&f);
+        open(&f);
+        advance(&f, 15 * MINUTE - 1);
+        tick(&f);
+        assert!(records_of(&f, WakeKind::WorkCheck).is_empty(), "{kind}");
+        advance(&f, 1);
+        tick(&f);
+        let checks = records_of(&f, WakeKind::WorkCheck);
+        assert_eq!(checks.len(), 1, "{kind}");
+        assert_eq!(checks[0].subject, "open_work", "{kind}");
+    }
+}
+
+/// An idle fleet gets its global check once an hour, and an idle check says so.
+#[test]
+fn an_idle_fleet_gets_a_global_check_every_hour() {
+    let f = heartbeat_fixture();
+    f.probe.replying(Some(QUIET_TOKEN));
+    tick(&f);
+    advance(&f, 60 * MINUTE - 1);
+    tick(&f);
+    assert!(records_of(&f, WakeKind::WorkCheck).is_empty());
+    advance(&f, 1);
+    tick(&f);
+    let checks = records_of(&f, WakeKind::WorkCheck);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].subject, "idle");
+    assert!(
+        checks[0].notice.starts_with("Idle check"),
+        "{}",
+        checks[0].notice
+    );
+}
+
+/// Work that opens while the fleet is idle is checked at the open-work interval, not the hourly one.
+#[test]
+fn work_opened_while_idle_is_checked_at_fifteen_minutes() {
+    let f = heartbeat_fixture();
+    f.probe.replying(Some(QUIET_TOKEN));
+    tick(&f);
+    advance(&f, 5 * MINUTE);
+    queue_task(&f, "q-1", "Queued work");
+    tick(&f);
+    advance(&f, 10 * MINUTE - 1);
+    tick(&f);
+    assert!(records_of(&f, WakeKind::WorkCheck).is_empty());
+    advance(&f, 1);
+    tick(&f);
+    let checks = records_of(&f, WakeKind::WorkCheck);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].subject, "open_work");
+}
+
+/// A paused fleet, or one with monitoring off, gets no global check however long it stays open.
+#[test]
+fn a_paused_or_unmonitored_fleet_gets_no_global_check() {
+    use orchestrator_store::SettingsPatch;
+    for paused in [true, false] {
+        let f = heartbeat_fixture();
+        f.probe.replying(Some(QUIET_TOKEN));
+        queue_task(&f, "q-1", "Queued work");
+        tick(&f);
+        if paused {
+            let patch = SettingsPatch {
+                work_paused: Some(true),
+                ..SettingsPatch::default()
+            };
+            f.api.store.update_orchestrator_settings(&patch).unwrap();
+        } else {
+            set_mode(&f, "off").unwrap();
+        }
+        for _ in 0..4 {
+            advance(&f, 60 * MINUTE);
+            tick(&f);
+        }
+        assert!(
+            records_of(&f, WakeKind::WorkCheck).is_empty(),
+            "paused: {paused}"
+        );
+    }
+}
+
+/// A heartbeat that falls past the hourly wake cap records nothing.
+#[test]
+fn a_heartbeat_past_the_hourly_cap_records_nothing() {
+    use orchestrator_store::{SettingsPatch, WakeLimitsPatch};
+    let f = heartbeat_fixture();
+    f.probe.replying(Some(QUIET_TOKEN));
+    let patch = SettingsPatch {
+        wake_limits: WakeLimitsPatch {
+            hourly_cap: Some(Some(1)),
+            ..WakeLimitsPatch::default()
+        },
+        ..SettingsPatch::default()
+    };
+    f.api.store.update_orchestrator_settings(&patch).unwrap();
+    queue_task(&f, "q-1", "Queued work");
+    tick(&f);
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkCheck).len(), 1);
+    start_batch(&f);
+    advance(&f, 15 * MINUTE - DEBOUNCE_MS);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkCheck).len(), 1);
+}
+
+/// A running-work check and a heartbeat due in the same pass record one global check, not two.
+#[test]
+fn a_heartbeat_does_not_stack_on_a_running_work_check_in_its_pass() {
+    let f = heartbeat_fixture();
+    f.probe.replying(Some(QUIET_TOKEN));
+    run_task(&f, "t-1", "working");
+    queue_task(&f, "q-1", "Queued work");
+    tick(&f);
+    advance(&f, 600 * 1_000);
+    f.pulse.touch_at("t-1-s1", f.clock.now_ms());
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkCheck).len(), 1);
+    start_batch(&f);
+    advance(&f, 600 * 1_000 - DEBOUNCE_MS);
+    f.pulse.touch_at("t-1-s1", f.clock.now_ms());
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkCheck).len(), 2);
+}
+
+/// The global check's turn lists each open item with its id, age and reason, and a quiet reply
+/// records the check as quiet.
+#[test]
+fn the_global_check_lists_each_open_item_with_its_id_age_and_reason() {
+    let f = heartbeat_fixture();
+    f.probe.replying(Some("Noted."));
+    fail_task(&f, "f-1", "Fix the parser");
+    queue_task(&f, "q-1", "Queued work");
+    tick(&f);
+    start_batch(&f);
+    advance(&f, 15 * MINUTE - DEBOUNCE_MS);
+    f.probe.replying(Some(QUIET_TOKEN));
+    tick(&f);
+    advance(&f, DEBOUNCE_MS + 30_000);
+    tick(&f);
+
+    let prompt = f.probe.last().prompt;
+    assert!(
+        prompt.contains("- task f-1, open 16 min; reason: boom; about: Fix the parser"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("- task q-1, open 16 min; reason: queued; about: Queued work"),
+        "{prompt}"
+    );
+    let check = &records_of(&f, WakeKind::WorkCheck)[0];
+    assert_eq!(check.state, WakeState::Handled);
+    assert_eq!(check.outcome, Some(WakeOutcome::Quiet));
 }
 
 #[test]

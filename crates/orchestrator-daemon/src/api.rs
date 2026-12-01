@@ -498,6 +498,7 @@ impl DaemonApi {
             omp_detected: Mutex::new(None),
         };
         api.reconcile_actions();
+        api.reroute_orchestrator_questions();
         Ok(api)
     }
 
@@ -1522,8 +1523,12 @@ impl DaemonApi {
             return Ok(());
         };
         // No user watched an autonomous or grant approval, so its readiness is enforced at any level.
-        let unattended =
-            unattended || conversation_runtime::level_may_act_unattended(contract.permission);
+        // Restricted and Auto only: the set the flag had before every level could act unattended.
+        let unattended = unattended
+            || matches!(
+                contract.permission,
+                PermissionLevel::Restricted | PermissionLevel::Auto
+            );
         let detail = verification_readiness::describe(&failures);
         let unattended_flag = if unattended { "true" } else { "false" };
         self.config.diagnostics.warn(

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use orchestrator_core::contract::{TaskContract, TaskKind};
 use orchestrator_core::records::Project;
+use orchestrator_core::supervision::HOUR_MS;
 use orchestrator_core::task::{AttemptState, SessionState, TaskState};
 use sqlx::Row;
 
@@ -85,6 +86,50 @@ const WAIT_NOTE_BYTES: usize = orchestrator_core::question::MAX_QUESTION_BYTES;
 /// Longest request a wake fact carries, in bytes.
 const REQUEST_BYTES: usize = 160;
 
+/// What kind of open item the global heartbeat lists (DPES-1108 Section D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenItemKind {
+    /// A task that is queued, waiting, failed or failed verification.
+    Task,
+    /// An action proposal that waits for approval.
+    PendingProposal,
+    /// An action proposal that failed within the last day.
+    FailedProposal,
+    /// A question nobody has answered, unless it is deferred.
+    OpenQuestion,
+    /// A routed request no coordinator has answered.
+    RoutedRequest,
+    /// An open pull request with failing checks, a conflict, or unhandled review feedback.
+    PullRequest,
+}
+
+/// One item the global conversation has open across the fleet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobalOpenItem {
+    pub kind: OpenItemKind,
+    /// The id an orchestrator acts on: a task, proposal, question or request id. A pull request
+    /// names its task.
+    pub id: String,
+    /// One line of what the item is, cut to 160 bytes.
+    pub summary: String,
+    /// Why the item is open, cut to 200 bytes.
+    pub reason: String,
+    /// When the item became open, in Unix ms.
+    pub since_ms: u64,
+}
+
+/// Longest summary an open item carries, in bytes.
+const OPEN_SUMMARY_BYTES: usize = 160;
+/// Longest reason an open item carries, in bytes.
+const OPEN_REASON_BYTES: usize = 200;
+/// A failed proposal stays open for the heartbeat this long after it failed.
+const FAILED_PROPOSAL_WINDOW_MS: u64 = 24 * HOUR_MS;
+
+/// A stored epoch-millisecond value as `u64`; a value that cannot be read as one reads as 0.
+fn millis(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
 /// `text` cut to at most `max` bytes, on a character boundary.
 fn cut_bytes(mut text: String, max: usize) -> String {
     if text.len() > max {
@@ -115,18 +160,17 @@ fn task_scope(coordinator_project_id: Option<String>, workstream_id: Option<Stri
 /// One line of at most 80 bytes: control characters become spaces, runs of spaces collapse,
 /// and the cut falls on a character boundary.
 pub(crate) fn one_line(text: &str) -> String {
-    let flat: String = text
-        .chars()
+    cut_bytes(flatten(text), OBJECTIVE_BYTES)
+}
+
+/// `text` with control characters as spaces and runs of spaces collapsed.
+fn flatten(text: &str) -> String {
+    text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
-    let mut end = flat.len().min(OBJECTIVE_BYTES);
-    while !flat.is_char_boundary(end) {
-        end -= 1;
-    }
-    flat[..end].to_owned()
+        .join(" ")
 }
 
 impl SqliteStore {
@@ -360,6 +404,227 @@ impl SqliteStore {
                 })
             })
             .transpose()
+        })
+    }
+
+    /// The work the global conversation has open across the fleet, oldest first, at most `limit`
+    /// items (DPES-1108 Section D). A task is open while it is queued, waiting, failed or failed
+    /// verification, unless it is archived or discarded. A proposal is open while pending and for
+    /// a day after it failed. A question is open unless it is deferred at `now_ms`. A routed
+    /// request is open until a coordinator answers it. A pull request is open while its checks
+    /// fail, it conflicts, or its review feedback is unhandled.
+    pub fn global_open_items(
+        &self,
+        now_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<GlobalOpenItem>, StoreError> {
+        let queued = encode(&TaskState::Queued)?;
+        let waiting = encode(&TaskState::Waiting)?;
+        let failed = encode(&TaskState::Failed)?;
+        let verification_failed = encode(&TaskState::VerificationFailed)?;
+        let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        let failed_since =
+            i64::try_from(now_ms.saturating_sub(FAILED_PROPOSAL_WINDOW_MS)).unwrap_or(0);
+        let row_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let mut items: Vec<GlobalOpenItem> = Vec::new();
+            let tasks = sqlx::query(
+                "SELECT t.id, t.state, \
+                        COALESCE(json_extract(t.contract_json, '$.objective'), '') AS objective, \
+                        latest.failure_reason, \
+                        (SELECT e.note FROM task_status_events e \
+                          WHERE e.task_id = t.id AND e.attempt_id = latest.id \
+                            AND e.session_id = (SELECT s.id FROM sessions s \
+                              WHERE s.task_id = t.id AND s.attempt_id = latest.id \
+                              ORDER BY s.sequence DESC LIMIT 1) \
+                            AND e.verb IN ('needs-decision', 'blocked') \
+                          ORDER BY e.line_no DESC LIMIT 1) AS wait_note, \
+                        COALESCE((SELECT CAST(strftime('%s', MAX(d.created_at)) AS INTEGER) * 1000 \
+                                    FROM durable_events d WHERE d.task_id = t.id \
+                                      AND d.kind IN ('task.created', 'task.transition')), ?) AS since_ms \
+                 FROM tasks t \
+                 LEFT JOIN attempts latest ON latest.task_id = t.id \
+                   AND latest.attempt_number = \
+                     (SELECT MAX(a.attempt_number) FROM attempts a WHERE a.task_id = t.id) \
+                 WHERE t.state IN (?, ?, ?, ?) AND t.archived_at IS NULL \
+                   AND NOT EXISTS (SELECT 1 FROM task_discards d WHERE d.task_id = t.id) \
+                 ORDER BY since_ms LIMIT ?",
+            )
+            .bind(now)
+            .bind(&queued)
+            .bind(&waiting)
+            .bind(&failed)
+            .bind(&verification_failed)
+            .bind(row_limit)
+            .fetch_all(&pool)
+            .await?;
+            for row in tasks {
+                let state: TaskState = serde_json::from_str(&row.try_get::<String, _>("state")?)?;
+                let failure: Option<String> = row.try_get("failure_reason")?;
+                let reason = match state {
+                    TaskState::Queued => "queued".to_owned(),
+                    TaskState::Waiting => row
+                        .try_get::<Option<String>, _>("wait_note")?
+                        .unwrap_or_else(|| "waiting".to_owned()),
+                    TaskState::VerificationFailed => {
+                        failure.unwrap_or_else(|| "verification failed".to_owned())
+                    }
+                    _ => failure.unwrap_or_else(|| "failed".to_owned()),
+                };
+                items.push(GlobalOpenItem {
+                    kind: OpenItemKind::Task,
+                    id: row.try_get("id")?,
+                    summary: one_line(&row.try_get::<String, _>("objective")?),
+                    reason: cut_bytes(flatten(&reason), OPEN_REASON_BYTES),
+                    since_ms: millis(row.try_get("since_ms")?),
+                });
+            }
+            let pending = sqlx::query(
+                "SELECT p.id, p.kind, p.subject, \
+                        CAST(strftime('%s', p.created_at) AS INTEGER) * 1000 AS since_ms \
+                 FROM action_proposals p WHERE p.state = 'pending' \
+                 ORDER BY since_ms LIMIT ?",
+            )
+            .bind(row_limit)
+            .fetch_all(&pool)
+            .await?;
+            for row in pending {
+                items.push(GlobalOpenItem {
+                    kind: OpenItemKind::PendingProposal,
+                    id: row.try_get("id")?,
+                    summary: cut_bytes(
+                        flatten(&row.try_get::<String, _>("subject")?),
+                        OPEN_SUMMARY_BYTES,
+                    ),
+                    reason: format!("{} waits for approval", row.try_get::<String, _>("kind")?),
+                    since_ms: millis(row.try_get("since_ms")?),
+                });
+            }
+            let failed_proposals = sqlx::query(
+                "SELECT p.id, p.subject, p.error_code, p.error_detail, \
+                        CAST(strftime('%s', p.updated_at) AS INTEGER) * 1000 AS since_ms \
+                 FROM action_proposals p WHERE p.state = 'failed' \
+                   AND CAST(strftime('%s', p.updated_at) AS INTEGER) * 1000 >= ? \
+                 ORDER BY since_ms LIMIT ?",
+            )
+            .bind(failed_since)
+            .bind(row_limit)
+            .fetch_all(&pool)
+            .await?;
+            for row in failed_proposals {
+                let reason = match (
+                    row.try_get::<Option<String>, _>("error_code")?,
+                    row.try_get::<Option<String>, _>("error_detail")?,
+                ) {
+                    (Some(code), Some(detail)) => format!("{code}: {detail}"),
+                    (Some(code), None) => code,
+                    (None, Some(detail)) => detail,
+                    (None, None) => "failed".to_owned(),
+                };
+                items.push(GlobalOpenItem {
+                    kind: OpenItemKind::FailedProposal,
+                    id: row.try_get("id")?,
+                    summary: cut_bytes(
+                        flatten(&row.try_get::<String, _>("subject")?),
+                        OPEN_SUMMARY_BYTES,
+                    ),
+                    reason: cut_bytes(flatten(&reason), OPEN_REASON_BYTES),
+                    since_ms: millis(row.try_get("since_ms")?),
+                });
+            }
+            let questions = sqlx::query(
+                "SELECT h.id, h.question, h.routing, \
+                        CAST(strftime('%s', h.created_at) AS INTEGER) * 1000 AS since_ms \
+                 FROM decision_holds h \
+                 WHERE h.subject_kind = 'question' AND h.state = 'active' \
+                   AND (h.until_ms IS NULL OR h.until_ms <= ?) \
+                 ORDER BY since_ms LIMIT ?",
+            )
+            .bind(now)
+            .bind(row_limit)
+            .fetch_all(&pool)
+            .await?;
+            for row in questions {
+                items.push(GlobalOpenItem {
+                    kind: OpenItemKind::OpenQuestion,
+                    id: row.try_get("id")?,
+                    summary: cut_bytes(
+                        flatten(&row.try_get::<String, _>("question")?),
+                        OPEN_SUMMARY_BYTES,
+                    ),
+                    reason: format!("routed to {}", row.try_get::<String, _>("routing")?),
+                    since_ms: millis(row.try_get("since_ms")?),
+                });
+            }
+            let requests = sqlx::query(
+                "SELECT r.id, r.target_kind, r.target_id, r.work, \
+                        CAST(strftime('%s', r.created_at) AS INTEGER) * 1000 AS since_ms \
+                 FROM routed_requests r \
+                 WHERE NOT EXISTS (SELECT 1 FROM coordinator_reports c \
+                   WHERE c.request_id = r.id AND c.verb = 'answer') \
+                 ORDER BY since_ms LIMIT ?",
+            )
+            .bind(row_limit)
+            .fetch_all(&pool)
+            .await?;
+            for row in requests {
+                items.push(GlobalOpenItem {
+                    kind: OpenItemKind::RoutedRequest,
+                    id: row.try_get("id")?,
+                    summary: cut_bytes(
+                        flatten(&row.try_get::<String, _>("work")?),
+                        OPEN_SUMMARY_BYTES,
+                    ),
+                    reason: format!(
+                        "not answered by {} {}",
+                        row.try_get::<String, _>("target_kind")?,
+                        row.try_get::<String, _>("target_id")?
+                    ),
+                    since_ms: millis(row.try_get("since_ms")?),
+                });
+            }
+            let pulls = sqlx::query(
+                "SELECT pr.task_id, pr.number, pr.title, pr.mergeable, pr.required_failed, \
+                        pr.changed_ms, \
+                        EXISTS (SELECT 1 FROM pull_request_feedback f WHERE f.task_id = pr.task_id \
+                          AND f.new_keys <> '[]' AND f.new_keys <> '') AS unhandled \
+                 FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id \
+                 WHERE pr.state = 'open' AND t.archived_at IS NULL \
+                   AND NOT EXISTS (SELECT 1 FROM task_discards d WHERE d.task_id = pr.task_id) \
+                   AND (pr.required_failed > 0 OR pr.mergeable = 'no' OR EXISTS (\
+                     SELECT 1 FROM pull_request_feedback f WHERE f.task_id = pr.task_id \
+                       AND f.new_keys <> '[]' AND f.new_keys <> '')) \
+                 ORDER BY pr.changed_ms LIMIT ?",
+            )
+            .bind(row_limit)
+            .fetch_all(&pool)
+            .await?;
+            for row in pulls {
+                let mut reasons = Vec::new();
+                if row.try_get::<i64, _>("required_failed")? > 0 {
+                    reasons.push("failing checks");
+                }
+                if row.try_get::<String, _>("mergeable")? == "no" {
+                    reasons.push("conflicts");
+                }
+                if row.try_get::<i64, _>("unhandled")? != 0 {
+                    reasons.push("unhandled review feedback");
+                }
+                let title = row.try_get::<String, _>("title")?;
+                items.push(GlobalOpenItem {
+                    kind: OpenItemKind::PullRequest,
+                    id: row.try_get("task_id")?,
+                    summary: cut_bytes(
+                        flatten(&format!("#{} {title}", row.try_get::<i64, _>("number")?)),
+                        OPEN_SUMMARY_BYTES,
+                    ),
+                    reason: reasons.join(", "),
+                    since_ms: millis(row.try_get("changed_ms")?),
+                });
+            }
+            items.sort_by(|a, b| a.since_ms.cmp(&b.since_ms).then_with(|| a.id.cmp(&b.id)));
+            items.truncate(limit);
+            Ok(items)
         })
     }
 }
@@ -872,6 +1137,7 @@ mod tests {
                 base_interval_secs: base,
                 min_interval_secs: minimum,
                 attempt_wall_minutes: wall,
+                ..SupervisionPatch::default()
             },
             ..SettingsPatch::default()
         };
@@ -975,6 +1241,7 @@ mod tests {
                     base_interval_secs: Some(1200),
                     min_interval_secs: Some(30),
                     attempt_wall_minutes: Some(60),
+                    ..SupervisionPatch::default()
                 },
                 wake_limits: WakeLimitsPatch {
                     hourly_cap: Some(Some(2)),

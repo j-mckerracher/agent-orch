@@ -164,6 +164,11 @@ impl DaemonApi {
         recommended: Option<usize>,
         key: Option<&str>,
     ) -> Result<DecisionQuestion, RpcError> {
+        let stance = self
+            .store
+            .orchestrator_settings()
+            .map_err(map_store_error)?
+            .question_stance;
         let raised = self
             .store
             .raise_question_detailed(
@@ -176,10 +181,47 @@ impl DaemonApi {
                 recommended,
                 key,
                 QuestionRaiser::Orchestrator,
+                QuestionRouting::User,
+                stance,
             )
             .map_err(map_question_error)?;
         self.record_question_fact(&raised, CoordinatorFact::QuestionRaised);
         Ok(raised)
+    }
+
+    /// Under "always decide and log" (DPES-1108 Section G), hands each open question that is not the
+    /// user's word back to the orchestrator that raised it. Runs at startup and when the setting is
+    /// saved as always_decide; a question that needs the user's word stays in the user's review.
+    pub(super) fn reroute_orchestrator_questions(&self) {
+        let Ok(settings) = self.store.orchestrator_settings() else {
+            self.config
+                .diagnostics
+                .warn("decisions", "reroute_settings_unread", &[]);
+            return;
+        };
+        if settings.question_stance != orchestrator_core::question::QuestionStance::AlwaysDecide {
+            return;
+        }
+        let Ok(review) = self.store.open_questions_for_routing(QuestionRouting::User) else {
+            self.config
+                .diagnostics
+                .warn("decisions", "reroute_questions_unread", &[]);
+            return;
+        };
+        let keep: Vec<String> = review
+            .into_iter()
+            .filter(|question| ask_needs_user_word(&question.question, &question.options))
+            .map(|question| question.id)
+            .collect();
+        if self
+            .store
+            .reroute_open_orchestrator_questions_for_always_decide(&keep)
+            .is_err()
+        {
+            self.config
+                .diagnostics
+                .warn("decisions", "reroute_failed", &[]);
+        }
     }
 
     /// For a conversation-scoped question (`task_id` is `None`), posts the user's decision back
@@ -584,4 +626,59 @@ fn question_audit_id(decision: &str, idempotency_key: &str) -> String {
 /// `text` cut to at most `limit` characters.
 fn cut_chars(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
+}
+
+/// Stems of the words that name a decision only the user makes: an action that needs the user's
+/// word (cancel, discard, merge, remove), a sign-in or credential, or spend or publishing. A word
+/// that starts with a stem matches.
+const USER_WORD_STEMS: &[&str] = &[
+    "cancel",
+    "discard",
+    "merge",
+    "remov",
+    "delet",
+    "login",
+    "signin",
+    "credential",
+    "authenticat",
+    "password",
+    "token",
+    "secret",
+    "apikey",
+    "spend",
+    "budget",
+    "billing",
+    "cost",
+    "publish",
+    "deploy",
+    "releas",
+];
+
+/// Two-word phrases of the same kind, as their words in order.
+const USER_WORD_PHRASES: &[(&str, &str)] = &[("sign", "in"), ("log", "in"), ("api", "key")];
+
+/// Whether an orchestrator's question is one only the user answers under "always decide and log"
+/// (DPES-1108 Section G): it names an action that needs the user's word, a sign-in or credential,
+/// or spend or publishing. Whole words match, ignoring case, in the question and in each option's
+/// label and description.
+pub(crate) fn ask_needs_user_word(question: &str, options: &[QuestionOption]) -> bool {
+    std::iter::once(question)
+        .chain(options.iter().flat_map(|option| {
+            std::iter::once(option.label.as_str()).chain(option.description.as_deref())
+        }))
+        .any(|text| {
+            let words: Vec<String> = text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect();
+            words
+                .iter()
+                .any(|word| USER_WORD_STEMS.iter().any(|stem| word.starts_with(*stem)))
+                || words.windows(2).any(|pair| {
+                    USER_WORD_PHRASES
+                        .iter()
+                        .any(|(first, second)| pair[0] == *first && pair[1] == *second)
+                })
+        })
 }

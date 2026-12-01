@@ -266,6 +266,7 @@ impl SupervisionParams {
             base_interval_secs: self.base_interval_secs,
             min_interval_secs: self.min_interval_secs,
             attempt_wall_minutes: self.attempt_wall_minutes,
+            ..Default::default()
         }
     }
 
@@ -665,6 +666,12 @@ impl DaemonApi {
                         .unwrap_or_else(|error| error.into_inner());
                     self.store.update_orchestrator_settings(&patch)
                 };
+                if request.question_stance
+                    == Some(orchestrator_core::question::QuestionStance::AlwaysDecide)
+                    && saved.is_ok()
+                {
+                    self.reroute_orchestrator_questions();
+                }
                 // The default agent may have changed: its cached selection goes, and a wake
                 // pause on the old agent lifts.
                 if saved.is_ok() && request.dispatch_defaults.is_some() {

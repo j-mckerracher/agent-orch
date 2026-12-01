@@ -52,8 +52,9 @@ impl Clock for SystemClock {
     }
 }
 use super::wake_events::{
-    classify, coordinator_report_notice, proposal_notice, report_relay_failed_notice,
-    routed_request_notice, stall_candidate, wait_digest_of, wait_note_digest, Candidate,
+    classify, coordinator_report_notice, open_item_line, open_work_notice, proposal_notice,
+    report_relay_failed_notice, routed_request_notice, stall_candidate, wait_digest_of,
+    wait_note_digest, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -64,6 +65,8 @@ const WORKSTREAM_PREFIX: &str = "conversation:workstream:";
 const PROJECT_PREFIX: &str = "conversation:project:";
 /// Routed requests and coordinator reports turned into wake records per pass.
 const COORDINATOR_PAGE: usize = 64;
+/// Most open items a global check lists, oldest first. Its brief and its notice both count them.
+const GLOBAL_OPEN_ITEMS: usize = 16;
 /// How often the loop thread runs a pass.
 const TICK: Duration = Duration::from_secs(2);
 /// Durable events read per pass.
@@ -246,6 +249,17 @@ fn work_check_notice(units: u32) -> String {
     format!("Checking on {units} active work {noun}.")
 }
 
+/// The global heartbeat's wait in ms: the open-work interval while anything is open, else the
+/// idle one.
+fn global_interval_ms(settings: &OrchestratorSettings, has_open: bool) -> u64 {
+    let minutes = if has_open {
+        settings.supervision.open_work_check_minutes
+    } else {
+        settings.supervision.idle_check_minutes
+    };
+    u64::from(minutes) * 60_000
+}
+
 #[derive(Default)]
 struct State {
     debounce: Debounce,
@@ -265,6 +279,8 @@ struct State {
     unavailable_announced: HashMap<String, u64>,
     /// Per-scope episode counter incremented each time a scope transitions back to usable.
     unavailable_episode: HashMap<String, u64>,
+    /// When the global heartbeat last came due. Its open-work and idle intervals count from it.
+    last_global_heartbeat_ms: Option<u64>,
 }
 
 /// What one pass did.
@@ -994,6 +1010,80 @@ impl WakeService {
         Ok(recorded)
     }
 
+    /// Section D: the global conversation's heartbeat over the open work across the fleet. A due
+    /// heartbeat is consumed even when it records nothing, as a scope's check is.
+    fn global_heartbeat(
+        &self,
+        settings: &OrchestratorSettings,
+        now: u64,
+        pending: bool,
+    ) -> Result<Option<NewWakeRecord>, String> {
+        if settings.work_paused || !settings.mode.runs_wake_turns() {
+            return Ok(None);
+        }
+        // The timer starts on the first pass, as a scope's `last_check_ms` does.
+        let previous = *self.state().last_global_heartbeat_ms.get_or_insert(now);
+        let shortest = global_interval_ms(settings, true).min(global_interval_ms(settings, false));
+        if now < previous.saturating_add(shortest) {
+            return Ok(None);
+        }
+        let open = self
+            .store
+            .global_open_items(now, GLOBAL_OPEN_ITEMS)
+            .map_err(|_| "cannot read open work".to_owned())?;
+        if !self
+            .next_global_check_ms(settings, !open.is_empty())
+            .is_some_and(|due| now >= due)
+        {
+            return Ok(None);
+        }
+        self.state().last_global_heartbeat_ms = Some(now);
+        if pending {
+            return Ok(None);
+        }
+        // A usage read that fails skips this check only, as a scope's check does.
+        let admitted = self
+            .store
+            .wake_usage(GLOBAL_SCOPE, now)
+            .is_ok_and(|usage| admits_heartbeat(&settings.wake_limits, &usage));
+        if !admitted {
+            return Ok(None);
+        }
+        Ok(Some(NewWakeRecord {
+            scope: GLOBAL_SCOPE.to_owned(),
+            kind: WakeKind::WorkCheck,
+            subject: String::from(if open.is_empty() { "idle" } else { "open_work" }),
+            dedupe_key: format!("heartbeat:{now}"),
+            notice: open_work_notice(&open, GLOBAL_OPEN_ITEMS),
+            needs_model: true,
+            stalled_task_id: None,
+            task_id: None,
+        }))
+    }
+
+    /// When the global heartbeat is next due, in Unix ms: its last run plus the interval for what
+    /// is open now. `None` before the first pass, and while work is paused or wake turns are off.
+    pub(crate) fn next_global_check_ms(
+        &self,
+        settings: &OrchestratorSettings,
+        has_open: bool,
+    ) -> Option<u64> {
+        if settings.work_paused || !settings.mode.runs_wake_turns() {
+            return None;
+        }
+        let last = self.state().last_global_heartbeat_ms?;
+        Some(last.saturating_add(global_interval_ms(settings, has_open)))
+    }
+
+    /// The open items a global check's turn is shown, read now, one line each.
+    fn open_item_lines(&self, now: u64) -> Result<Vec<String>, String> {
+        let items = self
+            .store
+            .global_open_items(now, GLOBAL_OPEN_ITEMS)
+            .map_err(|_| "cannot read open work".to_owned())?;
+        Ok(items.iter().map(|item| open_item_line(item, now)).collect())
+    }
+
     /// Adaptive work checks and deterministic stall notices.
     fn supervision_scan(&self, settings: &OrchestratorSettings, now: u64) -> Result<usize, String> {
         let loads = self
@@ -1043,6 +1133,7 @@ impl WakeService {
                 // no skipped line behind; the next one is an interval later (DPES-1108 phase 8).
                 // A usage read that fails skips this check only; the stall check below still runs.
                 if settings.mode.runs_wake_turns()
+                    && !settings.work_paused
                     && !outstanding.contains(&load.scope)
                     && self
                         .store
@@ -1062,6 +1153,14 @@ impl WakeService {
                 }
             }
         }
+
+        // Section D: the global heartbeat, after the per-scope checks, so it sees whether one of
+        // them recorded a global check this pass.
+        let pending = outstanding.contains(GLOBAL_SCOPE)
+            || records
+                .iter()
+                .any(|record| record.scope == GLOBAL_SCOPE && record.kind == WakeKind::WorkCheck);
+        records.extend(self.global_heartbeat(settings, now, pending)?);
 
         // The board holds each quiet task whose worktree held still (design N10), whether or not
         // it is also past its wall time. Each stall is journaled once per attempt: the store
@@ -1422,6 +1521,17 @@ impl WakeService {
                 Some((id, _, _)) => texts.remove(&id),
                 None => self.or_offer(self.candidate_evidence(&records), &scope, &ids, now)?,
             };
+            // A global check is shown the open items as they stand now. They are read before the
+            // batch is claimed, so a failed read leaves the records as they were.
+            let open_items = if scope == GLOBAL_SCOPE
+                && records
+                    .iter()
+                    .any(|record| record.kind == WakeKind::WorkCheck)
+            {
+                self.or_offer(self.open_item_lines(now), &scope, &ids, now)?
+            } else {
+                Vec::new()
+            };
             // The turn count in the ledger joins the seed, so a batch that a user message
             // cancelled and that is requeued unchanged still gets a new turn id. A replayed
             // claim sees the same count, so a restart never makes a second turn for a record.
@@ -1455,6 +1565,7 @@ impl WakeService {
                 may_be_quiet: claimed.iter().all(|record| {
                     matches!(record.kind, WakeKind::WorkCheck | WakeKind::DaemonStart)
                 }),
+                open_items,
             };
             match self.conversations.start_wake_with(
                 &target,

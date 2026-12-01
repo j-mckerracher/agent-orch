@@ -1028,6 +1028,7 @@ fn wake_turn(
         events: vec![text.to_owned()],
         kinds: vec![kind],
         may_be_quiet: false,
+        open_items: Vec::new(),
     };
     api.conversations
         .start_wake(target, id, &brief, None, route)

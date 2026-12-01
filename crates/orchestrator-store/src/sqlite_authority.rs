@@ -48,6 +48,9 @@ pub enum OriginKind {
     UserTurn,
     /// An open routed request the task's coordinator serves (DPES-1108 phase 7).
     RoutedRequest,
+    /// A wake turn (DPES-1108 phase 8): the daemon woke the agent with no user message. It acts
+    /// with the user's authority.
+    WakeTurn,
 }
 
 impl OriginKind {
@@ -55,6 +58,7 @@ impl OriginKind {
         match self {
             Self::UserTurn => "user_turn",
             Self::RoutedRequest => "routed_request",
+            Self::WakeTurn => "wake_turn",
         }
     }
 }
@@ -64,14 +68,15 @@ impl OriginKind {
 pub struct TaskOrigin {
     pub task_id: String,
     pub kind: OriginKind,
-    /// The turn id for [`OriginKind::UserTurn`], the request id for
+    /// The turn id for [`OriginKind::UserTurn`] and [`OriginKind::WakeTurn`], the request id for
     /// [`OriginKind::RoutedRequest`].
     pub origin_ref: String,
     /// The proposal that made the task.
     pub proposal_id: String,
     pub created_at: String,
-    /// The user's message for [`OriginKind::UserTurn`], copied when the origin is written so it
-    /// outlives the transcript (DPES-1220). `None` for a routed request and for an older origin.
+    /// The user's message for [`OriginKind::UserTurn`], or the opening text for
+    /// [`OriginKind::WakeTurn`], copied when the origin is written so it outlives the transcript
+    /// (DPES-1220). `None` for a routed request and for an older origin.
     pub request_text: Option<String>,
 }
 
@@ -93,7 +98,7 @@ pub struct TaskOverride {
 /// `InvalidInput`; [`AuthorityError::of`] reads it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthorityError {
-    /// The origin is not a user turn, or the turn read an agent's report.
+    /// The origin turn is not of the kind the origin names: a user message or a wake opened it.
     NotUserTurn,
     /// The routed request is not the one the task serves, or it is answered already.
     NotOpenRequest,
@@ -109,7 +114,7 @@ pub enum AuthorityError {
 impl fmt::Display for AuthorityError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::NotUserTurn => "only a user turn that read no agent report can be an origin",
+            Self::NotUserTurn => "the origin turn is not of the kind the origin names",
             Self::NotOpenRequest => "only the open routed request a task serves can be its origin",
             Self::RequestTaskCap => "the routed request already started its most tasks",
             Self::AlreadyRecorded => "the task already has a different record",
@@ -141,8 +146,8 @@ impl AuthorityError {
 
 impl SqliteStore {
     /// Records that `task_id` was started on its own from the user turn `turn_id`, by proposal
-    /// `proposal_id`. Refused with [`AuthorityError::NotUserTurn`] unless the turn exists, a
-    /// user message opened it and it read no agent report. The same record again returns it.
+    /// `proposal_id`. Refused with [`AuthorityError::NotUserTurn`] unless a user message opened the
+    /// turn. Reading an agent's report does not change that. The same record again returns it.
     pub fn record_task_origin(
         &self,
         task_id: &str,
@@ -157,13 +162,12 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             require_task(&mut transaction, &task_id).await?;
-            let turn = sqlx::query_as::<_, (String, i64)>(
-                "SELECT trigger_kind, read_report FROM conversation_turns WHERE id = ?",
-            )
-            .bind(&turn_id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-            if !matches!(&turn, Some((trigger, 0)) if trigger == "user") {
+            let trigger: Option<String> =
+                sqlx::query_scalar("SELECT trigger_kind FROM conversation_turns WHERE id = ?")
+                    .bind(&turn_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if trigger.as_deref() != Some("user") {
                 return Err(AuthorityError::NotUserTurn.into());
             }
             // The words the user sent are copied now, so the origin outlives the transcript.
@@ -180,6 +184,53 @@ impl SqliteStore {
                 &turn_id,
                 &proposal_id,
                 request.as_deref(),
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(saved)
+        })
+    }
+
+    /// Records that `task_id` was started on its own by the wake turn `turn_id`, by proposal
+    /// `proposal_id` (DPES-1108 phase 8). Refused with [`AuthorityError::NotUserTurn`] unless the
+    /// turn exists and is a wake turn. A wake keeps its authority after it reads an agent's report,
+    /// so the turn's read flags are not checked here. The wake's opening text is copied, so the
+    /// origin outlives the transcript. The same record again returns it.
+    pub fn record_task_wake_origin(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+        proposal_id: &str,
+    ) -> Result<TaskOrigin, StoreError> {
+        let (task_id, turn_id, proposal_id) = (
+            task_id.to_owned(),
+            turn_id.to_owned(),
+            proposal_id.to_owned(),
+        );
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            require_task(&mut transaction, &task_id).await?;
+            let trigger: Option<String> =
+                sqlx::query_scalar("SELECT trigger_kind FROM conversation_turns WHERE id = ?")
+                    .bind(&turn_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if trigger.as_deref() != Some("wake") {
+                return Err(AuthorityError::NotUserTurn.into());
+            }
+            let text: Option<String> = sqlx::query_scalar(
+                "SELECT body FROM conversation_entries WHERE turn_id = ? AND kind = 'user_message'",
+            )
+            .bind(&turn_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            let saved = write_origin(
+                &mut transaction,
+                &task_id,
+                OriginKind::WakeTurn,
+                &turn_id,
+                &proposal_id,
+                text.as_deref(),
             )
             .await?;
             transaction.commit().await?;
@@ -502,6 +553,7 @@ fn origin_from_row(row: &SqliteRow) -> Result<TaskOrigin, StoreError> {
     let kind = match kind.as_str() {
         "user_turn" => OriginKind::UserTurn,
         "routed_request" => OriginKind::RoutedRequest,
+        "wake_turn" => OriginKind::WakeTurn,
         other => return Err(corrupt(format!("unknown task origin kind {other}"))),
     };
     Ok(TaskOrigin {

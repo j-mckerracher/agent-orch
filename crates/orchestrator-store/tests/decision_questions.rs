@@ -538,6 +538,8 @@ fn conversation_scoped_question_stores_options_and_does_not_hold_tasks() {
             Some(0),
             Some("dpes-1038"),
             QuestionRaiser::Orchestrator,
+            orchestrator_core::question::QuestionRouting::User,
+            orchestrator_core::question::QuestionStance::AlwaysAskUser,
         )
         .unwrap();
     assert!(raised.is_open());
@@ -558,4 +560,106 @@ fn conversation_scoped_question_stores_options_and_does_not_hold_tasks() {
         Some("Send DPES-1038 follow-up")
     );
     assert!(store.open_questions().unwrap().is_empty());
+}
+
+/// The routing and the stance a question is raised with are stored as given, for every stance.
+#[test]
+fn each_stance_and_routing_is_stamped_as_its_question_is_raised() {
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    let _ = store
+        .conversation_page(&orchestrator_store::ConversationTarget::Global, 0, 10)
+        .unwrap();
+    sql(
+        &path,
+        "INSERT OR IGNORE INTO conversations (id, target_kind) VALUES ('conversation:global', 'global')",
+        &[],
+    );
+    for stance in QuestionStance::ALL {
+        for routing in [
+            QuestionRouting::DispatchingOrchestrator,
+            QuestionRouting::GlobalOrchestrator,
+            QuestionRouting::User,
+        ] {
+            let id = format!("q-{}-{}", stance.as_str(), routing.as_str());
+            let raised = store
+                .raise_question_detailed(
+                    &id,
+                    None,
+                    Some("conversation:global"),
+                    None,
+                    "Which region?",
+                    &[],
+                    None,
+                    None,
+                    QuestionRaiser::Orchestrator,
+                    routing,
+                    stance,
+                )
+                .unwrap();
+            assert_eq!((raised.routing, raised.stance), (routing, stance), "{id}");
+        }
+    }
+}
+
+/// Under always_decide the reroute hands each open orchestrator question in the user's review back to
+/// the tier that raised it, except a question the caller keeps (DPES-1108 Section G).
+#[test]
+fn the_reroute_hands_open_orchestrator_questions_back_and_keeps_the_named_one() {
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    let _ = store
+        .conversation_page(&orchestrator_store::ConversationTarget::Global, 0, 10)
+        .unwrap();
+    sql(
+        &path,
+        "INSERT OR IGNORE INTO conversations (id, target_kind) VALUES ('conversation:global', 'global')",
+        &[],
+    );
+    for (id, question) in [
+        ("q-cache", "Which cache layer?"),
+        ("q-merge", "Merge the branch?"),
+    ] {
+        store
+            .raise_question_detailed(
+                id,
+                None,
+                Some("conversation:global"),
+                None,
+                question,
+                &[],
+                None,
+                None,
+                QuestionRaiser::Orchestrator,
+                QuestionRouting::User,
+                QuestionStance::AlwaysAskUser,
+            )
+            .unwrap();
+    }
+    let moved = store
+        .reroute_open_orchestrator_questions_for_always_decide(&["q-merge".to_owned()])
+        .unwrap();
+    assert_eq!(moved, 1);
+    let cache = store.decision_question("q-cache").unwrap().unwrap();
+    assert_eq!(
+        (cache.routing, cache.stance),
+        (
+            QuestionRouting::GlobalOrchestrator,
+            QuestionStance::AlwaysDecide
+        )
+    );
+    let merge = store.decision_question("q-merge").unwrap().unwrap();
+    assert_eq!(
+        (merge.routing, merge.stance),
+        (QuestionRouting::User, QuestionStance::AlwaysAskUser)
+    );
+    // The named question is still the user's, and a second run moves nothing more.
+    assert_eq!(
+        store
+            .reroute_open_orchestrator_questions_for_always_decide(&["q-merge".to_owned()])
+            .unwrap(),
+        0
+    );
 }

@@ -10,16 +10,16 @@
 //!
 //! The bounds (the guard for "never widens"):
 //! - the user's `autonomous_actions` setting is on;
-//! - the kind is [`ActionAuthority::Autonomous`] and [`autonomy_check`] passes: a turn without
-//!   user words (a wake, or a turn that read an agent's report) may only retry, message or ask
-//!   about existing work, no pull-request task, at most `MAX_AUTONOMOUS_PER_TURN` per turn;
-//! - the turn completed at a level that may act unattended;
+//! - the kind is [`ActionAuthority::Autonomous`] and [`autonomy_check`] passes, at most
+//!   `MAX_AUTONOMOUS_PER_TURN` per turn;
+//! - the turn completed and fetched no web content: a user message or a wake opened it, and
+//!   reading an agent's report does not take that authority away (DPES-1108 phase 8);
 //! - a task's project is registered and not removed, and a named task exists in such a project;
 //!   work is routed only to such a project whose coordinator is active, and one routed request
 //!   starts at most `MAX_AUTONOMOUS_TASKS_PER_REQUEST` tasks on its own;
 //! - the approve-time re-checks a user approval makes (envelope, promotion) pass;
-//! - a task the orchestrator starts cites its user turn as its origin, or, for a coordinator's
-//!   task, the open routed request it serves; written before the task is admitted
+//! - a task the orchestrator starts cites its user turn or its wake as its origin, or, for a
+//!   coordinator's task, the open routed request it serves; written before the task is admitted
 //!   (`ProposeExec::run`), and the store refuses any other origin.
 //!
 //! Capacity caps, the load gate, the wake budget and attempt limits are not touched: a task the
@@ -42,7 +42,26 @@ pub(super) const AUTONOMOUS_ACTOR: &str = "agent";
 /// Failure code of an autonomous approval the restart path finds the switch turned off for.
 const AUTONOMY_OFF: &str = "autonomy_off";
 
+/// The approver a wake turn's autonomous run records: the wake's own agent, which acts with the
+/// user's authority (DPES-1108 phase 8). Its proposal names the wake turn, as `AUTONOMOUS_ACTOR`'s
+/// does.
+pub(super) const WAKE_AUTONOMOUS_ACTOR: &str = "wake";
+
+/// Whether `actor` is an autonomous approver: the orchestrator agent or a wake's agent.
+pub(super) fn is_autonomous_actor(actor: &str) -> bool {
+    actor == AUTONOMOUS_ACTOR || actor == WAKE_AUTONOMOUS_ACTOR
+}
+
 const LOG: &str = "autonomy";
+
+/// What a completed turn may run on its own (see `DaemonApi::turn_authority`).
+#[derive(Clone, Copy)]
+pub(super) struct TurnAuthority {
+    /// The approver its autonomous approvals record: the wake's agent or the orchestrator.
+    pub(super) actor: &'static str,
+    /// Whether it may cite its user words. False once it fetched web content.
+    pub(super) from_user: bool,
+}
 
 impl DaemonApi {
     /// Runs the autonomous actions of every turn queued since the last pass. Called by the matcher
@@ -68,8 +87,8 @@ impl DaemonApi {
                 return 0;
             }
         };
-        let from_user = match self.turn_authority(turn_id) {
-            Ok(Some(from_user)) => from_user,
+        let authority = match self.turn_authority(turn_id) {
+            Ok(Some(authority)) => authority,
             Ok(None) => return 0,
             Err(()) => {
                 self.config
@@ -78,14 +97,10 @@ impl DaemonApi {
                 return 0;
             }
         };
-        // A turn that fetched web content acts on nothing on its own, even the kinds a report-read
-        // turn may still retry, message or ask about (DPES-1105 part 3b).
-        let Ok(web_read) = self.store.turn_read_web(turn_id) else {
-            self.config
-                .diagnostics
-                .warn(LOG, "autonomy_turn_unread", &[]);
+        // A turn that fetched web content acts on nothing on its own (DPES-1105 part 3b).
+        if !authority.from_user {
             return 0;
-        };
+        }
         let mut ran = 0;
         for id in proposals {
             let proposal = match self.store.action_proposal(id) {
@@ -108,7 +123,7 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
                 continue;
             };
-            if web_read || autonomy_check_with(&action, from_user, ran, policy).is_err() {
+            if autonomy_check_with(&action, authority.from_user, ran, policy).is_err() {
                 continue;
             }
             match self.inside_bounds(&action) {
@@ -147,11 +162,11 @@ impl DaemonApi {
             // A user who decided first, or a parent that did not run, refuses the approval.
             let Ok(approved) = self
                 .store
-                .approve_action_proposal(&proposal.id, AUTONOMOUS_ACTOR)
+                .approve_action_proposal(&proposal.id, authority.actor)
             else {
                 continue;
             };
-            self.record_decision(&approved, "approved", AUTONOMOUS_ACTOR, Some("run at once"));
+            self.record_decision(&approved, "approved", authority.actor, Some("run at once"));
             ran += 1;
             // A failure leaves the proposal approved; the next start finishes it.
             if self.execute_locked_at(&held, &approved, now_ms).is_err() {
@@ -163,22 +178,29 @@ impl DaemonApi {
         ran
     }
 
-    /// Whether the turn may run actions on its own, and if so whether it has user words to cite
-    /// (`Some(true)`: a user message opened it and it read no agent report). `None` for a turn
-    /// that is gone, did not complete, or ran at a level that may not act unattended (Full and
-    /// Extended). Those levels still propose; their cards wait for the user.
-    pub(super) fn turn_authority(&self, turn_id: &str) -> Result<Option<bool>, ()> {
+    /// What a completed turn may run on its own: the approver its autonomous approvals record, and
+    /// whether it may cite its user words (`from_user`). `None` for a turn that is gone, did not
+    /// complete, or has no permission level recorded.
+    pub(super) fn turn_authority(&self, turn_id: &str) -> Result<Option<TurnAuthority>, ()> {
         let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
             return Ok(None);
         };
         if !turn.permission_level.is_some_and(level_may_act_unattended) {
             return Ok(None);
         }
-        self.user_origin_of(turn_id, &turn)
+        let Some(from_user) = self.user_origin_of(turn_id, &turn)? else {
+            return Ok(None);
+        };
+        let actor = match turn.trigger {
+            TurnTrigger::User => AUTONOMOUS_ACTOR,
+            TurnTrigger::Wake => WAKE_AUTONOMOUS_ACTOR,
+        };
+        Ok(Some(TurnAuthority { actor, from_user }))
     }
 
-    /// Whether a completed turn is one a user message opened that read no agent report and fetched
-    /// no web content (`Some(true)`), independent of the level. `None` for a turn that did not complete.
+    /// Whether a completed turn has user authority (`Some(true)`): a user message or a wake opened
+    /// it, and it fetched no web content. Reading an agent's report does not take that away, for a
+    /// user turn or a wake (DPES-1108 phase 8). `None` for a turn that did not complete.
     fn user_origin_of(
         &self,
         turn_id: &str,
@@ -187,11 +209,19 @@ impl DaemonApi {
         if turn.state != TurnState::Completed {
             return Ok(None);
         }
-        let read_report = self.store.turn_read_report(turn_id).map_err(|_| ())?;
         let read_web = self.store.turn_read_web(turn_id).map_err(|_| ())?;
-        Ok(Some(
-            turn.trigger == TurnTrigger::User && !read_report && !read_web,
-        ))
+        Ok(Some(!read_web))
+    }
+
+    /// Whether `turn_id` is a completed wake turn that fetched no web content: the task a wake
+    /// starts cites it as its origin (DPES-1108 phase 8).
+    pub(super) fn wake_has_authority(&self, turn_id: &str) -> bool {
+        let Ok(Some(turn)) = self.store.conversation_turn(turn_id) else {
+            return false;
+        };
+        turn.trigger == TurnTrigger::Wake
+            && turn.state == TurnState::Completed
+            && matches!(self.store.turn_read_web(turn_id), Ok(false))
     }
 
     /// The project bound: a task's project is registered and not removed, and a task the action
@@ -311,7 +341,7 @@ impl DaemonApi {
             return Ok(Some("invalid"));
         };
         let from_user = match self.turn_authority(&proposal.turn_id) {
-            Ok(Some(from_user)) => from_user,
+            Ok(Some(authority)) => authority.from_user,
             Ok(None) => return Ok(Some("user_word_required")),
             Err(()) => return Err(RpcError::Internal),
         };
@@ -329,14 +359,14 @@ impl DaemonApi {
         )
     }
 
-    /// The message of the user turn `turn_id`, verbatim, when a user message opened it and it read
-    /// no agent report, at any level: the user's words are what a card the user approves cites.
-    /// `None` otherwise, or once a history clear deleted the message.
+    /// The message of the user turn `turn_id`, verbatim, when a user message opened it and it
+    /// fetched no web content, at any level: the user's words are what a card the user approves
+    /// cites. A wake has no user words. `None` otherwise, or once a history clear deleted it.
     pub(super) fn user_words(&self, turn_id: &str) -> Result<Option<String>, ()> {
         let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
             return Ok(None);
         };
-        if self.user_origin_of(turn_id, &turn)? != Some(true) {
+        if turn.trigger != TurnTrigger::User || self.user_origin_of(turn_id, &turn)? != Some(true) {
             return Ok(None);
         }
         Ok(self
@@ -395,15 +425,6 @@ impl DaemonApi {
             .find(|delivery| envelope.delivery_grants(*delivery))
             .unwrap_or(DeliveryPolicy::ReportOnly),
         )
-    }
-
-    /// Records a refused autonomous approval as failed, with the orchestrator as the actor.
-    pub(super) fn fail_autonomous(
-        &self,
-        proposal: &ActionProposal,
-        code: &str,
-    ) -> Result<(), RpcError> {
-        self.record_failed(proposal, code, None, AUTONOMOUS_ACTOR)
     }
 }
 

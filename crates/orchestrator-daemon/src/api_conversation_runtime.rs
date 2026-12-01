@@ -97,6 +97,9 @@ pub(crate) struct WakeBrief {
     /// Every claimed record is a heartbeat (a work check or a daemon start), so the model is
     /// offered the quiet token. A batch with an outcome is always answered in words.
     pub may_be_quiet: bool,
+    /// The open items a global check is shown, one line each, oldest first. Empty for every other
+    /// turn. They are read when the turn starts, so the model acts on the state it is shown.
+    pub open_items: Vec<String>,
 }
 
 /// The one block of agent text a turn is handed, inside its delimiters: a scout report's relay
@@ -514,12 +517,16 @@ pub(crate) fn level_may_propose_actions(level: PermissionLevel) -> bool {
 }
 
 /// Whether a turn at this level may run its actions on its own, without the user's click
-/// (DPES-1108 phase 5). Only Restricted and Auto. A Full turn's proposals stay cards for the user
-/// to approve, as the Full confirmation requires, until the user decides otherwise.
+/// (DPES-1108 phase 8, Section G). Every level does: a turn's autonomous actions run on its own
+/// under the same bounds at each level (the user's words, the web-content guard, the turn cap, the
+/// unattended task policy and the project bounds). The match is exhaustive, so a new level must
+/// decide this too.
 pub(crate) fn level_may_act_unattended(level: PermissionLevel) -> bool {
     match level {
-        PermissionLevel::Restricted | PermissionLevel::Auto => true,
-        PermissionLevel::Extended | PermissionLevel::Full => false,
+        PermissionLevel::Restricted
+        | PermissionLevel::Extended
+        | PermissionLevel::Auto
+        | PermissionLevel::Full => true,
     }
 }
 
@@ -1641,8 +1648,6 @@ impl ConversationService {
                     target,
                     actions,
                     &self.shared.load.read(Instant::now()),
-                    // A turn with no user words: a wake, or a relay of an agent's report.
-                    wake.is_none() && relay.is_none(),
                     &self.runtime.last_known_catalogs(),
                     choice,
                 );

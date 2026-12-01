@@ -7,7 +7,7 @@
 
 use orchestrator_core::question::QuestionRouting;
 use orchestrator_core::supervision::Stall;
-use orchestrator_store::{StreamEvent, TaskWakeFacts, WakeKind};
+use orchestrator_store::{GlobalOpenItem, OpenItemKind, StreamEvent, TaskWakeFacts, WakeKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -464,6 +464,84 @@ pub(crate) fn proposal_notice(kind: &str) -> String {
         .take(ID_BYTES)
         .collect();
     format!("A {label} proposal is waiting for your decision.")
+}
+
+/// Longest reason and summary of an open item a turn is shown, in bytes, after redaction.
+const OPEN_REASON_BYTES: usize = 200;
+const OPEN_SUMMARY_BYTES: usize = 160;
+
+/// The transcript line of a global check over the open work. An empty list is an idle check; a
+/// list is counted by kind. `limit` is the most items the list can hold, so a full list reads as
+/// "at least".
+pub(crate) fn open_work_notice(items: &[GlobalOpenItem], limit: usize) -> String {
+    if items.is_empty() {
+        return "Idle check: no open items; checking for new work.".to_owned();
+    }
+    let counts: Vec<String> = [
+        OpenItemKind::Task,
+        OpenItemKind::PendingProposal,
+        OpenItemKind::FailedProposal,
+        OpenItemKind::OpenQuestion,
+        OpenItemKind::RoutedRequest,
+        OpenItemKind::PullRequest,
+    ]
+    .into_iter()
+    .filter_map(|kind| {
+        let count = items.iter().filter(|item| item.kind == kind).count();
+        (count > 0).then(|| {
+            let plural = if count == 1 { "" } else { "s" };
+            format!("{count} {}{plural}", kind_label(kind))
+        })
+    })
+    .collect();
+    let about = if items.len() == limit {
+        "at least "
+    } else {
+        ""
+    };
+    let noun = if items.len() == 1 { "item" } else { "items" };
+    format!(
+        "Checking on {about}{} open {noun}: {}.",
+        items.len(),
+        counts.join(", ")
+    )
+}
+
+/// One open item as a global check's turn is shown it: its kind and id, how long it has been open
+/// and why, then what it is about. The reason and the summary are agent or remote text, so they
+/// are redacted before they are cut.
+pub(crate) fn open_item_line(item: &GlobalOpenItem, now: u64) -> String {
+    format!(
+        "- {} {}, open {}; reason: {}; about: {}",
+        kind_label(item.kind),
+        item.id,
+        age_text(now.saturating_sub(item.since_ms)),
+        cut(&redact(&item.reason), OPEN_REASON_BYTES),
+        cut(&redact(&item.summary), OPEN_SUMMARY_BYTES),
+    )
+}
+
+/// The words a turn reads an open item's kind as.
+fn kind_label(kind: OpenItemKind) -> &'static str {
+    match kind {
+        OpenItemKind::Task => "task",
+        OpenItemKind::PendingProposal => "proposal",
+        OpenItemKind::FailedProposal => "failed proposal",
+        OpenItemKind::OpenQuestion => "question",
+        OpenItemKind::RoutedRequest => "routed request",
+        OpenItemKind::PullRequest => "pull request",
+    }
+}
+
+/// An open item's age as a turn reads it: minutes under a day, then hours, then days.
+fn age_text(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    match minutes {
+        0 => "under a minute".to_owned(),
+        1..=59 => format!("{minutes} min"),
+        60..=1439 => format!("{} h", minutes / 60),
+        _ => format!("{} d", minutes / 1440),
+    }
 }
 
 #[cfg(test)]
