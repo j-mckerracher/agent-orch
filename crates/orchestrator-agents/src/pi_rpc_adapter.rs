@@ -26,6 +26,7 @@ use crate::contract::{
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::{input_summary, result_summary};
 use crate::usage::{pi_message_end_usage, UsageReport};
+use orchestrator_runtime::process_tree::RunMarker;
 
 /// Pi's RPC protocol facts verified by [`PiRpcAdapter::detect_protocol`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,6 +424,9 @@ fn terminal_outcome(
 impl AgentHandle for PiRpcHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

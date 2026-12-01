@@ -2,6 +2,8 @@ use crate::{Client, Server, ServerConfig};
 use std::fs;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -24,6 +26,34 @@ fn wait_for_ready(dir: &Path) {
         assert!(Instant::now() < deadline, "daemon IPC resources not ready");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn an_external_stop_flag_set_while_serving_ends_serve() {
+    let dir = TempDir::new().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let config = ServerConfig::new(dir.path().to_path_buf(), "test").with_stop_flag(stop.clone());
+    let (done, served) = mpsc::channel();
+    thread::spawn(move || done.send(Server::serve(config)).unwrap());
+    wait_for_ready(dir.path());
+    let mut client = Client::connect(dir.path()).unwrap();
+    assert_eq!(client.health().unwrap().package_version, "test");
+
+    stop.store(true, Ordering::SeqCst);
+
+    let result = served
+        .recv_timeout(Duration::from_secs(10))
+        .expect("serve returned after the stop flag was set");
+    assert!(result.is_ok());
+}
+
+#[test]
+fn a_stop_flag_already_set_makes_serve_return_at_once() {
+    let dir = TempDir::new().unwrap();
+    let config = ServerConfig::new(dir.path().to_path_buf(), "test")
+        .with_stop_flag(Arc::new(AtomicBool::new(true)));
+
+    assert!(Server::serve(config).is_ok());
 }
 
 #[test]

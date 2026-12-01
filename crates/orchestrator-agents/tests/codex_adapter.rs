@@ -308,6 +308,17 @@ fn oversized_stdout_and_stderr_lines_are_truncated_with_a_marker() {
     });
 }
 
+async fn wait_until_stopped(pid: u32) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while is_process_running(pid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "descendant {pid} survived the agent's exit"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[test]
 fn stream_lines_are_not_returned_after_exit_when_a_descendant_keeps_pipes_open() {
     with_runtime(async {
@@ -353,12 +364,9 @@ fn stream_lines_are_not_returned_after_exit_when_a_descendant_keeps_pipes_open()
                 cancelled: false
             }
         ));
-        assert!(
-            is_process_running(descendant),
-            "descendant should still be alive"
-        );
-        std::fs::write(&marker, "release").expect("release descendant");
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        // The supervisor stops a finished agent's descendants before it reports the exit, so the
+        // descendant cannot write to the pipes after the exit event.
+        wait_until_stopped(descendant).await;
         assert_eq!(sup.next_event().await, None);
     });
 }

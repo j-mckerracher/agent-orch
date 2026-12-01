@@ -212,6 +212,14 @@ impl Daemon {
         kill_tree(&mut self.child);
     }
 
+    /// Sends SIGTERM, the stop a service manager delivers.
+    #[cfg(unix)]
+    pub fn terminate(&mut self) {
+        // SAFETY: the pid is this test's own daemon child, still running, so the
+        // signal reaches that one process.
+        let _ = unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+    }
+
     pub fn wait_for_exit(&mut self) {
         let deadline = Instant::now() + STOP;
         while self.child.try_wait().unwrap().is_none() {

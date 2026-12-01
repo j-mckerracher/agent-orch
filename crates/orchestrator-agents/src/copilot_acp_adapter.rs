@@ -23,6 +23,7 @@ use crate::contract::{
     TurnOutcome,
 };
 use crate::usage::{copilot_prompt_usage, UsageReport};
+use orchestrator_runtime::process_tree::RunMarker;
 
 /// Starts Copilot in ACP mode. Stateless; each spawn owns its own child.
 #[derive(Debug, Default, Clone, Copy)]
@@ -365,6 +366,9 @@ impl CopilotAcpHandle {
 impl AgentHandle for CopilotAcpHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
+    }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
     }
 
     fn try_exited(&self) -> std::io::Result<bool> {

@@ -5,6 +5,7 @@
 //! process-tree cleanup. It reports process facts; it never interprets
 //! them as task success.
 pub mod command_line;
+pub mod process_tree;
 pub mod reconcile;
 pub mod supervisor;
 

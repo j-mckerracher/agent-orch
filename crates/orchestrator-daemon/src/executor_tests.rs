@@ -2557,6 +2557,17 @@ fn launch_event_and_task_record_report_the_level() {
 /// Leaves `task_id` Running with a Running session, as a daemon that died
 /// mid-run would. `identity` is the recorded agent process, if any.
 fn seed_interrupted_run(store: &SqliteStore, fixture: &Fixture, task_id: &str, pid: Option<u32>) {
+    seed_run_with_marker(store, fixture, task_id, pid.map(|pid| (pid, None)));
+}
+
+/// Seeds a task with one Running session. `process` is the session's PID and the run marker it
+/// carries, when it has a process at all.
+fn seed_run_with_marker(
+    store: &SqliteStore,
+    fixture: &Fixture,
+    task_id: &str,
+    process: Option<(u32, Option<&RunMarker>)>,
+) {
     create_task(store, fixture, &queued_contract(fixture, task_id));
     store.transition(task_id, TaskEvent::Admit).unwrap();
     let worktrees = fixture.data().join("worktrees");
@@ -2615,10 +2626,15 @@ fn seed_interrupted_run(store: &SqliteStore, fixture: &Fixture, task_id: &str, p
             },
         )
         .unwrap();
-    if let Some(pid) = pid {
+    if let Some((pid, marker)) = process {
         let identity = capture_process_identity(pid).unwrap();
         store
-            .record_session_identity(task_id, &session, &identity)
+            .record_session_identity_with_marker(
+                task_id,
+                &session,
+                &identity,
+                marker.map(RunMarker::as_str),
+            )
             .unwrap();
     }
     store
@@ -3418,6 +3434,50 @@ fn restart_reports_the_orphan_it_stopped_and_the_runs_it_interrupted() {
     executor.shutdown();
 }
 
+#[cfg(unix)]
+#[test]
+fn shutdown_ends_the_marked_processes_of_a_running_session() {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
+    fixture.register(&store);
+    let marker = RunMarker::new_unique();
+    let mut leader = Command::new("/bin/sh")
+        .args(["-c", "sleep 300 & wait"])
+        .env(RUN_MARKER_ENV, marker.as_str())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let leader_pid = leader.id();
+    seed_run_with_marker(
+        &store,
+        &fixture,
+        "running",
+        Some((leader_pid, Some(&marker))),
+    );
+    let config = fixture.config(&data, &succeeding_agent(&fixture));
+    // The gate stays closed, so recovery cannot stop the run before shutdown does.
+    let stop_gate = StopGate::default();
+    *stop_gate.write().unwrap() = true;
+    let executor = Executor::start_gated(
+        store.clone(),
+        config,
+        stop_gate,
+        Arc::default(),
+        SlotGate::default(),
+    )
+    .unwrap();
+
+    executor.shutdown();
+
+    wait_until("the leader to exit", || {
+        leader.try_wait().unwrap().is_some()
+    });
+    wait_until("the marked child to leave the leader's group", || {
+        !orchestrator_runtime::supervisor::process_group_alive(leader_pid)
+    });
+}
+
 #[test]
 fn restart_gate_refusal_is_reported_once_with_its_blocker() {
     let fixture = Fixture::new();
@@ -3731,8 +3791,10 @@ fn queue_snapshot_orders_the_queue_from_the_executors_fairness_cursor() {
     assert_eq!(result["queued"][0]["position"], 1);
     assert_eq!(result["queued"][0]["waiting_reason"], "global_cap");
     api.shutdown();
-    fs::write(&release, "go").unwrap();
-    wait_state(&api, "p1", "Succeeded");
+    // Shutdown stops the running agent, so its run is left Running for the next start's reconcile
+    // gate and is not settled as Succeeded.
+    let store = SqliteStore::new(&data.join("store.sqlite")).unwrap();
+    assert_eq!(store.get("p1").unwrap().state, TaskState::Running);
 }
 
 mod usage_paths {
@@ -3752,6 +3814,9 @@ mod usage_paths {
     impl AgentHandle for ScriptedHandle {
         fn pid(&self) -> u32 {
             0
+        }
+        fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+            None
         }
         fn try_exited(&self) -> std::io::Result<bool> {
             Ok(false)
@@ -5149,6 +5214,9 @@ mod steer_paths {
     impl AgentHandle for SteerHandle {
         fn pid(&self) -> u32 {
             0
+        }
+        fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+            None
         }
         fn try_exited(&self) -> std::io::Result<bool> {
             Ok(false)
