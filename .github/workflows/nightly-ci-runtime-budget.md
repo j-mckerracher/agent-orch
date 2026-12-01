@@ -88,8 +88,8 @@ Because GitHub Actions `schedule` runs in UTC and US Central shifts between CDT 
 ## Non-Negotiable Guardrails
 
 - Read `STRATEGY.md` first. Never weaken any verification gate, remove or skip tests or checks, drop required platforms, or edit `scripts/ci/macos-test-names.json` or `scripts/ci/windows-test-names.json`.
-- Speed up CI by eliminating real waste: parallelizing or sharding work, caching or reusing build artifacts, removing redundant work, reducing unnecessary setup overhead, and fixing genuinely slow tests (sleeps, polling loops, repeated fixture setup, oversized inputs, unparallelized runners).
-- Do not edit `.github/workflows/*.yml` directly in a PR unless workflow write permissions are configured (GitHub's default `GITHUB_TOKEN` rejects pushes touching `.github/workflows/`). When the bottleneck lives in `.github/workflows/*.yml`, open a `create_issue` with the exact timing data and a concrete patch/plan for a human to apply.
+- Speed up CI by eliminating real waste: parallelizing or sharding work, **splitting test sets or gate groups that take longer than 5 minutes into smaller parallel sets** (e.g., splitting `MACOS_JOBS` or `JOBS` in `scripts/ci/windows-jobs.mjs`, adding Vitest/Cargo test sharding, or partitioning large test binaries/suites while keeping every test running), caching or reusing build artifacts, removing redundant work, reducing unnecessary setup overhead, and fixing genuinely slow tests (sleeps, polling loops, repeated fixture setup, oversized inputs, unparallelized runners).
+- Do not edit `.github/workflows/*.yml` directly in a PR unless workflow write permissions are configured (GitHub's default `GITHUB_TOKEN` rejects pushes touching `.github/workflows/`). When splitting a test set requires adding or changing matrix/job definitions in `.github/workflows/*.yml`, open a `create_issue` with the exact timing data and the complete split plan/diff for a human to apply (or, when the workflow dynamically consumes a list such as `MACOS_JOBS` from `scripts/ci/windows-jobs.mjs`, split it directly in `scripts/ci/` and open a PR).
 - Check open PRs (`gh pr list --state open --search "head:perf/nightly-ci-"`) and open issues (`gh issue list --state open --search "[nightly-ci-budget]"`) before creating outputs so you do not duplicate an existing optimization PR or report.
 
 ## Workflow
@@ -107,7 +107,8 @@ For workflows exceeding 5 minutes:
 
 - Drill into the slowest critical-path job(s) and step(s) using `gh run view <run-id> --json jobs` and job logs.
 - Distinguish **code/script/test bottlenecks** (slow tests, serial runners in `scripts/ci/`, unsharded test batches, redundant builds, slow Vitest/Cargo config) from **workflow YAML bottlenecks** (`.github/workflows/*.yml` job topology, missing caches, runner sizing).
-- Pick one bounded, high-impact optimization slice per nightly run so the resulting PR stays focused and reviewable.
+- When a single test set, gate group, or shard exceeds 5 minutes and cannot be brought under 5 minutes by fixing slow tests alone, **split it into smaller parallel test sets** sized so each shard finishes well under 5 minutes (preserving every test, every prerequisite gate order, and the aggregator verdict).
+- Pick one bounded, high-impact optimization or test-split slice per nightly run so the resulting PR stays focused and reviewable.
 
 ### 3. Implement and Verify (When Fixable Inside Allowed Paths)
 
