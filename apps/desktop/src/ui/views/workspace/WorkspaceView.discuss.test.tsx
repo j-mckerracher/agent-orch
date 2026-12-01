@@ -58,10 +58,14 @@ function proposal(over: Partial<ActionProposalWire> = {}): ActionProposalWire {
   };
 }
 
-function liveDaemon(): FakeDaemon {
+function liveDaemon(proposals: ActionProposalWire[] = [proposal()]): FakeDaemon {
   const fake = populate(new FakeDaemon());
-  stubConversation(fake, "completed").proposals = [proposal()];
+  stubConversation(fake, "completed").proposals = proposals;
   return fake;
+}
+
+function cardOf(proposalId: string): HTMLElement {
+  return document.querySelector<HTMLElement>(`[data-proposal-id="${proposalId}"]`) as HTMLElement;
 }
 
 async function mount(route: Route, fake: FakeDaemon = liveDaemon()): Promise<Services> {
@@ -165,5 +169,18 @@ describe("Ask about this opens the chat at the proposal's card", () => {
 
     await waitFor(() => expect(card).toHaveClass("ws-action-card--flash"));
     await waitFor(() => expect(card).not.toHaveClass("ws-action-card--flash"), { timeout: 3_000 });
+  });
+
+  it("removes the previous card's flash when another proposal is asked about", async () => {
+    const services = await mount(
+      { name: "global", view: "workspace", proposalId: "proposal-1" },
+      liveDaemon([proposal(), proposal({ id: "proposal-2", index: 1 })]),
+    );
+    await waitFor(() => expect(cardOf("proposal-1")).toHaveClass("ws-action-card--flash"));
+
+    act(() => services.router.navigate({ name: "global", view: "workspace", proposalId: "proposal-2" }));
+
+    await waitFor(() => expect(cardOf("proposal-2")).toHaveClass("ws-action-card--flash"));
+    expect(cardOf("proposal-1")).not.toHaveClass("ws-action-card--flash");
   });
 });

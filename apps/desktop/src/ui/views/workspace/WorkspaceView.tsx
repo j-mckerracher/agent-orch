@@ -395,6 +395,18 @@ function proposalCardIn(root: HTMLElement | null, proposalId: string): HTMLEleme
   return Array.from(cards).find((card) => card.dataset.proposalId === proposalId) ?? null;
 }
 
+interface Flash {
+  card: HTMLElement;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Ends a flash now, so the card it marked never keeps the ring after its own timer is gone. */
+function endFlash(flash: Flash | null): void {
+  if (!flash) return;
+  clearTimeout(flash.timer);
+  flash.card.classList.remove(FLASH_CLASS);
+}
+
 function prefersReducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
@@ -461,9 +473,9 @@ function Conversation({
   // push another history entry).
   const conversationRef = useRef<HTMLElement>(null);
   const handledProposal = useRef<string | null>(null);
-  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const flash = useRef<Flash | null>(null);
   const [focusToken, setFocusToken] = useState<string | null>(null);
-  useEffect(() => () => clearTimeout(flashTimer.current), []);
+  useEffect(() => () => endFlash(flash.current), []);
   useEffect(() => {
     if (proposalId === undefined) {
       handledProposal.current = null;
@@ -475,9 +487,9 @@ function Conversation({
     const card = proposalCardIn(conversationRef.current, proposalId);
     if (card) {
       card.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      endFlash(flash.current);
       card.classList.add(FLASH_CLASS);
-      clearTimeout(flashTimer.current);
-      flashTimer.current = setTimeout(() => card.classList.remove(FLASH_CLASS), FLASH_MS);
+      flash.current = { card, timer: setTimeout(() => card.classList.remove(FLASH_CLASS), FLASH_MS) };
     }
     // A card outside the loaded window still hands focus to the box: the person asked to discuss this item.
     setFocusToken(proposalId);
