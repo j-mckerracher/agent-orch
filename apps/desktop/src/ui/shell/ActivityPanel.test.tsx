@@ -89,7 +89,8 @@ describe("fixture mode", () => {
   it("labels every placeholder group and shows the sample numbers", async () => {
     const { panel } = await mountPanel(null);
     await waitFor(() => expect(within(panel).getByTestId("activity-slots-value")).toHaveTextContent("20 of 24"));
-    expect(within(panel).getAllByTestId("badge-D11").length).toBeGreaterThanOrEqual(4);
+    // The card, Execution queue and Agent slots each carry one; Attention is a link and has no body to label.
+    expect(within(panel).getAllByTestId("badge-D11").length).toBeGreaterThanOrEqual(3);
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("—");
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent(/sample data is not counted/);
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("—");
