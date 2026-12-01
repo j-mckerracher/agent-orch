@@ -193,7 +193,7 @@ impl Relay {
         let (commands, queue) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("orchestrator-ipc-relay".into())
-            .spawn(move || run(stream, queue, on_event))
+            .spawn(move || run(stream, queue, WRITE_TIMEOUT, on_event))
             .map_err(|_| RelayError::Io)?;
         Ok((
             Self {
@@ -282,6 +282,7 @@ impl Outgoing {
 fn run(
     mut stream: Box<dyn IpcStream>,
     queue: Receiver<Command>,
+    write_timeout: Duration,
     mut on_event: impl FnMut(RelayEvent),
 ) {
     let mut frames = Reassembler::default();
@@ -336,7 +337,7 @@ fn run(
                 }
                 Poll::Closed(reason) => break 'serve reason,
             }
-            if !outgoing.is_empty() && progress.elapsed() >= WRITE_TIMEOUT {
+            if !outgoing.is_empty() && progress.elapsed() >= write_timeout {
                 break 'serve CloseReason::Io;
             }
         }
@@ -420,3 +421,7 @@ impl Reassembler {
 #[cfg(test)]
 #[path = "relay_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "relay_stream_tests.rs"]
+mod stream_tests;
