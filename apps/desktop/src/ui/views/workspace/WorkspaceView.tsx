@@ -250,6 +250,7 @@ export function WorkspaceView() {
       {/* Always mounted, so a result that appears is announced. It stays until the next coordinator action. */}
       <div role="status">{actionNote?.notice && <Notice tone="ok">{actionNote.notice}</Notice>}</div>
       <Conversation
+        key={option.key}
         option={option}
         options={options}
         workstreamNames={workstreamNames}
@@ -666,18 +667,28 @@ function Conversation({
   const permissionOnWire = live && !gate.can("chat_modes") && gate.can("permission_levels") ? DEFAULT_PERMISSION_LEVEL : undefined;
   const choiceOnWire = choice ?? undefined;
   // The daemon runs this conversation's automatic replies at the composer's selection, so it is told on load and on each
-  // change. Sent once the model catalog is in, since the picker only knows its choice then. A daemon without
-  // `conversations.set_composer` refuses it; the composer works the same, so the refusal is ignored.
+  // change. Sent once the model catalog is in and the picker is not blocked (a blocked picker reports `choice = null`,
+  // which must not overwrite a signed-out saved agent with the daemon default). Marked as sent only after the RPC
+  // succeeds so a transient failure retries on the next render/change; an unsupported-method refusal from an older
+  // daemon is ignored.
   const composerKey = JSON.stringify([choiceOnWire ?? null, permissionOnWire ?? null, modeOnWire ?? null]);
   const lastSentComposer = useRef<string | null>(null);
   useEffect(() => {
-    if (!live || modelCatalog.status !== "ok") return;
+    if (!live || modelCatalog.status !== "ok" || choiceBlocked !== null) return;
     const sent = `${option.key}\n${composerKey}`;
     if (lastSentComposer.current === sent) return;
-    lastSentComposer.current = sent;
-    surfaces.conversation.setComposer?.(target, choiceOnWire, permissionOnWire, modeOnWire)?.catch(() => undefined);
+    let cancelled = false;
+    surfaces.conversation
+      .setComposer?.(target, choiceOnWire, permissionOnWire, modeOnWire)
+      ?.then(() => {
+        if (!cancelled) lastSentComposer.current = sent;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
     // The wire values are the ones `composerKey` holds, so the effect re-runs when they change.
-  }, [live, option.key, composerKey, modelCatalog.status]);
+  }, [live, option.key, composerKey, modelCatalog.status, choiceBlocked]);
   // What the last reply ran in, from the daemon. A wake turn was not sent by the user, so it reports nothing (DPES-1105).
   const reportedMode = live && turn && turn.trigger !== "wake" ? (turn.mode ?? null) : null;
   const sentRecord = turn ? sentModes.current.get(turn.id) : undefined;

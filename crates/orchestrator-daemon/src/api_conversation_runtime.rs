@@ -1315,17 +1315,43 @@ impl ConversationService {
         evidence: Option<&Evidence>,
         route: WakeRoute,
     ) -> Result<BegunTurn, ConversationError> {
+        let (choice, mode) = self.wake_composer_selection(target).map_err(|_| {
+            ConversationError::InvalidInput("stored composer selection is unreadable")
+        })?;
+        self.start_wake_with(
+            target,
+            turn_id,
+            brief,
+            evidence,
+            route,
+            choice.as_ref(),
+            mode,
+        )
+    }
+
+    /// Starts a wake turn with an already-resolved and prepared `(choice, mode)` so a concurrent
+    /// dropdown change between `prepare` and launch cannot run a different selection.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_wake_with(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+        brief: &WakeBrief,
+        evidence: Option<&Evidence>,
+        route: WakeRoute,
+        choice: Option<&Choice>,
+        mode: ModeRequest,
+    ) -> Result<BegunTurn, ConversationError> {
         let text = brief.opening_text();
-        let (choice, mode) = self.wake_composer_selection(target);
         let routed = match route {
             WakeRoute::OneShot => false,
-            WakeRoute::Session => self.runtime.session_available(choice.as_ref()),
+            WakeRoute::Session => self.runtime.session_available(choice),
         };
         self.start_as(
             target,
             turn_id,
             &text,
-            choice.as_ref(),
+            choice,
             mode,
             true,
             Some(brief),
@@ -1335,21 +1361,29 @@ impl ConversationService {
     }
 
     /// The agent, model and effort, and the mode, a wake of `target` runs at: the conversation's
-    /// stored composer selection. Without one, the level of its newest user message runs with the
-    /// default agent. Without that too, Restricted, the level `conversations.send` defaults to.
+    /// stored composer selection. Only when no row is stored (`Ok(None)`) does it fall back to the
+    /// level of the newest user message, then Restricted. A store read or decode failure returns
+    /// `Err` rather than silently falling back to a potentially higher historical level.
     pub(crate) fn wake_composer_selection(
         &self,
         target: &ConversationTarget,
-    ) -> (Option<Choice>, ModeRequest) {
+    ) -> Result<(Option<Choice>, ModeRequest), String> {
         let store = &self.shared.store;
-        if let Ok(Some(row)) = store.composer_selection(target) {
-            let choice = row
-                .selection_json
-                .as_deref()
-                .map(serde_json::from_str::<Choice>)
-                .transpose();
-            if let (Ok(choice), Some(mode)) = (choice, decode_mode_request(&row.mode_json)) {
-                return (choice, mode);
+        match store.composer_selection(target) {
+            Ok(Some(row)) => {
+                let choice = row
+                    .selection_json
+                    .as_deref()
+                    .map(serde_json::from_str::<Choice>)
+                    .transpose()
+                    .map_err(|_| "stored composer agent selection could not be read".to_owned())?;
+                let mode = decode_mode_request(&row.mode_json)
+                    .ok_or_else(|| "stored composer mode could not be read".to_owned())?;
+                return Ok((choice, mode));
+            }
+            Ok(None) => {}
+            Err(_) => {
+                return Err("stored composer selection could not be read from the store".to_owned());
             }
         }
         let level = store
@@ -1364,10 +1398,10 @@ impl ConversationService {
                     .clone();
                 store.conversation_turn(&turn_id).ok()??.permission_level
             });
-        (
+        Ok((
             None,
             ModeRequest::Legacy(level.unwrap_or(PermissionLevel::Restricted)),
-        )
+        ))
     }
 
     /// Stores the composer selection of `target`: the agent, model and effort (`None` for the
@@ -1389,16 +1423,18 @@ impl ConversationService {
         Ok(())
     }
 
-    /// Why the selected agent cannot run a wake of `target`, or `None` when it can. The caller
-    /// settles the selection first (`prepare`), so an agent still being checked is not judged.
-    pub(crate) fn wake_selection_unavailable(&self, target: &ConversationTarget) -> Option<String> {
+    /// Why the prepared `(choice, mode)` cannot run a wake turn, or `None` when it can.
+    pub(crate) fn selection_unavailable(
+        &self,
+        choice: Option<&Choice>,
+        mode: &ModeRequest,
+    ) -> Option<String> {
         const MISSING: &str = "the selected agent is not available. Install or sign in to it, or \
             choose another agent for this conversation.";
-        let (choice, mode) = self.wake_composer_selection(target);
-        if self.runtime.identity(choice.as_ref()).name == UNAVAILABLE_RUNTIME_NAME {
+        if self.runtime.identity(choice).name == UNAVAILABLE_RUNTIME_NAME {
             return Some(MISSING.to_owned());
         }
-        match self.runtime.permission(choice.as_ref(), &mode) {
+        match self.runtime.permission(choice, mode) {
             Ok(Some(_)) => None,
             Ok(None) => Some(MISSING.to_owned()),
             Err(failure) => Some(format!(
@@ -1406,6 +1442,11 @@ impl ConversationService {
                 failure.code()
             )),
         }
+    }
+
+    /// The runtime name that would answer a turn for `choice`.
+    pub(crate) fn runtime_name(&self, choice: Option<&Choice>) -> String {
+        self.runtime.identity(choice).name
     }
 
     /// Starts the turn of a user's relay of a scout report (DPES-1105 phase 4a): Restricted
@@ -1902,12 +1943,6 @@ impl ConversationService {
             mode,
             queued.actions,
         );
-    }
-
-    /// The identity the default agent reports, which wake turns record. It is `unavailable`
-    /// until `prepare` has settled the default.
-    pub(crate) fn default_identity(&self) -> RuntimeIdentity {
-        self.runtime.identity(None)
     }
 }
 

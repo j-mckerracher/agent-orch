@@ -260,6 +260,11 @@ struct State {
     /// Quiet tasks whose worktree read failed at their last check; the next tick reads again
     /// instead of waiting out an interval.
     unread_worktrees: BTreeSet<String>,
+    /// Scopes whose current unavailable-agent episode has already posted a visible notice,
+    /// keyed by scope -> episode counter; cleared when the scope's agent becomes usable again.
+    unavailable_announced: HashMap<String, u64>,
+    /// Per-scope episode counter incremented each time a scope transitions back to usable.
+    unavailable_episode: HashMap<String, u64>,
 }
 
 /// What one pass did.
@@ -1279,10 +1284,6 @@ impl WakeService {
         if matches!(self.load.start_gate(Instant::now()), StartGate::Closed(_)) {
             return Ok(());
         }
-        // Repeated failures of the default agent hold the pending records; see `agent_pause`.
-        if let Some(pause) = self.agent_pause(now)? {
-            self.hold_for_agent(&pause, now)?;
-        }
         let pending: HashMap<String, WakeRecord> = self
             .store
             .pending_wake_records()
@@ -1308,11 +1309,13 @@ impl WakeService {
                 Ok(None) => {}
                 Ok(Some(_)) | Err(_) => continue,
             }
-            // A scope's agent is settled before its records are claimed. Until it is, the records
-            // wait with their windows still due.
-            let (choice, _) = self.conversations.wake_composer_selection(&target);
-            if self.conversations.prepare(choice.as_ref()).is_err() {
-                continue;
+            // Resolve and prepare the scope's composer selection once and carry it through
+            // availability checks, failure-pause checks, and turn launch.
+            let resolved = self.conversations.wake_composer_selection(&target);
+            if let Ok((choice, _)) = &resolved {
+                if self.conversations.prepare(choice.as_ref()).is_err() {
+                    continue;
+                }
             }
             let ids = self.state().debounce.take(&scope);
             let queued: Vec<&WakeRecord> = ids.iter().filter_map(|id| pending.get(id)).collect();
@@ -1378,26 +1381,36 @@ impl WakeService {
                     self.or_offer(self.skip(&ids, skip_reason(reason)), &scope, &ids, now)?;
                 continue;
             }
-            // The conversation's selected agent cannot run the turn. Its records are skipped with a
-            // notice that says so, and no turn runs at another agent or level.
-            if let Some(reason) = self.conversations.wake_selection_unavailable(&target) {
-                let notice = NewWakeRecord {
-                    scope: scope.clone(),
-                    kind: WakeKind::AgentFailing,
-                    subject: "agent".to_owned(),
-                    dedupe_key: format!("agent_unavailable:{}", first.id),
-                    notice: format!("Skipped automatic check: {reason}"),
-                    needs_model: false,
-                    stalled_task_id: None,
-                    task_id: None,
-                };
-                self.or_offer(self.record(&settings, &[notice], now), &scope, &ids, now)?;
-                report.skipped += self.or_offer(
-                    self.skip(&ids, SkipReason::AgentUnavailable),
-                    &scope,
-                    &ids,
-                    now,
-                )?;
+            // The conversation's selected agent cannot run the turn (or its stored selection is
+            // unreadable). Skip with a coalesced visible notice; never run at another level.
+            let (choice, mode) = match resolved {
+                Ok((choice, mode)) => match self
+                    .conversations
+                    .selection_unavailable(choice.as_ref(), &mode)
+                {
+                    Some(reason) => {
+                        self.skip_unavailable(&settings, &scope, &ids, &reason, now, report)?;
+                        continue;
+                    }
+                    None => (choice, mode),
+                },
+                Err(reason) => {
+                    self.skip_unavailable(&settings, &scope, &ids, &reason, now, report)?;
+                    continue;
+                }
+            };
+            // The selected agent is usable: end any prior unavailability episode so a future
+            // outage posts a fresh notice.
+            {
+                let mut state = self.state();
+                if state.unavailable_announced.remove(&scope).is_some() {
+                    *state.unavailable_episode.entry(scope.clone()).or_insert(0) += 1;
+                }
+            }
+            // Repeated failures of this scope's selected runtime hold this scope's pending records.
+            let runtime = self.conversations.runtime_name(choice.as_ref());
+            if let Some(pause) = self.agent_pause_for(&runtime, now)? {
+                self.hold_scope_for_agent(&settings, &scope, &ids, &pause, now, report)?;
                 continue;
             }
             // The turn's evidence is the slot holder's: its report or its note, read when it took
@@ -1443,10 +1456,15 @@ impl WakeService {
                     matches!(record.kind, WakeKind::WorkCheck | WakeKind::DaemonStart)
                 }),
             };
-            match self
-                .conversations
-                .start_wake(&target, &turn_id, &brief, evidence.as_ref(), route)
-            {
+            match self.conversations.start_wake_with(
+                &target,
+                &turn_id,
+                &brief,
+                evidence.as_ref(),
+                route,
+                choice.as_ref(),
+                mode,
+            ) {
                 Ok(_) => {
                     report.started += 1;
                     self.state().agent_pause_lifted = false;
@@ -1470,18 +1488,15 @@ impl WakeService {
         Ok(())
     }
 
-    /// The pause that holds wake turns: the default agent failed `WAKE_FAIL_PAUSE_AFTER` wake
-    /// turns in a row, and the newest one started less than `WAKE_FAIL_PAUSE_SECS` ago. The
-    /// count and the newest failure come from the store, and the age uses this pass's clock.
-    /// `None` when wake turns may run.
-    fn agent_pause(&self, now: u64) -> Result<Option<AgentPause>, String> {
+    /// The pause that holds wake turns for `runtime`: that agent failed `WAKE_FAIL_PAUSE_AFTER`
+    /// wake turns in a row, and the newest one started less than `WAKE_FAIL_PAUSE_SECS` ago.
+    fn agent_pause_for(&self, runtime: &str, now: u64) -> Result<Option<AgentPause>, String> {
         if self.state().agent_pause_lifted {
             return Ok(None);
         }
-        let runtime = self.conversations.default_identity().name;
         let (count, newest) = self
             .store
-            .consecutive_failed_wake_turns(&runtime)
+            .consecutive_failed_wake_turns(runtime)
             .map_err(|_| "cannot read wake failures".to_owned())?;
         let Some(newest) = newest else {
             return Ok(None);
@@ -1493,17 +1508,66 @@ impl WakeService {
             return Ok(None);
         }
         Ok(Some(AgentPause {
-            runtime,
+            runtime: runtime.to_owned(),
             count,
             code: newest.error_code,
             turn_id: newest.turn_id,
         }))
     }
 
-    /// Logs a pause once per failure, then skips every pending record and writes one notice in
-    /// each scope they came from. The notice is keyed on the failure, so it is written once.
-    /// It is written before the skip, so a failed skip leaves the records pending with a notice.
-    fn hold_for_agent(&self, pause: &AgentPause, now: u64) -> Result<(), String> {
+    /// Skips a batch whose selected agent is unavailable, coalescing the visible notice to once
+    /// per unavailability episode for `scope`.
+    fn skip_unavailable(
+        &self,
+        settings: &OrchestratorSettings,
+        scope: &str,
+        ids: &[String],
+        reason: &str,
+        now: u64,
+        report: &mut TickReport,
+    ) -> Result<(), String> {
+        let episode = {
+            let mut state = self.state();
+            let ep = *state.unavailable_episode.get(scope).unwrap_or(&0);
+            if state.unavailable_announced.get(scope) == Some(&ep) {
+                None
+            } else {
+                state.unavailable_announced.insert(scope.to_owned(), ep);
+                Some(ep)
+            }
+        };
+        if let Some(ep) = episode {
+            let notice = NewWakeRecord {
+                scope: scope.to_owned(),
+                kind: WakeKind::AgentFailing,
+                subject: "agent".to_owned(),
+                dedupe_key: format!("agent_unavailable:{ep}"),
+                notice: format!("Skipped automatic check: {reason}"),
+                needs_model: false,
+                stalled_task_id: None,
+                task_id: None,
+            };
+            self.or_offer(self.record(settings, &[notice], now), scope, ids, now)?;
+        }
+        report.skipped += self.or_offer(
+            self.skip(ids, SkipReason::AgentUnavailable),
+            scope,
+            ids,
+            now,
+        )?;
+        Ok(())
+    }
+
+    /// Logs a pause once per failure, writes one notice for `scope`, and skips `ids`.
+    fn hold_scope_for_agent(
+        &self,
+        settings: &OrchestratorSettings,
+        scope: &str,
+        ids: &[String],
+        pause: &AgentPause,
+        now: u64,
+        report: &mut TickReport,
+    ) -> Result<(), String> {
         let announce = {
             let mut state = self.state();
             let fresh = state.agent_pause_announced.as_deref() != Some(pause.turn_id.as_str());
@@ -1522,31 +1586,19 @@ impl WakeService {
                 ],
             );
         }
-        let pending = self
-            .store
-            .pending_wake_records()
-            .map_err(|_| "cannot read wake records".to_owned())?;
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let ids: Vec<String> = pending.iter().map(|record| record.id.clone()).collect();
-        let scopes: BTreeSet<String> = pending.into_iter().map(|record| record.scope).collect();
-        let settings = self.settings()?;
-        let notices: Vec<NewWakeRecord> = scopes
-            .into_iter()
-            .map(|scope| NewWakeRecord {
-                scope,
-                kind: WakeKind::AgentFailing,
-                subject: "agent".to_owned(),
-                dedupe_key: format!("agent_failing:{}:{}", pause.runtime, pause.turn_id),
-                notice: pause_notice(pause),
-                needs_model: false,
-                stalled_task_id: None,
-                task_id: None,
-            })
-            .collect();
-        self.record(&settings, &notices, now)?;
-        self.skip(&ids, SkipReason::AgentFailing)?;
+        let notice = NewWakeRecord {
+            scope: scope.to_owned(),
+            kind: WakeKind::AgentFailing,
+            subject: "agent".to_owned(),
+            dedupe_key: format!("agent_failing:{}:{}", pause.runtime, pause.turn_id),
+            notice: pause_notice(pause),
+            needs_model: false,
+            stalled_task_id: None,
+            task_id: None,
+        };
+        self.or_offer(self.record(settings, &[notice], now), scope, ids, now)?;
+        report.skipped +=
+            self.or_offer(self.skip(ids, SkipReason::AgentFailing), scope, ids, now)?;
         Ok(())
     }
 
