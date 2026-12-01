@@ -934,6 +934,10 @@ function Conversation({
           globalUnseen={monitoring.supported ? unseenFor(monitoring.state, GLOBAL_TARGET) : 0}
         />
         {!live && <Badge tone="placeholder">PLACEHOLDER DATA (D10)</Badge>}
+        {/* Outside ConversationActions: its children sit in a menu that stays hidden until opened. */}
+        {target.kind === "project" && live && (
+          <NavLink to={{ name: "defaults", projectId: target.projectId }}>Project settings</NavLink>
+        )}
         <ConversationActions
           option={option}
           live={live}
@@ -948,11 +952,6 @@ function Conversation({
           }
         >
           <p className="ws-scope">{option.scope}</p>
-          {target.kind === "project" && live && (
-            <p className="ws-scope">
-              <NavLink to={{ name: "defaults", projectId: target.projectId }}>Project settings</NavLink>
-            </p>
-          )}
           {target.kind !== "project" && (
             <MonitoringChip
               model={monitoring}
