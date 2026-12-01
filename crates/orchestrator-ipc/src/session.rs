@@ -517,6 +517,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "agents.catalog"
         | "agents.validate_selection"
         | "agents.check_copilot_sign_in"
+        | "agents.check_sign_in"
+        | "agents.login"
         | "agents.harness_check"
         | "agents.harness_check_status"
         | "agents.pstack_status"

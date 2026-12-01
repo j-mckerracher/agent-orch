@@ -188,6 +188,16 @@ impl AgentAdapter for OmpAdapter {
     }
 }
 
+/// An OAuth login's first step: the page to open, or OMP's answer when no page is needed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoginProgress {
+    Open {
+        url: String,
+        instructions: Option<String>,
+    },
+    Done(OmpRpcResponse),
+}
+
 /// Live OMP RPC v2 child handle.
 pub struct OmpHandle {
     supervisor: ChildSupervisor,
@@ -196,6 +206,9 @@ pub struct OmpHandle {
     reassembler: ChunkReassembler,
     queued_events: VecDeque<AgentEvent>,
     queued_host_tools: VecDeque<HostToolCall>,
+    /// URLs from `open_url` requests; kept only once `start_login` has run on this handle.
+    open_urls: VecDeque<(String, Option<String>)>,
+    login_started: bool,
     pending_approvals: HashMap<Uuid, String>,
     usage: Vec<UsageReport>,
     last_message: String,
@@ -222,6 +235,8 @@ impl OmpHandle {
             reassembler: ChunkReassembler::new(),
             queued_events: VecDeque::new(),
             queued_host_tools: VecDeque::new(),
+            open_urls: VecDeque::new(),
+            login_started: false,
             pending_approvals: HashMap::new(),
             usage: Vec::new(),
             last_message: String::new(),
@@ -354,6 +369,23 @@ impl OmpHandle {
         self.wait_for_response(&id).await
     }
 
+    /// Starts an OAuth login for `provider_id` and returns at its first step: the page to open,
+    /// or OMP's answer when it needs no page. Pass the id to `wait_for_response` for the rest.
+    pub async fn start_login(&mut self, provider_id: &str) -> Result<(String, LoginProgress)> {
+        self.login_started = true;
+        let id = self.alloc_id("cmd");
+        let command = json!({ "id": id, "type": "login", "providerId": provider_id });
+        self.stdin.write_line(&command.to_string()).await?;
+        loop {
+            if let Some((url, instructions)) = self.open_urls.pop_front() {
+                return Ok((id, LoginProgress::Open { url, instructions }));
+            }
+            if let Some(response) = self.next_response(&id).await? {
+                return Ok((id, LoginProgress::Done(response)));
+            }
+        }
+    }
+
     /// Request `get_session_stats` and record cumulative usage if present.
     pub async fn fetch_session_stats(&mut self) -> Result<Option<UsageReport>> {
         let resp = self
@@ -398,34 +430,40 @@ impl OmpHandle {
         Ok(())
     }
 
-    async fn wait_for_response(&mut self, expected_id: &str) -> Result<OmpRpcResponse> {
+    /// Waits for the response to command `expected_id`, handling every other frame on the way.
+    pub async fn wait_for_response(&mut self, expected_id: &str) -> Result<OmpRpcResponse> {
         loop {
-            match self.supervisor.next_event().await {
-                Some(SupervisionEvent::StdoutLine(line)) => {
-                    if let Some(resp) = self.handle_stdout_line(&line).await? {
-                        if resp.id == expected_id {
-                            return Ok(resp);
-                        }
-                    }
-                }
-                Some(SupervisionEvent::StderrLine(text)) => {
-                    self.queued_events.push_back(AgentEvent::StderrLine {
-                        text: StderrText(text),
-                    });
-                }
-                Some(SupervisionEvent::Exited { code, .. }) => {
-                    self.exited = true;
-                    self.exit_code = code;
-                    return Err(AgentError::Protocol(format!(
-                        "OMP exited before answering request {expected_id}"
-                    )));
-                }
-                None => {
-                    self.exited = true;
-                    return Err(AgentError::Protocol(format!(
-                        "OMP stream closed before answering request {expected_id}"
-                    )));
-                }
+            if let Some(response) = self.next_response(expected_id).await? {
+                return Ok(response);
+            }
+        }
+    }
+
+    /// Reads one child event; returns the response to `expected_id` when this event carried it.
+    async fn next_response(&mut self, expected_id: &str) -> Result<Option<OmpRpcResponse>> {
+        match self.supervisor.next_event().await {
+            Some(SupervisionEvent::StdoutLine(line)) => {
+                let response = self.handle_stdout_line(&line).await?;
+                Ok(response.filter(|resp| resp.id == expected_id))
+            }
+            Some(SupervisionEvent::StderrLine(text)) => {
+                self.queued_events.push_back(AgentEvent::StderrLine {
+                    text: StderrText(text),
+                });
+                Ok(None)
+            }
+            Some(SupervisionEvent::Exited { code, .. }) => {
+                self.exited = true;
+                self.exit_code = code;
+                Err(AgentError::Protocol(format!(
+                    "OMP exited before answering request {expected_id}"
+                )))
+            }
+            None => {
+                self.exited = true;
+                Err(AgentError::Protocol(format!(
+                    "OMP stream closed before answering request {expected_id}"
+                )))
             }
         }
     }
@@ -505,7 +543,25 @@ impl OmpHandle {
     }
 
     async fn handle_extension_ui_request(&mut self, req: ExtensionUiRequest) -> Result<()> {
+        if req.method == "open_url" {
+            // Only an https page reaches the user, and only a login reads these. OMP's `launchUrl`
+            // is its own http://localhost launcher, so the https `url` is the one shown.
+            let url = ["url", "launchUrl"]
+                .into_iter()
+                .filter_map(|key| req.raw.get(key).and_then(Value::as_str))
+                .find(|url| url.starts_with("https://"));
+            if let Some(url) = url.filter(|_| self.login_started) {
+                let instructions = req.raw.get("instructions").and_then(Value::as_str);
+                self.open_urls.push_back((url.to_owned(), instructions.map(str::to_owned)));
+            }
+            return Ok(());
+        }
         if !req.is_dialog() {
+            return Ok(());
+        }
+        // A login's "paste the code" prompt stays open: OMP re-asks at once when it is cancelled,
+        // and the browser callback finishes the login while it waits.
+        if self.login_started {
             return Ok(());
         }
         if self.mode == OmpMode::Rpc || req.method != "confirm" {

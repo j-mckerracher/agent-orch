@@ -1148,9 +1148,12 @@ export class DaemonApi {
     return this.session.request("agents.check_sign_in", provider ? { provider } : {});
   }
 
-  /** DPES-1234. Start OMP interactive provider login flow; OMP stores credentials in its agent.db. */
+  /**
+   * DPES-1234. Start OMP interactive provider login flow; OMP stores credentials in its agent.db. The daemon waits up
+   * to 60 s for OMP to open the sign-in page, so this call waits a little longer than that.
+   */
   agentsLogin(provider: string): Promise<LoginResponse> {
-    return this.session.request("agents.login", { provider });
+    return this.session.request("agents.login", { provider }, 65_000);
   }
 
   /** DPES-696. Starts one harness check in the background; spends agent usage, so call it only on a user press. */

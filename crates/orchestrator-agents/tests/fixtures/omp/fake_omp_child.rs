@@ -3,6 +3,8 @@
 //! Emits `ready`, answers `negotiate_protocol` and `get_state` automatically,
 //! logs every stdin line to `stdin.log`, and plays `turns.txt` blocks on each
 //! `prompt` command. When `silent` file exists, exits immediately before `ready`.
+//! `login` answers like OMP 19.4: an `open_url` request, a "paste the code" `input` prompt, then
+//! a successful response.
 
 use std::io::{self, BufRead, Write};
 
@@ -73,6 +75,26 @@ fn main() {
                     }
                     stdout.flush().unwrap();
                 }
+            }
+            "login" => {
+                // OMP's frames for an OAuth login: the page to open, a manual-code prompt that races
+                // the browser callback, then the answer once the browser step ends.
+                writeln!(
+                    stdout,
+                    r#"{{"type":"extension_ui_request","id":"ui-login-url","method":"open_url","url":"https://auth.example.test/authorize","launchUrl":"http://localhost:1455/launch","instructions":"Finish sign-in in your browser."}}"#
+                )
+                .unwrap();
+                writeln!(
+                    stdout,
+                    r#"{{"type":"extension_ui_request","id":"ui-login-code","method":"input","title":"Paste the authorization code (or full redirect URL):"}}"#
+                )
+                .unwrap();
+                writeln!(
+                    stdout,
+                    r#"{{"type":"response","id":"{req_id}","command":"login","success":true,"data":{{"providerId":"anthropic"}}}}"#
+                )
+                .unwrap();
+                stdout.flush().unwrap();
             }
             "extension_ui_response" => {}
             _ => {}

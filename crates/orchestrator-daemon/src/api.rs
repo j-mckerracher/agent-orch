@@ -6,11 +6,16 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::cli_compat::Executable;
+use orchestrator_agents::omp::{
+    LoginFlowState, LoginProgress, LoginResponse, OmpHandle, OmpRpcResponse,
+};
 use orchestrator_agents::{
     AgentAdapter, AgentCapabilities, COPILOT_AGENT, ClaudeCodeAdapter, CodexAdapter,
     CopilotAdapter, OMP_AGENT, SignInRecord,
@@ -128,6 +133,8 @@ pub(crate) struct DaemonApi {
     conversations: conversation_runtime::ConversationService,
     /// Short-lived reuse of definitive agent catalog reads (see `api_models`).
     catalog_cache: Arc<models::CatalogCache>,
+    /// Provider sign-ins in flight; each outlives its request (see `OmpLogins`).
+    omp_logins: OmpLogins,
     /// The wake scheduler (DPES-1105 phase 3). Absent without an executor, as in tests that
     /// build their own with a manual clock.
     wake: Option<Arc<wake::WakeService>>,
@@ -469,6 +476,7 @@ impl DaemonApi {
             local_usage: usage_local::start_local_usage(data_dir),
             conversations,
             catalog_cache,
+            omp_logins: Arc::default(),
             wake: None,
             stalls: Arc::new(wake::StallBoard::default()),
             grant_matcher: Mutex::new(None),
@@ -823,6 +831,7 @@ impl RpcHandler for DaemonApi {
         };
         let busy = active > 0
             || self.conversations.has_active_turns()
+            || !lock_omp_logins(&self.omp_logins).is_empty()
             || self
                 .executor
                 .as_ref()
@@ -1827,7 +1836,9 @@ impl DaemonApi {
             .map_err(|_| RpcError::Internal)
     }
 
-    /// DPES-1234: Start an OMP RPC `login` flow for a provider. OMP stores credentials in its own agent.db.
+    /// DPES-1234: Starts an OMP RPC `login` for a provider and answers with its first step. The
+    /// browser step can outlast this request, so the flow runs on its own thread (`run_omp_login`).
+    /// OMP stores the credentials in its own agent.db.
     fn omp_login(&self, params: Value) -> Result<Value, RpcError> {
         let provider = params
             .as_object()
@@ -1836,66 +1847,63 @@ impl DaemonApi {
             .filter(|s| !s.is_empty())
             .ok_or(RpcError::InvalidParams)?
             .to_owned();
-        let program = self
+        let Some(program) = self
             .config
             .omp_program
             .clone()
             .or_else(|| orchestrator_agents::omp::locate_omp().map(|r| r.program))
-            .ok_or(RpcError::Internal)?;
+        else {
+            let detail = "OMP is not installed, so the sign-in cannot start.";
+            return omp_login_answer(login_failure(&provider, detail));
+        };
+        let (answer, first) = mpsc::channel();
+        {
+            let mut logins = lock_omp_logins(&self.omp_logins);
+            match logins.get(&provider).cloned() {
+                Some(Some(pending)) => return omp_login_answer(pending),
+                Some(None) => {
+                    return omp_login_answer(LoginResponse {
+                        provider: provider.clone(),
+                        state: LoginFlowState::Pending,
+                        verification_url: None,
+                        user_code: None,
+                        detail: Some("OMP is already starting this sign-in.".to_owned()),
+                    });
+                }
+                None => {
+                    logins.insert(provider.clone(), None);
+                }
+            }
+        }
+        let logins = Arc::clone(&self.omp_logins);
+        let catalog = Arc::clone(&self.catalog_cache);
         let cwd = self.config.data_dir.clone();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| RpcError::Internal)?;
-        use orchestrator_agents::AgentHandle;
-        let response = runtime.block_on(async move {
-            let adapter = orchestrator_agents::OmpAdapter::with_program(program.clone());
-            let mut handle = adapter
-                .spawn_omp(
-                    orchestrator_agents::AgentLaunchRequest {
-                        program,
-                        args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
-                        working_dir: cwd,
-                        git_guard: orchestrator_runtime::GitGuard::None,
-                    },
-                    orchestrator_agents::OmpMode::RpcUi,
-                )
-                .await
-                .map_err(|_| RpcError::Internal)?;
-            let resp = handle
-                .send_command(json!({ "type": "login", "provider": provider }))
-                .await
-                .map_err(|_| RpcError::Internal)?;
-            let _ = handle.cancel().await;
-            let _ = handle.wait().await;
-            let data = resp.data.unwrap_or(Value::Null);
-            let verification_url = data
-                .get("verificationUrl")
-                .or_else(|| data.get("url"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let user_code = data
-                .get("userCode")
-                .or_else(|| data.get("code"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let state = if !resp.success {
-                orchestrator_agents::omp::LoginFlowState::Failed
-            } else if verification_url.is_some() || user_code.is_some() {
-                orchestrator_agents::omp::LoginFlowState::Pending
-            } else {
-                orchestrator_agents::omp::LoginFlowState::Authenticated
-            };
-            Ok::<_, RpcError>(orchestrator_agents::omp::LoginResponse {
-                provider,
-                state,
-                verification_url,
-                user_code,
-                detail: resp.error,
-            })
-        })?;
-        self.catalog_cache.forget(OMP_AGENT);
-        serde_json::to_value(response).map_err(|_| RpcError::Internal)
+        let worker_provider = provider.clone();
+        let spawned = std::thread::Builder::new()
+            .name("omp-login".to_owned())
+            .spawn(move || {
+                let flow = catch_unwind(AssertUnwindSafe(|| {
+                    run_omp_login(program, cwd, &worker_provider, &logins, &catalog, &answer)
+                }));
+                if flow.is_err() {
+                    lock_omp_logins(&logins).remove(&worker_provider);
+                }
+            });
+        if let Err(error) = spawned {
+            lock_omp_logins(&self.omp_logins).remove(&provider);
+            let detail = format!("could not start the sign-in: {error}");
+            return omp_login_answer(login_failure(&provider, detail));
+        }
+        let response = match first.recv_timeout(OMP_LOGIN_START_TIMEOUT) {
+            Ok(response) => response,
+            Err(RecvTimeoutError::Timeout) => {
+                login_failure(&provider, "OMP did not open the sign-in in time.")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                login_failure(&provider, "The sign-in stopped before OMP answered.")
+            }
+        };
+        omp_login_answer(response)
     }
 
     /// Refuses an objective the operating system could not pass to the agent CLI. The refusal
@@ -2048,6 +2056,158 @@ impl DaemonApi {
         let record = self.store.get(&params.task_id).map_err(map_store_error)?;
         self.task_json(&record)
     }
+}
+
+/// Sign-ins in flight, by provider. `None` while OMP starts the flow, so a second request cannot
+/// start a second OMP on the same OAuth callback. `Some` holds the response the user must finish.
+type OmpLogins = Arc<Mutex<HashMap<String, Option<LoginResponse>>>>;
+
+/// How long `agents.login` waits for OMP to open a sign-in page, or to finish without one.
+const OMP_LOGIN_START_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a browser sign-in may wait for the user before its OMP child is stopped.
+const OMP_LOGIN_FLOW_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn lock_omp_logins(logins: &OmpLogins) -> MutexGuard<'_, HashMap<String, Option<LoginResponse>>> {
+    logins.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn omp_login_answer(response: LoginResponse) -> Result<Value, RpcError> {
+    serde_json::to_value(response).map_err(|_| RpcError::Internal)
+}
+
+/// A sign-in that failed. `detail` is the sentence the user sees.
+fn login_failure(provider: &str, detail: impl Into<String>) -> LoginResponse {
+    LoginResponse {
+        provider: provider.to_owned(),
+        state: LoginFlowState::Failed,
+        verification_url: None,
+        user_code: None,
+        detail: Some(detail.into()),
+    }
+}
+
+/// The answer for a sign-in that OMP finished without a browser step.
+fn login_finished(provider: &str, response: OmpRpcResponse) -> LoginResponse {
+    let (state, detail) = if response.success {
+        (LoginFlowState::Authenticated, None)
+    } else {
+        let detail = response
+            .error
+            .unwrap_or_else(|| "OMP reported that the sign-in failed.".to_owned());
+        (LoginFlowState::Failed, Some(detail))
+    };
+    LoginResponse {
+        provider: provider.to_owned(),
+        state,
+        verification_url: None,
+        user_code: None,
+        detail,
+    }
+}
+
+/// Frees the provider's slot, then answers. Freeing first means a request sent on the answer starts
+/// a new flow instead of meeting this one.
+fn answer_login(
+    logins: &OmpLogins,
+    provider: &str,
+    answer: &mpsc::Sender<LoginResponse>,
+    response: LoginResponse,
+) {
+    lock_omp_logins(logins).remove(provider);
+    let _ = answer.send(response);
+}
+
+/// Starts OMP for one sign-in and asks it for the first step. The error is what the user sees.
+async fn start_omp_login(
+    program: PathBuf,
+    cwd: PathBuf,
+    provider: &str,
+) -> Result<(OmpHandle, String, LoginProgress), String> {
+    let adapter = orchestrator_agents::OmpAdapter::with_program(program.clone());
+    let launch = orchestrator_agents::AgentLaunchRequest {
+        program,
+        args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
+        working_dir: cwd,
+        git_guard: orchestrator_runtime::GitGuard::None,
+    };
+    let mut handle = adapter
+        .spawn_omp(launch, orchestrator_agents::OmpMode::RpcUi)
+        .await
+        .map_err(|error| format!("OMP could not start the sign-in: {error}"))?;
+    let (id, progress) = handle
+        .start_login(provider)
+        .await
+        .map_err(|error| format!("OMP could not start the sign-in: {error}"))?;
+    Ok((handle, id, progress))
+}
+
+/// One sign-in, on the thread `omp_login` starts. It answers the request with the first step; for a
+/// browser step it keeps the OMP child running until the user finishes or the flow times out.
+fn run_omp_login(
+    program: PathBuf,
+    cwd: PathBuf,
+    provider: &str,
+    logins: &OmpLogins,
+    catalog: &models::CatalogCache,
+    answer: &mpsc::Sender<LoginResponse>,
+) {
+    use orchestrator_agents::AgentHandle;
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let detail = format!("could not start the sign-in: {error}");
+            return answer_login(logins, provider, answer, login_failure(provider, detail));
+        }
+    };
+    runtime.block_on(async {
+        let started = tokio::time::timeout(
+            OMP_LOGIN_START_TIMEOUT,
+            start_omp_login(program, cwd, provider),
+        )
+        .await;
+        let (mut handle, id, progress) = match started {
+            Ok(Ok(started)) => started,
+            Ok(Err(detail)) => {
+                return answer_login(logins, provider, answer, login_failure(provider, detail));
+            }
+            Err(_) => {
+                let detail = "OMP did not open the sign-in in time.";
+                return answer_login(logins, provider, answer, login_failure(provider, detail));
+            }
+        };
+        match progress {
+            LoginProgress::Done(response) => {
+                catalog.forget(OMP_AGENT);
+                answer_login(logins, provider, answer, login_finished(provider, response));
+                let _ = handle.cancel().await;
+                let _ = handle.wait().await;
+            }
+            LoginProgress::Open { url, instructions } => {
+                let pending = LoginResponse {
+                    provider: provider.to_owned(),
+                    state: LoginFlowState::Pending,
+                    verification_url: Some(url),
+                    user_code: None,
+                    detail: instructions,
+                };
+                lock_omp_logins(logins).insert(provider.to_owned(), Some(pending.clone()));
+                let _ = answer.send(pending);
+                // The browser step finishes after this answer, so the child must outlive it.
+                let _ = tokio::time::timeout(
+                    OMP_LOGIN_FLOW_TIMEOUT,
+                    handle.wait_for_response(&id),
+                )
+                .await;
+                let _ = handle.cancel().await;
+                let _ = handle.wait().await;
+                catalog.forget(OMP_AGENT);
+                lock_omp_logins(logins).remove(provider);
+            }
+        }
+    });
 }
 
 /// The daemon launches only canonical identifiers. Case-insensitive display

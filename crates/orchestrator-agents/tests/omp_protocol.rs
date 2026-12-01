@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::LazyLock;
 
+use orchestrator_agents::omp::LoginProgress;
 use orchestrator_agents::{
     AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     InteractiveAgentHandle, OmpAdapter, OmpMode, TurnOutcome,
@@ -149,6 +150,38 @@ async fn rpc_ui_auto_cancels_non_confirm_dialogs_and_surfaces_confirm() {
     assert!(
         stdin_log.contains(r#""id":"ui-confirm""#) && stdin_log.contains(r#""confirmed":true"#)
     );
+}
+
+#[tokio::test]
+async fn login_returns_the_open_url_then_the_correlated_response() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut handle = OmpAdapter::with_program(FAKE_OMP.1.clone())
+        .spawn_interactive(AgentLaunchRequest {
+            program: FAKE_OMP.1.clone(),
+            args: Vec::new(),
+            working_dir: dir.path().to_path_buf(),
+            git_guard: orchestrator_runtime::GitGuard::None,
+        })
+        .await
+        .expect("spawn");
+
+    let (id, progress) = handle.start_login("anthropic").await.expect("login");
+    assert_eq!(
+        progress,
+        LoginProgress::Open {
+            url: "https://auth.example.test/authorize".to_owned(),
+            instructions: Some("Finish sign-in in your browser.".to_owned()),
+        }
+    );
+    let response = handle.wait_for_response(&id).await.expect("response");
+    assert!(response.success);
+    assert_eq!(response.command, "login");
+    let _ = handle.wait().await.unwrap();
+
+    let stdin_log = std::fs::read_to_string(dir.path().join("stdin.log")).unwrap();
+    assert!(stdin_log.contains(r#""providerId":"anthropic""#));
+    assert!(stdin_log.contains(r#""type":"login""#));
+    assert!(!stdin_log.contains("ui-login-code"), "the manual-code prompt is left open");
 }
 
 /// Opt-in live test against a real installed `omp` binary (`--ignored`).
