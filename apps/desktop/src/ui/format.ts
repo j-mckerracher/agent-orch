@@ -133,6 +133,11 @@ export function pendingProposals<T extends { state: string }>(proposals: readonl
   return proposals.filter((proposal) => proposal.state === "pending");
 }
 
+/** Questions still waiting for an answer. A deferred question is postponed, so it is not waiting. */
+export function openQuestions<T extends { deferredUntil: string | null; state: string }>(questions: readonly T[]): T[] {
+  return questions.filter((question) => question.state === "open" && question.deferredUntil === null);
+}
+
 /**
  * Pending approvals plus pending proposed actions: one number nav, top bar activity badge show. A held decision
  * (the user postponed it) is not counted, so it matches the Actionable tab; with no `held` every decision counts.
@@ -145,8 +150,7 @@ export function pendingDecisionCount(
 ): number {
   const approvalCount = pendingApprovals(approvals).filter((approval) => !held.tasks.has(approval.action.task_id)).length;
   const proposalCount = pendingProposals(proposals).filter((proposal) => proposal.id === undefined || !held.proposals.has(proposal.id)).length;
-  const questionCount = questions.filter((q) => q.state === "open" && q.deferredUntil === null).length;
-  return approvalCount + proposalCount + questionCount;
+  return approvalCount + proposalCount + openQuestions(questions).length;
 }
 
 /**
