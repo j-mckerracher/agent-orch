@@ -45,6 +45,26 @@ A task moves through Created, Queued, Running, and Verifying. It ends as Succeed
 
 A running task can also go to Waiting (shown as "Waiting for a reply"). Its agent stopped to ask for a decision only you can make, or reported that it is blocked. No agent runs while a task waits, so it uses no tokens and takes no worker slot, but its worktree stays reserved. A decision appears under Needs your decision in Review & Decisions. When you answer it, or when the orchestrator sends the task a message that you approve, the agent continues in the same session, in the same worktree, at the same permission level. Canceling a Waiting task ends it as Canceled at once. A Waiting task cannot be archived.
 
+An implementation task that delivers by pull request can also wait for the pull request its agent opened. The agent pushes its branch, opens the pull request itself, reports the URL and the branch, and ends its turn. The task then waits, and MCAO watches the pull request. The agent is told not to merge or close it, and MCAO never merges or closes a pull request. The pull request is adopted only when it is open, targets the project's base, is at the worktree's commit, and is in the project's repository and not a fork. Otherwise the agent gets a message that names the problem, and the task keeps waiting for a corrected report.
+
+- **Merged:** the task ends as Succeeded. Its worktree goes back to the pool, and the agent's branch is deleted when it still points at the merged commit.
+- **Closed without merging:** the task ends as Failed with the reason "PR #n was closed without merging", and its worktree is kept. Needs your decision asks whether to Keep the work, Retry the task (its agent opens a new pull request), or Discard it. Keep changes nothing.
+- **Head rewritten:** when the pull request's head moves to a commit that does not build on the one MCAO last saw, MCAO asks you to confirm under Needs your decision. The agent does not resume until you answer, and MCAO keeps watching the pull request.
+
+A merge made by the agent itself while it still runs is logged. The task ends as Succeeded once the agent stops.
+
+While the agent waits, MCAO watches its pull request and resumes the agent with what needs fixing. Three kinds of event count:
+
+- **Failed checks:** every check of the pull request's head has finished, and at least one failed. The message names up to five failed checks, each with its workflow and link. A head's failures are reported once.
+- **Conflict:** the head no longer merges into the base branch. The message names the base, and the agent merges `origin/<base>` into its branch. A head's conflict is reported once.
+- **New review text:** a review that requests changes or has a body, a conversation comment, or a comment in an unresolved review thread, that MCAO has not settled before. Reviewers and bots both count. An edit to an item never reports it again.
+
+Every event one pass finds goes into one message. A message holds 16 KiB. Events that do not fit wait for the next message, and the message says how many. Only one such message waits for an agent at a time, and a question on the task holds it back. Reviewer and CI text is quoted as data, cut to a quota, with its link kept. The agent is told to fix exactly the events it lists, to reply to each comment it addresses and resolve the threads it fixed, to explain any it disagrees with, and never to merge or force-push. It then ends its turn and waits again.
+
+Resumes are capped. A failing check may resume the agent at most three times in a row, and the pull request at most ten times in all. A refused report counts too. Both numbers are [settings](settings.md#pull-request-resume-caps). A check's count starts over when that check passes on a later head. At a cap MCAO sends nothing and asks under Needs your decision what to do, with the failing checks and their links, or the counts, as evidence. Keep going resets the counts and resumes the agent with the events it held back. Stop and leave the PR to me ends the task as Failed with the reason "MCAO stopped watching PR #n at its resume cap, and left the PR to you", keeps the worktree, and stops watching the pull request. Cancel cancels the task.
+
+Nothing else resumes the agent. Its own replies, reviews and thread comments never do: MCAO settles every item the agent's account wrote while one of the task's sessions ran. Pending checks wait until every check of the head has finished. A comment the same account posts outside an agent session does resume it, because MCAO cannot tell that comment from the agent's own. A comment you post while the agent runs is taken as the agent's.
+
 The agent reports these events by adding lines to a status file that MCAO keeps outside the worktree. A line that says the work is done is only a claim: MCAO still commits the changes and runs the checks. A line that says the agent failed ends the attempt as Failed. A Codex task at the Auto level cannot be continued at the same level, so when it asks for a decision it ends as Failed with that reason instead of waiting. Retry it with the answer added.
 
 ## Machine load

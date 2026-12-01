@@ -754,14 +754,22 @@ mod tests {
             .unwrap();
 
         let refusals = [
-            store.fail_cloud_task("local-1", "run lost", None).unwrap_err(),
+            store
+                .fail_cloud_task("local-1", "run lost", None)
+                .unwrap_err(),
             store.cancel_cloud_task("local-1", "revoked").unwrap_err(),
             store.admit_cloud_task("local-1", "admitted").unwrap_err(),
             store.retry_cloud_task("local-1", "admitted").unwrap_err(),
         ];
         for refusal in &refusals {
             assert!(
-                matches!(refusal, StoreError::RecordNotFound { entity: "cloud task", .. }),
+                matches!(
+                    refusal,
+                    StoreError::RecordNotFound {
+                        entity: "cloud task",
+                        ..
+                    }
+                ),
                 "{refusal:?}"
             );
         }

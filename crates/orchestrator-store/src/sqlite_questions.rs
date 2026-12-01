@@ -15,7 +15,7 @@ use std::fmt;
 use std::io;
 
 use orchestrator_core::question::{
-    check_question_detailed, check_reply, QuestionOption, QuestionRouting, QuestionStance,
+    QuestionOption, QuestionRouting, QuestionStance, check_question_detailed, check_reply,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -594,15 +594,19 @@ impl SqliteStore {
                 .await?
                 .ok_or_else(|| corrupt("the closed question is missing".to_owned()))?;
             // A waiting worker gets the reply when its task resumes (DPES-1108 phase 4).
+            // A `pr-cap` question is handled by the daemon's cap-action hook (Keep going / Stop /
+            // Cancel) rather than waking the worker directly while the watch is stopped.
             if let Some(task_id) = &saved.task_id {
-                crate::sqlite_worker_status::queue_reply_if_waiting(
-                    &mut transaction,
-                    task_id,
-                    &question_id,
-                    kind,
-                    recorded_by,
-                )
-                .await?;
+                if saved.key.as_deref() != Some("pr-cap") {
+                    crate::sqlite_worker_status::queue_reply_if_waiting(
+                        &mut transaction,
+                        task_id,
+                        &question_id,
+                        kind,
+                        recorded_by,
+                    )
+                    .await?;
+                }
             }
             transaction.commit().await?;
             Ok(saved)

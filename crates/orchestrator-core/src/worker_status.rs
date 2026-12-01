@@ -34,21 +34,29 @@ pub const MAX_FILE_BYTES: u64 = (MAX_LINES_PER_ATTEMPT as u64) * (MAX_LINE_BYTES
 /// as events but raise no question, so the answers of one resume stay within one command line.
 pub const MAX_QUESTIONS_PER_WAIT: usize = 3;
 
+/// Longest pull request URL a `pr-opened` line may name. The store's claim row holds the same bound.
+pub const MAX_PULL_REQUEST_URL_BYTES: usize = 512;
+/// Longest head branch a `pr-opened` line may name. The store's claim row holds the same bound.
+const MAX_HEAD_BRANCH_BYTES: usize = 255;
+
 /// What a status line reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatusVerb {
     Working,
     NeedsDecision,
     Blocked,
+    /// The worker opened its own pull request. Its note is `<url> <head-branch>`.
+    PullRequestOpened,
     Done,
     Failed,
 }
 
 impl StatusVerb {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Working,
         Self::NeedsDecision,
         Self::Blocked,
+        Self::PullRequestOpened,
         Self::Done,
         Self::Failed,
     ];
@@ -59,6 +67,7 @@ impl StatusVerb {
             Self::Working => "working",
             Self::NeedsDecision => "needs-decision",
             Self::Blocked => "blocked",
+            Self::PullRequestOpened => "pr-opened",
             Self::Done => "done",
             Self::Failed => "failed",
         }
@@ -132,10 +141,50 @@ pub fn parse_line(line: &str) -> Result<StatusLine, LineError> {
         Some(text) if check_question(text, &[], key.as_deref()).is_err() => {
             return Err(LineError::BadNote)
         }
-        None if verb == StatusVerb::NeedsDecision => return Err(LineError::BadNote),
+        Some(text)
+            if verb == StatusVerb::PullRequestOpened && split_pull_request(text).is_none() =>
+        {
+            return Err(LineError::BadNote)
+        }
+        None if verb == StatusVerb::NeedsDecision || verb == StatusVerb::PullRequestOpened => {
+            return Err(LineError::BadNote)
+        }
         _ => {}
     }
     Ok(StatusLine { verb, key, note })
+}
+
+/// The URL and head branch of a `pr-opened` note, `<url> <head-branch>` with one space between
+/// them. The URL is an `https` link and neither part holds a space. Whether the branch is a safe
+/// name is the daemon's check, against the Git rules.
+fn split_pull_request(note: &str) -> Option<(&str, &str)> {
+    let (url, branch) = note.split_once(' ')?;
+    let plain = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
+    (url.starts_with("https://")
+        && url.len() <= MAX_PULL_REQUEST_URL_BYTES
+        && plain(url)
+        && plain(branch)
+        && branch.len() <= MAX_HEAD_BRANCH_BYTES)
+        .then_some((url, branch))
+}
+
+/// The pull request a status line reports, when it is a `pr-opened` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestReport {
+    pub url: String,
+    pub head_branch: String,
+}
+
+/// The pull request a line reports, or `None` for any other line.
+pub fn pull_request_report(line: &StatusLine) -> Option<PullRequestReport> {
+    if line.verb != StatusVerb::PullRequestOpened {
+        return None;
+    }
+    let (url, head_branch) = split_pull_request(line.note.as_deref()?)?;
+    Some(PullRequestReport {
+        url: url.to_owned(),
+        head_branch: head_branch.to_owned(),
+    })
 }
 
 /// The lines one read takes from a status file.
@@ -182,10 +231,11 @@ pub fn read_lines(content: &[u8], after: u32, last: bool) -> Read {
 }
 
 /// How a run that exited cleanly is settled, from the lines it reported. A wait wins over any
-/// claim: a `needs-decision` line stays a decision even if a `done` follows it, and a decision
-/// wins over a blocker. With no wait, a `failed` claim fails the attempt, since a worker that
-/// says it failed is believed in the safe direction. A `done` claim decides nothing: the
-/// candidate commit and verification do.
+/// claim: a `needs-decision` line stays a decision even if a `done` follows it, a decision wins
+/// over a blocker, and a blocker over an opened pull request. An opened pull request waits for
+/// its outcome, so it wins over a `failed` claim too. With no wait, a `failed` claim fails the
+/// attempt, since a worker that says it failed is believed in the safe direction. A `done` claim
+/// decides nothing: the candidate commit and verification do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settlement {
     Wait(WaitReason),
@@ -200,6 +250,9 @@ pub fn settle(lines: &[StatusLine]) -> Settlement {
     }
     if has(StatusVerb::Blocked) {
         return Settlement::Wait(WaitReason::Blocker);
+    }
+    if has(StatusVerb::PullRequestOpened) {
+        return Settlement::Wait(WaitReason::PullRequest);
     }
     match lines
         .iter()
@@ -358,6 +411,78 @@ mod tests {
         assert_eq!(
             settle_of(&[Done, Failed]),
             Settlement::ReportedFailure(Some("note".into()))
+        );
+    }
+
+    #[test]
+    fn an_opened_pull_request_waits_unless_the_worker_needs_help() {
+        use StatusVerb::*;
+        let settle_of = |verbs: &[StatusVerb]| {
+            settle(
+                &verbs
+                    .iter()
+                    .map(|verb| line(*verb, Some("note")))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            settle_of(&[PullRequestOpened, Done]),
+            Settlement::Wait(WaitReason::PullRequest)
+        );
+        assert_eq!(
+            settle_of(&[Failed, PullRequestOpened]),
+            Settlement::Wait(WaitReason::PullRequest),
+            "an opened pull request outranks a failed claim"
+        );
+        assert_eq!(
+            settle_of(&[PullRequestOpened, Blocked]),
+            Settlement::Wait(WaitReason::Blocker)
+        );
+        assert_eq!(
+            settle_of(&[PullRequestOpened, NeedsDecision]),
+            Settlement::Wait(WaitReason::Decision)
+        );
+    }
+
+    #[test]
+    fn a_pull_request_line_names_an_https_url_and_one_head_branch() {
+        let url = "https://github.com/acme/widgets/pull/7";
+        let parsed = parse_line(&format!("pr-opened {url} feat/DPES-1108_pr-wait")).unwrap();
+        assert_eq!(parsed.verb, StatusVerb::PullRequestOpened);
+        assert_eq!(
+            pull_request_report(&parsed),
+            Some(PullRequestReport {
+                url: url.into(),
+                head_branch: "feat/DPES-1108_pr-wait".into(),
+            })
+        );
+        assert_eq!(pull_request_report(&line(StatusVerb::Done, None)), None);
+    }
+
+    #[test]
+    fn a_pull_request_line_without_one_https_url_and_one_branch_is_refused() {
+        let url = "https://github.com/acme/widgets/pull/7";
+        let long_url = format!("https://{}", "a".repeat(MAX_PULL_REQUEST_URL_BYTES));
+        for text in [
+            "pr-opened".to_owned(),
+            "pr-opened ".to_owned(),
+            format!("pr-opened {url}"),
+            "pr-opened http://github.com/acme/widgets/pull/7 feat/x".to_owned(),
+            format!("pr-opened {url} feat/x extra"),
+            format!("pr-opened {url}  feat/x"),
+            format!("pr-opened {long_url} feat/x"),
+            format!("pr-opened {url} {}", "b".repeat(MAX_HEAD_BRANCH_BYTES + 1)),
+        ] {
+            assert_eq!(parse_line(&text), Err(LineError::BadNote), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_working_line_names_no_pull_request_however_it_reads() {
+        let looks_like_one = Some("https://github.com/a/b/pull/1 feat/x");
+        assert_eq!(
+            pull_request_report(&line(StatusVerb::Working, looks_like_one)),
+            None
         );
     }
 

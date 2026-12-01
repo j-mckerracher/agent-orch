@@ -1040,10 +1040,7 @@ mod tests {
                 id_tokens += 1;
                 // First two token exchanges serve create and the first start; the retry's IAM exchange fails 403.
                 if id_tokens >= 3 {
-                    return Response::json(
-                        403,
-                        json!({"error": {"message": "iam denied"}}),
-                    );
+                    return Response::json(403, json!({"error": {"message": "iam denied"}}));
                 }
             }
             if let Some(reply) = auth(request) {
@@ -1100,7 +1097,14 @@ mod tests {
         let outcome = submit(&client, &submit_request(source, Some(REQUEST_ID)))
             .expect_err("the start is refused");
         assert!(
-            matches!(outcome, Error::Http { status: 403, retryable: false, .. }),
+            matches!(
+                outcome,
+                Error::Http {
+                    status: 403,
+                    retryable: false,
+                    ..
+                }
+            ),
             "a refusal that follows no lost answer keeps its type: {outcome:?}"
         );
     }

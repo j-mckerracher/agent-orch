@@ -154,8 +154,13 @@ impl GitHub for QueueingHost {
         self.inner.find_by_branch(repo, branch)
     }
 
-    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError> {
-        self.inner.find_by_head_commit(repo, sha)
+    fn find_by_head_commit(
+        &self,
+        repo: &RepoRef,
+        sha: &str,
+        base: &str,
+    ) -> Result<Option<u64>, GitHubError> {
+        self.inner.find_by_head_commit(repo, sha, base)
     }
 
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {
@@ -164,6 +169,22 @@ impl GitHub for QueueingHost {
 
     fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
         self.inner.feedback(repo, number)
+    }
+
+    fn feedback_all(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        self.inner.feedback_all(repo, number)
+    }
+
+    fn checks(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+    ) -> Result<Vec<orchestrator_git::github::CheckDetail>, GitHubError> {
+        self.inner.checks(repo, number)
+    }
+
+    fn viewer_login(&self) -> Result<String, GitHubError> {
+        self.inner.viewer_login()
     }
 
     fn merge(
@@ -202,8 +223,13 @@ impl GitHub for RevokingHost {
         self.inner.find_by_branch(repo, branch)
     }
 
-    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError> {
-        self.inner.find_by_head_commit(repo, sha)
+    fn find_by_head_commit(
+        &self,
+        repo: &RepoRef,
+        sha: &str,
+        base: &str,
+    ) -> Result<Option<u64>, GitHubError> {
+        self.inner.find_by_head_commit(repo, sha, base)
     }
 
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {
@@ -217,6 +243,22 @@ impl GitHub for RevokingHost {
 
     fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
         self.inner.feedback(repo, number)
+    }
+
+    fn feedback_all(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        self.inner.feedback_all(repo, number)
+    }
+
+    fn checks(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+    ) -> Result<Vec<orchestrator_git::github::CheckDetail>, GitHubError> {
+        self.inner.checks(repo, number)
+    }
+
+    fn viewer_login(&self) -> Result<String, GitHubError> {
+        self.inner.viewer_login()
     }
 
     fn create_pull_request(

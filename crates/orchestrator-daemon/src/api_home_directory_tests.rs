@@ -220,10 +220,10 @@ fn an_in_place_project_takes_only_report_only_delivery() {
     // What the user's own submit asks for is refused, and nothing is queued.
     let mut request = chat_submit("in-place-submit", "Tidy the notes.");
     request.contract.project_id = path.clone();
-    assert_eq!(
+    assert!(matches!(
         api.dispatch("tasks.submit", serde_json::to_value(&request).unwrap()),
-        Err(RpcError::InvalidParams)
-    );
+        Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("ReportOnly")
+    ));
     assert_eq!(task_count(&api), 0);
 
     // The envelope the reply sink checks a model's proposal against grants nothing else.

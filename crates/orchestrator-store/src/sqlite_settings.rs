@@ -74,6 +74,10 @@ pub struct OrchestratorSettings {
     /// Migration 0107: how orchestrators handle worker questions (from always deciding and
     /// logging to always asking the user).
     pub question_stance: QuestionStance,
+    /// Migration 0111: the most resumes in a row one failing check may cause before the watch asks.
+    pub pr_resume_max_per_check: u32,
+    /// Migration 0111: the most resumes a pull request may cause in all before the watch asks.
+    pub pr_resume_max_per_pr: u32,
 }
 
 /// The most workers running at once, machine-wide and per project (migration 0101). Each is 1 to 64.
@@ -282,6 +286,10 @@ pub struct SettingsPatch {
     pub work_paused: Option<bool>,
     /// Migration 0107: how orchestrators handle worker questions.
     pub question_stance: Option<QuestionStance>,
+    /// Migration 0111: the most resumes in a row one failing check may cause. Each cap is 1 to 50.
+    pub pr_resume_max_per_check: Option<u32>,
+    /// Migration 0111: the most resumes a pull request may cause in all. Each cap is 1 to 50.
+    pub pr_resume_max_per_pr: Option<u32>,
 }
 
 impl SettingsPatch {
@@ -310,7 +318,8 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     home_directory, dispatch_defaults, default_mode, default_checks_json, autonomous_actions, \
     orchestrator_rules, unattended_pr_tasks, unattended_full_permission, \
     default_task_permission, max_concurrent_workers, max_workers_per_project, \
-    auto_create_pull_requests, work_paused, question_stance";
+    auto_create_pull_requests, work_paused, question_stance, pr_resume_max_per_check, \
+    pr_resume_max_per_pr";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -550,6 +559,19 @@ impl SqliteStore {
             if let Some(stance) = patch.question_stance {
                 named.push(("question_stance", Bound::Text(stance.as_str())));
             }
+            for (column, cap) in [
+                ("pr_resume_max_per_check", patch.pr_resume_max_per_check),
+                ("pr_resume_max_per_pr", patch.pr_resume_max_per_pr),
+            ] {
+                if let Some(cap) = cap {
+                    if !(1..=50).contains(&cap) {
+                        return Err(invalid_input(
+                            "a pull request resume cap must be from 1 to 50",
+                        ));
+                    }
+                    named.push((column, Bound::Integer(i64::from(cap))));
+                }
+            }
 
             // Set only the columns the patch names. A write must never touch a column it was
             // not given, the wake cursor above all.
@@ -769,6 +791,8 @@ pub(crate) async fn read_settings(
         auto_create_pull_requests: row.try_get::<i64, _>("auto_create_pull_requests")? != 0,
         work_paused: row.try_get::<i64, _>("work_paused")? != 0,
         question_stance,
+        pr_resume_max_per_check: small("pr_resume_max_per_check")?,
+        pr_resume_max_per_pr: small("pr_resume_max_per_pr")?,
     })
 }
 
@@ -965,5 +989,67 @@ mod tests {
         let after = store.orchestrator_settings().unwrap();
         assert_eq!(after.default_task_permission, PermissionLevel::Full);
         assert_eq!(after.worker_limits, limits);
+    }
+
+    #[test]
+    fn pull_request_resume_caps_default_to_three_and_ten_and_refuse_values_outside_one_to_fifty() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let store = SqliteStore::new(&path).unwrap();
+        let defaults = store.orchestrator_settings().unwrap();
+        assert_eq!(
+            (
+                defaults.pr_resume_max_per_check,
+                defaults.pr_resume_max_per_pr
+            ),
+            (3, 10)
+        );
+
+        store
+            .update_orchestrator_settings(&SettingsPatch {
+                pr_resume_max_per_check: Some(5),
+                pr_resume_max_per_pr: Some(20),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        let saved = SqliteStore::new(&path)
+            .unwrap()
+            .orchestrator_settings()
+            .unwrap();
+        assert_eq!(
+            (saved.pr_resume_max_per_check, saved.pr_resume_max_per_pr),
+            (5, 20)
+        );
+
+        for value in [0, 51] {
+            assert!(store
+                .update_orchestrator_settings(&SettingsPatch {
+                    pr_resume_max_per_check: Some(value),
+                    ..SettingsPatch::default()
+                })
+                .is_err());
+            assert!(store
+                .update_orchestrator_settings(&SettingsPatch {
+                    pr_resume_max_per_pr: Some(value),
+                    ..SettingsPatch::default()
+                })
+                .is_err());
+        }
+        let direct_write = store
+            .call(|pool| async move {
+                Ok(
+                    sqlx::query("UPDATE orchestrator_settings SET pr_resume_max_per_pr = 0")
+                        .execute(&pool)
+                        .await
+                        .map(|_| ()),
+                )
+            })
+            .unwrap();
+        assert!(direct_write.is_err());
+        let after = store.orchestrator_settings().unwrap();
+        assert_eq!(
+            (after.pr_resume_max_per_check, after.pr_resume_max_per_pr),
+            (5, 20)
+        );
     }
 }

@@ -10,6 +10,7 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
+use orchestrator_core::task::AuditEvent;
 use orchestrator_host_metrics::{
     Meter, MeterId, MeterKind, MeterState, Snapshot, Thresholds, Unit,
 };
@@ -515,6 +516,111 @@ fn submit_kind(fixture: &Fixture, api: &DaemonApi, key: &str, kind: &str) -> Str
         )
         .unwrap();
     task["contract"]["id"].as_str().unwrap().to_owned()
+}
+
+/// A Codex Implement task that delivers by its own pull request, at Restricted so the fixture's
+/// Codex run can wait and resume.
+fn submit_pull_request(fixture: &Fixture, api: &DaemonApi, key: &str) -> String {
+    let task = api
+        .dispatch(
+            "tasks.submit",
+            json!({
+                "idempotency_key": key,
+                "contract": {
+                    "execution_target": "local",
+                    "project_id": fixture.project_id(),
+                    "parent_id": null,
+                    "objective": format!("objective of {key}"),
+                    "kind": "Implement",
+                    "agent": "codex",
+                    "dependencies": [],
+                    "verification": "None",
+                    "delivery": "PullRequest",
+                    "autonomy": "WorkspaceWrites",
+                    "max_retries": 0,
+                    "max_repairs": 0,
+                    "profile": "standard",
+                    "permission": "restricted"
+                }
+            }),
+        )
+        .unwrap();
+    task["contract"]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_worker_that_opened_its_pull_request_waits_for_it_and_a_resumed_run_that_ends_waits_again() {
+    let fixture = Fixture::new();
+    let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
+    let program = status_agent(
+        &fixture,
+        &first,
+        &resumed,
+        &["pr-opened https://github.com/acme/widgets/pull/7 feat/DPES-1108_pr-wait"],
+    );
+    let api = fixture.api(&program);
+    let task_id = submit_pull_request(&fixture, &api, "pr-opened-1");
+    wait_state(&api, &task_id, "Waiting");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let attempt_id = format!("{task_id}-attempt-1");
+    let parked = store.get(&task_id).unwrap();
+    assert_eq!(
+        parked.events.last(),
+        Some(&AuditEvent::WorkerAwaitingPullRequest)
+    );
+    assert!(store.open_questions().unwrap().is_empty());
+    assert!(store.attempt_reported_pull_request(&attempt_id).unwrap());
+
+    api.dispatch(
+        "tasks.message",
+        json!({
+            "task_id": task_id,
+            "text": "The pull request is open; keep watching it.",
+            "idempotency_key": "pr-message-1"
+        }),
+    )
+    .unwrap();
+    wait_until("the resumed run to end", || {
+        store
+            .get(&task_id)
+            .is_ok_and(|task| task.sessions.len() == 2 && task.state == TaskState::Waiting)
+    });
+    let task = store.get(&task_id).unwrap();
+    assert_eq!(task.attempts[0].state, AttemptState::Waiting);
+    assert!(
+        !task.events.contains(&AuditEvent::CandidateRecorded),
+        "a worker that reported its pull request never reaches verification"
+    );
+    assert_eq!(
+        task.events.last(),
+        Some(&AuditEvent::WorkerAwaitingPullRequest)
+    );
+    api.shutdown();
+}
+
+#[test]
+fn a_pull_request_wait_survives_a_restart_with_its_claim_still_to_check() {
+    let fixture = Fixture::new();
+    let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
+    let program = status_agent(
+        &fixture,
+        &first,
+        &resumed,
+        &["pr-opened https://github.com/acme/widgets/pull/7 feat/DPES-1108_pr-wait"],
+    );
+    let api = fixture.api(&program);
+    let task_id = submit_pull_request(&fixture, &api, "pr-restart-1");
+    wait_state(&api, &task_id, "Waiting");
+    api.shutdown();
+
+    let api = fixture.api(&program);
+    let other = fixture.submit(&api, "plain", 0);
+    wait_state(&api, &other, "Succeeded");
+    assert_eq!(task(&api, &task_id)["state"], "Waiting");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    assert!(store.open_questions().unwrap().is_empty());
+    assert_eq!(store.claims_to_check(10).unwrap().len(), 1);
+    api.shutdown();
 }
 
 #[test]
@@ -1636,7 +1742,7 @@ fn extended_codex_is_invalid_params_even_when_its_cli_cannot_be_probed() {
         "tasks.submit",
         json!({"idempotency_key": "extended-silent", "contract": contract}),
     );
-    assert_eq!(refused, Err(RpcError::InvalidParams));
+    assert!(matches!(refused, Err(RpcError::InvalidParamsDetail(_))));
     api.shutdown();
 }
 
@@ -1997,7 +2103,8 @@ fn the_git_guard_is_for_tasks_below_full_only() {
     );
 }
 
-/// An owner is allowed `gh` for its pull request, and keeps every other guarded CLI denied.
+/// An owner lifts the `gh` denial without adding a blanket `gh` allow grant, while keeping every
+/// other guarded CLI denied.
 #[test]
 fn an_owner_is_allowed_gh_and_keeps_the_other_guarded_clis_denied() {
     let guard = CliGuardProjection {
@@ -2006,10 +2113,10 @@ fn an_owner_is_allowed_gh_and_keeps_the_other_guarded_clis_denied() {
     };
     let owned = allow_gh_to_owner(guard);
     assert_eq!(owned.denied_clis, ["kubectl"]);
-    assert_eq!(owned.allowed_clis, ["gh"]);
+    assert!(owned.allowed_clis.is_empty());
 }
 
-/// A grant that already allows `gh` lists it once for an owner.
+/// An explicit user grant that already allows `gh` is preserved for an owner.
 #[test]
 fn an_owner_granted_gh_lists_it_once() {
     let guard = CliGuardProjection {
@@ -2325,7 +2432,13 @@ fn extended_and_unknown_levels_are_refused_at_submit_and_create_nothing() {
             "tasks.submit",
             json!({"idempotency_key": level, "contract": contract}),
         );
-        assert_eq!(refused, Err(RpcError::InvalidParams), "{level}");
+        assert!(
+            matches!(
+                refused,
+                Err(RpcError::InvalidParams | RpcError::InvalidParamsDetail(_))
+            ),
+            "{level}: {refused:?}"
+        );
     }
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     assert!(store.list().unwrap().is_empty());

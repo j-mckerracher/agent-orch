@@ -17,12 +17,14 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::work_item::WorkItem;
 use orchestrator_core::worker_status::STATUS_FILE_NAME;
+use orchestrator_git::branch_prefix::is_safe_branch_name;
+use orchestrator_git::branch_push;
+use orchestrator_git::github::RepoRef;
 use orchestrator_git::{slot_attached_to, Repository, SlotDirs};
 use orchestrator_store::SqliteStore;
 
 use super::{Checkout, Job};
-use crate::api::landing_api::landing_of;
-
+use crate::api::landing_api::{is_own_upstream, landing_of};
 /// The copied plugin, under the attempt's status directory.
 pub(crate) const PLUGIN_DIR: &str = "plugin";
 /// The copied input files, under the attempt's status directory.
@@ -72,38 +74,115 @@ pub(crate) fn shell_access(agent: &str, level: PermissionLevel) -> ShellAccess {
     }
 }
 
+/// Whether an agent has pre-execution merge denial rules. Only agents that enforce pre-execution
+/// merge denials may own pull requests, because the brief and post-hoc detection cannot undo an
+/// irreversible merge.
+fn agent_enforces_merge_denial(agent: &str) -> bool {
+    matches!(agent, "claude-code" | "github-copilot")
+}
+
 /// Whether a task's worker opens and owns its pull request (DPES-1108). Only an Implement task
-/// that delivers by pull request, in a project that is not LocalOnly, owns it, and only at Auto or
-/// Full. The agent's session must also resume at that level: Codex at Auto cannot, so it keeps the
-/// old lifecycle.
+/// that delivers by pull request, in a project that is not LocalOnly, with
+/// `auto_create_pull_requests` enabled, and whose destination is positively identified as a
+/// permitted HTTPS GitHub repository with a validated base branch, owns it, and only at Auto or
+/// Full. The agent must both resume at that level and enforce pre-execution merge denials (Claude
+/// Code and GitHub Copilot; Codex and OMP lack per-command merge denials).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn owns_pull_request(
     kind: TaskKind,
     delivery: DeliveryPolicy,
     project_local_only: bool,
+    auto_create_pull_requests: bool,
+    permitted_https_origin: bool,
+    has_validated_base: bool,
     agent: &str,
     level: PermissionLevel,
 ) -> bool {
     kind == TaskKind::Implement
         && delivery == DeliveryPolicy::PullRequest
         && !project_local_only
+        && auto_create_pull_requests
+        && permitted_https_origin
+        && has_validated_base
         && matches!(level, PermissionLevel::Auto | PermissionLevel::Full)
+        && agent_enforces_merge_denial(agent)
         && task_session::resume_refusal(agent, level).is_none()
 }
 
-/// [`owns_pull_request`] for a task, with its project's mode read now. A project whose mode cannot
-/// be read is treated as LocalOnly, so a worker never takes ownership by mistake.
+/// Returns `true` only when `project_id`'s `origin` is positively identified as a single,
+/// non-rewritten HTTPS GitHub repository that is NOT MCAO's own upstream (`motif-mcao`).
+///
+/// Failing closed here prevents:
+/// - ambiguous, multi-URL, or rewritten origins from bypassing the `motif-mcao` upstream exclusion,
+/// - SSH origins from receiving push instructions that fail without `SSH_AUTH_SOCK`.
+fn project_has_permitted_https_origin(project_id: &str) -> bool {
+    let Ok(repo) = Repository::new(Path::new(project_id)) else {
+        return false;
+    };
+    let Ok(Some(endpoint)) = branch_push::single_endpoint(&repo, "origin") else {
+        return false;
+    };
+    if !endpoint.starts_with("https://") {
+        return false;
+    }
+    let Some(remote) = RepoRef::from_remote_url(&endpoint) else {
+        return false;
+    };
+    !is_own_upstream(&remote)
+}
+
+/// Resolves the PR base branch for an owning worker's brief strictly from local state (no network
+/// `git ls-remote`, so it never blocks `schedule_pass`): the project's configured `base_branch`,
+/// else the local `refs/remotes/origin/HEAD` symbolic ref. Returns `None` on store error,
+/// missing ref, or unsafe branch name.
+pub(crate) fn pull_request_base_for(store: &SqliteStore, project_id: &str) -> Option<String> {
+    let defaults = store.project_defaults(project_id).ok()?;
+    let configured = defaults.and_then(|row| row.base_branch);
+    let branch = match configured {
+        Some(branch) => branch,
+        None => local_origin_default_branch(project_id)?,
+    };
+    is_safe_branch_name(&branch).then_some(branch)
+}
+
+/// Reads `refs/remotes/origin/HEAD` locally (no network I/O) and returns the short branch name.
+fn local_origin_default_branch(project_id: &str) -> Option<String> {
+    let repo = Repository::new(Path::new(project_id)).ok()?;
+    let output = std::process::Command::new("git")
+        .current_dir(repo.path())
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8(output.stdout).ok()?;
+    let target = raw.trim().strip_prefix("refs/remotes/origin/")?;
+    (!target.is_empty()).then(|| target.to_owned())
+}
+
+/// [`owns_pull_request`] for a task, with its project's mode, publishing switch, permitted HTTPS
+/// origin, and validated base branch read now. Any unreadable setting, ambiguous/SSH/own-upstream
+/// origin, or unresolved base fails closed (no ownership).
 pub(crate) fn owns_pull_request_for(store: &SqliteStore, contract: &TaskContract) -> bool {
     let project_local_only = landing_of(store, &contract.project_id)
         .map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
+    let auto_create_pull_requests = store
+        .orchestrator_settings()
+        .is_ok_and(|settings| settings.auto_create_pull_requests);
+    let permitted_https_origin = project_has_permitted_https_origin(&contract.project_id);
+    let has_validated_base = pull_request_base_for(store, &contract.project_id).is_some();
     owns_pull_request(
         contract.kind,
         contract.delivery,
         project_local_only,
+        auto_create_pull_requests,
+        permitted_https_origin,
+        has_validated_base,
         &contract.agent,
         contract.permission,
     )
 }
-
 /// The refusal for an implementation task whose level gives it no shell that can build or test.
 /// Read-only tasks are never refused here.
 fn shell_refusal(kind: TaskKind, agent: &str, level: PermissionLevel) -> Option<&'static str> {
@@ -293,24 +372,69 @@ mod tests {
         use DeliveryPolicy::{LocalReview, PullRequest};
         use PermissionLevel::{Auto, Extended, Full, Restricted};
         let owner = |agent: &str, level, local_only| {
-            owns_pull_request(TaskKind::Implement, PullRequest, local_only, agent, level)
+            owns_pull_request(
+                TaskKind::Implement,
+                PullRequest,
+                local_only,
+                true,
+                true,
+                true,
+                agent,
+                level,
+            )
         };
         assert!(owner("claude-code", Auto, false));
         assert!(owner("claude-code", Full, false));
         assert!(owner("github-copilot", Auto, false));
         assert!(owner("github-copilot", Full, false));
-        assert!(owner("codex", Full, false));
-        assert!(owner(orchestrator_agents::OMP_AGENT, Auto, false));
+        // Codex and OMP lack per-command merge denials, so neither owns pull requests.
+        assert!(!owner("codex", Full, false));
+        assert!(!owner(orchestrator_agents::OMP_AGENT, Auto, false));
+        assert!(!owner(orchestrator_agents::OMP_AGENT, Full, false));
         assert!(!owner("codex", Auto, false));
         assert!(!owner("codex", Extended, false));
         assert!(!owner("codex", Restricted, false));
         assert!(!owner("claude-code", Restricted, false));
         assert!(!owner("claude-code", Auto, true));
         assert!(!owner("claude-code", Full, true));
+        // Publishing switch off, unpermitted/SSH/ambiguous origin, or unresolved base disables ownership.
+        assert!(!owns_pull_request(
+            TaskKind::Implement,
+            PullRequest,
+            false,
+            false,
+            true,
+            true,
+            "claude-code",
+            Auto,
+        ));
+        assert!(!owns_pull_request(
+            TaskKind::Implement,
+            PullRequest,
+            false,
+            true,
+            false,
+            true,
+            "claude-code",
+            Auto,
+        ));
+        assert!(!owns_pull_request(
+            TaskKind::Implement,
+            PullRequest,
+            false,
+            true,
+            true,
+            false,
+            "claude-code",
+            Auto,
+        ));
         assert!(!owns_pull_request(
             TaskKind::Implement,
             LocalReview,
             false,
+            true,
+            true,
+            true,
             "claude-code",
             Auto,
         ));
@@ -318,6 +442,9 @@ mod tests {
             TaskKind::Investigate,
             PullRequest,
             false,
+            true,
+            true,
+            true,
             "claude-code",
             Auto,
         ));

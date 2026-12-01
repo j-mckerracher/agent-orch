@@ -261,7 +261,7 @@ impl DaemonApi {
         // before it reported. That pull request is adopted, so a second one is never opened (DPES-1108).
         if let Some(number) = self
             .github
-            .find_by_head_commit(&remote, &head)
+            .find_by_head_commit(&remote, &head, &target)
             .map_err(|error| self.host_refusal(error, now_ms))?
         {
             return self.record_head_match(&watched, &remote, number, &target, &head, now_ms);

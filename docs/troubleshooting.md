@@ -40,6 +40,23 @@ Task attempts require `pstack@mayo-skills` from [`mc-innersource/mayo-skills`](h
 
 The scheduler runs at most two tasks at once, and two per project. New tasks also wait while the machine is over a [load limit](settings.md#machine-load-limits). Raise a limit to 100 to turn that check off.
 
+## A proposed task fails as invalid
+
+The card shows `invalid` with a reason, and the orchestrator's reply repeats it. The reason names the rule that refused the task and the next step, such as the project to fix. Read it on the card in Review, or in the reply. It stays with the card, so it is still there after a restart.
+
+A task for a project whose folder is gone is refused when the card is made, and the reason names the project as `folder (p-xxxxxxxx)`. Fix that project (see the next section), then propose the task again.
+
+## Projects show as missing or as worktrees
+
+Settings > Repositories flags a project whose folder is gone as "Folder missing", a folder that is no longer a Git repository as "Not a Git repository", and a Treehouse slot or other linked worktree as "Linked worktree". Tasks are refused for a missing or non-repository project. A linked worktree still runs tasks, but its project should be the primary checkout.
+
+To fix a flagged project:
+
+1. Register the real checkout: enter its path under Manage projects, or run `agent-orch run --repo <checkout>` from it.
+2. Remove the flagged project in Settings > Repositories, with its Delete action or the bulk "Remove all missing and worktree projects" button.
+
+Removing a project only archives it. Its task history stays.
+
 ## Settings or approvals are locked
 
 The running daemon was not started by this app, so the app cannot approve for it. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.

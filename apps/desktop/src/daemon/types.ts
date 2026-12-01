@@ -177,6 +177,12 @@ export interface TaskStallWire {
   for_ms: number;
 }
 
+/** What a Waiting task waits for (DPES-1108): its worker's pull request, with the number once MCAO has adopted it. */
+export interface WaitingOnWire {
+  kind: "pull_request";
+  number: number | null;
+}
+
 export interface TaskRecord {
   contract: TaskContract;
   state: TaskState;
@@ -193,6 +199,8 @@ export interface TaskRecord {
   tools_notice?: ToolsNoticeWire | null;
   /** Stored when the task was admitted; null for a task admitted before profiles existed, absent from older daemons. */
   assignment?: TaskAssignmentWire | null;
+  /** DPES-1108. What a Waiting task waits for; null for any other task, and absent from older daemons. */
+  waiting_on?: WaitingOnWire | null;
 }
 
 /** Assignment profiles the New task form and the daemon share; the daemon rejects a missing or unknown value. */
@@ -1251,6 +1259,10 @@ export interface SettingsWire {
   retention?: RetentionSettings;
   /** How orchestrators handle worker questions. Absent from an older daemon. */
   question_stance?: QuestionStance;
+  /** DPES-1108. The most resumes in a row one failing check may cause, 1 to 50. Absent from older daemons. */
+  pr_resume_max_per_check?: number;
+  /** DPES-1108. The most pull-request resumes in all, 1 to 50. Absent from older daemons. */
+  pr_resume_max_per_pr?: number;
   /** Whether autonomous actions and standing approvals may start a pull-request task without an approval card. Absent from an older daemon. */
   unattended_pr_tasks?: boolean;
   /** Whether they may start a Full-permission task without an approval card. Absent from an older daemon. */
@@ -1312,6 +1324,10 @@ export interface SettingsPatchWire {
   retention?: RetentionSettings;
   /** How orchestrators handle worker questions. */
   question_stance?: QuestionStance;
+  /** DPES-1108. The most resumes in a row one failing check may cause, 1 to 50. Absent from older daemons. */
+  pr_resume_max_per_check?: number;
+  /** DPES-1108. The most pull-request resumes in all, 1 to 50. Absent from older daemons. */
+  pr_resume_max_per_pr?: number;
   unattended_pr_tasks?: boolean;
   unattended_full_permission?: boolean;
   default_task_permission?: "restricted" | "auto" | "full";

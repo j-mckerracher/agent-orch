@@ -137,6 +137,9 @@ pub const MAX_OPTIONS_JSON_BYTES: usize = 2048;
 pub const MAX_KEY_CHARS: usize = 64;
 /// Longest answer or reconcile evidence, in bytes.
 pub const MAX_REPLY_BYTES: usize = 4096;
+/// Longest text of a message MCAO writes about a worker's pull request, in bytes. One message
+/// gathers the events of a pull request, so it is longer than an answer (DPES-1108).
+pub const MAX_PULL_REQUEST_TEXT_BYTES: usize = 16 * 1024;
 
 /// The field a question or a reply was refused for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +306,15 @@ pub fn check_reply(text: &str) -> Result<(), QuestionField> {
     }
 }
 
+/// Checks the text of a pull request message: the same character rule, under its own byte limit.
+pub fn check_pull_request_text(text: &str) -> Result<(), QuestionField> {
+    if is_text(text, MAX_PULL_REQUEST_TEXT_BYTES) {
+        Ok(())
+    } else {
+        Err(QuestionField::Reply)
+    }
+}
+
 fn is_text(text: &str, max_bytes: usize) -> bool {
     !text.trim().is_empty()
         && text.len() <= max_bytes
@@ -377,6 +389,26 @@ mod tests {
             Err(QuestionField::Reply)
         );
         assert_eq!(check_reply("ok\u{0007}"), Err(QuestionField::Reply));
+    }
+
+    #[test]
+    fn a_pull_request_message_takes_more_than_an_answer_but_no_more_than_its_own_limit() {
+        let longer_than_an_answer = "x".repeat(MAX_REPLY_BYTES + 1);
+        assert_eq!(check_pull_request_text(&longer_than_an_answer), Ok(()));
+        assert_eq!(
+            check_pull_request_text(&"x".repeat(MAX_PULL_REQUEST_TEXT_BYTES)),
+            Ok(())
+        );
+        assert_eq!(
+            check_pull_request_text(&"x".repeat(MAX_PULL_REQUEST_TEXT_BYTES + 1)),
+            Err(QuestionField::Reply)
+        );
+        assert_eq!(
+            check_pull_request_text(&"é".repeat(MAX_PULL_REQUEST_TEXT_BYTES / 2 + 1)),
+            Err(QuestionField::Reply),
+            "the limit counts bytes, not characters"
+        );
+        assert_eq!(check_pull_request_text("\t\n "), Err(QuestionField::Reply));
     }
 
     #[test]

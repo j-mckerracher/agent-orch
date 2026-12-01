@@ -45,6 +45,7 @@ fn daemon() -> (tempfile::TempDir, DaemonApi) {
         config,
         Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
         Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+        Arc::new(crate::api::project_root::FakeRoots::new()),
     )
     .unwrap();
     (directory, api)

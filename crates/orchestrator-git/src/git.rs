@@ -68,9 +68,9 @@ pub const TASK_GIT_PUSH_GUARD_ENV: [(&str, &str); 12] = [
     ("GIT_COMMITTER_EMAIL", AGENT_EMAIL),
 ];
 
-/// Parent variables an owner's launch forwards for its credentials: the `gh` config and, for SSH
-/// remotes, the agent socket. Names only.
-const PUSH_GUARD_ENV_NAMES: [&str; 2] = ["GH_CONFIG_DIR", "SSH_AUTH_SOCK"];
+/// Parent variables an owner's launch forwards for credentials: `gh` config only. `SSH_AUTH_SOCK`
+/// is never forwarded so an owner cannot authenticate to unrelated hosts over the user's SSH agent.
+const PUSH_GUARD_ENV_NAMES: [&str; 1] = ["GH_CONFIG_DIR"];
 
 /// Which Git guard a launch runs under (DPES-1108). `Local` is a task below Full: no credential,
 /// no hooks. `Push` is an owner: credentials come from `gh`, hooks stay off. `None` is every
@@ -205,11 +205,9 @@ mod tests {
     }
 
     #[test]
-    fn only_an_owner_forwards_its_gh_and_ssh_names() {
-        assert_eq!(
-            GitGuard::Push.env_names(),
-            ["GH_CONFIG_DIR", "SSH_AUTH_SOCK"]
-        );
+    fn only_an_owner_forwards_its_gh_config_dir() {
+        assert_eq!(GitGuard::Push.env_names(), ["GH_CONFIG_DIR"]);
+        assert!(!GitGuard::Push.env_names().contains(&"SSH_AUTH_SOCK"));
         assert!(GitGuard::Local.env_names().is_empty());
         assert!(GitGuard::None.env_names().is_empty());
         assert!(GitGuard::None.env().is_empty());

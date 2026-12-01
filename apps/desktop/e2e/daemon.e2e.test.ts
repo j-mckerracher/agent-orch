@@ -110,7 +110,9 @@ describe("real M5-02 daemon: projects, tasks and errors", () => {
     const again = await api.projectsRegister(daemon.repo);
     expect(again.id).toBe(projectId);
     // Registering a directory makes it available for work and adds no coordinator.
-    expect(withoutPoolSlots(await api.projectsList())).toEqual([{ id: projectId, coordinator_active: false }]);
+    expect(withoutPoolSlots(await api.projectsList())).toEqual([
+      expect.objectContaining({ id: projectId, coordinator_active: false }),
+    ]);
     session.close();
   });
 
@@ -214,7 +216,9 @@ describe("real M5-02 daemon: ConnectionManager and AppData", () => {
     manager.start();
     await until(() => manager.getSnapshot().status === "connected", "connected");
     await until(() => data.getSnapshot().tasks.status === "ready", "tasks loaded");
-    expect(withoutPoolSlots(data.getSnapshot().projects.data)).toEqual([{ id: projectId, coordinator_active: false }]);
+    expect(withoutPoolSlots(data.getSnapshot().projects.data)).toEqual([
+      expect.objectContaining({ id: projectId, coordinator_active: false }),
+    ]);
 
     // An unsupported agent cannot succeed, so its dependent remains cancellable.
     const blockerSession = new DaemonSession(await new NodeConnector(daemon.dataDir).open(M5_03_CAPABILITIES));

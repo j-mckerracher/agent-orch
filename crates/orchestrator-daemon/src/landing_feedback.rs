@@ -171,7 +171,7 @@ impl DaemonApi {
     }
 
     /// Whether a project reads the forge: it is not local-only.
-    fn on_github(&self, project_id: &str) -> bool {
+    pub(super) fn on_github(&self, project_id: &str) -> bool {
         self.project_landing(project_id)
             .is_ok_and(|(mode, _)| mode != ProjectMode::LocalOnly)
     }

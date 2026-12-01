@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use orchestrator_agents::cli_compat::Executable;
 use orchestrator_agents::{
-    AgentAdapter, AgentCapabilities, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
-    COPILOT_AGENT, OMP_AGENT,
+    AgentAdapter, AgentCapabilities, COPILOT_AGENT, ClaudeCodeAdapter, CodexAdapter,
+    CopilotAdapter, OMP_AGENT, SignInRecord,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
@@ -30,14 +30,14 @@ use orchestrator_core::policy_layers::TaskChoice;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
-use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 use orchestrator_core::verification_selection::select_verification_commands;
+use orchestrator_git::Repository;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
     DeliveryRequest, DeliveryStep, VerificationCheck,
 };
 use orchestrator_git::github::GitHub;
-use orchestrator_git::Repository;
 use orchestrator_ipc::{CallContext, Capability, IpcEvent, RpcError, RpcHandler};
 use orchestrator_runtime::reconcile::observe_owner_process;
 use orchestrator_store::{
@@ -45,20 +45,21 @@ use orchestrator_store::{
     MergeState, MessageAuthor, SettingsPatch, SqliteStore, Store, StoreError, WaitError,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use orchestrator_core::permission::PermissionLevel;
 
-use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
+use crate::base_resolver::{BASE_UNSELECTABLE, BaseResolver, GitBaseResolver};
 use crate::executor::{
-    agent_command, log_safe, placeholder_status_dir, serving, submit_channel, ChannelSupport,
-    Executor, ExecutorConfig, SlotGate, StopGate, COPILOT_RUNS_DIR,
+    COPILOT_RUNS_DIR, ChannelSupport, Executor, ExecutorConfig, SlotGate, StopGate, agent_command,
+    log_safe, placeholder_status_dir, serving, submit_channel,
 };
 use crate::idempotency;
 use crate::retention::RetentionService;
 use crate::verification_readiness::{self, Readiness};
 use orchestrator_diagnostics::Level;
+use project_root::ProjectRoots;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const EVENT_PAGE_SIZE: usize = 256;
@@ -66,8 +67,8 @@ const LOCAL_USER: &str = "local-user";
 
 /// The local user's approval policy (DPES-882): the actor that requests and decides approvals, and the
 /// allowlist that admits it. No other identity may approve.
-pub(crate) fn local_approval_policy(
-) -> Result<(Actor, ApproverAllowlist), orchestrator_core::approval::ApprovalError> {
+pub(crate) fn local_approval_policy()
+-> Result<(Actor, ApproverAllowlist), orchestrator_core::approval::ApprovalError> {
     Ok((
         Actor::User(LOCAL_USER.to_owned()),
         ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())?,
@@ -79,6 +80,17 @@ const COPILOT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Refusal for a submission that names no verification profile; the caller chooses one.
 const PROFILE_REQUIRED: &str =
     "The task needs a verification profile: docs-only, small, standard, or high-risk.";
+/// Refusals that name the rule and the next step. They travel as `InvalidParamsDetail`, so a
+/// refused proposal keeps them as its `error_detail`, where the orchestrator and the user read them.
+const IN_PLACE_DELIVERY_REFUSED: &str =
+    "A task in the home directory can only report. Set its delivery to ReportOnly, then resubmit.";
+const IN_PLACE_GATE_REFUSED: &str = "A task in the home directory has no checkout to test, so it cannot have a verification gate. Remove the gate, then resubmit.";
+const DEPENDENCY_UNKNOWN: &str =
+    "A dependency names no task. Name a task that exists, or remove the dependency, then resubmit.";
+const COMMAND_LINE_TOO_LONG: &str =
+    "The objective is too long for the agent's command line. Shorten the objective, then resubmit.";
+const NOT_A_WORK_TREE: &str = "The path is not a Git work tree. Register the folder of a Git repository, or a Treehouse slot, which registers its primary checkout.";
+const BARE_REPOSITORY: &str = "The repository is bare and has no checkout to register. Register a folder that has a checked-out work tree.";
 
 /// The profile a copy of a task is admitted under: the one the task was admitted with. A task
 /// admitted before decisions were recorded has none, so its copy gets the provisional Standard
@@ -100,6 +112,8 @@ pub(crate) struct DaemonApi {
     config: ExecutorConfig,
     /// The base commit each admitted task pins (DPES-763). Tests inject a fake one.
     base_resolver: Arc<dyn BaseResolver>,
+    /// Reads each project's root folder (DPES-1106). Tests inject a fake that reports every root usable.
+    project_roots: Arc<dyn ProjectRoots>,
     /// Absent for API-only use (tests); `main` always starts one.
     executor: Option<Executor>,
     idempotency_gate: Mutex<()>,
@@ -373,6 +387,7 @@ impl DaemonApi {
             ExecutorConfig::for_data_dir(data_dir),
             github,
             Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+            Arc::new(project_root::FakeRoots::new()),
         )
     }
 
@@ -381,6 +396,7 @@ impl DaemonApi {
         config: ExecutorConfig,
         github: Arc<dyn GitHub>,
         base_resolver: Arc<dyn BaseResolver>,
+        project_roots: Arc<dyn ProjectRoots>,
     ) -> Result<Self, String> {
         let store = Arc::new(
             SqliteStore::new(&data_dir.join("store.sqlite"))
@@ -419,6 +435,7 @@ impl DaemonApi {
         let live_sessions = runtime.clone();
         let conversations = conversation_runtime::ConversationService::new(
             store.clone(),
+            project_roots.clone(),
             runtime,
             Arc::new(conversation_agent::StoreWorkstreams(store.clone())),
             pinned,
@@ -462,6 +479,7 @@ impl DaemonApi {
             harness_checks: Arc::default(),
             pstack_installer: Arc::default(),
             base_resolver,
+            project_roots,
             slot_gate,
             retention,
             usage_cache: Mutex::new(None),
@@ -480,8 +498,13 @@ impl DaemonApi {
             &conversation_agent::ConversationConfig::for_data_dir(data_dir).agents,
         );
         let github: Arc<dyn GitHub> = Arc::new(orchestrator_git::github::GhCli::from_env());
-        let mut api =
-            Self::with_config(data_dir, config.clone(), github, Arc::new(GitBaseResolver))?;
+        let mut api = Self::with_config(
+            data_dir,
+            config.clone(),
+            github,
+            Arc::new(GitBaseResolver),
+            Arc::new(project_root::FilesystemRoots),
+        )?;
         let executor = Executor::start_gated(
             api.store.clone(),
             config,
@@ -873,8 +896,13 @@ impl DaemonApi {
                 .filter(|project| !archived.contains(&project.id))
                 .map(|project| {
                     let coordinator_active = !without_coordinator.contains(&project.id);
-                    let mut row =
-                        json!({"id": project.id, "coordinator_active": coordinator_active});
+                    // `code` is the project's `p-xxxxxxxx` name, which an action card gives in place
+                    // of its path. It is always present, and no other field depends on it.
+                    let mut row = json!({
+                        "id": project.id,
+                        "code": project_code(&project.id),
+                        "coordinator_active": coordinator_active
+                    });
                     if let Some(mode) = modes.get(&project.id) {
                         row["mode"] = json!(mode);
                     }
@@ -883,6 +911,11 @@ impl DaemonApi {
                     }
                     if project.is_in_place() {
                         row["in_place"] = json!(true);
+                    }
+                    // `root_state` appears only for a root that cannot take a task as it is, so a
+                    // healthy project lists as before. Desktop Settings flags those rows.
+                    if let Some(state) = self.project_roots.state(&project).wire_name() {
+                        row["root_state"] = json!(state);
                     }
                     row
                 })
@@ -950,10 +983,20 @@ impl DaemonApi {
             return Err(RpcError::InvalidParams);
         }
         let repository = Repository::new(requested).map_err(|error| match error {
-            orchestrator_git::Error::NotARepository { .. } => RpcError::InvalidParams,
+            orchestrator_git::Error::NotARepository { .. } => {
+                RpcError::InvalidParamsDetail(NOT_A_WORK_TREE.to_owned())
+            }
             other => map_git_error(other),
         })?;
-        let root = repository.path().display().to_string();
+        // A linked worktree is a slot, which a Treehouse return deletes. The project is the
+        // primary checkout it was made from, so the folder that stays is the one registered.
+        let main = repository.main_work_tree().map_err(|error| match error {
+            orchestrator_git::Error::BareRepository { .. } => {
+                RpcError::InvalidParamsDetail(BARE_REPOSITORY.to_owned())
+            }
+            other => map_git_error(other),
+        })?;
+        let root = main.display().to_string();
         match self.store.get_project(&root) {
             // Registering a removed project again is the undo of `project.remove`.
             Ok(project) if project.root_path == root => {
@@ -1289,7 +1332,10 @@ impl DaemonApi {
                 orchestrator_core::permission::PERMISSION_LEVEL_UNSUPPORTED,
                 &[("agent", &agent), ("permission", permission.as_str())],
             );
-            return Err(RpcError::InvalidParams);
+            return Err(RpcError::InvalidParamsDetail(format!(
+                "{agent} has no task at the {} permission level. Choose Auto or another agent, then resubmit.",
+                permission.as_str()
+            )));
         }
         let project = self
             .store
@@ -1326,11 +1372,15 @@ impl DaemonApi {
         };
         // A task in the home directory leaves nothing to review or land.
         if project.is_in_place() && contract.delivery != DeliveryPolicy::ReportOnly {
-            return Err(RpcError::InvalidParams);
+            return Err(RpcError::InvalidParamsDetail(
+                IN_PLACE_DELIVERY_REFUSED.to_owned(),
+            ));
         }
         // Nor is there a candidate there for a verification gate to run against.
         if project.is_in_place() && contract.verification.clone().has_gate() {
-            return Err(RpcError::InvalidParams);
+            return Err(RpcError::InvalidParamsDetail(
+                IN_PLACE_GATE_REFUSED.to_owned(),
+            ));
         }
         // A removed project takes no new task until it is registered again.
         if self
@@ -1340,7 +1390,11 @@ impl DaemonApi {
         {
             return Err(RpcError::Conflict);
         }
-        contract::validate(&contract).map_err(|_| RpcError::InvalidParams)?;
+        contract::validate(&contract).map_err(|error| {
+            RpcError::InvalidParamsDetail(format!(
+                "The task contract is refused: {error}. Fix the named field, then resubmit."
+            ))
+        })?;
         if let Some(parent_id) = &contract.parent_id {
             match self.store.get(parent_id) {
                 Ok(_) => {}
@@ -1356,7 +1410,7 @@ impl DaemonApi {
             match self.store.get(dependency) {
                 Ok(_) => {}
                 Err(StoreError::NotFound(_) | StoreError::InvalidTaskId(_)) => {
-                    return Err(RpcError::InvalidParams);
+                    return Err(RpcError::InvalidParamsDetail(DEPENDENCY_UNKNOWN.to_owned()));
                 }
                 Err(error) => return Err(map_store_error(error)),
             }
@@ -1844,9 +1898,8 @@ impl DaemonApi {
         serde_json::to_value(response).map_err(|_| RpcError::Internal)
     }
 
-    /// Refuses an objective the operating system could not pass to the agent
-    /// CLI. `InvalidParams` carries no detail, so the actionable message goes to
-    /// the diagnostics log and the caller sees `InvalidParams`.
+    /// Refuses an objective the operating system could not pass to the agent CLI. The refusal
+    /// names the fix; the diagnostics log keeps the program's own error for the operator.
     fn check_agent_command_line(&self, contract: &TaskContract) -> Result<(), RpcError> {
         let workflow_agent = (self.config.locate_workflow_agent)();
         let status_dir = placeholder_status_dir(&self.config);
@@ -1874,7 +1927,7 @@ impl DaemonApi {
                 "task_submit_command_line_too_long",
                 &[("agent", &contract.agent), ("error", &error.to_string())],
             );
-            RpcError::InvalidParams
+            RpcError::InvalidParamsDetail(COMMAND_LINE_TOO_LONG.to_owned())
         })
     }
 
@@ -1959,7 +2012,35 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
+        value["waiting_on"] = self.waiting_on(record)?;
         Ok(value)
+    }
+
+    /// What a waiting task waits for, as the desktop names it (DPES-1108): the pull request its worker
+    /// opened, with its number once MCAO has adopted it. Null for every other task, and for a waiting
+    /// task whose last wait is a question or a blocker, which the wait reason already names.
+    fn waiting_on(&self, record: &orchestrator_store::TaskRecord) -> Result<Value, RpcError> {
+        let last_wait = record.events.iter().rev().find(|event| {
+            matches!(
+                event,
+                AuditEvent::WorkerNeedsDecision
+                    | AuditEvent::WorkerBlocked
+                    | AuditEvent::WorkerAwaitingPullRequest
+                    | AuditEvent::FollowUpQueued
+            )
+        });
+        if record.state != TaskState::Waiting
+            || last_wait != Some(&AuditEvent::WorkerAwaitingPullRequest)
+        {
+            return Ok(Value::Null);
+        }
+        let number = self
+            .store
+            .pull_request(&record.contract.id)
+            .map_err(map_store_error)?
+            .filter(|row| row.adopted && row.state == orchestrator_core::landing::PrState::Open)
+            .map(|row| row.number);
+        Ok(json!({"kind": "pull_request", "number": number}))
     }
 
     fn get_task(&self, params: Value) -> Result<Value, RpcError> {
@@ -3286,10 +3367,14 @@ mod models;
 mod monitoring;
 #[path = "api_output.rs"]
 mod output;
+#[path = "pr_adopt.rs"]
+mod pr_adopt;
 #[path = "api_pr_create.rs"]
 mod pr_create;
 #[path = "api_pr_settle.rs"]
 mod pr_settle;
+#[path = "pr_watch.rs"]
+mod pr_watch;
 #[path = "api_projects_defaults.rs"]
 mod projects_defaults;
 #[path = "api_queue.rs"]
@@ -3305,6 +3390,8 @@ mod steer;
 #[path = "api_thinking.rs"]
 mod thinking;
 use review::map_review_error;
+#[path = "project_root.rs"]
+pub(crate) mod project_root;
 #[path = "api_settings.rs"]
 mod settings;
 #[path = "api_storage.rs"]
@@ -3322,6 +3409,9 @@ pub(crate) mod wake_events;
 
 #[path = "harness_check.rs"]
 pub(crate) mod harness_check;
+#[cfg(test)]
+#[path = "api_project_root_tests.rs"]
+mod project_root_tests;
 #[path = "pstack_install.rs"]
 pub(crate) mod pstack_install;
 #[cfg(test)]
@@ -3406,8 +3496,14 @@ mod local_pr_create_tests;
 #[path = "api_memory_tests.rs"]
 mod memory_tests;
 #[cfg(test)]
+#[path = "pr_adopt_tests.rs"]
+mod pr_adopt_tests;
+#[cfg(test)]
 #[path = "api_pr_create_tests.rs"]
 mod pr_create_tests;
+#[cfg(test)]
+#[path = "pr_watch_tests.rs"]
+mod pr_watch_tests;
 #[cfg(test)]
 #[path = "api_projects_defaults_tests.rs"]
 mod projects_defaults_tests;

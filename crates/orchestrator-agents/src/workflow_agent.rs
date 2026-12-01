@@ -203,9 +203,7 @@ mod tests {
 
         let empty_home = tempfile::tempdir().unwrap();
         let custom_codex = tempfile::tempdir().unwrap();
-        let custom_cache = custom_codex
-            .path()
-            .join("plugins/cache/mayo-skills/pstack");
+        let custom_cache = custom_codex.path().join("plugins/cache/mayo-skills/pstack");
         write_plugin(&custom_cache.join("0.5.0"));
         assert_eq!(
             locate_with(empty_home.path(), Some(custom_codex.path()))

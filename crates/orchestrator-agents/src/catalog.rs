@@ -54,13 +54,19 @@ const COPILOT_PROVIDER: &str = "github";
 const PUSH_DENIALS: [&str; 2] = ["Bash(git push *)", "Bash(git * push *)"];
 /// Merges, denied to every chat at Auto and to every owner at every level.
 const MERGE_DENIALS: [&str; 2] = ["Bash(gh pr merge *)", "Bash(gh api *merge*)"];
-/// Pushes that rewrite or delete history, denied to every owner at every level.
-const FORCE_PUSH_DENIALS: [&str; 5] = [
+/// Pushes that rewrite or delete history, denied to an owner at every level. Each form is denied
+/// both directly (`git push ...`) and after git global options (`git -C . push ...`).
+const FORCE_PUSH_DENIALS: [&str; 10] = [
     "Bash(git push *--force*)",
+    "Bash(git * push *--force*)",
     "Bash(git push *-f *)",
+    "Bash(git * push *-f *)",
     "Bash(git push *+*)",
+    "Bash(git * push *+*)",
     "Bash(git push *--delete*)",
+    "Bash(git * push *--delete*)",
     "Bash(git push *--mirror*)",
+    "Bash(git * push *--mirror*)",
 ];
 /// Copilot's models come from its `--acp` server (see `copilot_models`). When that read fails,
 /// the facet is `unknown` with this text, and a run cannot name a model.
@@ -1327,15 +1333,7 @@ impl ClaudeCodeAdapter {
         effort: Option<&str>,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(
-            mode,
-            prompt,
-            instructions,
-            model,
-            effort,
-            None,
-            cli_guard,
-        )
+        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, cli_guard)
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -2208,6 +2206,8 @@ mod tests {
                 "--disallowedTools",
                 "Bash(git push *)",
                 "Bash(git * push *)",
+                "Bash(gh pr merge *)",
+                "Bash(gh api *merge*)",
             ]
         );
         let full = argv(PermissionLevel::Full);
@@ -2410,10 +2410,15 @@ mod tests {
                 "Bash(gh pr merge *)",
                 "Bash(gh api *merge*)",
                 "Bash(git push *--force*)",
+                "Bash(git * push *--force*)",
                 "Bash(git push *-f *)",
+                "Bash(git * push *-f *)",
                 "Bash(git push *+*)",
+                "Bash(git * push *+*)",
                 "Bash(git push *--delete*)",
+                "Bash(git * push *--delete*)",
                 "Bash(git push *--mirror*)",
+                "Bash(git * push *--mirror*)",
                 "Bash(git remote *)",
                 "Bash(git credential *)",
                 "Bash(git config *)",
@@ -2447,10 +2452,15 @@ mod tests {
                 "Bash(gh pr merge *)",
                 "Bash(gh api *merge*)",
                 "Bash(git push *--force*)",
+                "Bash(git * push *--force*)",
                 "Bash(git push *-f *)",
+                "Bash(git * push *-f *)",
                 "Bash(git push *+*)",
+                "Bash(git * push *+*)",
                 "Bash(git push *--delete*)",
+                "Bash(git * push *--delete*)",
                 "Bash(git push *--mirror*)",
+                "Bash(git * push *--mirror*)",
             ]
         );
     }
@@ -2557,7 +2567,13 @@ mod tests {
             flags: Vec::new(),
         };
         assert_eq!(
-            ClaudeCodeAdapter::args_for_session(&extended, None, None, None, &CliGuardProjection::default()),
+            ClaudeCodeAdapter::args_for_session(
+                &extended,
+                None,
+                None,
+                None,
+                &CliGuardProjection::default()
+            ),
             None
         );
     }
