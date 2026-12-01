@@ -1227,7 +1227,7 @@ fn a_closed_pull_request_is_replaced_by_an_adopted_one_and_a_merged_one_blocks_a
 }
 
 #[test]
-fn a_refused_claim_moves_once_and_is_not_offered_again() {
+fn a_refused_claim_is_checked_again_only_when_its_worker_reports_it_again() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
     run_task(&store, "t1");
@@ -1244,6 +1244,26 @@ fn a_refused_claim_moves_once_and_is_not_offered_again() {
     assert!(!store
         .refuse_pull_request_claim("t1-a1", &url, "base_mismatch")
         .unwrap());
+    assert!(store.claims_to_check(10).unwrap().is_empty());
+
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 2_000)
+        .unwrap();
+    let again = store.claims_to_check(10).unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(
+        again[0].created_ms, 1_000,
+        "the first report keeps its time"
+    );
+    assert_eq!(
+        store
+            .adopt_pull_request_claim(&again[0], &observed(7, "feat/x", PrState::Open), 3_000)
+            .unwrap(),
+        Some(PullRequestChange::Created)
+    );
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 4_000)
+        .unwrap();
     assert!(store.claims_to_check(10).unwrap().is_empty());
 }
 

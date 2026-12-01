@@ -413,15 +413,15 @@ impl DaemonApi {
         }
     }
 
-    /// Refuses a claim and tells its worker why, in one orchestrator message. The message's key is
-    /// fixed by the claim, so a second refusal of the same claim queues nothing. A refusal that cannot be
-    /// recorded is tried again later.
+    /// Refuses a claim and tells its worker why, in one orchestrator message. The message's key takes
+    /// the refusal's time, since a worker that fixes a claim and reports it again may be refused again,
+    /// and a message key is never reused, delivered or not. A refusal that cannot be recorded is tried
+    /// again later.
     fn refuse_claim(&self, claim: &PullRequestClaim, reason: &'static str, now_ms: u64) {
         let key = claim_key(claim);
         let message_key = format!(
-            "pr-refused:{}:{}",
-            claim.attempt_id,
-            wait_note_digest(&claim.url)
+            "pr-refused:{}",
+            wait_note_digest(&format!("{}\n{}\n{now_ms}", claim.attempt_id, claim.url))
         );
         let text = refusal_text(claim, reason);
         if self

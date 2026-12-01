@@ -39,8 +39,9 @@ pub struct PullRequestClaim {
 
 impl SqliteStore {
     /// Records the pull requests one run reported, as `claimed` claims of `attempt_id`. A URL the
-    /// attempt already claimed keeps the row it has, so a repeated line changes nothing. Time is
-    /// passed in by the caller.
+    /// attempt already claimed keeps its row, so a repeated line changes nothing, except that a
+    /// refused claim is checked again: its worker reported it after a fix. Time is passed in by the
+    /// caller.
     pub fn record_pull_request_claims(
         &self,
         task_id: &str,
@@ -55,9 +56,11 @@ impl SqliteStore {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             for report in &reports {
                 sqlx::query(
-                    "INSERT OR IGNORE INTO pull_request_claims \
+                    "INSERT INTO pull_request_claims \
                      (task_id, attempt_id, url, head_branch, state, created_ms) \
-                     VALUES (?, ?, ?, ?, 'claimed', ?)",
+                     VALUES (?, ?, ?, ?, 'claimed', ?) \
+                     ON CONFLICT (attempt_id, url) DO UPDATE SET state = 'claimed', reason = NULL \
+                     WHERE pull_request_claims.state = 'refused'",
                 )
                 .bind(&task_id)
                 .bind(&attempt_id)

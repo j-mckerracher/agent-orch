@@ -70,11 +70,14 @@ BEGIN
     SELECT RAISE(ABORT, 'a pull request claim never changes its target');
 END;
 
+-- A claim is checked from `claimed`, and ends `adopted` or `refused`. A refused claim goes back to
+-- `claimed` only when its worker reports the same pull request again, after fixing what was wrong.
 CREATE TRIGGER pull_request_claims_moves_once
 BEFORE UPDATE OF state ON pull_request_claims
-WHEN OLD.state <> 'claimed' OR NEW.state = 'claimed'
+WHEN NOT ((OLD.state = 'claimed' AND NEW.state IN ('adopted', 'refused'))
+       OR (OLD.state = 'refused' AND NEW.state = 'claimed'))
 BEGIN
-    SELECT RAISE(ABORT, 'a pull request claim moves from claimed, once');
+    SELECT RAISE(ABORT, 'a pull request claim moves from claimed, and a refused one back to claimed');
 END;
 
 ALTER TABLE pull_requests ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0
