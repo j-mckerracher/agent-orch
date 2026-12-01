@@ -132,13 +132,13 @@ procedure.
   "tarball_source": "https://registry.npmjs.org/codeburn/-/codeburn-0.9.28.tgz",
   "tarball_integrity": "sha512-fl9u2m2n8n+cY6FheIY/jthw4GeuUtM38NfX3KR3Ljj2X7GFcUCfCGeRrnIaaM+aqmMLOw70Uy2BGnzoQgQlPQ==",
   "lockfile": "apps/desktop/src-tauri/sidecars/codeburn/package-lock.json",
-  "lockfile_sha256": "a08a58a3245c1bea9e568b3bb406a89a1dac71faebaffde336426a6edb1ec3cf",
+  "lockfile_sha256": "0098d9310854122ceab81a771847dfd3c6c1f5a7031b517ac586dbf9bf4177dc",
   "lockfile_packages": 163,
   "bundler_lockfile": "apps/desktop/src-tauri/sidecars/codeburn/bundler/package-lock.json",
   "bundler_lockfile_sha256": "479d1f5bc4bad2f70fcb54e7bd19d250e8a0543fa6b93571f30bd64cbca09fc8",
   "bundler": "esbuild 0.28.2",
   "sbom": "apps/desktop/src-tauri/sidecars/codeburn/sbom.cdx.json",
-  "sbom_sha256": "adad4afb4983e7bf64b031e190844d805a727551ca1108241fa0a66cb333467f",
+  "sbom_sha256": "38a8c7995a33b8faa54c7fb59546b063714b9d0ac52aa3161815bb1966df1daf",
   "node": {
     "version": "22.23.5",
     "shasums": "apps/desktop/src-tauri/sidecars/codeburn/SHASUMS256.txt",
@@ -157,8 +157,8 @@ procedure.
   },
   "trivy": {
     "version": "0.76.2",
-    "vulnerability_db_updated_at": "2026-11-14T19:00:12Z",
-    "scanned_at": "2026-11-15T05:39:46Z",
+    "vulnerability_db_updated_at": "2026-12-01T01:08:25Z",
+    "scanned_at": "2026-12-01T06:39:57Z",
     "official_command_exit": 0,
     "results": {
       "HIGH": 0,
@@ -220,8 +220,12 @@ that were committed.
 
 ## Results
 
-* Trivy 0.76.2, vulnerability database UpdatedAt 2026-11-14T19:00:12Z (DownloadedAt
-  2026-11-15T01:52:07Z). Zero findings at every severity for the runtime lockfile, and zero
+* `cross-spawn` is locked at 7.1.2. The previous 7.0.6 is in the range 7.0.0 to 7.0.6, which
+  has a critical advisory (GHSA-ghv9-86vm-4v8m, command injection on Windows). The codeburn
+  pin (0.9.28) and the bundled reader are unchanged: the bundle hashes still match the daemon's
+  pin.
+* Trivy 0.76.2, vulnerability database UpdatedAt 2026-12-01T01:08:25Z (DownloadedAt
+  2026-12-01T05:25:48Z). Zero findings at every severity for the runtime lockfile, and zero
   secrets and misconfigurations in the sidecar folder. The bundler lockfile was scanned with
   `--include-dev-deps` (27 packages, esbuild and its platform binaries): zero HIGH and CRITICAL.
 * The official gate (`trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL

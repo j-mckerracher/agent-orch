@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:7a954bcc-d320-4106-9008-d23a48274c76",
+  "serialNumber": "urn:uuid:e3caff35-4ddf-4678-98b6-35d78abce804",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-15T05:16:07+00:00",
+    "timestamp": "2026-12-01T06:39:26+00:00",
     "tools": {
       "components": [
         {
@@ -20,7 +20,7 @@
       ]
     },
     "component": {
-      "bom-ref": "bd7b6f45-009c-4ddb-b28e-68d4844208c0",
+      "bom-ref": "ccfbfb13-7805-416f-9099-a99e0603ff1d",
       "type": "application",
       "name": ".",
       "properties": [
@@ -33,7 +33,7 @@
   },
   "components": [
     {
-      "bom-ref": "b5b05e22-c06e-4cbf-b246-44b613d99b2a",
+      "bom-ref": "d0b7bcf3-53ea-4c9d-9e58-2faa83f4d6dd",
       "type": "application",
       "name": "package-lock.json",
       "properties": [
@@ -1169,10 +1169,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/cross-spawn@7.0.6",
+      "bom-ref": "pkg:npm/cross-spawn@7.1.2",
       "type": "library",
       "name": "cross-spawn",
-      "version": "7.0.6",
+      "version": "7.1.2",
       "licenses": [
         {
           "license": {
@@ -1180,11 +1180,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/cross-spawn@7.0.6",
+      "purl": "pkg:npm/cross-spawn@7.1.2",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "cross-spawn@7.0.6"
+          "value": "cross-spawn@7.1.2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3977,15 +3977,15 @@
   ],
   "dependencies": [
     {
-      "ref": "b5b05e22-c06e-4cbf-b246-44b613d99b2a",
+      "ref": "ccfbfb13-7805-416f-9099-a99e0603ff1d",
       "dependsOn": [
-        "pkg:npm/codeburn@0.9.28"
+        "d0b7bcf3-53ea-4c9d-9e58-2faa83f4d6dd"
       ]
     },
     {
-      "ref": "bd7b6f45-009c-4ddb-b28e-68d4844208c0",
+      "ref": "d0b7bcf3-53ea-4c9d-9e58-2faa83f4d6dd",
       "dependsOn": [
-        "b5b05e22-c06e-4cbf-b246-44b613d99b2a"
+        "pkg:npm/codeburn@0.9.28"
       ]
     },
     {
@@ -4013,7 +4013,7 @@
         "pkg:npm/ajv@8.20.0",
         "pkg:npm/content-type@1.0.5",
         "pkg:npm/cors@2.8.6",
-        "pkg:npm/cross-spawn@7.0.6",
+        "pkg:npm/cross-spawn@7.1.2",
         "pkg:npm/eventsource-parser@3.1.1",
         "pkg:npm/eventsource@3.0.7",
         "pkg:npm/express-rate-limit@8.7.4",
@@ -4322,7 +4322,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/cross-spawn@7.0.6",
+      "ref": "pkg:npm/cross-spawn@7.1.2",
       "dependsOn": [
         "pkg:npm/path-key@3.1.1",
         "pkg:npm/shebang-command@2.0.0",
