@@ -250,7 +250,6 @@ export function WorkspaceView() {
       {/* Always mounted, so a result that appears is announced. It stays until the next coordinator action. */}
       <div role="status">{actionNote?.notice && <Notice tone="ok">{actionNote.notice}</Notice>}</div>
       <Conversation
-        key={option.key}
         option={option}
         options={options}
         workstreamNames={workstreamNames}
@@ -666,15 +665,21 @@ function Conversation({
   const modeOnWire = live && gate.can("chat_modes") ? (choice === null ? {} : effective) : undefined;
   const permissionOnWire = live && !gate.can("chat_modes") && gate.can("permission_levels") ? DEFAULT_PERMISSION_LEVEL : undefined;
   const choiceOnWire = choice ?? undefined;
-  // The daemon runs this conversation's automatic replies at the composer's selection, so it is told on load and on each
-  // change. Sent once the model catalog is in and the picker is not blocked (a blocked picker reports `choice = null`,
-  // which must not overwrite a signed-out saved agent with the daemon default). Marked as sent only after the RPC
-  // succeeds so a transient failure retries on the next render/change; an unsupported-method refusal from an older
-  // daemon is ignored.
+  // The daemon runs this conversation's automatic replies at the composer's selection, so it is told on initial load
+  // and on each dropdown change. Switching `option.key` keeps `Conversation` mounted (so in-flight decisions and
+  // dropdown focus stay intact) and does NOT overwrite the destination scope's stored selection with the previous
+  // conversation's state: only the initial load and subsequent composer changes send `conversations.set_composer`.
   const composerKey = JSON.stringify([choiceOnWire ?? null, permissionOnWire ?? null, modeOnWire ?? null]);
   const lastSentComposer = useRef<string | null>(null);
+  const lastComposerKey = useRef<string | null>(null);
+  const lastTargetKey = useRef<string>(option.key);
   useEffect(() => {
     if (!live || modelCatalog.status !== "ok" || choiceBlocked !== null) return;
+    const targetSwitched = lastTargetKey.current !== option.key;
+    lastTargetKey.current = option.key;
+    const changed = lastComposerKey.current !== null && lastComposerKey.current !== composerKey;
+    lastComposerKey.current = composerKey;
+    if (targetSwitched && !changed) return;
     const sent = `${option.key}\n${composerKey}`;
     if (lastSentComposer.current === sent) return;
     let cancelled = false;
