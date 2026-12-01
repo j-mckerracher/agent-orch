@@ -437,9 +437,11 @@ pub struct Reply {
     pub text: String,
 }
 
-/// Current ownership and delivery rules included in every resume or follow-up prompt so a
+/// Current ownership and publication rules included in every resume or follow-up prompt so a
 /// mid-task change (for example switching a project to LocalOnly or turning publishing on/off)
-/// explicitly supersedes the original brief's definition of done.
+/// overrides only the ownership/publication portion of the original brief while preserving all
+/// other contract requirements (such as Investigate's no-edit/report-only rule or Implement's
+/// checks and summary).
 fn resume_delivery_rules(owns_pull_request: bool, pull_request_base: Option<&str>) -> String {
     if owns_pull_request {
         let create_cmd = match pull_request_base {
@@ -447,18 +449,22 @@ fn resume_delivery_rules(owns_pull_request: bool, pull_request_base: Option<&str
             None => "`gh pr create`".to_owned(),
         };
         format!(
-            "## Current delivery rules\n\
-             These rules supersede the original brief's definition of done for this turn: you own \
-             this task's pull request. Commit your changes, push the branch and open or update \
-             the pull request with {create_cmd}, then add a `pr-opened <url> <head-branch>` line \
-             to the status file and end your turn. Never merge a pull request, never force-push \
-             or rewrite pushed history, and never poll, sleep or run pr-watch.\n"
+            "## Current ownership and publication rules\n\
+             Keep the rest of your original brief (role, rules, checks, and summary), but these \
+             publication rules supersede the original brief's push/PR instructions for this turn: \
+             you own this task's pull request. Commit your changes and push your branch. If no \
+             pull request is open yet, open one with {create_cmd}; if a pull request is already \
+             open for this task, update it by pushing to its existing head branch (do not run \
+             `gh pr create` again). Then add a `pr-opened <url> <head-branch>` line to the status \
+             file and end your turn. Never merge a pull request, never force-push or rewrite \
+             pushed history, and never poll, sleep or run pr-watch.\n"
         )
     } else {
-        "## Current delivery rules\n\
-         These rules supersede the original brief's definition of done for this turn: you do not \
-         own a pull request. Never push, open a pull request or merge. Keep your changes in the \
-         working copy and end with a `done` line in the status file when you finish.\n"
+        "## Current ownership and publication rules\n\
+         Keep the rest of your original brief (role, rules, no-edit/report-only or checks, and \
+         summary), but these publication rules supersede the original brief's push/PR \
+         instructions for this turn: you do not own a pull request. Never push, open a pull \
+         request or merge. End with a `done` line in the status file when you finish.\n"
             .to_owned()
     }
 }
@@ -1077,12 +1083,15 @@ mod tests {
             text: "Please continue.".into(),
         }];
         let owned = render_resume(&reply, true, Some("release")).unwrap();
-        assert!(owned.contains("supersede the original brief's definition of done"));
+        assert!(owned.contains("Keep the rest of your original brief"));
+        assert!(owned.contains("supersede the original brief's push/PR instructions"));
         assert!(owned.contains("`gh pr create --base release`"));
+        assert!(owned.contains("update it by pushing to its existing head branch"));
         assert!(owned.contains("`pr-opened <url> <head-branch>`"));
 
         let local = render_follow_up(&reply, false, None).unwrap();
-        assert!(local.contains("supersede the original brief's definition of done"));
+        assert!(local.contains("Keep the rest of your original brief"));
+        assert!(local.contains("supersede the original brief's push/PR instructions"));
         assert!(local.contains("Never push, open a pull request or merge."));
         assert!(!local.contains("gh pr create"));
     }

@@ -1156,6 +1156,7 @@ fn a_fresh_receipt_adopts_a_pull_request_on_another_branch_and_records_it_for_la
     let pr = ready();
     let approval = pr.request_and_grant();
     let alt_branch = "feat/worker-own-branch";
+    pr.github.set_branch_head(&repo(), alt_branch, &pr.candidate);
     let request = NewPullRequest {
         base: "main",
         head: alt_branch,
@@ -1163,7 +1164,6 @@ fn a_fresh_receipt_adopts_a_pull_request_on_another_branch_and_records_it_for_la
         body: "body",
     };
     pr.github.create_pull_request(&repo(), &request).unwrap();
-
     pr.api.create_pull_request(TASK, &approval).unwrap();
 
     let receipt = pr.receipt().unwrap();

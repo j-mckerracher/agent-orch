@@ -946,20 +946,21 @@ impl DaemonApi {
         }
         if let Some((number, view)) = existing_for_commit {
             let branch = view.head_branch.clone();
-            self.settle_read_back(task_id, candidate, remote, &view, &branch)?;
             // Persist the adopted PR number and actual head branch in the landing observer's state
-            // so `landing::watched_tasks` follows the adopted branch rather than falling back to
-            // the workspace branch.
+            // BEFORE terminal receipt settlement so a write failure or crash cannot permanently
+            // lose a different-branch adoption.
             let watched = Watched {
                 task_id: task_id.to_owned(),
                 project_id: task.contract.project_id.clone(),
-                branch,
+                branch: branch.clone(),
                 number: Some(number),
             };
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-            let _ = self.store_one(&watched, remote, number, &view, now_ms);
+            self.store_one(&watched, remote, number, &view, now_ms)
+                .map_err(|_| "record_failed")?;
+            self.settle_read_back(task_id, candidate, remote, &view, &branch)?;
             return Ok(());
         }
 
