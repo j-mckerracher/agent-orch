@@ -55,9 +55,15 @@ function pullRequest() {
 const FUTURE = "2999-01-01T00:00:00Z";
 const PAST = "1970-01-01T00:00:00Z";
 const run = (head_sha, extra = {}) => ({
-  head_sha, conclusion: "success", created_at: FUTURE, pull_requests: [{ number: 7 }], ...extra,
+  id: 101, head_sha, conclusion: "success", created_at: FUTURE, pull_requests: [{ number: 7 }], ...extra,
 });
-const runsResponse = (...workflow_runs) => async () => ({ ok: true, json: async () => ({ workflow_runs }) });
+const runsResponse = (...workflow_runs) => {
+  const jobs = [{ name: "Lint repository", conclusion: "success" }];
+  return async (url) => ({
+    ok: true,
+    json: async () => (url.includes("/jobs?") ? { jobs } : { workflow_runs }),
+  });
+};
 
 test("the delta lists the paths that differ from the last green commit, deleted ones included", () => {
   const dir = newRepo();
@@ -186,12 +192,19 @@ test("a follow-up push runs Security only for code and Lint only for Markdown", 
   assert.equal(await ran("lint", fx.code), false, "code: no Lint");
 });
 
-test("a label change on an unchanged head skips Lint once that head is green", async () => {
+test("a label change on an unchanged head skips Lint only when Lint repository actually passed", async () => {
   const fx = pullRequest();
-  const decision = await gate("lint", fx, { action: "labeled", headSha: fx.green, fetchImpl: runsResponse(run(fx.green)) });
-  assert.equal(decision.run, false);
+  const passed = await gate("lint", fx, { action: "labeled", headSha: fx.green, fetchImpl: runsResponse(run(fx.green)) });
+  assert.equal(passed.run, false);
+  const skippedFetch = async (url) => ({
+    ok: true,
+    json: async () => (url.includes("/jobs?")
+      ? { jobs: [{ name: "Lint repository", conclusion: "skipped" }] }
+      : { workflow_runs: [run(fx.green)] }),
+  });
+  const skipped = await gate("lint", fx, { action: "unlabeled", headSha: fx.green, fetchImpl: skippedFetch });
+  assert.equal(skipped.run, true, "hotfix-skipped run cannot serve as a Lint baseline");
 });
-
 test("a new or reopened pull request, or one with no baseline, runs the gate", async () => {
   const fx = pullRequest();
   let lookups = 0;

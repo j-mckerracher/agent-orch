@@ -47,7 +47,7 @@ jobs:
   gate:
     name: "security gate (${{ matrix.os }})"
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: "!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.run == 'false')"
     strategy:
       fail-fast: false
       matrix:

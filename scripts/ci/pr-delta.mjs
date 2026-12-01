@@ -90,6 +90,19 @@ export function deltaFilesFromGit(lastGreenSha, headSha, cwd = process.cwd()) {
   }
 }
 
+// Checks whether a workflow run actually executed `requiredJob` with `conclusion === "success"` (not skipped).
+async function runVerifiedJob({ repo, runId, requiredJob, headers, fetchImpl }) {
+  if (!requiredJob) return true;
+  if (!runId) return false;
+  const response = await fetchImpl(
+    `https://api.github.com/repos/${repo}/actions/runs/${runId}/jobs?per_page=100`,
+    { headers, signal: AbortSignal.timeout(15_000) },
+  );
+  if (!response.ok) return false;
+  const { jobs } = await response.json();
+  return Array.isArray(jobs) && jobs.some((job) => job.name === requiredJob && job.conclusion === "success");
+}
+
 // The head of the newest successful run of `workflow` on this pull request that can serve as a baseline, or null.
 // GitHub reports a run's pull request live: it is empty once the pull request closes, and it names the base as it is
 // now. So the base is compared by its commit time instead: a run is a baseline only if the base commit was committed
@@ -97,26 +110,32 @@ export function deltaFilesFromGit(lastGreenSha, headSha, cwd = process.cwd()) {
 // shortcut: a base commit pushed with an older committer date, or a retarget to a branch with an older tip, is not seen
 // as a move; upgrade when GitHub reports the base each run was created against.
 export async function findLastGreenSha({
-  workflow, repo, branch, prNumber, headSha, baseSha, allowSameSha = false, token, cwd, fetchImpl = fetch,
+  workflow, repo, branch, prNumber, headSha, baseSha, allowSameSha = false, requiredJob, token, cwd, fetchImpl = fetch,
 }) {
   if (!SHA.test(baseSha)) return null;
   try {
+    const headers = {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
     const query = new URLSearchParams({ event: "pull_request", branch, status: "success", per_page: "20" });
     const response = await fetchImpl(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?${query}`, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
+      headers,
+      signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) return null;
     const { workflow_runs: runs } = await response.json();
-    const run = runs.find((r) => r.conclusion === "success"
-      && (allowSameSha || r.head_sha !== headSha)
-      && r.pull_requests?.some((pr) => pr.number === Number(prNumber)));
-    if (!run || !SHA.test(run.head_sha)) return null;
     const baseCommitted = Number(execFileSync("git", ["show", "-s", "--format=%ct", baseSha], { cwd, encoding: "utf8" })) * 1000;
-    return Date.parse(run.created_at) > baseCommitted ? run.head_sha : null;
+    for (const run of runs) {
+      if (run.conclusion !== "success") continue;
+      if (!allowSameSha && run.head_sha === headSha) continue;
+      if (!run.pull_requests?.some((pr) => pr.number === Number(prNumber))) continue;
+      if (!SHA.test(run.head_sha)) continue;
+      if (!(Date.parse(run.created_at) > baseCommitted)) return null;
+      if (await runVerifiedJob({ repo, runId: run.id, requiredJob, headers, fetchImpl })) return run.head_sha;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -129,6 +148,7 @@ export async function lastGreenDelta(options) {
 }
 
 const MODES = { security: shouldRunSecurityForDelta, lint: shouldRunLintForDelta };
+const REQUIRED_JOB = { lint: "Lint repository" };
 
 // Whether a workflow's gate runs for this event. A follow-up push, or a label change on the same head, reuses the last
 // green run where the delta leaves the gate's inputs alone. Every other event runs the gate.
@@ -141,7 +161,10 @@ export async function checkRun({
     return { run: true, baseline: "none", reason: "not a follow-up push: the gate runs" };
   }
   const { baseline, files } = await lastGreenDelta({
-    workflow, repo, branch, prNumber, headSha, baseSha, allowSameSha: action !== "synchronize", token, cwd, fetchImpl,
+    workflow, repo, branch, prNumber, headSha, baseSha,
+    allowSameSha: action !== "synchronize",
+    requiredJob: REQUIRED_JOB[mode],
+    token, cwd, fetchImpl,
   });
   return { ...decide(files), baseline: baseline ?? "none" };
 }

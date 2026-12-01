@@ -91,15 +91,17 @@ const NONE = { engine: false, tauri: false, desktop: false, package: false, smok
 // A pull request whose changes the assignment-profile policy classifies as docs-only selects no group. Any other change,
 // and any change the policy cannot classify, selects every group. A follow-up push with a known delta selects only the
 // groups that delta reaches, when the change set itself is classified; every other pull request selects every group.
-export function selectGroups({ eventName, changedFiles, eventAction, deltaFiles }) {
+export function selectGroups({ eventName, changedFiles, eventAction, deltaFiles, baselineChangedFiles }) {
   if (eventName !== "pull_request") return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
   const { profile, reason } = classifyChangedPaths(changedFiles);
   if (profile === "docs-only") return { ...NONE, reason };
-  if (profile !== null && eventAction === "synchronize" && Array.isArray(deltaFiles)) {
+  const baselineWasDocsOnly = Array.isArray(baselineChangedFiles)
+    && classifyChangedPaths(baselineChangedFiles).profile === "docs-only";
+  if (profile !== null && eventAction === "synchronize" && Array.isArray(deltaFiles) && !baselineWasDocsOnly) {
     const delta = groupsForDeltaFiles(deltaFiles);
     return { ...delta, reason: `incremental synchronize: ${delta.reason}` };
   }
-  return { ...ALL, reason };
+  return { ...ALL, reason: baselineWasDocsOnly ? "baseline was docs-only; running every Windows gate" : reason };
 }
 
 // The outputs the `changes` job reports: a group is true only when it is selected and something will run for it.
@@ -126,14 +128,19 @@ export function windowsVerdict(needs) {
 
 // The files a pull request changes against its base. GitHub's merge commit has the base as its first
 // parent. Null when the change set cannot be read: not a merge commit, or git fails.
-export function changedFilesFromGit(cwd = process.cwd()) {
-  try {
-    execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^2"], { cwd, stdio: "ignore" });
-  } catch {
-    return null;
+export function changedFilesFromGit(cwd = process.cwd(), baseRef = "HEAD^1", headRef = "HEAD") {
+  if (baseRef === "HEAD^1" && headRef === "HEAD") {
+    try {
+      execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^2"], { cwd, stdio: "ignore" });
+    } catch {
+      return null;
+    }
   }
   try {
-    const out = execFileSync("git", ["diff", "-z", "--name-only", "--no-renames", "HEAD^1", "HEAD"], {
+    const args = headRef === null
+      ? ["diff", "-z", "--name-only", "--no-renames", baseRef]
+      : ["diff", "-z", "--name-only", "--no-renames", baseRef, headRef];
+    const out = execFileSync("git", args, {
       cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
     });
     return out.split("\0").filter(Boolean);
@@ -169,22 +176,27 @@ async function cli(argv) {
     const eventName = optionValue(rest, "--event");
     const eventAction = optionalValue(rest, "--action");
     const pullRequest = eventName === "pull_request";
-    const deltaFiles = pullRequest && eventAction === "synchronize"
-      ? (await lastGreenDelta({
+    const baseSha = optionalValue(rest, "--base-sha");
+    const delta = pullRequest && eventAction === "synchronize"
+      ? await lastGreenDelta({
         workflow: "ci.yml",
         repo: optionalValue(rest, "--repo"),
         branch: optionalValue(rest, "--branch"),
         prNumber: optionalValue(rest, "--pr"),
         headSha: optionalValue(rest, "--head-sha"),
-        baseSha: optionalValue(rest, "--base-sha"),
+        baseSha,
         token: process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN,
-      })).files
+      })
+      : { baseline: null, files: undefined };
+    const baselineChangedFiles = delta.baseline && baseSha
+      ? changedFilesFromGit(process.cwd(), `${baseSha}...${delta.baseline}`, null)
       : undefined;
     const picked = selectGroups({
       eventName,
       changedFiles: pullRequest ? changedFilesFromGit() : null,
       eventAction,
-      deltaFiles,
+      deltaFiles: delta.files,
+      baselineChangedFiles,
     });
     process.stderr.write(`${picked.reason}\n`);
     const outputs = groupOutputs(picked);

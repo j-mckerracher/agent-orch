@@ -98,6 +98,17 @@ test("a pull request that is docs-only overall runs no group, whatever its delta
   assert.deepEqual(followUp(["crates/orchestrator-git/src/lib.rs"], ["docs/cli.md"]), NONE);
 });
 
+test("a docs-only baseline forces a full run when a follow-up push adds code", () => {
+  const picked = pick(selectGroups({
+    eventName: "pull_request",
+    changedFiles: ["docs/cli.md", "apps/desktop/src/App.tsx"],
+    eventAction: "synchronize",
+    deltaFiles: ["apps/desktop/src/App.tsx"],
+    baselineChangedFiles: ["docs/cli.md"],
+  }));
+  assert.deepEqual(picked, ALL);
+});
+
 test("the select command writes the group outputs for a push", () => {
   const cli = fileURLToPath(new URL("./windows-jobs.mjs", import.meta.url));
   const out = execFileSync(process.execPath, [cli, "select", "--event", "push"], {
