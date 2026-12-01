@@ -40,6 +40,7 @@ impl Daemon {
             .env("AGENT_ORCH_LOAD_GATE", "off")
             .env("HOME", data_dir.join("no-home"))
             .env("USERPROFILE", data_dir.join("no-home"))
+            .env("AGENT_ORCH_OMP_PROGRAM", data_dir.join("no-such-omp"))
             .stdout(Stdio::piped());
         clear_admission_env(&mut command);
         Self::spawn(&mut command, data_dir)
@@ -57,6 +58,7 @@ impl Daemon {
             .env("AGENT_ORCH_LOAD_GATE", "off")
             .env("HOME", data_dir.join("no-home"))
             .env("USERPROFILE", data_dir.join("no-home"))
+            .env("AGENT_ORCH_OMP_PROGRAM", data_dir.join("no-such-omp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         clear_admission_env(&mut command);
@@ -189,6 +191,7 @@ fn the_approver_flag_without_a_secret_fails_startup() {
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", dir.path().join("no-home"))
         .env("USERPROFILE", dir.path().join("no-home"))
+        .env("AGENT_ORCH_OMP_PROGRAM", dir.path().join("no-such-omp"))
         .stdin(Stdio::null());
     clear_admission_env(&mut command);
     let output = command.output().unwrap();
@@ -255,7 +258,8 @@ fn second_daemon_reports_holder_and_shutdown_removes_resources() {
         // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", dir.path().join("no-home"))
-        .env("USERPROFILE", dir.path().join("no-home"));
+        .env("USERPROFILE", dir.path().join("no-home"))
+        .env("AGENT_ORCH_OMP_PROGRAM", dir.path().join("no-such-omp"));
     clear_admission_env(&mut command);
     let second = command.output().unwrap();
     assert!(!second.status.success());
@@ -290,6 +294,7 @@ fn daemon_survives_accept_descriptor_exhaustion() {
         .env("AGENT_ORCH_LOAD_GATE", "off")
         .env("HOME", dir.path().join("no-home"))
         .env("USERPROFILE", dir.path().join("no-home"))
+        .env("AGENT_ORCH_OMP_PROGRAM", dir.path().join("no-such-omp"))
         .stdout(Stdio::piped());
     clear_admission_env(&mut command);
     let mut daemon = Daemon::spawn(&mut command, dir.path());
@@ -750,6 +755,7 @@ impl RunningAgentFixture {
             .env("AGENT_ORCH_LOAD_GATE", "off")
             .env("HOME", self.data.join("no-home"))
             .env("USERPROFILE", self.data.join("no-home"))
+            .env("AGENT_ORCH_OMP_PROGRAM", self.data.join("no-such-omp"))
             .env("AGENT_ORCH_CODEX_PROGRAM", &self.agent)
             // Never probe a real claude or pi: the report must not depend
             // on what is installed on the machine or on CPU load.
