@@ -2,10 +2,11 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../../../daemon/errors";
-import type { MonitoringState } from "../../../sources/surfaces/types";
+import type { LiveConversationTarget, MonitoringComposer, MonitoringState } from "../../../sources/surfaces/types";
 import { createServices } from "../../createServices";
 import { ServicesProvider } from "../../services";
 import { MonitoringChip } from "./MonitoringChip";
+import { formatAt } from "./time";
 import type { MonitoringModel } from "./useMonitoring";
 
 afterEach(cleanup);
@@ -16,11 +17,11 @@ function model(overrides: Partial<MonitoringModel> = {}): MonitoringModel {
   return { supported: true, state: STATE, pending: null, error: null, note: null, setMode: vi.fn(async () => true), ack: vi.fn(), ...overrides };
 }
 
-function mount(value: MonitoringModel, canChange = true) {
+function mount(value: MonitoringModel, canChange = true, target: LiveConversationTarget = { kind: "global" }) {
   const user = userEvent.setup();
   render(
     <ServicesProvider services={createServices()}>
-      <MonitoringChip model={value} target={{ kind: "global" }} canChange={canChange} />
+      <MonitoringChip model={value} target={target} canChange={canChange} />
     </ServicesProvider>,
   );
   return { user, button: () => screen.getByRole("button", { name: /Monitoring:/ }) };
@@ -153,5 +154,35 @@ describe("MonitoringChip", () => {
   it("monitoring_chip_says_a_saved_change_in_a_status_region", () => {
     mount(model({ note: "Monitoring set to quiet." }));
     expect(screen.getByText("Monitoring set to quiet.")).toHaveAttribute("role", "status");
+  });
+
+  it("monitoring_chip_names_the_stored_composer_and_the_authority_its_wakes_act_with", async () => {
+    const composers: MonitoringComposer[] = [{ target: { kind: "global" }, agent: "codex", model: null, effort: "high", level: "auto", modeLabel: "Build" }];
+    const { user, button } = mount(model({ state: { ...STATE, composers } }));
+    await user.click(button());
+    expect(screen.getByText("Composer: agent codex, model daemon default, effort high.")).toBeInTheDocument();
+    expect(screen.getByText("Wakes act with your authority at Auto · Build")).toBeInTheDocument();
+  });
+
+  it("monitoring_chip_shows_the_next_check_and_no_authority_line_when_the_daemon_sent_no_composer", async () => {
+    const nextCheckAt = "2026-11-16T10:20:00Z";
+    const { user, button } = mount(model({ state: { ...STATE, nextCheckAt } }));
+    await user.click(button());
+    expect(screen.getByText(`Next check about ${formatAt(nextCheckAt)}`)).toBeInTheDocument();
+    expect(screen.queryByText(/Wakes act with your authority/)).not.toBeInTheDocument();
+  });
+
+  it("monitoring_chip_names_only_the_active_targets_composer_and_hides_the_global_next_check", async () => {
+    const composers: MonitoringComposer[] = [
+      { target: { kind: "global" }, agent: null, model: null, effort: null, level: "auto", modeLabel: "Build" },
+      { target: { kind: "workstream", workstreamId: "ws-1" }, agent: "omp", model: "m1", effort: null, level: "restricted", modeLabel: "Plan" },
+    ];
+    const value = { ...STATE, composers, nextCheckAt: "2026-11-16T10:20:00Z" };
+    const { user, button } = mount(model({ state: value }), true, { kind: "workstream", workstreamId: "ws-1" });
+    await user.click(button());
+    expect(screen.getByText("Composer: agent omp, model m1, effort daemon default.")).toBeInTheDocument();
+    expect(screen.getByText("Wakes act with your authority at Restricted · Plan")).toBeInTheDocument();
+    expect(screen.queryByText("Wakes act with your authority at Auto · Build")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Next check about/)).not.toBeInTheDocument();
   });
 });

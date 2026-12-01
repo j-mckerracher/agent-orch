@@ -51,6 +51,10 @@ A worker that opened its pull request and ended its turn is parked as waiting. W
 
 Two caps bound those resumes: a failing check resumes the worker at most three times in a row, and a pull request at most ten times in all. At a cap MCAO queues nothing and asks you under Needs your decision. See [Tasks](tasks.md) and [Settings](settings.md#pull-request-resume-caps).
 
+## Automatic wakes and heartbeats
+
+The wake scheduler ticks every two seconds to turn task events, coordinator reports, and periodic checks into wake turns. Beyond running-work checks, Global runs an open-work heartbeat every 15 minutes (configurable) while any task, proposal, question, routed request, or pull request needs attention, and every 60 minutes (configurable) when idle. Each wake runs at the conversation's stored composer selection (`conversations.set_composer`) with the user's standing authority, while recording actor `wake` on proposal approvals and `wake_turn` on created tasks so wake actions remain auditable. Rate caps, `work_paused`, monitoring mode Off, the load gate, `UserWord` cards, and the web-content guard still bound every wake.
+
 ## Provider access
 
 MCAO makes no direct calls to a model provider and has no credential store. The agent CLIs talk to their own providers with your own sign-in.

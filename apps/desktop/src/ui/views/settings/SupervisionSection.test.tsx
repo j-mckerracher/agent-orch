@@ -16,6 +16,8 @@ const MIN = "Fastest check interval (seconds)";
 const HOURLY = "Replies per hour, per conversation";
 const DAILY = "Replies per day, per conversation";
 const BUDGET = "Daily token budget for automatic replies";
+const OPEN_WORK = "Global check interval while work is open (minutes)";
+const IDLE = "Global check interval while idle (minutes)";
 const SAVE = "Save changes";
 const call = (fake: FakeDaemon, group: string) =>
   fake.callsTo("settings.set").find((item) => group in (item.params as Record<string, unknown>));
@@ -24,7 +26,7 @@ const WITH_GROUPS: SettingsWire = {
   load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
   gate: { state: "open", hold: null, meters: [] },
   feed: "sampler",
-  supervision: { base_interval_secs: 600, min_interval_secs: 60, attempt_wall_minutes: 120 },
+  supervision: { base_interval_secs: 600, min_interval_secs: 60, attempt_wall_minutes: 120, open_work_check_minutes: 15, idle_check_minutes: 60 },
   wake_limits: { hourly_cap: 6, daily_cap: 40, daily_token_budget: null },
 };
 
@@ -76,7 +78,7 @@ describe("Supervision and automatic reply sections", () => {
     page(services);
     const checks = await screen.findByRole("region", { name: "Checks on running work" });
     const replies = screen.getByRole("region", { name: "Automatic replies" });
-    expect(within(checks).getAllByRole("spinbutton")).toHaveLength(3);
+    expect(within(checks).getAllByRole("spinbutton")).toHaveLength(5);
     expect(within(replies).getAllByRole("textbox")).toHaveLength(3);
     expect(await input(BASE)).toHaveAccessibleDescription(/Whole number from 1 to 240/);
     expect(await input(MIN)).toHaveAccessibleDescription(/With 1 task: every 10 min/);
@@ -115,9 +117,38 @@ describe("Supervision and automatic reply sections", () => {
     // One Save writes the limits page's three groups, each with every valid field.
     const { idempotency_key, ...groups } = call(fake, "supervision")!.params as Record<string, unknown>;
     expect(idempotency_key).toEqual(expect.any(String));
-    expect(groups).toEqual({ supervision: { base_interval_secs: 1200, min_interval_secs: 60, attempt_wall_minutes: 120 } });
+    expect(groups).toEqual({ supervision: { base_interval_secs: 1200, min_interval_secs: 60, attempt_wall_minutes: 120, open_work_check_minutes: 15, idle_check_minutes: 60 } });
     expect(call(fake, "wake_limits")!.params).toMatchObject({ wake_limits: { hourly_cap: 6, daily_cap: 40, daily_token_budget: null } });
     expect(await input(BASE)).toHaveValue(20);
+  });
+
+  it("supervision_sections_the_global_check_intervals_show_their_saved_values_and_refuse_out_of_range", async () => {
+    const user = userEvent.setup();
+    const { services } = await connected();
+    page(services);
+    expect(await input(OPEN_WORK)).toHaveValue(15);
+    expect(await input(IDLE)).toHaveValue(60);
+    expect(await input(IDLE)).toHaveAccessibleDescription(/Whole number from 1 to 1440/);
+    const field = await typeInto(user, IDLE, "1441");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(/Enter a whole number from 1 to 1440\./);
+    expect(screen.getByRole("button", { name: SAVE })).toHaveAccessibleDescription("Fix the fields marked as invalid before saving.");
+  });
+
+  it("supervision_sections_save_sends_both_global_check_intervals_in_the_supervision_group", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected();
+    page(services);
+    await typeInto(user, OPEN_WORK, "30");
+    await typeInto(user, IDLE, "90");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    await screen.findByText("Saved. New checks use these settings from the next check.");
+    const { idempotency_key: _key, ...groups } = call(fake, "supervision")!.params as Record<string, unknown>;
+    expect(groups).toEqual({
+      supervision: { base_interval_secs: 600, min_interval_secs: 60, attempt_wall_minutes: 120, open_work_check_minutes: 30, idle_check_minutes: 90 },
+    });
+    expect(await input(OPEN_WORK)).toHaveValue(30);
+    expect(await input(IDLE)).toHaveValue(90);
   });
 
   it("supervision_sections_one_save_bar_says_what_each_section_saved", async () => {
@@ -168,7 +199,7 @@ describe("Supervision and automatic reply sections", () => {
     const fixture = createFixtureSurfaces();
     const first = await fixture.settings.get();
     if (first.status !== "ok") throw new Error("fixture settings unavailable");
-    const get = vi.fn(async () => okResult(first.provenance, { ...first.data, supervision: { baseIntervalSecs: 1200, minIntervalSecs: 60, attemptWallMinutes: 120 } } as SettingsSnapshot, observation(0)));
+    const get = vi.fn(async () => okResult(first.provenance, { ...first.data, supervision: { baseIntervalSecs: 1200, minIntervalSecs: 60, attemptWallMinutes: 120, openWorkCheckMinutes: 15, idleCheckMinutes: 60 } } as SettingsSnapshot, observation(0)));
     const source: SettingsSource = { ...fixture.settings, get };
     page(createServices({ surfaces: { ...fixture, settings: source } }));
     await act(async () => void (await vi.advanceTimersByTimeAsync(0)));

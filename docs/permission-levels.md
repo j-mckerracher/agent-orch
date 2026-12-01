@@ -19,9 +19,11 @@ Permission levels restrict which tools OMP can run and how approvals are enforce
 
 Full gives OMP the same access as your account (`--approval-mode yolo`): any command and any file you can edit. MCAO adds no sandbox, no approval checks, and no review step. OMP runs inherit your `~/.omp` configuration (extensions, MCP servers, skills).
 
-## What is remembered
+## What is remembered and how wakes run
 
-Only Restricted is kept across a reload. Auto, Extended, and Full reset to Auto. Choosing Full opens a confirmation first.
+The desktop app saves each conversation's composer selection (agent, model, effort, and mode or permission level) in the daemon per conversation scope. Automatic wakes run at that stored selection rather than forcing Restricted, and if the selected agent is unavailable or signed out the wake is skipped with a visible notice instead of silently switching agents or levels.
+
+Wakes act with the same standing authority as a message you type in the composer at that level, and Full and Extended turns run their autonomous actions on their own too. Actions that require your word (`cancel`, `discard`, `merge`, `remove`), the web-content guard (`WebContentRead`), the unattended task policy, the per-turn cap, project bounds, and the load gate still apply to every turn. Reading an agent report stays recorded in the audit trail but no longer revokes authority for user turns or wakes. Choosing Full opens a confirmation first, which also states that Full runs proposed actions without asking except those needing your word.
 
 ## Older daemons
 

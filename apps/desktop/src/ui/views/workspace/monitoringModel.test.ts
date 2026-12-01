@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { ConversationEntry, MonitoringState, WakeRecord } from "../../../sources/surfaces/types";
 import {
   MODE_OPTIONS,
+  authorityText,
   badgeLabel,
   chipLabel,
+  composerFor,
+  composerSummaryText,
   isQuiet,
   isTaskEvent,
   notifyingCount,
+  nextCheckText,
   pausedFor,
   pausedText,
   placeWake,
@@ -163,5 +167,32 @@ describe("monitoring model", () => {
     expect(wakeTaskId(record("d", 1, { event: "coordinator_report", subject: "r-1", notice: "The coordinator's work in billing: a task failed." }))).toBeNull();
     expect(wakeTaskId(record("e", 1, { event: "routed_request", subject: "r-1", notice: "Routed to task task-7." }))).toBeNull();
     expect(wakeTaskId(record("f", 1, { event: "work_check", subject: "p-1", notice: "Checking on 1 active work units." }))).toBeNull();
+  });
+
+  it("monitoring_model_composer_for_finds_only_the_selection_stored_for_that_target", () => {
+    const composer = { target: { kind: "global" as const }, agent: "codex", model: null, effort: "high", level: "auto", modeLabel: "Build" };
+    const value: MonitoringState = { ...state("on"), composers: [composer] };
+    expect(composerFor(value, { kind: "global" })).toBe(composer);
+    expect(composerFor(value, { kind: "workstream", workstreamId: "ws-1" })).toBeNull();
+    expect(composerFor(state("on"), { kind: "global" })).toBeNull();
+  });
+
+  it("monitoring_model_authority_text_names_the_level_and_the_mode_and_drops_an_empty_mode", () => {
+    expect(authorityText({ level: "auto", modeLabel: "Build" })).toBe("Wakes act with your authority at Auto · Build");
+    expect(authorityText({ level: "restricted", modeLabel: "" })).toBe("Wakes act with your authority at Restricted");
+    expect(authorityText({ level: "later", modeLabel: "Build" })).toBe("Wakes act with your authority at unknown level · Build");
+  });
+
+  it("monitoring_model_composer_summary_names_each_field_or_its_daemon_default", () => {
+    expect(composerSummaryText({ agent: "codex", model: "gpt-5", effort: "high" })).toBe("Composer: agent codex, model gpt-5, effort high.");
+    expect(composerSummaryText({ agent: null, model: "gpt-5", effort: null })).toBe("Composer: agent daemon default, model gpt-5, effort daemon default.");
+  });
+
+  it("monitoring_model_next_check_text_formats_a_readable_instant_and_is_absent_otherwise", () => {
+    const at = "2026-11-16T10:20:00Z";
+    expect(nextCheckText(at)).toBe(`Next check about ${formatAt(at)}`);
+    expect(nextCheckText(null)).toBeNull();
+    expect(nextCheckText(undefined)).toBeNull();
+    expect(nextCheckText("not a time")).toBeNull();
   });
 });

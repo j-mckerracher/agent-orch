@@ -9,6 +9,8 @@ import { outcomeOf, usePageSave } from "./pageSave";
 import {
   BASE_MINUTES_MAX,
   BASE_MINUTES_MIN,
+  CHECK_MINUTES_MAX,
+  CHECK_MINUTES_MIN,
   INVALID_REASON,
   NO_LIMIT_NOTE,
   SUPERVISION_INTRO,
@@ -44,6 +46,8 @@ const HINT: Record<SupervisionField, string> = {
   baseMinutes: `Whole number from ${BASE_MINUTES_MIN} to ${BASE_MINUTES_MAX}.`,
   minSeconds: `Whole number from ${MIN_SECONDS_FLOOR} up to the check interval.`,
   wallMinutes: `Whole number from ${WALL_MINUTES_MIN} to ${WALL_MINUTES_MAX}.`,
+  openWorkMinutes: `Whole number from ${CHECK_MINUTES_MIN} to ${CHECK_MINUTES_MAX}.`,
+  idleMinutes: `Whole number from ${CHECK_MINUTES_MIN} to ${CHECK_MINUTES_MAX}.`,
 };
 
 export function Field({
@@ -148,7 +152,7 @@ function ChecksSection({
     return outcomeOf(result, SUPERVISION_SAVED_TEXT);
   });
   const inputs = previewInputs(saved, typed);
-  const fields: SupervisionField[] = ["baseMinutes", "minSeconds", "wallMinutes"];
+  const fields: SupervisionField[] = ["baseMinutes", "minSeconds", "wallMinutes", "openWorkMinutes", "idleMinutes"];
 
   return (
     <Section title="Checks on running work" intro={SUPERVISION_INTRO}>

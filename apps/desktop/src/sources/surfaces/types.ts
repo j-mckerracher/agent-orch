@@ -921,11 +921,15 @@ export interface LoadHold {
   limitPercent: number;
   reopenPercent: number;
 }
-/** Phase 3 stall-check settings. Absent from a daemon that cannot change them. */
+/** Phase 3 stall-check settings and the global check intervals (DPES-1108). Absent from a daemon that cannot change them. */
 export interface SupervisionSettings {
   baseIntervalSecs: number;
   minIntervalSecs: number;
   attemptWallMinutes: number;
+  /** The global check interval while work is open, in minutes. 15 when an older daemon does not send it. */
+  openWorkCheckMinutes: number;
+  /** The global check interval while nothing is open, in minutes. 60 when an older daemon does not send it. */
+  idleCheckMinutes: number;
 }
 /** Phase 3 limits on automatic replies per conversation. `null` is no limit. */
 export interface WakeLimitSettings {
@@ -1103,11 +1107,24 @@ export interface UnseenTarget {
   target: LiveConversationTarget;
   count: number;
 }
+/** The composer selection a target keeps and the authority its automatic replies act with. `level` and `modeLabel` are the daemon's words. */
+export interface MonitoringComposer {
+  target: LiveConversationTarget;
+  agent: string | null;
+  model: string | null;
+  effort: string | null;
+  level: string;
+  modeLabel: string;
+}
 export interface MonitoringState {
   /** The daemon's word. Anything but on, quiet or off is shown as unknown. */
   mode: string;
   paused: PausedTarget[];
   unseen: UnseenTarget[];
+  /** The next scheduled global check as an RFC 3339 instant; null while none is scheduled. Absent from an older daemon. */
+  nextCheckAt?: string | null;
+  /** The stored composer selection and wake authority of each Global and workstream target. Absent from an older daemon. */
+  composers?: ReadonlyArray<MonitoringComposer>;
 }
 export interface MonitoringReceipt {
   /** True for fixture data: nothing was sent and nothing was saved. */

@@ -153,6 +153,30 @@ impl DaemonApi {
             .map(|(scope, count)| json!({"target": target_wire(&scope), "count": count}))
             .collect();
         let away = self.store.away_windows().map_err(map_store_error)?;
+        let next_check_at = self.wake.as_ref().and_then(|wake| {
+            let has_open = self
+                .store
+                .global_open_items(now, 1)
+                .map(|items| !items.is_empty())
+                .unwrap_or(false);
+            wake.next_global_check_ms(&settings, has_open).map(rfc3339)
+        });
+        let composers: Vec<Value> = scopes
+            .iter()
+            .filter_map(|scope| {
+                let target = target_of(scope)?;
+                let (choice, mode) = self.conversations.wake_composer_selection(&target).ok()?;
+                let (level, mode_label) = composer_mode_summary(&mode);
+                Some(json!({
+                    "target": target_wire(scope),
+                    "agent": choice.as_ref().map(|c| c.agent.as_str()),
+                    "model": choice.as_ref().and_then(|c| c.model.as_deref()),
+                    "effort": choice.as_ref().and_then(|c| c.effort.as_deref()),
+                    "level": level,
+                    "mode_label": mode_label,
+                }))
+            })
+            .collect();
         Ok(json!({
             "authority": "none",
             "mode": settings.mode.as_str(),
@@ -161,6 +185,8 @@ impl DaemonApi {
             "paused": paused,
             "unseen": unseen,
             "epoch": self.store.store_epoch().map_err(map_store_error)?,
+            "next_check_at": next_check_at,
+            "composers": composers,
         }))
     }
 }
@@ -173,6 +199,71 @@ fn target_wire(scope: &str) -> Value {
             json!({"kind": "workstream", "workstream_id": id})
         }
         _ => json!({"kind": "global"}),
+    }
+}
+
+/// Formats a conversation's stored `ModeRequest` into `(level, mode_label)` for the monitoring
+/// chip's authority summary (e.g. `("auto", "Auto · Standard")` or `("full", "Full")`).
+fn composer_mode_summary(mode: &orchestrator_agents::modes::ModeRequest) -> (String, String) {
+    use orchestrator_agents::modes::ModeRequest;
+    use orchestrator_core::permission::PermissionLevel;
+
+    fn level_label(level: PermissionLevel) -> &'static str {
+        match level {
+            PermissionLevel::Restricted => "Restricted",
+            PermissionLevel::Extended => "Extended",
+            PermissionLevel::Auto => "Auto",
+            PermissionLevel::Full => "Full",
+        }
+    }
+
+    fn title_token(token: &str) -> String {
+        token
+            .split(['-', '_'])
+            .filter(|part| !part.is_empty())
+            .enumerate()
+            .map(|(index, part)| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) if index == 0 => {
+                        format!("{}{}", first.to_uppercase(), chars.as_str())
+                    }
+                    Some(first) => format!("{first}{}", chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    match mode {
+        ModeRequest::Legacy(level) => (level.as_str().to_owned(), level_label(*level).to_owned()),
+        ModeRequest::Chosen(map) => {
+            let level = map
+                .get("permission")
+                .map(|raw| match raw.as_str() {
+                    "read-only" | "restricted" => "restricted",
+                    "extended" => "extended",
+                    "full" | "full-access" | "yolo" => "full",
+                    _ => "auto",
+                })
+                .unwrap_or("auto");
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(perm) = map.get("permission") {
+                parts.push(title_token(perm));
+            }
+            for (group, value) in map {
+                if group != "permission" {
+                    parts.push(title_token(value));
+                }
+            }
+            let label = if parts.is_empty() {
+                "Auto".to_owned()
+            } else {
+                parts.join(" · ")
+            };
+            (level.to_owned(), label)
+        }
     }
 }
 

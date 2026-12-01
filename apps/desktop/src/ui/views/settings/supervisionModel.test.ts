@@ -13,7 +13,7 @@ import {
   wakePatch,
 } from "./supervisionModel";
 
-const SAVED: SupervisionSettings = { baseIntervalSecs: 600, minIntervalSecs: 60, attemptWallMinutes: 120 };
+const SAVED: SupervisionSettings = { baseIntervalSecs: 600, minIntervalSecs: 60, attemptWallMinutes: 120, openWorkCheckMinutes: 15, idleCheckMinutes: 60 };
 const LIMITS: WakeLimitSettings = { hourlyCap: 6, dailyCap: 40, dailyTokenBudget: null };
 
 describe("supervision model", () => {
@@ -33,6 +33,14 @@ describe("supervision model", () => {
     expect(supervisionErrors({ ...SAVED, minIntervalSecs: 120 }, { baseMinutes: "1" }).minSeconds).toBe(CROSS_FIELD_ERROR);
   });
 
+  it("supervision_model_global_check_minutes_take_whole_numbers_from_1_to_1440", () => {
+    for (const bad of ["", "0", "1441", "1.5"]) {
+      expect(supervisionErrors(SAVED, { openWorkMinutes: bad }).openWorkMinutes).toBe("Enter a whole number from 1 to 1440.");
+      expect(supervisionErrors(SAVED, { idleMinutes: bad }).idleMinutes).toBe("Enter a whole number from 1 to 1440.");
+    }
+    expect(supervisionErrors(SAVED, { openWorkMinutes: "1", idleMinutes: "1440" })).toMatchObject({ openWorkMinutes: null, idleMinutes: null });
+  });
+
   it("supervision_model_preview_pins_the_worked_example_and_the_equal_values_text", () => {
     expect(previewIntervals(600, 60)).toEqual([600, 300, 150, 75, 60]);
     expect(previewText(600, 60)).toBe("With 1 task: every 10 min. 2 tasks: 5 min. 3: 2 min 30 s. 4: 1 min 15 s. 5 or more: 1 min.");
@@ -40,13 +48,15 @@ describe("supervision model", () => {
   });
 
   it("supervision_model_patch_holds_every_valid_field_from_its_typed_text_or_else_the_saved_value", () => {
-    expect(supervisionPatch(SAVED, {})).toEqual({ baseIntervalSecs: 600, minIntervalSecs: 60, attemptWallMinutes: 120 });
-    expect(supervisionPatch(SAVED, { baseMinutes: "20", minSeconds: "30", wallMinutes: "60" })).toEqual({
+    expect(supervisionPatch(SAVED, {})).toEqual({ baseIntervalSecs: 600, minIntervalSecs: 60, attemptWallMinutes: 120, openWorkCheckMinutes: 15, idleCheckMinutes: 60 });
+    expect(supervisionPatch(SAVED, { baseMinutes: "20", minSeconds: "30", wallMinutes: "60", openWorkMinutes: "30", idleMinutes: "90" })).toEqual({
       baseIntervalSecs: 1200,
       minIntervalSecs: 30,
       attemptWallMinutes: 60,
+      openWorkCheckMinutes: 30,
+      idleCheckMinutes: 90,
     });
-    expect(supervisionText(SAVED)).toEqual({ baseMinutes: "10", minSeconds: "60", wallMinutes: "120" });
+    expect(supervisionText(SAVED)).toEqual({ baseMinutes: "10", minSeconds: "60", wallMinutes: "120", openWorkMinutes: "15", idleMinutes: "60" });
   });
 
   it("supervision_model_wake_patch_sends_null_for_a_cleared_cap_and_the_saved_value_for_an_untouched_one", () => {

@@ -5,11 +5,15 @@ import { NavLink } from "../../shell/NavLink";
 import { usePopover } from "../../usePopover";
 import { ErrorNotice } from "../../widgets";
 import {
+  authorityText,
   CHANGE_LIMITS_TEXT,
   MODE_OPTIONS,
   SETTINGS_LINK_TEXT,
   chipLabel,
+  composerFor,
+  composerSummaryText,
   knownMode,
+  nextCheckText,
   pausedFor,
   pausedText,
 } from "./monitoringModel";
@@ -42,6 +46,8 @@ export function MonitoringChip({ model, target, canChange }: MonitoringChipProps
 
   const current = knownMode(state);
   const paused = pausedFor(state, target);
+  const composer = composerFor(state, target);
+  const nextCheck = target.kind === "global" ? nextCheckText(state.nextCheckAt) : null;
 
   const choose = async (mode: MonitoringMode) => {
     if (!canChange || pending !== null) return;
@@ -113,6 +119,13 @@ export function MonitoringChip({ model, target, canChange }: MonitoringChipProps
           <p id={noticeId} className="ws-small">
             {APPROVER_REQUIRED_NOTICE}
           </p>
+        )}
+        {nextCheck && <p className="ws-small">{nextCheck}</p>}
+        {composer && (
+          <>
+            <p className="ws-small">{composerSummaryText(composer)}</p>
+            <p className="ws-small">{authorityText(composer)}</p>
+          </>
         )}
         <NavLink to={SETTINGS} className="ws-chip-link">
           {SETTINGS_LINK_TEXT}
