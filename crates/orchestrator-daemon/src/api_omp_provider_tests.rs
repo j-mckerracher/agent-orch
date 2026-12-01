@@ -305,11 +305,46 @@ fn check_sign_in_reads_omp_login_providers_and_narrows_to_one_provider() {
 
     let all = api.dispatch("agents.check_sign_in", json!({})).unwrap();
     assert_eq!(provider_ids(&all), ["anthropic", "openai-codex"]);
+    assert_eq!(all["logins"], json!([]));
 
     let one = api
         .dispatch("agents.check_sign_in", json!({"provider": "anthropic"}))
         .unwrap();
     assert_eq!(provider_ids(&one), ["anthropic"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn check_sign_in_lists_only_the_requested_providers_failed_sign_ins() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
+    {
+        let mut logins = lock_omp_logins(&api.omp_logins);
+        logins.insert(
+            "anthropic".to_owned(),
+            Some(login_failure("anthropic", "token exchange failed")),
+        );
+        logins.insert(
+            "openai-codex".to_owned(),
+            Some(login_failure("openai-codex", "denied")),
+        );
+    }
+
+    let one = api
+        .dispatch("agents.check_sign_in", json!({"provider": "anthropic"}))
+        .unwrap();
+    assert_eq!(
+        one["logins"],
+        json!([{
+            "provider": "anthropic",
+            "state": "failed",
+            "verification_url": null,
+            "user_code": null,
+            "detail": "token exchange failed"
+        }])
+    );
+    let all = api.dispatch("agents.check_sign_in", json!({})).unwrap();
+    assert_eq!(all["logins"].as_array().unwrap().len(), 2);
 }
 
 #[cfg(unix)]

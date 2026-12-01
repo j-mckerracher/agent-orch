@@ -102,6 +102,9 @@ pub struct LoginProviderStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckSignInResponse {
     pub providers: Vec<LoginProviderStatus>,
+    /// Sign-ins this daemon started that are pending, or failed after their browser step.
+    #[serde(default)]
+    pub logins: Vec<LoginResponse>,
 }
 
 /// State of an interactive provider login flow (`agents.login`).

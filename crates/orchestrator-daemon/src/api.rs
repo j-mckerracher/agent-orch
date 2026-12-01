@@ -831,7 +831,7 @@ impl RpcHandler for DaemonApi {
         };
         let busy = active > 0
             || self.conversations.has_active_turns()
-            || !lock_omp_logins(&self.omp_logins).is_empty()
+            || omp_logins_in_flight(&self.omp_logins)
             || self
                 .executor
                 .as_ref()
@@ -1818,21 +1818,31 @@ impl DaemonApi {
             .enable_all()
             .build()
             .map_err(|_| RpcError::Internal)?;
-        let providers = runtime.block_on(async move {
-            let data = crate::executor::omp_login_providers(program, cwd)
+        let data = runtime
+            .block_on(async move {
+                tokio::time::timeout(
+                    OMP_PROVIDERS_TIMEOUT,
+                    crate::executor::omp_login_providers(program, cwd),
+                )
                 .await
-                .map_err(|_| RpcError::Internal)?;
-            let mut list = data
-                .as_ref()
-                .and_then(orchestrator_agents::omp::parse_login_providers)
-                .unwrap_or_default();
-            if let Some(wanted) = &requested_provider {
-                list.retain(|p| p.id == *wanted);
-            }
-            Ok::<_, RpcError>(list)
-        })?;
+            })
+            .map_err(|_| RpcError::Internal)?
+            .map_err(|_| RpcError::Internal)?;
+        let mut providers = data
+            .as_ref()
+            .and_then(orchestrator_agents::omp::parse_login_providers)
+            .unwrap_or_default();
+        let wanted = requested_provider.as_deref();
+        if let Some(wanted) = wanted {
+            providers.retain(|p| p.id == wanted);
+        }
+        let logins: Vec<LoginResponse> = lock_omp_logins(&self.omp_logins)
+            .iter()
+            .filter(|(provider, _)| wanted.is_none_or(|wanted| wanted == provider.as_str()))
+            .filter_map(|(_, slot)| slot.clone())
+            .collect();
         self.catalog_cache.forget(OMP_AGENT);
-        serde_json::to_value(orchestrator_agents::omp::CheckSignInResponse { providers })
+        serde_json::to_value(orchestrator_agents::omp::CheckSignInResponse { providers, logins })
             .map_err(|_| RpcError::Internal)
     }
 
@@ -1860,7 +1870,9 @@ impl DaemonApi {
         {
             let mut logins = lock_omp_logins(&self.omp_logins);
             match logins.get(&provider).cloned() {
-                Some(Some(pending)) => return omp_login_answer(pending),
+                Some(Some(pending)) if pending.state == LoginFlowState::Pending => {
+                    return omp_login_answer(pending);
+                }
                 Some(None) => {
                     return omp_login_answer(LoginResponse {
                         provider: provider.clone(),
@@ -1870,7 +1882,7 @@ impl DaemonApi {
                         detail: Some("OMP is already starting this sign-in.".to_owned()),
                     });
                 }
-                None => {
+                _ => {
                     logins.insert(provider.clone(), None);
                 }
             }
@@ -2058,17 +2070,38 @@ impl DaemonApi {
     }
 }
 
-/// Sign-ins in flight, by provider. `None` while OMP starts the flow, so a second request cannot
-/// start a second OMP on the same OAuth callback. `Some` holds the response the user must finish.
+/// Sign-ins by provider. `None` while OMP starts the flow, so a second request cannot start
+/// a second OMP on the same OAuth callback. `Some(Pending)` is the browser step the user must
+/// finish. `Some(Failed)` is a browser step that failed; a success leaves no entry.
 type OmpLogins = Arc<Mutex<HashMap<String, Option<LoginResponse>>>>;
 
 /// How long `agents.login` waits for OMP to open a sign-in page, or to finish without one.
 const OMP_LOGIN_START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a browser sign-in may wait for the user before its OMP child is stopped.
 const OMP_LOGIN_FLOW_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long `agents.check_sign_in` waits for OMP to list its login providers.
+const OMP_PROVIDERS_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn lock_omp_logins(logins: &OmpLogins) -> MutexGuard<'_, HashMap<String, Option<LoginResponse>>> {
     logins.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a sign-in still needs the daemon: one is starting, or one waits on the browser. A
+/// failure that is only listed must not keep the daemon up.
+fn omp_logins_in_flight(logins: &OmpLogins) -> bool {
+    lock_omp_logins(logins)
+        .values()
+        .any(|slot| slot.as_ref().is_none_or(|login| login.state == LoginFlowState::Pending))
+}
+
+/// Ends a browser sign-in. A failure stays listed until the provider's next `agents.login`.
+fn settle_login(logins: &OmpLogins, provider: &str, outcome: LoginResponse) {
+    let mut logins = lock_omp_logins(logins);
+    if outcome.state == LoginFlowState::Failed {
+        logins.insert(provider.to_owned(), Some(outcome));
+    } else {
+        logins.remove(provider);
+    }
 }
 
 fn omp_login_answer(response: LoginResponse) -> Result<Value, RpcError> {
@@ -2196,15 +2229,22 @@ fn run_omp_login(
                 lock_omp_logins(logins).insert(provider.to_owned(), Some(pending.clone()));
                 let _ = answer.send(pending);
                 // The browser step finishes after this answer, so the child must outlive it.
-                let _ = tokio::time::timeout(
+                let waited = tokio::time::timeout(
                     OMP_LOGIN_FLOW_TIMEOUT,
                     handle.wait_for_response(&id),
                 )
                 .await;
+                let outcome = match waited {
+                    Ok(Ok(response)) => login_finished(provider, response),
+                    Ok(Err(error)) => login_failure(provider, error.to_string()),
+                    Err(_) => {
+                        login_failure(provider, "The sign-in was not finished within 10 minutes.")
+                    }
+                };
+                catalog.forget(OMP_AGENT);
+                settle_login(logins, provider, outcome);
                 let _ = handle.cancel().await;
                 let _ = handle.wait().await;
-                catalog.forget(OMP_AGENT);
-                lock_omp_logins(logins).remove(provider);
             }
         }
     });
