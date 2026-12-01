@@ -152,6 +152,47 @@ fn projects_list_marks_a_project_whose_folder_is_gone_and_leaves_a_healthy_one_u
 }
 
 #[test]
+fn a_root_that_is_not_a_repository_is_refused_and_a_linked_worktree_is_not() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let action = proposed(&task_json(&project_code(ALPHA)));
+    let not_git = FakeRoots::new().with(ALPHA, RootState::NotGit);
+    let linked = FakeRoots::new().with(ALPHA, RootState::LinkedWorktree);
+
+    assert_eq!(
+        task_denial(&api.store, &not_git, &action),
+        Some(Denial::ProjectUnavailable)
+    );
+    assert_eq!(task_denial(&api.store, &linked, &action), None);
+}
+
+#[test]
+fn projects_list_names_a_root_that_is_not_git_and_a_linked_worktree() {
+    let (directory, mut api) = new_api();
+    let plain = directory.path().join("plain").display().to_string();
+    let slot = directory.path().join("slot").display().to_string();
+    for root in [&plain, &slot] {
+        api.store
+            .register_project(&Project {
+                id: root.clone(),
+                root_path: root.clone(),
+                settings: json!({}),
+            })
+            .unwrap();
+    }
+    api.project_roots = Arc::new(
+        FakeRoots::new()
+            .with(&plain, RootState::NotGit)
+            .with(&slot, RootState::LinkedWorktree),
+    );
+
+    let rows = listed(&api);
+
+    assert_eq!(row_of(&rows, &plain)["root_state"], "not_git");
+    assert_eq!(row_of(&rows, &slot)["root_state"], "linked_worktree");
+}
+
+#[test]
 fn projects_list_gives_each_row_the_code_of_its_id() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
