@@ -24,9 +24,11 @@ A coordinator does not look for work. With no routed request and no message from
 
 The coordinator panel shows the scope, how many of its tasks are not finished, its open requests and its newest reports. Remove coordinator is refused while the coordinator owns unfinished tasks or an unanswered request.
 
-## Choose an agent and model
+## Choose a harness, provider, and model
 
-Open the **Model settings** chip and choose a **Harness**: OMP (bundled with MCAO), Claude Code, Codex, or GitHub Copilot. With OMP, choose a **Provider**, and sign in to it from the sign-in panel if it asks; OMP keeps the credentials. The other harnesses use their own CLI's sign-in. The model picker lists the models and efforts the daemon's catalog reports. Your choice is sent with each message and remembered in the app until you change it. If you name no agent, the daemon uses the default agent set in Settings, with the model and effort saved for it. With no default set, it uses Codex, then Claude Code.
+The model picker's **Harness** select lists OMP, Claude Code, Codex, and GitHub Copilot, in that order. OMP is the bundled harness; the other three run as their own CLI. A harness the daemon cannot launch is listed but cannot be chosen, with the reason shown.
+
+Under OMP, a **Provider** select lists Claude Code, Codex, and GitHub Copilot: it filters OMP's models to that provider's and shows that provider's sign-in panel. Under one of the other harnesses, Provider shows that harness, locked. The model picker lists the models and efforts the daemon's catalog reports for the chosen harness or provider. Your choice is sent with each message and remembered in the app until you change it. If you name no agent, the daemon uses the default agent set in Settings, with the model and effort saved for it. With no default set, it uses Codex, then Claude Code.
 
 ## Choose a permission level
 
@@ -37,6 +39,10 @@ The permission level control is in the model picker's panel. Auto is the default
 The picker offers Copilot when the daemon can launch the `copilot` CLI, and shows why when it cannot. A Copilot message uses premium requests or AI credits on your Copilot seat. The picker has a sign-in check that makes one billable Copilot call, so use it only when needed.
 
 The picker lists the models your Copilot account can use, and the effort levels each model supports. The daemon reads them from the Copilot CLI's `--acp` server, which does not make a billable call. The daemon keeps the list for 30 minutes. A model you choose is sent to Copilot with your message. If the daemon cannot read the list, the model picker stays empty and shows why, and Copilot uses the model configured in Copilot.
+
+## Sign in under OMP
+
+Under the OMP harness, each Provider has its own "Provider sign-in" panel listing its sign-in state. Sign in opens the provider's https sign-in page in your browser; the panel shows OMP's instructions while it waits, and Refresh checks whether the browser step finished. A failed attempt shows OMP's own reason. GitHub Copilot refuses sign-in over OMP's RPC mode; its panel says so, and you sign in once in OMP's own terminal UI instead. OMP stores credentials in its own store; MCAO stores none.
 
 After an update to Copilot, Claude Code, or Codex, an unfamiliar version can still run. The daemon checks the installed CLI's help for the command options and permission controls the operation needs. When it cannot confirm those options, it does not start the agent. Retry the check or change your selection. MCAO does not silently replace a saved provider or weaken the requested permissions.
 
