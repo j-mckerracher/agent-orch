@@ -1152,6 +1152,33 @@ fn a_fresh_receipt_adopts_a_pull_request_already_open_for_its_commit() {
 }
 
 #[test]
+fn a_fresh_receipt_adopts_a_pull_request_on_another_branch_and_records_it_for_landing() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let alt_branch = "feat/worker-own-branch";
+    let request = NewPullRequest {
+        base: "main",
+        head: alt_branch,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
+    let observed = pr
+        .store()
+        .pull_request(TASK)
+        .unwrap()
+        .expect("adopted pull request persisted for landing observer");
+    assert_eq!(observed.number, 1);
+    assert_eq!(observed.branch, alt_branch);
+}
+
+#[test]
 fn a_returned_receipt_reconciles_against_the_destination_its_approval_named() {
     let pr = ready();
     let approval = pr.request_and_grant();

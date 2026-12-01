@@ -1997,7 +1997,8 @@ fn the_git_guard_is_for_tasks_below_full_only() {
     );
 }
 
-/// An owner is allowed `gh` for its pull request, and keeps every other guarded CLI denied.
+/// An owner lifts the `gh` denial without adding a blanket `gh` allow grant, while keeping every
+/// other guarded CLI denied.
 #[test]
 fn an_owner_is_allowed_gh_and_keeps_the_other_guarded_clis_denied() {
     let guard = CliGuardProjection {
@@ -2006,10 +2007,10 @@ fn an_owner_is_allowed_gh_and_keeps_the_other_guarded_clis_denied() {
     };
     let owned = allow_gh_to_owner(guard);
     assert_eq!(owned.denied_clis, ["kubectl"]);
-    assert_eq!(owned.allowed_clis, ["gh"]);
+    assert!(owned.allowed_clis.is_empty());
 }
 
-/// A grant that already allows `gh` lists it once for an owner.
+/// An explicit user grant that already allows `gh` is preserved for an owner.
 #[test]
 fn an_owner_granted_gh_lists_it_once() {
     let guard = CliGuardProjection {

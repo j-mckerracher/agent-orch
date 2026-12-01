@@ -63,7 +63,7 @@ use orchestrator_store::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::landing::lock;
+use super::landing::{lock, Watched};
 use super::landing_api::is_own_upstream;
 use super::pr_settle::{issued_target, opened_facts, Issued};
 use super::projects_defaults::envelope_for;
@@ -828,37 +828,46 @@ impl DaemonApi {
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task, jira);
 
-        // A pull request already open for this commit is adopted, whatever its branch, so a second one is never
-        // opened (DPES-1108). A cloud worker cannot push, so this covers only a pull request opened for the commit
-        // outside MCAO.
-        match self.github.find_by_head_commit(remote, &candidate.commit) {
+        // A pull request already open for this commit targeting the candidate's base is adopted,
+        // whatever its head branch, so a second one is never opened (DPES-1108). A cloud worker
+        // cannot push, so this covers only a pull request opened for the commit outside MCAO.
+        let existing_for_commit = match self
+            .github
+            .find_by_head_commit(remote, &candidate.commit, &candidate.target)
+        {
             Ok(Some(number)) => {
                 let view = self
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
-                let branch = view.head_branch.clone();
-                return self.settle_read_back(task_id, candidate, remote, &view, &branch);
+                if !head_branch_ok(&view.head_branch)
+                    || !readback_matches(&view, remote, &view.head_branch, candidate)
+                {
+                    return Err("readback_mismatch");
+                }
+                Some((number, view))
             }
-            Ok(None) => {}
+            Ok(None) => None,
             Err(_) => return Err("lookup_failed"),
-        }
-        // A returned receipt was looked up before the settings were read (see `reconcile_returned`). A pull
-        // request that appears after that look is left to the next pass, not refused here.
-        if receipt.version <= 2 {
-            match self.github.find_by_branch(remote, &candidate.branch) {
-                Ok(None) => {}
-                Ok(Some(_)) => return Err(fail("pr_exists")),
-                Err(_) => return Err("lookup_failed"),
+        };
+        if existing_for_commit.is_none() {
+            // A returned receipt was looked up before the settings were read (see `reconcile_returned`). A pull
+            // request that appears after that look is left to the next pass, not refused here.
+            if receipt.version <= 2 {
+                match self.github.find_by_branch(remote, &candidate.branch) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => return Err(fail("pr_exists")),
+                    Err(_) => return Err("lookup_failed"),
+                }
             }
-        }
-        // The branch is read while the receipt can still be retried. A branch at another commit is a
-        // refusal; a branch at this commit is a push the create-only lease will not repeat.
-        match branch_push::remote_head(repository, &endpoint, &candidate.branch) {
-            Ok(None) => {}
-            Ok(Some(head)) if head == candidate.commit => {}
-            Ok(Some(_)) => return Err(fail("branch_exists")),
-            Err(_) => return Err("remote_unreachable"),
+            // The branch is read while the receipt can still be retried. A branch at another commit is a
+            // refusal; a branch at this commit is a push the create-only lease will not repeat.
+            match branch_push::remote_head(repository, &endpoint, &candidate.branch) {
+                Ok(None) => {}
+                Ok(Some(head)) if head == candidate.commit => {}
+                Ok(Some(_)) => return Err(fail("branch_exists")),
+                Err(_) => return Err("remote_unreachable"),
+            }
         }
 
         // The task, the destination and the grant are read again here, after the remote reads. The
@@ -935,6 +944,24 @@ impl DaemonApi {
             }
             return Err("approval_moved");
         }
+        if let Some((number, view)) = existing_for_commit {
+            let branch = view.head_branch.clone();
+            self.settle_read_back(task_id, candidate, remote, &view, &branch)?;
+            // Persist the adopted PR number and actual head branch in the landing observer's state
+            // so `landing::watched_tasks` follows the adopted branch rather than falling back to
+            // the workspace branch.
+            let watched = Watched {
+                task_id: task_id.to_owned(),
+                project_id: task.contract.project_id.clone(),
+                branch,
+                number: Some(number),
+            };
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let _ = self.store_one(&watched, remote, number, &view, now_ms);
+            return Ok(());
+        }
 
         match branch_push::push_new_branch(
             repository,
@@ -994,14 +1021,7 @@ impl DaemonApi {
     ) -> Result<(), Refusal> {
         let run = candidate.run_id.as_str();
         let attempt = candidate.attempt_number;
-        // The repository name must match the one bound.
-        let canonical = format!("https://github.com/{remote}/pull/{}", view.number);
-        if view.state != PrState::Open
-            || view.head_branch != branch
-            || view.base_branch != candidate.target
-            || view.head_sha != candidate.commit
-            || !view.url.eq_ignore_ascii_case(&canonical)
-        {
+        if !readback_matches(view, remote, branch, candidate) {
             return Err("readback_mismatch");
         }
         let facts = HandoffPullRequest {
@@ -1016,6 +1036,22 @@ impl DaemonApi {
             .map(|_| ())
             .map_err(|_| "record_failed")
     }
+}
+
+/// Whether `view` is an open pull request in `remote` from `branch` into `candidate.target`
+/// at `candidate.commit` with the canonical GitHub URL.
+fn readback_matches(
+    view: &PullRequestView,
+    remote: &RepoRef,
+    branch: &str,
+    candidate: &Candidate,
+) -> bool {
+    let canonical = format!("https://github.com/{remote}/pull/{}", view.number);
+    view.state == PrState::Open
+        && view.head_branch == branch
+        && view.base_branch == candidate.target
+        && view.head_sha == candidate.commit
+        && view.url.eq_ignore_ascii_case(&canonical)
 }
 
 fn pull_request_kind() -> ApprovalActionKind {

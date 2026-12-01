@@ -17,12 +17,14 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::work_item::WorkItem;
 use orchestrator_core::worker_status::STATUS_FILE_NAME;
+use orchestrator_git::branch_prefix::is_safe_branch_name;
+use orchestrator_git::branch_push;
+use orchestrator_git::github::RepoRef;
 use orchestrator_git::{slot_attached_to, Repository, SlotDirs};
 use orchestrator_store::SqliteStore;
 
 use super::{Checkout, Job};
-use crate::api::landing_api::landing_of;
-
+use crate::api::landing_api::{is_own_upstream, landing_of};
 /// The copied plugin, under the attempt's status directory.
 pub(crate) const PLUGIN_DIR: &str = "plugin";
 /// The copied input files, under the attempt's status directory.
@@ -72,36 +74,89 @@ pub(crate) fn shell_access(agent: &str, level: PermissionLevel) -> ShellAccess {
     }
 }
 
+/// Whether an agent has pre-execution merge denial rules. Only agents that enforce pre-execution
+/// merge denials may own pull requests, because the brief and post-hoc detection cannot undo an
+/// irreversible merge.
+fn agent_enforces_merge_denial(agent: &str) -> bool {
+    matches!(agent, "claude-code" | "github-copilot")
+}
+
 /// Whether a task's worker opens and owns its pull request (DPES-1108). Only an Implement task
-/// that delivers by pull request, in a project that is not LocalOnly, owns it, and only at Auto or
-/// Full. The agent's session must also resume at that level: Codex at Auto cannot, so it keeps the
-/// old lifecycle.
+/// that delivers by pull request, in a project that is not LocalOnly and not MCAO's own upstream,
+/// with `auto_create_pull_requests` enabled, owns it, and only at Auto or Full. The agent must
+/// both resume at that level and enforce pre-execution merge denials (Claude Code and GitHub
+/// Copilot; Codex and OMP lack per-command merge denials).
 pub(crate) fn owns_pull_request(
     kind: TaskKind,
     delivery: DeliveryPolicy,
     project_local_only: bool,
+    auto_create_pull_requests: bool,
+    own_upstream: bool,
     agent: &str,
     level: PermissionLevel,
 ) -> bool {
     kind == TaskKind::Implement
         && delivery == DeliveryPolicy::PullRequest
         && !project_local_only
+        && auto_create_pull_requests
+        && !own_upstream
         && matches!(level, PermissionLevel::Auto | PermissionLevel::Full)
+        && agent_enforces_merge_denial(agent)
         && task_session::resume_refusal(agent, level).is_none()
 }
 
-/// [`owns_pull_request`] for a task, with its project's mode read now. A project whose mode cannot
-/// be read is treated as LocalOnly, so a worker never takes ownership by mistake.
+/// Whether `project_id`'s `origin` remote resolves to MCAO's own upstream repository.
+/// Reads only local git config (`git remote get-url`); returns `false` if the project has no
+/// readable GitHub origin (so non-git unit fixtures are unaffected, while real `motif-mcao`
+/// checkouts are excluded before ownership is granted).
+fn project_is_own_upstream(project_id: &str) -> bool {
+    let Ok(repo) = Repository::new(Path::new(project_id)) else {
+        return false;
+    };
+    let Ok(Some(endpoint)) = branch_push::single_endpoint(&repo, "origin") else {
+        return false;
+    };
+    RepoRef::from_remote_url(&endpoint).is_some_and(|remote| is_own_upstream(&remote))
+}
+
+/// [`owns_pull_request`] for a task, with its project's mode, publishing switch, and upstream
+/// exclusion read now. Unreadable mode or settings fail closed (no ownership).
 pub(crate) fn owns_pull_request_for(store: &SqliteStore, contract: &TaskContract) -> bool {
     let project_local_only = landing_of(store, &contract.project_id)
         .map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
+    let auto_create_pull_requests = store
+        .orchestrator_settings()
+        .is_ok_and(|settings| settings.auto_create_pull_requests);
+    let own_upstream = project_is_own_upstream(&contract.project_id);
     owns_pull_request(
         contract.kind,
         contract.delivery,
         project_local_only,
+        auto_create_pull_requests,
+        own_upstream,
         &contract.agent,
         contract.permission,
     )
+}
+
+/// Resolves the PR base branch for an owning worker's brief: the project's configured base
+/// branch, else the origin remote's default branch. Returns `None` if neither can be resolved
+/// or if the branch name is unsafe.
+pub(crate) fn pull_request_base_for(store: &SqliteStore, project_id: &str) -> Option<String> {
+    let configured = store
+        .project_defaults(project_id)
+        .ok()
+        .flatten()
+        .and_then(|row| row.base_branch);
+    let branch = match configured {
+        Some(branch) => branch,
+        None => {
+            let repo = Repository::new(Path::new(project_id)).ok()?;
+            let endpoint = branch_push::single_endpoint(&repo, "origin").ok()??;
+            branch_push::default_branch(&repo, &endpoint).ok()??
+        }
+    };
+    is_safe_branch_name(&branch).then_some(branch)
 }
 
 /// The refusal for an implementation task whose level gives it no shell that can build or test.
@@ -293,23 +348,54 @@ mod tests {
         use DeliveryPolicy::{LocalReview, PullRequest};
         use PermissionLevel::{Auto, Extended, Full, Restricted};
         let owner = |agent: &str, level, local_only| {
-            owns_pull_request(TaskKind::Implement, PullRequest, local_only, agent, level)
+            owns_pull_request(
+                TaskKind::Implement,
+                PullRequest,
+                local_only,
+                true,
+                false,
+                agent,
+                level,
+            )
         };
         assert!(owner("claude-code", Auto, false));
         assert!(owner("claude-code", Full, false));
         assert!(owner("github-copilot", Auto, false));
         assert!(owner("github-copilot", Full, false));
-        assert!(owner("codex", Full, false));
-        assert!(owner(orchestrator_agents::OMP_AGENT, Auto, false));
+        // Codex and OMP lack per-command merge denials, so neither owns pull requests.
+        assert!(!owner("codex", Full, false));
+        assert!(!owner(orchestrator_agents::OMP_AGENT, Auto, false));
+        assert!(!owner(orchestrator_agents::OMP_AGENT, Full, false));
         assert!(!owner("codex", Auto, false));
         assert!(!owner("codex", Extended, false));
         assert!(!owner("codex", Restricted, false));
         assert!(!owner("claude-code", Restricted, false));
         assert!(!owner("claude-code", Auto, true));
         assert!(!owner("claude-code", Full, true));
+        // Publishing switch off or own-upstream repo disables ownership.
+        assert!(!owns_pull_request(
+            TaskKind::Implement,
+            PullRequest,
+            false,
+            false,
+            false,
+            "claude-code",
+            Auto,
+        ));
+        assert!(!owns_pull_request(
+            TaskKind::Implement,
+            PullRequest,
+            false,
+            true,
+            true,
+            "claude-code",
+            Auto,
+        ));
         assert!(!owns_pull_request(
             TaskKind::Implement,
             LocalReview,
+            false,
+            true,
             false,
             "claude-code",
             Auto,
@@ -317,6 +403,8 @@ mod tests {
         assert!(!owns_pull_request(
             TaskKind::Investigate,
             PullRequest,
+            false,
+            true,
             false,
             "claude-code",
             Auto,

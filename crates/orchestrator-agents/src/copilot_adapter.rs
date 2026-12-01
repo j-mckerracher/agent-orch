@@ -864,6 +864,8 @@ mod tests {
                     "--deny-tool",
                     "shell(git push)",
                     "--deny-tool",
+                    "shell(gh pr merge)",
+                    "--deny-tool",
                     "shell(gh:*)",
                 ],
             ]

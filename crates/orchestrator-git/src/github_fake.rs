@@ -307,7 +307,12 @@ impl GitHub for FakeGitHub {
         Ok(found.map(|(_, number)| number))
     }
 
-    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError> {
+    fn find_by_head_commit(
+        &self,
+        repo: &RepoRef,
+        sha: &str,
+        base: &str,
+    ) -> Result<Option<u64>, GitHubError> {
         let state = self.lock();
         Ok(state
             .pulls
@@ -315,6 +320,7 @@ impl GitHub for FakeGitHub {
             .filter(|((r, number), view)| {
                 r == repo
                     && view.head_sha == sha
+                    && view.base_branch == base
                     && view.state == PrState::Open
                     && !state.cross_repository.contains(&(r.clone(), *number))
             })

@@ -309,10 +309,15 @@ pub trait GitHub: Send + Sync {
     /// The open pull request whose head branch is `branch`, else the most recent one.
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError>;
 
-    /// The open pull request from `repo`, not a fork, whose head commit is `sha`, whatever its branch.
-    /// A worker opens its own pull request, so this finds one MCAO did not create.
-    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError>;
-
+    /// The open pull request from `repo`, not a fork, whose head commit is `sha` and whose base
+    /// branch is `base`, whatever its head branch. A worker opens its own pull request, so this
+    /// finds one MCAO did not create.
+    fn find_by_head_commit(
+        &self,
+        repo: &RepoRef,
+        sha: &str,
+        base: &str,
+    ) -> Result<Option<u64>, GitHubError>;
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError>;
 
     /// The review feedback of `number`: what reviewers asked for or commented, and the unresolved
@@ -381,10 +386,15 @@ pub fn checks_args(repo: &RepoRef, number: u64) -> Vec<String> {
     ]
 }
 
-/// `gh pr list` for one head commit. The search matches the commit's text, so the result is then
-/// checked for an exact head by [`parse_by_head_commit`]. A sha that is not 40 lower-case hex is refused.
-pub fn head_commit_args(repo: &RepoRef, sha: &str) -> Result<Vec<String>, GitHubError> {
-    if !is_head_sha(sha) {
+/// `gh pr list` for one head commit targeting `base`. The search matches the commit's text, so the
+/// result is then checked for an exact head and base by [`parse_by_head_commit`]. A sha that is not
+/// 40 lower-case hex, or a base that is not a safe branch name, is refused.
+pub fn head_commit_args(
+    repo: &RepoRef,
+    sha: &str,
+    base: &str,
+) -> Result<Vec<String>, GitHubError> {
+    if !is_head_sha(sha) || !is_safe_branch_name(base) {
         return Err(GitHubError::Failed("bad_argument"));
     }
     Ok(vec![
@@ -394,12 +404,14 @@ pub fn head_commit_args(repo: &RepoRef, sha: &str) -> Result<Vec<String>, GitHub
         repo_arg(repo),
         "--state".into(),
         "open".into(),
+        "--base".into(),
+        base.to_owned(),
         "--search".into(),
         sha.to_owned(),
         "--limit".into(),
         "20".into(),
         "--json".into(),
-        "number,headRefOid,isCrossRepository".into(),
+        "number,headRefOid,baseRefName,isCrossRepository".into(),
     ])
 }
 
@@ -670,9 +682,14 @@ pub fn parse_checks(stdout: &[u8]) -> Result<Vec<CheckRun>, GitHubError> {
 
 /// Picks the open pull request with the highest number, else the highest number of any state.
 /// A pull request from a fork is skipped, never picked.
-/// The open pull request whose head commit is exactly `sha`, the highest number when several match.
-/// A fork's pull request has its head in another repository, so it never matches.
-pub fn parse_by_head_commit(stdout: &[u8], sha: &str) -> Result<Option<u64>, GitHubError> {
+/// The open pull request whose head commit is exactly `sha` and whose base branch is `base`,
+/// picking the highest number when several match. A fork's pull request has its head in another
+/// repository, so it never matches.
+pub fn parse_by_head_commit(
+    stdout: &[u8],
+    sha: &str,
+    base: &str,
+) -> Result<Option<u64>, GitHubError> {
     let value = parse_json(stdout)?;
     let items = value.as_array().ok_or(GitHubError::Failed("bad_json"))?;
     let mut best: Option<u64> = None;
@@ -681,6 +698,9 @@ pub fn parse_by_head_commit(stdout: &[u8], sha: &str) -> Result<Option<u64>, Git
             continue;
         }
         if text_field(item, "headRefOid")? != sha {
+            continue;
+        }
+        if text_field(item, "baseRefName")? != base {
             continue;
         }
         let number = item
@@ -712,12 +732,13 @@ pub fn parse_found(stdout: &[u8], repo: &RepoRef) -> Result<Option<u64>, GitHubE
     Ok(best.map(|(_, number)| number))
 }
 
-/// The environment `gh` gets: the baseline allowlist and nothing else. `GH_TOKEN`,
-/// `GITHUB_TOKEN` and `GH_HOST` are not forwarded, and neither is the user's
+/// The environment `gh` gets: the baseline allowlist plus `GH_CONFIG_DIR` (matching the worker
+/// push guard, so daemon lookups see the same `gh` configuration directory the worker used).
+/// `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are not forwarded, and neither is the user's
 /// `AGENT_ORCH_ENV_PASSTHROUGH` list (it also reaches agents). `gh` reads its own stored
 /// sign-in.
 pub fn gh_env_policy() -> EnvPolicy {
-    EnvPolicy::with_names(std::iter::empty::<&str>())
+    EnvPolicy::with_names(["GH_CONFIG_DIR"])
 }
 
 /// What the `gh` child gets: the allowed environment plus the fixed additions, and a working
@@ -865,12 +886,17 @@ impl GitHub for GhCli {
         parse_found(&done.stdout, repo)
     }
 
-    fn find_by_head_commit(&self, repo: &RepoRef, sha: &str) -> Result<Option<u64>, GitHubError> {
-        let done = self.run_gh(&head_commit_args(repo, sha)?, self.view_timeout)?;
+    fn find_by_head_commit(
+        &self,
+        repo: &RepoRef,
+        sha: &str,
+        base: &str,
+    ) -> Result<Option<u64>, GitHubError> {
+        let done = self.run_gh(&head_commit_args(repo, sha, base)?, self.view_timeout)?;
         if !done.success {
             return Err(wire::classify(&done.stderr));
         }
-        parse_by_head_commit(&done.stdout, sha)
+        parse_by_head_commit(&done.stdout, sha, base)
     }
 
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {
@@ -1531,7 +1557,7 @@ mod tests {
         ] {
             assert!(!policy.allows(OsStr::new(name)), "{name}");
         }
-        for name in ["PATH", "HOME", "XDG_CONFIG_HOME", "HTTPS_PROXY"] {
+        for name in ["PATH", "HOME", "XDG_CONFIG_HOME", "HTTPS_PROXY", "GH_CONFIG_DIR"] {
             assert!(policy.allows(OsStr::new(name)), "{name}");
         }
         for (name, _) in wire::CHILD_ENV {
@@ -1684,12 +1710,16 @@ mod tests {
 
     #[test]
     fn the_head_commit_lookup_searches_open_pulls_for_one_full_sha() {
-        let args = head_commit_args(&repo(), HEAD).unwrap();
+        let args = head_commit_args(&repo(), HEAD, "main").unwrap();
         assert!(args.windows(2).any(|pair| pair == ["--state", "open"]));
+        assert!(args.windows(2).any(|pair| pair == ["--base", "main"]));
         assert!(args.windows(2).any(|pair| pair == ["--search", HEAD]));
-        assert!(args
-            .windows(2)
-            .any(|pair| pair == ["--json", "number,headRefOid,isCrossRepository"]));
+        assert!(args.windows(2).any(|pair| {
+            pair == [
+                "--json",
+                "number,headRefOid,baseRefName,isCrossRepository",
+            ]
+        }));
         for bad in [
             "",
             "HEAD",
@@ -1697,30 +1727,45 @@ mod tests {
             "6f1c2a9",
         ] {
             assert_eq!(
-                head_commit_args(&repo(), bad).map(drop),
+                head_commit_args(&repo(), bad, "main").map(drop),
                 Err(GitHubError::Failed("bad_argument")),
                 "{bad}"
             );
         }
+        assert_eq!(
+            head_commit_args(&repo(), HEAD, "-bad").map(drop),
+            Err(GitHubError::Failed("bad_argument")),
+        );
     }
 
     #[test]
     fn a_head_commit_match_is_exact_same_repository_and_the_highest_number() {
         let json = format!(
             r#"[
-                {{"number": 3, "headRefOid": "{HEAD}", "isCrossRepository": false}},
-                {{"number": 9, "headRefOid": "{HEAD}", "isCrossRepository": true}},
-                {{"number": 7, "headRefOid": "{HEAD}0", "isCrossRepository": false}},
-                {{"number": 5, "headRefOid": "{HEAD}", "isCrossRepository": false}}
+                {{"number": 3, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false}},
+                {{"number": 9, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": true}},
+                {{"number": 8, "headRefOid": "{HEAD}", "baseRefName": "release", "isCrossRepository": false}},
+                {{"number": 7, "headRefOid": "{HEAD}0", "baseRefName": "main", "isCrossRepository": false}},
+                {{"number": 5, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false}}
             ]"#
         );
-        assert_eq!(parse_by_head_commit(json.as_bytes(), HEAD), Ok(Some(5)));
-        assert_eq!(parse_by_head_commit(b"[]", HEAD), Ok(None));
+        assert_eq!(
+            parse_by_head_commit(json.as_bytes(), HEAD, "main"),
+            Ok(Some(5))
+        );
+        assert_eq!(
+            parse_by_head_commit(json.as_bytes(), HEAD, "release"),
+            Ok(Some(8))
+        );
+        assert_eq!(parse_by_head_commit(b"[]", HEAD, "main"), Ok(None));
     }
 
     #[test]
     fn a_head_commit_pull_request_without_a_fork_flag_is_not_adopted() {
-        let json = format!(r#"[{{"number": 4, "headRefOid": "{HEAD}"}}]"#);
-        assert_eq!(parse_by_head_commit(json.as_bytes(), HEAD), Ok(None));
+        let json = format!(r#"[{{"number": 4, "headRefOid": "{HEAD}", "baseRefName": "main"}}]"#);
+        assert_eq!(
+            parse_by_head_commit(json.as_bytes(), HEAD, "main"),
+            Ok(None)
+        );
     }
 }
