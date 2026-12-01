@@ -467,7 +467,7 @@ mod tests {
             "pr-opened".to_owned(),
             "pr-opened ".to_owned(),
             format!("pr-opened {url}"),
-            format!("pr-opened http://github.com/acme/widgets/pull/7 feat/x"),
+            "pr-opened http://github.com/acme/widgets/pull/7 feat/x".to_owned(),
             format!("pr-opened {url} feat/x extra"),
             format!("pr-opened {url}  feat/x"),
             format!("pr-opened {long_url} feat/x"),
