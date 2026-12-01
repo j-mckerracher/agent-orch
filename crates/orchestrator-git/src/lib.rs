@@ -2,7 +2,9 @@
 //! (docs/technical-implementation-plan.md section 8).
 //!
 //! Each implementation task runs in its own worktree from a resolved base
-//! commit. Delivery never checks out, merges, or deletes a branch or worktree.
+//! commit. Delivery never checks out, merges, or deletes a branch or worktree. The one deletion
+//! is `branch_push::delete_merged_branch`, which removes a worker's own branch once its pull
+//! request has merged and the branch still points at the merged head.
 //! Report-only delivery leaves no lasting repository changes. Local-review
 //! delivery creates only refs under `refs/heads/orchestrator/review/`.
 //! Destination locks remove only lock files created by this process.

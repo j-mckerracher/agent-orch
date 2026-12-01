@@ -22,12 +22,12 @@ pub use locate::{
     bundled_candidates, find_bundled_omp, locate_omp, parse_omp_version, resolve_omp,
     resolve_omp_for_mode, version_meets_minimum, OMP_PROGRAM_ENV,
 };
+use std::path::PathBuf;
 pub use transport::{
     extension_ui_cancel_response, extension_ui_confirm_response, negotiate_v2_command,
     ChunkReassembler, ExtensionUiRequest, HostToolCall, OmpRpcResponse, ReadyFrame,
 };
 pub use usage::{omp_message_end_usage, omp_session_stats_usage};
-use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 

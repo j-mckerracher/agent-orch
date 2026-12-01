@@ -91,6 +91,7 @@ impl DaemonApi {
                     .map_err(map_question_error)?;
                 self.record_question_fact(&question, CoordinatorFact::QuestionAnswered);
                 self.deliver_conversation_answer(&question, &request.answer);
+                self.pull_request_answered(&question, &request.answer);
                 self.wake_resumes();
                 Ok(json!({"question": self.question_wire(&question, self.holds_now_ms())}))
             },

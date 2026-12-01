@@ -108,13 +108,21 @@ struct ResolvedInstaller {
 
 fn resolve_installer(config: &ExecutorConfig) -> Option<ResolvedInstaller> {
     let candidates: [(InstallerKind, Option<&Path>, &str); 3] = [
-        (InstallerKind::Claude, config.claude_program.as_deref(), "claude"),
+        (
+            InstallerKind::Claude,
+            config.claude_program.as_deref(),
+            "claude",
+        ),
         (
             InstallerKind::Copilot,
             config.copilot_program.as_deref(),
             "copilot",
         ),
-        (InstallerKind::Codex, config.codex_program.as_deref(), "codex"),
+        (
+            InstallerKind::Codex,
+            config.codex_program.as_deref(),
+            "codex",
+        ),
     ];
     for (kind, configured, default_name) in candidates {
         let program = configured.unwrap_or_else(|| Path::new(default_name));

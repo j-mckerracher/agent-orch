@@ -16,6 +16,7 @@ use crate::treehouse::{Released, Treehouse, MAX_TREES};
 /// failure the slot is returned to the pool when treehouse allows it. Creation and release never
 /// delete a worktree, branch, or file; only the explicit removals in [`crate::maintenance`] and
 /// [`Treehouse::destroy`] do, for idle slots and git-ignored dependency folders.
+/// A merged pull request's branch is deleted by [`crate::branch_push::delete_merged_branch`], not here.
 #[derive(Debug)]
 pub struct TaskWorktree {
     path: PathBuf,
@@ -1363,13 +1364,19 @@ mod tests {
         // Configured after the setup commits, so only the reset can reach it.
         let marker = tmp.path().join("filter-ran");
         let smudge = format!("touch '{}'; exit 1", marker.display());
-        git(repo.path(), &["config", "filter.broken.smudge", smudge.as_str()]);
+        git(
+            repo.path(),
+            &["config", "filter.broken.smudge", smudge.as_str()],
+        );
         git(repo.path(), &["config", "filter.broken.required", "true"]);
 
         reset_slot_to(wt.path(), wt.branch(), &target).unwrap();
 
         assert!(!marker.exists(), "the configured filter ran");
-        assert_eq!(std::fs::read_to_string(wt.path().join("a.txt")).unwrap(), "two\n");
+        assert_eq!(
+            std::fs::read_to_string(wt.path().join("a.txt")).unwrap(),
+            "two\n"
+        );
     }
 
     #[test]
@@ -1395,9 +1402,15 @@ mod tests {
 
         let error = reset_slot_to(wt.path(), wt.branch(), &target).unwrap_err();
 
-        assert!(matches!(error, Error::AttributesNotNeutralised { .. }), "{error:?}");
+        assert!(
+            matches!(error, Error::AttributesNotNeutralised { .. }),
+            "{error:?}"
+        );
         assert_eq!(git(wt.path(), &["rev-parse", "HEAD"]), start);
-        assert_eq!(std::fs::read_to_string(wt.path().join("base.txt")).unwrap(), "base\n");
+        assert_eq!(
+            std::fs::read_to_string(wt.path().join("base.txt")).unwrap(),
+            "base\n"
+        );
     }
 
     #[test]

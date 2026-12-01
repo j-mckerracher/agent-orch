@@ -138,7 +138,10 @@ mod tests {
         }
 
         let concrete = normalize_agent_and_model("claude-code", Some("claude-sonnet-4-5"));
-        assert_eq!(concrete.model.as_deref(), Some("anthropic/claude-sonnet-4-5"));
+        assert_eq!(
+            concrete.model.as_deref(),
+            Some("anthropic/claude-sonnet-4-5")
+        );
         assert!(!concrete.needs_model_reselect);
     }
 

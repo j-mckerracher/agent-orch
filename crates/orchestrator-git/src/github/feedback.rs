@@ -25,6 +25,12 @@ const REVIEWS: (&str, &str) = (
     "latestReviews",
     "latestReviews(first: 100, after: $after) { nodes { id state body url submittedAt author { login } } pageInfo { hasNextPage endCursor } }",
 );
+/// All submitted reviews for the watch feed, so earlier reviews by the same reviewer and approval
+/// bodies are never lost between polls.
+const ALL_REVIEWS: (&str, &str) = (
+    "reviews",
+    "reviews(first: 100, after: $after) { nodes { id state body url submittedAt author { login } } pageInfo { hasNextPage endCursor } }",
+);
 const COMMENTS: (&str, &str) = (
     "comments",
     "comments(first: 100, after: $after) { nodes { id body url createdAt author { login } } pageInfo { hasNextPage endCursor } }",
@@ -37,8 +43,24 @@ const THREADS: (&str, &str) = (
 
 /// Reads the review feedback of `number` in `repo` through `gh`. A rate limit carries the time
 /// its quota resets, read from `gh api rate_limit`.
+/// Reads the review feedback of `number` in `repo` through `gh`, without the author's own items.
+/// A rate limit carries the time its quota resets, read from `gh api rate_limit`.
 pub(super) fn read(gh: &GhCli, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
-    feedback_from(
+    read_as(gh, repo, number, feedback_from)
+}
+
+/// As [`read`], but keeps the author's own items (see `GitHub::feedback_all`).
+pub(super) fn read_all(gh: &GhCli, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+    read_as(gh, repo, number, feedback_all_from)
+}
+
+fn read_as(
+    gh: &GhCli,
+    repo: &RepoRef,
+    number: u64,
+    parse: fn(&mut PageCall<'_>) -> Result<Feedback, FeedbackFault>,
+) -> Result<Feedback, FeedbackFault> {
+    parse(
         &mut |query: &str, after: Option<&str>| -> Result<Value, FeedbackFault> {
             let done = gh
                 .run_gh(&graphql_args(repo, number, query, after), gh.view_timeout)
@@ -62,17 +84,44 @@ pub(super) fn read(gh: &GhCli, repo: &RepoRef, number: u64) -> Result<Feedback, 
 /// `pullRequest` object of the response.
 type PageCall<'a> = dyn FnMut(&str, Option<&str>) -> Result<Value, FeedbackFault> + 'a;
 
-/// The feedback of one pull request, from the page calls. Production calls `gh`; tests replay
-/// recorded responses through the same parsing.
+/// Which items of the pull request author a read keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Authors {
+    Dropped,
+    Kept,
+}
+
+/// The feedback of one pull request, from the page calls, without the author's own items. Production
+/// calls `gh`; tests replay recorded responses through the same parsing.
 fn feedback_from(call: &mut PageCall<'_>) -> Result<Feedback, FeedbackFault> {
-    let reviews = walk(call, REVIEWS)?;
+    feedback_with(call, Authors::Dropped)
+}
+
+fn feedback_all_from(call: &mut PageCall<'_>) -> Result<Feedback, FeedbackFault> {
+    feedback_with(call, Authors::Kept)
+}
+
+fn feedback_with(call: &mut PageCall<'_>, authors: Authors) -> Result<Feedback, FeedbackFault> {
+    let reviews_conn = match authors {
+        Authors::Dropped => REVIEWS,
+        Authors::Kept => ALL_REVIEWS,
+    };
+    let reviews = walk(call, reviews_conn)?;
     let comments = walk(call, COMMENTS)?;
     let threads = walk(call, THREADS)?;
-    let author = reviews.author.as_deref();
+    // With no author to name, `is_author` matches nothing, so every item is kept.
+    let author = match authors {
+        Authors::Dropped => reviews.author.as_deref(),
+        Authors::Kept => None,
+    };
     let mut complete = reviews.complete && comments.complete && threads.complete;
     let mut kept = Feedback::default();
     for node in &reviews.nodes {
-        kept.reviews.extend(review_of(node, author)?);
+        let parsed = match authors {
+            Authors::Dropped => review_of(node, author)?,
+            Authors::Kept => watch_review_of(node)?,
+        };
+        kept.reviews.extend(parsed);
     }
     for node in &comments.nodes {
         kept.comments.extend(comment_of(node, author)?);
@@ -80,9 +129,11 @@ fn feedback_from(call: &mut PageCall<'_>) -> Result<Feedback, FeedbackFault> {
     for node in &threads.nodes {
         kept.threads.extend(thread_of(node, author, &mut complete)?);
     }
-    kept.reviews = cap(kept.reviews, &mut complete);
-    kept.comments = cap(kept.comments, &mut complete);
-    kept.threads = cap(kept.threads, &mut complete);
+    if authors == Authors::Dropped {
+        kept.reviews = cap(kept.reviews, &mut complete);
+        kept.comments = cap(kept.comments, &mut complete);
+        kept.threads = cap(kept.threads, &mut complete);
+    }
     kept.complete = complete;
     Ok(kept)
 }
@@ -162,6 +213,29 @@ fn review_of(node: &Value, pr_author: Option<&str>) -> Result<Option<Review>, Fe
     Ok(Some(Review {
         id: text_of(node, "id")?.to_owned(),
         reviewer,
+        state,
+        body,
+        url: text_of(node, "url")?.to_owned(),
+        submitted_at: node["submittedAt"].as_str().map(str::to_owned),
+    }))
+}
+
+/// Any submitted review for the watch feed: change requests (with or without body) and any
+/// commented or approved review that carries a body. Pending and dismissed reviews are ignored.
+fn watch_review_of(node: &Value) -> Result<Option<Review>, FeedbackFault> {
+    let raw_state = text_of(node, "state")?;
+    let state = match raw_state {
+        "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
+        "COMMENTED" | "APPROVED" => ReviewState::Commented,
+        _ => return Ok(None),
+    };
+    let body = capped(text_of(node, "body")?);
+    if raw_state != "CHANGES_REQUESTED" && body.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Review {
+        id: text_of(node, "id")?.to_owned(),
+        reviewer: login_of(&node["author"]),
         state,
         body,
         url: text_of(node, "url")?.to_owned(),
@@ -473,6 +547,35 @@ mod tests {
         assert!(feedback.threads[0].is_outdated);
         assert_eq!(feedback.threads[1].line, None);
         assert!(feedback.complete);
+    }
+
+    #[test]
+    fn feedback_for_the_watch_keeps_the_authors_own_items() {
+        let dropped = feedback_from(&mut replay(pages(recorded(PAGE), recorded(THREADS_SECOND))))
+            .expect("recorded read");
+        let mut watch_page = recorded(PAGE);
+        let latest = watch_page["data"]["repository"]["pullRequest"]["latestReviews"].clone();
+        watch_page["data"]["repository"]["pullRequest"]["reviews"] = latest;
+        let mut watch_pages = pages(watch_page.clone(), recorded(THREADS_SECOND));
+        watch_pages.push(("reviews", "", watch_page));
+        let kept = feedback_all_from(&mut replay(watch_pages)).expect("recorded read");
+        let comments: Vec<_> = kept.comments.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            comments,
+            ["IC_kwDODKw3uc8AAAABL5Gpyg", "IC_kwDODKw3uc8AAAABM0KrfA"],
+            "the author's own comment is kept"
+        );
+        assert_eq!(kept.comments[1].author.as_deref(), Some("offbyone"));
+        assert!(
+            kept.reviews.len() >= dropped.reviews.len(),
+            "watch feed keeps all submitted reviews including approval bodies"
+        );
+        assert!(
+            kept.threads[3].comments.len() > dropped.threads[3].comments.len(),
+            "the author's replies are kept"
+        );
+        assert_eq!(kept.threads.len(), dropped.threads.len());
+        assert!(kept.complete);
     }
 
     #[test]

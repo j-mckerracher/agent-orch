@@ -84,6 +84,8 @@ pub enum ReplyKind {
     Message,
     /// A `tasks.message`: the user's own words.
     UserMessage,
+    /// The events MCAO found on the worker's pull request: CI, reviews, threads and conflicts.
+    PullRequestEvents,
 }
 
 impl ReplyKind {
@@ -91,16 +93,18 @@ impl ReplyKind {
         match self {
             Self::Answer | Self::OrchestratorAnswer => "answer",
             Self::Reconcile => "reconcile",
-            Self::Message | Self::UserMessage => "message",
+            Self::Message | Self::UserMessage | Self::PullRequestEvents => "message",
         }
     }
 }
 
-/// Who queued a `task.message`: the orchestrator's approved action, or the user.
+/// Who queued a `task.message`: the orchestrator's approved action, the user, or the pull request
+/// watch that reports what reviewers and CI said about the worker's pull request (DPES-1108).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageAuthor {
     Orchestrator,
     User,
+    PullRequest,
 }
 
 impl MessageAuthor {
@@ -108,6 +112,7 @@ impl MessageAuthor {
         match self {
             Self::Orchestrator => "orchestrator",
             Self::User => "user",
+            Self::PullRequest => "pull_request",
         }
     }
 }
@@ -576,7 +581,7 @@ impl SqliteStore {
         slot_returned: bool,
     ) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
-        orchestrator_core::question::check_reply(text).map_err(|_| WaitError::BadLine)?;
+        check_message_text(author, text)?;
         if !(1..=160).contains(&key.len()) {
             return Err(WaitError::BadLine.into());
         }
@@ -660,16 +665,14 @@ impl SqliteStore {
             if queued >= MAX_QUEUED_MESSAGES {
                 return Err(WaitError::QueueFull.into());
             }
-            sqlx::query(
-                "INSERT INTO task_messages (task_id, attempt_id, kind, text, message_key, author) \
-                 VALUES (?, ?, 'message', ?, ?, ?)",
+            insert_message(
+                &mut transaction,
+                &task_id,
+                attempt_id.as_deref(),
+                &key,
+                &text,
+                author,
             )
-            .bind(&task_id)
-            .bind(&attempt_id)
-            .bind(&text)
-            .bind(&key)
-            .bind(author.as_str())
-            .execute(&mut *transaction)
             .await?;
             bump_task_version(&mut transaction, &task_id).await?;
             transaction.commit().await?;
@@ -771,6 +774,7 @@ impl SqliteStore {
                         "message" => match row.try_get::<String, _>("author")?.as_str() {
                             "orchestrator" => ReplyKind::Message,
                             "user" => ReplyKind::UserMessage,
+                            "pull_request" => ReplyKind::PullRequestEvents,
                             other => {
                                 return Err(corrupt(format!("unknown message author {other:?}")));
                             }
@@ -778,7 +782,9 @@ impl SqliteStore {
                         other => return Err(corrupt(format!("unknown reply kind {other:?}"))),
                     };
                     let text = match kind {
-                        ReplyKind::Message | ReplyKind::UserMessage => {
+                        ReplyKind::Message
+                        | ReplyKind::UserMessage
+                        | ReplyKind::PullRequestEvents => {
                             row.try_get::<Option<String>, _>("message")?
                         }
                         _ => row.try_get::<Option<String>, _>("closing")?,
@@ -1068,7 +1074,42 @@ async fn reopen_finished(
     Ok(attempt_id)
 }
 
-async fn message_queued(
+/// The text a message may carry: a pull request message has its own, larger limit.
+fn check_message_text(author: MessageAuthor, text: &str) -> Result<(), StoreError> {
+    let checked = match author {
+        MessageAuthor::PullRequest => orchestrator_core::question::check_pull_request_text(text),
+        MessageAuthor::Orchestrator | MessageAuthor::User => {
+            orchestrator_core::question::check_reply(text)
+        }
+    };
+    checked.map_err(|_| WaitError::BadLine)?;
+    Ok(())
+}
+
+/// Writes one `message` row. The caller holds the transaction and decides the limits.
+pub(crate) async fn insert_message(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    attempt_id: Option<&str>,
+    key: &str,
+    text: &str,
+    author: MessageAuthor,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO task_messages (task_id, attempt_id, kind, text, message_key, author) \
+         VALUES (?, ?, 'message', ?, ?, ?)",
+    )
+    .bind(task_id)
+    .bind(attempt_id)
+    .bind(text)
+    .bind(key)
+    .bind(author.as_str())
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn message_queued(
     transaction: &mut Transaction<'_, Sqlite>,
     key: &str,
 ) -> Result<bool, StoreError> {
@@ -1082,7 +1123,7 @@ async fn message_queued(
 }
 
 /// The waiting attempt of a waiting task, or `None` when the task does not wait.
-async fn waiting_attempt(
+pub(crate) async fn waiting_attempt(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
 ) -> Result<Option<String>, StoreError> {
@@ -1251,7 +1292,7 @@ async fn set_session_state(
     .await
 }
 
-async fn set_attempt_state(
+pub(crate) async fn set_attempt_state(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
     attempt_id: &str,

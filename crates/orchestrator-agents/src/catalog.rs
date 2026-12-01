@@ -1327,15 +1327,7 @@ impl ClaudeCodeAdapter {
         effort: Option<&str>,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(
-            mode,
-            prompt,
-            instructions,
-            model,
-            effort,
-            None,
-            cli_guard,
-        )
+        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, cli_guard)
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -2208,6 +2200,8 @@ mod tests {
                 "--disallowedTools",
                 "Bash(git push *)",
                 "Bash(git * push *)",
+                "Bash(gh pr merge *)",
+                "Bash(gh api *merge*)",
             ]
         );
         let full = argv(PermissionLevel::Full);
@@ -2557,7 +2551,13 @@ mod tests {
             flags: Vec::new(),
         };
         assert_eq!(
-            ClaudeCodeAdapter::args_for_session(&extended, None, None, None, &CliGuardProjection::default()),
+            ClaudeCodeAdapter::args_for_session(
+                &extended,
+                None,
+                None,
+                None,
+                &CliGuardProjection::default()
+            ),
             None
         );
     }

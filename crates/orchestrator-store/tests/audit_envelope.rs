@@ -730,7 +730,7 @@ fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
     }
 }
 
-const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 13] = [
+const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 15] = [
     AuditEvent::TaskAdmitted,
     AuditEvent::ExecutionStarted,
     AuditEvent::CandidateRecorded,
@@ -742,8 +742,10 @@ const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 13] = [
     AuditEvent::VerificationCancelled,
     AuditEvent::WorkerNeedsDecision,
     AuditEvent::WorkerBlocked,
+    AuditEvent::WorkerAwaitingPullRequest,
     AuditEvent::ExecutionResumed,
     AuditEvent::FollowUpQueued,
+    AuditEvent::PullRequestMerged,
 ];
 
 const VERIFICATION_FAILS_THEN_RETRY: [TaskEvent; 5] = [
@@ -775,6 +777,15 @@ const WAITS_FAIL_FOLLOW_UP_THEN_CANCEL: [TaskEvent; 8] = [
     TaskEvent::ExecutionFailed,
     TaskEvent::FollowUpRequested,
     TaskEvent::CancelRequested,
+];
+
+const WAITS_FOR_PULL_REQUEST_THEN_MERGES: [TaskEvent; 4] = [
+    TaskEvent::Admit,
+    TaskEvent::ExecutionStarted,
+    TaskEvent::WorkerWaiting {
+        reason: WaitReason::PullRequest,
+    },
+    TaskEvent::PullRequestMerged,
 ];
 
 const CANCELLED_DURING_VERIFICATION: [TaskEvent; 4] = [
@@ -823,16 +834,23 @@ fn every_lifecycle_transition_journals_its_audit_event() {
     );
     drive_lifecycle(&store, "task-wait", &WAITS_FAIL_FOLLOW_UP_THEN_CANCEL);
     drive_lifecycle(&store, "task-verify", &CANCELLED_DURING_VERIFICATION);
-    let journaled: Vec<AuditEvent> = ["task-retry", "task-follow-up", "task-wait", "task-verify"]
-        .into_iter()
-        .flat_map(|task| {
-            store
-                .task_events_after(task, 0, 100)
-                .expect("query task journal")
-        })
-        .filter(|row| row.kind == "task.transition")
-        .map(|row| serde_json::from_value(row.payload["audit"].clone()).expect("audit payload"))
-        .collect();
+    drive_lifecycle(&store, "task-pr", &WAITS_FOR_PULL_REQUEST_THEN_MERGES);
+    let journaled: Vec<AuditEvent> = [
+        "task-retry",
+        "task-follow-up",
+        "task-wait",
+        "task-verify",
+        "task-pr",
+    ]
+    .into_iter()
+    .flat_map(|task| {
+        store
+            .task_events_after(task, 0, 100)
+            .expect("query task journal")
+    })
+    .filter(|row| row.kind == "task.transition")
+    .map(|row| serde_json::from_value(row.payload["audit"].clone()).expect("audit payload"))
+    .collect();
     for event in LIFECYCLE_AUDIT_EVENTS {
         assert!(
             journaled.contains(&event),

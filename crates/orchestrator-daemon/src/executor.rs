@@ -58,7 +58,7 @@ use orchestrator_cloud::limits::{
 };
 use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
-use orchestrator_core::contract::{ExecutionTarget, ModelSelection, TaskKind};
+use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind};
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
@@ -66,7 +66,8 @@ use orchestrator_core::task::{
     Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
 use orchestrator_core::worker_status::{
-    self as status_rules, Settlement, StatusVerb, MAX_QUESTIONS_PER_WAIT,
+    self as status_rules, pull_request_report, PullRequestReport, Settlement, StatusVerb,
+    MAX_QUESTIONS_PER_WAIT,
 };
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
@@ -2093,12 +2094,12 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
         let rendered: Vec<_> = replies.iter().map(reply_for_worker).collect();
-        let prompt = if target.follow_up {
-            orchestrator_core::brief::render_follow_up(&rendered)
+        let batch = if target.follow_up {
+            orchestrator_core::brief::render_follow_up_batch(&rendered)
         } else {
-            orchestrator_core::brief::render_resume(&rendered)
+            orchestrator_core::brief::render_resume_batch(&rendered)
         };
-        let Some(prompt) = prompt else {
+        let Some((prompt, delivered_count)) = batch else {
             return fail("the replies are too long to send in one turn");
         };
         let number = target.attempt_number;
@@ -2169,7 +2170,11 @@ impl Inner {
                     .map_err(|error| format!("cannot fail the waiting task: {error}"));
             }
         }
-        let reply_ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+        let reply_ids: Vec<i64> = replies
+            .iter()
+            .take(delivered_count)
+            .map(|reply| reply.id)
+            .collect();
         store
             .begin_resume(
                 &task_id,
@@ -2202,6 +2207,7 @@ fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_co
             orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
             orchestrator_store::ReplyKind::Message => ReplyKind::Message,
             orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
+            orchestrator_store::ReplyKind::PullRequestEvents => ReplyKind::PullRequestEvents,
         },
         question: reply.question.clone(),
         text: reply.text.clone(),
@@ -3892,6 +3898,33 @@ fn finish(
                 inner.request_pass();
                 return close(resolution);
             }
+            // An attempt that reported its pull request waits for that pull request, however its
+            // last session ends. It never becomes a candidate: MCAO would verify and publish a
+            // second one.
+            match store.attempt_reported_pull_request(&job.attempt_id) {
+                Ok(false) => {}
+                Ok(true) => {
+                    park(
+                        store,
+                        job,
+                        tail,
+                        WaitReason::PullRequest,
+                        last_message.as_deref(),
+                    );
+                    return close(resolution);
+                }
+                Err(error) => {
+                    fail_after_agent_exit(
+                        store,
+                        job,
+                        &format!(
+                            "MCAO could not read the pull request this attempt reported: {error}."
+                        ),
+                        last_message.as_deref(),
+                    );
+                    return close(resolution);
+                }
+            }
             store
                 .update_session_state(&job.task_id, &job.session_id, SessionState::Exited)
                 .map_err(|error| format!("cannot mark session exited: {error}"))?;
@@ -3982,7 +4015,13 @@ fn settled_by_report(
     tail: &StatusTail,
     final_message: Option<&str>,
 ) -> bool {
-    let lines: Vec<_> = tail.lines.iter().map(|(_, line)| line.clone()).collect();
+    let reports = reports_pull_requests(store, &job.task_id);
+    let lines: Vec<_> = tail
+        .lines
+        .iter()
+        .map(|(_, line)| line.clone())
+        .filter(|line| reports || line.verb != StatusVerb::PullRequestOpened)
+        .collect();
     match status_rules::settle(&lines) {
         Settlement::Ordinary => false,
         Settlement::ReportedFailure(note) => {
@@ -4020,6 +4059,7 @@ fn park(
     let waits_for = match reason {
         WaitReason::Decision => "a decision",
         WaitReason::Blocker => "help",
+        WaitReason::PullRequest => "its pull request",
     };
     let refusal = resume_refusal(&job.agent, job.permission).or_else(|| {
         tail.agent_session_id
@@ -4032,6 +4072,20 @@ fn park(
              was not resumed any other way. Retry the task with the missing answer added."
         );
         fail_after_agent_exit(store, job, &reason, final_message);
+        return;
+    }
+    if let Err(error) = record_pull_request_claims(store, job, tail) {
+        job.diag.error(
+            LOG,
+            "pull_request_claim_not_recorded",
+            &job.event_fields(&[("error", &error)]),
+        );
+        fail_after_agent_exit(
+            store,
+            job,
+            "The agent reported its pull request, but the daemon could not record it. Check the daemon log for details, then retry.",
+            final_message,
+        );
         return;
     }
     record_summary(store, job, final_message, None);
@@ -4077,6 +4131,39 @@ fn park(
             );
         }
     }
+}
+
+/// Whether a task's worker may report the pull request it opened: an Implement task that delivers
+/// by pull request. Any other task's `pr-opened` line is ignored.
+fn reports_pull_requests(store: &SqliteStore, task_id: &str) -> bool {
+    store.get(task_id).is_ok_and(|task| {
+        task.contract.kind == TaskKind::Implement
+            && task.contract.delivery == DeliveryPolicy::PullRequest
+    })
+}
+
+/// Records the pull requests a run reported as claims of its attempt, for MCAO to check and adopt.
+/// The error text is the store's and never a worker's words.
+fn record_pull_request_claims(
+    store: &SqliteStore,
+    job: &Job,
+    tail: &StatusTail,
+) -> Result<(), String> {
+    if !reports_pull_requests(store, &job.task_id) {
+        return Ok(());
+    }
+    let reports: Vec<PullRequestReport> = tail
+        .lines
+        .iter()
+        .filter_map(|(_, line)| pull_request_report(line))
+        .collect();
+    if reports.is_empty() {
+        return Ok(());
+    }
+    let now_ms = i64::try_from(unix_now_ms()).unwrap_or(i64::MAX);
+    store
+        .record_pull_request_claims(&job.task_id, &job.attempt_id, &reports, now_ms)
+        .map_err(|error| error.to_string())
 }
 
 /// Keeps a finished scout's last message as its report (DPES-1105 phase 4a). Only an

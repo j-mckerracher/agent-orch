@@ -4,9 +4,9 @@
 use std::num::NonZeroU32;
 
 use orchestrator_git::pr_evidence::{
-    ChangeType, CommitSha, Evidence, EvidenceError, ImportStatus, JiraKey, MAX_COMMAND_WORD_BYTES,
-    MAX_PR_BODY_BYTES, NoChecksReason, RepoSlug, RunId, TestProvenance, VerificationOutcome,
-    VerificationRecord, build_evidence_body,
+    build_evidence_body, ChangeType, CommitSha, Evidence, EvidenceError, ImportStatus, JiraKey,
+    NoChecksReason, RepoSlug, RunId, TestProvenance, VerificationOutcome, VerificationRecord,
+    MAX_COMMAND_WORD_BYTES, MAX_PR_BODY_BYTES,
 };
 use orchestrator_git::verification::{CommandStatus, VerificationStatus};
 
@@ -411,11 +411,9 @@ fn missing_and_zero_check_evidence_are_stated_apart() {
 #[test]
 fn ci_run_ids_become_run_links_and_none_is_stated() {
     let mut input = evidence(vec![outcome("cargo", Some(0), 1)]);
-    assert!(
-        build(input.clone())
-            .unwrap()
-            .contains("No CI run links were supplied")
-    );
+    assert!(build(input.clone())
+        .unwrap()
+        .contains("No CI run links were supplied"));
 
     input.ci_run_ids = vec![42];
     let body = build(input.clone()).unwrap();
