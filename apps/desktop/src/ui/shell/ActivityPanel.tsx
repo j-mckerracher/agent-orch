@@ -664,12 +664,12 @@ export function ActivityPanel() {
             to={{ name: "global", view: "review" }}
             className={attentionWaiting ? "activity-group activity-attention-link activity-group-attention-waiting" : "activity-group activity-attention-link"}
             data-testid="activity-attention"
+            aria-label={`Attention: ${attentionLabel}`}
           >
             <span className="ui-disclosure-title">Attention</span>
             <span className="ui-disclosure-count" aria-hidden="true">
               {badge}
             </span>
-            <span className="activity-visually-hidden"> {attentionLabel}</span>
           </NavLink>
 
           <Disclosure

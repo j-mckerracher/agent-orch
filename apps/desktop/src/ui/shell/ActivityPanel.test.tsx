@@ -183,7 +183,7 @@ describe("live mode", () => {
     await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("1"));
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("1");
     expect(screen.getByTestId("top-need-you")).toHaveTextContent("1 need you");
-    expect(within(panel).getByRole("link", { name: /^Attention 1 require attention$/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /^Attention: 1 require attention$/ })).toBeInTheDocument();
   });
 
   it("marks the Attention block as waiting when at least 1 item needs the user and clears it at 0", async () => {
@@ -232,7 +232,7 @@ describe("live mode", () => {
     stubQuestion(fake);
     const { panel } = await mountPanel(fake);
     await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("1"));
-    expect(within(panel).getByRole("link", { name: /^Attention 1 require attention$/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /^Attention: 1 require attention$/ })).toBeInTheDocument();
     expect(within(panel).getByTestId("activity-status")).toHaveTextContent("1 require attention");
   });
 
@@ -242,7 +242,7 @@ describe("live mode", () => {
     stubQuestion(fake, { deferred_until: "2099-01-01" });
     const { panel } = await mountPanel(fake);
     await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("0"));
-    expect(within(panel).getByRole("link", { name: /^Attention 0 require attention$/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /^Attention: 0 require attention$/ })).toBeInTheDocument();
     expect(within(panel).getByTestId("activity-attention")).not.toHaveClass("activity-group-attention-waiting");
   });
 
@@ -339,7 +339,7 @@ describe("live mode", () => {
     fake.failNext("approvals.list", { code: -32603, message: "approvals boom" }, 20);
     const { panel } = await mountPanel(fake);
     await waitFor(() => expect(within(panel).getByTestId("activity-status")).toHaveTextContent("attention not available"));
-    expect(within(panel).getByRole("link", { name: /^Attention attention count not available$/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /^Attention: attention count not available$/ })).toBeInTheDocument();
     expect(within(panel).getByTestId("activity-slots-value")).toHaveTextContent("of");
     expect(within(panel).getByTestId("activity-task-t1")).toBeInTheDocument();
   });
@@ -364,7 +364,7 @@ describe("live mode", () => {
     await waitFor(() => {
       expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("2");
       expect(within(panel).getByTestId("activity-task-t4")).toBeInTheDocument();
-      expect(within(panel).getByRole("link", { name: /^Attention 2 require attention$/ })).toBeInTheDocument();
+      expect(within(panel).getByRole("link", { name: /^Attention: 2 require attention$/ })).toBeInTheDocument();
       expect(screen.getByTestId("nav-review-count")).toHaveTextContent("2");
       expect(screen.getByTestId("top-need-you")).toHaveTextContent("2 need you");
     });
@@ -566,7 +566,7 @@ describe("workspace activity column", () => {
     await waitFor(() => expect(within(panel).getByTestId("activity-status")).toHaveTextContent("0 require attention"));
     await expandSection(user, panel, "Execution queue");
     expect(within(panel).getByRole("group", { name: "Unclassified" })).toHaveTextContent("Every queued task has a reported wait reason.");
-    expect(within(panel).getByRole("link", { name: /^Attention 0 require attention$/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /^Attention: 0 require attention$/ })).toBeInTheDocument();
   });
 });
 
@@ -626,7 +626,7 @@ describe("pending decision count", () => {
     fake.approvals = [];
     const { panel } = await mountPanel(fake);
     await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("2+"));
-    expect(within(panel).getByRole("link", { name: /^Attention 2\+ require attention$/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /^Attention: 2\+ require attention$/ })).toBeInTheDocument();
     expect(within(panel).getByTestId("activity-status")).toHaveTextContent("2+ require attention");
     expect(within(panel).getByRole("button", { name: /^Workspace activity/ })).toHaveAccessibleName(/2\+ require attention/);
     expect(screen.getByTestId("nav-review-count")).toHaveTextContent("2+");
@@ -653,6 +653,6 @@ describe("pending decision count", () => {
     fake.approvals = [];
     const { panel } = await mountPanel(fake);
     await waitFor(() => expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("1"));
-    expect(within(panel).getByRole("link", { name: /^Attention 1 require attention$/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /^Attention: 1 require attention$/ })).toBeInTheDocument();
   });
 });
