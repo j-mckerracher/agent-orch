@@ -2378,6 +2378,27 @@ fn a_session_without_the_capability_gets_the_block_stripped() {
 }
 
 #[test]
+fn an_empty_block_counts_as_no_block_and_is_not_in_the_reply() {
+    let layout = Layout::new();
+    let reply_file = script(
+        &layout,
+        "Received.\n```mcao-actions\n{\"mcao_actions\":1,\"actions\":[]}\n```\n",
+    );
+    let daemon = start_proposal_only(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
+    let mut chat = Chat::open(&layout);
+    let sent = chat.send(&global(), "[fake:script]", "m-1");
+    let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(reply(&page), "Received.\n");
+    stop(&layout, daemon, chat);
+
+    let store = store_after_stop(&layout);
+    assert_eq!(block_outcome(&store, &turn_id), None);
+    assert!(proposal_rows(&store).is_empty());
+}
+
+#[test]
 fn the_block_format_reaches_the_agent_only_with_the_capability() {
     let layout = Layout::new();
     let log = layout.data.join("agent.log");
