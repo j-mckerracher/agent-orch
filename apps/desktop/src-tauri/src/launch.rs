@@ -1,6 +1,6 @@
 //! Daemon launch for the desktop host. The daemon is an independent process:
-//! the host starts it on demand, detached, and never stops it. Closing the
-//! app, or the host exiting, must not end agent work.
+//! the host starts it on demand, detached. Closing a window or the host exiting
+//! does not end agent work; an explicit quit does, after it asks (see `quit`).
 //!
 //! The approver secret goes to the daemon on its stdin pipe and nowhere else:
 //! not its arguments, its environment or a file, all of which another process
