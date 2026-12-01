@@ -115,8 +115,8 @@ impl SqliteStore {
         })
     }
 
-    /// Marks a claim `refused`, with the reason the worker was told. Returns whether the claim was
-    /// still `claimed`.
+    /// Marks a claim `refused`, with the reason the worker was told, and counts the resume that
+    /// telling it caused toward the watch's caps. Returns whether the claim was still `claimed`.
     pub fn refuse_pull_request_claim(
         &self,
         attempt_id: &str,
@@ -125,17 +125,39 @@ impl SqliteStore {
     ) -> Result<bool, StoreError> {
         let (attempt_id, url, reason) = (attempt_id.to_owned(), url.to_owned(), reason.to_owned());
         self.call(move |pool| async move {
-            let changed = sqlx::query(
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let task_id: Option<String> = sqlx::query_scalar(
+                "SELECT task_id FROM pull_request_claims \
+                 WHERE attempt_id = ? AND url = ? AND state = 'claimed'",
+            )
+            .bind(&attempt_id)
+            .bind(&url)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            let Some(task_id) = task_id else {
+                transaction.commit().await?;
+                return Ok(false);
+            };
+            sqlx::query(
                 "UPDATE pull_request_claims SET state = 'refused', reason = ? \
                  WHERE attempt_id = ? AND url = ? AND state = 'claimed'",
             )
             .bind(&reason)
             .bind(&attempt_id)
             .bind(&url)
-            .execute(&pool)
-            .await?
-            .rows_affected();
-            Ok(changed == 1)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query(
+                "INSERT INTO pull_request_watch (task_id, attempt_id, resumes_total) \
+                 VALUES (?, ?, 1) ON CONFLICT (task_id) DO UPDATE SET \
+                 attempt_id = excluded.attempt_id, resumes_total = resumes_total + 1",
+            )
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(true)
         })
     }
 
