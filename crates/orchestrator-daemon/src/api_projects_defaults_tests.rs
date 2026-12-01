@@ -145,7 +145,7 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
     // The listing and the settings answer carry nothing new for this project.
     assert_eq!(
         call(&api, "projects.list", Value::Null).unwrap(),
-        json!([{"id": ALPHA, "coordinator_active": false}])
+        json!([{"id": ALPHA, "code": code, "coordinator_active": false}])
     );
     let defaults = call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap();
     assert_eq!(
@@ -712,11 +712,11 @@ fn effective_policy_submit_inherits_then_in_place_refuses_an_explicit_choice() {
     let mut explicit_body = inheriting_submit(&path);
     explicit_body["contract"]["delivery"] = json!("PullRequest");
     let explicit: TaskSubmitParams = serde_json::from_value(explicit_body).unwrap();
-    assert_eq!(
+    assert!(matches!(
         api.checked_contract_without_catalog(&explicit, "explicit-home", false)
             .err(),
-        Some(RpcError::InvalidParams)
-    );
+        Some(RpcError::InvalidParamsDetail(detail)) if detail.contains("ReportOnly")
+    ));
     assert_eq!(task_count(&api), 0);
 }
 

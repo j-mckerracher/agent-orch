@@ -203,7 +203,7 @@ fn task_submission_is_deduplicated_and_hides_project_path() {
     let project_list = api.dispatch("projects.list", Value::Null).unwrap();
     assert_eq!(
         project_list,
-        json!([{"id": "project-1", "coordinator_active": false}])
+        json!([{"id": "project-1", "code": actions::project_code("project-1"), "coordinator_active": false}])
     );
     assert!(!project_list.to_string().contains("/private/project-root"));
 
@@ -300,10 +300,10 @@ fn task_submission_rejects_a_missing_dependency_before_creating_a_task() {
     let mut params = submit_params("missing-dependency", "Task with a missing dependency");
     params["contract"]["dependencies"] = json!(["not-a-task"]);
 
-    assert_eq!(
+    assert!(matches!(
         api.dispatch("tasks.submit", params),
-        Err(RpcError::InvalidParams)
-    );
+        Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("not-a-task")
+    ));
     assert!(api.store.list().unwrap().is_empty());
 }
 
@@ -822,10 +822,10 @@ fn in_place_task_with_a_verification_gate_is_refused_at_submit() {
     gated["contract"]["project_id"] = json!("home");
     gated["contract"]["verification"] = json!({"Commands": {"commands": [["cargo", "test"]]}});
 
-    assert_eq!(
+    assert!(matches!(
         api.dispatch("tasks.submit", gated),
-        Err(RpcError::InvalidParams)
-    );
+        Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("home directory")
+    ));
     assert_eq!(api.store.list().unwrap().len(), 0);
 
     let mut ungated = submit_params("ungated", "Report in place");
@@ -1107,15 +1107,17 @@ fn project_registration_validates_the_repository_and_is_idempotent() {
     );
     assert_eq!(
         api.dispatch("projects.list", Value::Null).unwrap(),
-        json!([{"id": root, "coordinator_active": false}])
+        json!([{"id": root, "code": actions::project_code(&root), "coordinator_active": false}])
     );
     assert_eq!(api.store.get_project(&root).unwrap().root_path, root);
 
     let plain = tempfile::tempdir().unwrap();
     for path in [plain.path().to_str().unwrap(), "relative/path", ""] {
-        assert_eq!(
-            api.dispatch("projects.register", json!({"path": path})),
-            Err(RpcError::InvalidParams),
+        assert!(
+            matches!(
+                api.dispatch("projects.register", json!({"path": path})),
+                Err(RpcError::InvalidParams | RpcError::InvalidParamsDetail(_))
+            ),
             "{path}"
         );
     }
@@ -1137,7 +1139,7 @@ fn registering_a_project_only_makes_it_available_and_adds_no_coordinator() {
 
     assert_eq!(
         api.dispatch("projects.list", Value::Null).unwrap(),
-        json!([{"id": id, "coordinator_active": false}])
+        json!([{"id": id, "code": actions::project_code(&id), "coordinator_active": false}])
     );
     assert_eq!(
         api.dispatch("coordinator.get", json!({"project_id": id})),
@@ -1391,7 +1393,10 @@ fn windows_submit_refuses_an_objective_that_cannot_be_passed_to_the_agent() {
         "tasks.submit",
         submit_params("too-long", &"z".repeat(65_000)),
     );
-    assert_eq!(result, Err(RpcError::InvalidParams));
+    assert!(matches!(
+        result,
+        Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("command line")
+    ));
     let lines = diagnostics.lines().join("\n");
     assert!(
         lines.contains("task_submit_command_line_too_long"),

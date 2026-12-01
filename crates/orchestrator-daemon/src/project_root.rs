@@ -103,11 +103,20 @@ pub(crate) fn root_state(project: &Project) -> RootState {
     let Ok(pointer) = std::fs::read_to_string(&git) else {
         return RootState::NotGit;
     };
-    let Some(gitdir) = pointer.trim().strip_prefix("gitdir:") else {
+    let Some(gitdir) = pointer
+        .trim()
+        .strip_prefix("gitdir:")
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    else {
         return RootState::NotGit;
     };
+    let target = root.join(gitdir);
+    if !target.is_dir() {
+        return RootState::NotGit;
+    }
     // A submodule's pointer has no `commondir`, and it is a repository in its own right.
-    if root.join(gitdir.trim()).join("commondir").exists() {
+    if target.join("commondir").exists() {
         RootState::LinkedWorktree
     } else {
         RootState::Ok
@@ -261,6 +270,26 @@ mod tests {
         let project = project_at(&submodule, serde_json::json!({}));
 
         assert_eq!(root_state(&project), RootState::Ok);
+    }
+
+    #[test]
+    fn a_git_pointer_whose_target_is_missing_or_empty_is_not_a_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing-target");
+        std::fs::create_dir(&missing).unwrap();
+        std::fs::write(missing.join(".git"), "gitdir: ../gone\n").unwrap();
+        assert_eq!(
+            root_state(&project_at(&missing, serde_json::json!({}))),
+            RootState::NotGit
+        );
+
+        let empty = directory.path().join("empty-target");
+        std::fs::create_dir(&empty).unwrap();
+        std::fs::write(empty.join(".git"), "gitdir:   \n").unwrap();
+        assert_eq!(
+            root_state(&project_at(&empty, serde_json::json!({}))),
+            RootState::NotGit
+        );
     }
 
     #[test]

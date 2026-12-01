@@ -1635,7 +1635,7 @@ fn extended_codex_is_invalid_params_even_when_its_cli_cannot_be_probed() {
         "tasks.submit",
         json!({"idempotency_key": "extended-silent", "contract": contract}),
     );
-    assert_eq!(refused, Err(RpcError::InvalidParams));
+    assert!(matches!(refused, Err(RpcError::InvalidParamsDetail(_))));
     api.shutdown();
 }
 
@@ -2261,7 +2261,10 @@ fn extended_and_unknown_levels_are_refused_at_submit_and_create_nothing() {
             "tasks.submit",
             json!({"idempotency_key": level, "contract": contract}),
         );
-        assert_eq!(refused, Err(RpcError::InvalidParams), "{level}");
+        assert!(
+            matches!(refused, Err(RpcError::InvalidParamsDetail(_))),
+            "{level}: {refused:?}"
+        );
     }
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     assert!(store.list().unwrap().is_empty());

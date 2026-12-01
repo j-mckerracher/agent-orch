@@ -1752,8 +1752,7 @@
    "cleanup_refuses_staged_deleted_and_unlanded_work_in_a_landed_worktree",
    "cleanup_refuses_clean_worktree_while_run_owner_is_live",
    "cleanup_follows_existing_contract_for_provably_exited_run_owner",
-   "cleanup_refuses_exited_run_owner_while_its_agent_tree_is_alive",
-   "a_linked_worktree_names_its_primary_checkout_as_the_project"
+   "cleanup_refuses_exited_run_owner_while_its_agent_tree_is_alive"
   ],
   "private-fs": [
    "a_missing_path_is_not_an_error_to_restrict",

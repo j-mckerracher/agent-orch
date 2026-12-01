@@ -222,7 +222,7 @@ const ERROR_DETAIL_MAX_CHARS: usize = 1024;
 /// The detail as the store keeps it: credentials masked, cut to the column limit with a
 /// trailing ellipsis, and absent when nothing is left, because the column refuses an empty
 /// string. Redacting here means no caller can store a token, whatever it passes.
-fn stored_error_detail(detail: &str) -> Option<String> {
+pub fn stored_error_detail(detail: &str) -> Option<String> {
     let redacted = orchestrator_diagnostics::redact(detail);
     if redacted.is_empty() {
         return None;

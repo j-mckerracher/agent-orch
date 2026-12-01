@@ -56,9 +56,12 @@ pub(super) fn register_treehouse_projects(
     bases: &[PathBuf],
 ) -> Result<(), StoreError> {
     let mut known: HashSet<String> = store.list_projects()?.into_iter().map(|p| p.id).collect();
+    let mut known_canonical: HashSet<PathBuf> = known
+        .iter()
+        .filter_map(|id| std::fs::canonicalize(id).ok())
+        .collect();
     for tree in slot_directories(bases) {
-        let hint = primary_checkout_hint(&tree).map(|main| main.display().to_string());
-        if hint.is_some_and(|root| known.contains(&root)) {
+        if primary_checkout_hint(&tree).is_some_and(|main| known_canonical.contains(&main)) {
             continue;
         }
         let Ok(repository) = Repository::new(&tree) else {
@@ -68,6 +71,9 @@ pub(super) fn register_treehouse_projects(
             continue;
         };
         let root = main.display().to_string();
+        if let Ok(canonical) = std::fs::canonicalize(&main) {
+            known_canonical.insert(canonical);
+        }
         if known.insert(root.clone()) {
             store.register_project(&Project {
                 id: root.clone(),

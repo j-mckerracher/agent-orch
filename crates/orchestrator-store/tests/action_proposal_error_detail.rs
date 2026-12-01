@@ -90,10 +90,14 @@ fn insert_proposals_before_the_detail_column(path: &Path) {
             sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
                 .await
                 .unwrap();
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&mut connection)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO conversation_turns \
+             (id, scope, runtime_name, runtime_version, state) \
+             VALUES ('t1', 'conversation:global', 'codex', '0.1', 'completed')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO action_proposals \
              (id, scope, turn_id, idx, kind, params_json, digest, subject, state, error_code) \
@@ -238,7 +242,7 @@ fn a_token_in_a_failure_detail_is_stored_as_redacted() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
     let id = approved_cancel(&store, "t1");
-    let token = "ghp_0123456789abcdefghijABCDEFGHIJ";
+    let token = format!("{}_{}", "ghp", "0123456789abcdefghijABCDEFGHIJ");
     let bearer = "abcdef0123456789";
     let detail = format!("push refused with {token} and Bearer {bearer}");
 
@@ -248,7 +252,7 @@ fn a_token_in_a_failure_detail_is_stored_as_redacted() {
 
     let stored = detail_of(&store, &id).unwrap();
     assert!(stored.contains("[REDACTED]"));
-    assert!(!stored.contains(token));
+    assert!(!stored.contains(&token));
     assert!(!stored.contains(bearer));
 }
 

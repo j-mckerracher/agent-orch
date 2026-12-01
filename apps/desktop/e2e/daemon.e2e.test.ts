@@ -110,7 +110,9 @@ describe("real M5-02 daemon: projects, tasks and errors", () => {
     const again = await api.projectsRegister(daemon.repo);
     expect(again.id).toBe(projectId);
     // Registering a directory makes it available for work and adds no coordinator.
-    expect(withoutPoolSlots(await api.projectsList())).toEqual([{ id: projectId, coordinator_active: false }]);
+    expect(withoutPoolSlots(await api.projectsList())).toEqual([
+      expect.objectContaining({ id: projectId, coordinator_active: false }),
+    ]);
     session.close();
   });
 

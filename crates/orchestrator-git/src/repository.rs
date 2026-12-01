@@ -452,20 +452,24 @@ impl Repository {
     /// that a Treehouse return deletes, so a project must name this folder instead. Git lists the
     /// primary first; a bare repository's first entry is marked `bare`.
     pub fn main_work_tree(&self) -> Result<PathBuf, Error> {
+        let git_dir = git("discover git dir", &self.path, ["rev-parse", "--git-dir"])?;
+        let git_dir = self.path.join(git_dir);
+        if same_directory(&git_dir, &self.git_common_dir) {
+            return Ok(self.path.clone());
+        }
         let listing = git(
             "list worktrees",
             &self.path,
-            ["worktree", "list", "--porcelain"],
+            ["worktree", "list", "--porcelain", "-z"],
         )?;
-        let first_entry = listing.split("\n\n").next().unwrap_or_default();
-        let mut lines = first_entry.lines();
-        let Some(path) = lines.next().and_then(|line| line.strip_prefix("worktree ")) else {
+        let mut fields = listing.split('\0').take_while(|field| !field.is_empty());
+        let Some(path) = fields.next().and_then(|field| field.strip_prefix("worktree ")) else {
             return Err(Error::not_a_repository(
                 self.path.clone(),
                 "git listed no primary work tree".to_owned(),
             ));
         };
-        if lines.any(|line| line == "bare") {
+        if fields.any(|field| field == "bare") {
             return Err(Error::BareRepository {
                 path: PathBuf::from(path),
             });
@@ -537,5 +541,19 @@ mod tests {
             .guarded_uncommitted_paths(root)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn main_work_tree_returns_checkout_for_separate_git_dir() {
+        let temp = TempDir::new().unwrap();
+        let checkout = temp.path().join("checkout");
+        let gitdir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout).unwrap();
+        run_git(
+            &checkout,
+            &["init", "-q", "--separate-git-dir", gitdir.to_str().unwrap()],
+        );
+        let repository = Repository::new(&checkout).unwrap();
+        assert_eq!(repository.main_work_tree().unwrap(), repository.path());
     }
 }

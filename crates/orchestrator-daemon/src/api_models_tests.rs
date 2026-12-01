@@ -196,10 +196,10 @@ fn dispatch_defaults_respect_explicit_choices_and_work_classes_without_mixing_mo
         let task = submit_with(&fixture, &api, key, agent, selection).unwrap();
         assert_eq!(task["contract"]["model_selection"], expected, "{key}");
     }
-    assert_eq!(
+    assert!(matches!(
         submit_with(&fixture, &api, "empty-choice", "codex", json!({})),
-        Err(RpcError::InvalidParams)
-    );
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
     let classes = api.dispatch("settings.workClasses.set", json!({
         "classes": [{"name": "review", "agent": "codex", "model": "gpt-6-sol", "effort": "high"}]
     })).unwrap();
@@ -703,11 +703,11 @@ fn submit_refuses_a_selection_the_adapter_does_not_offer_and_creates_no_task() {
     let empty = submit_with(&fixture, &api, "k5", "codex", json!({}));
     let pi = submit_with(&fixture, &api, "k6", "pi", json!({"model": "x"}));
 
-    assert_eq!(unknown, Err(RpcError::InvalidParams));
-    assert_eq!(effort, Err(RpcError::InvalidParams));
-    assert_eq!(claude_model, Err(RpcError::InvalidParams));
-    assert_eq!(malformed, Err(RpcError::InvalidParams));
-    assert_eq!(empty, Err(RpcError::InvalidParams));
+    assert!(matches!(unknown, Err(RpcError::InvalidParamsDetail(_))));
+    assert!(matches!(effort, Err(RpcError::InvalidParamsDetail(_))));
+    assert!(matches!(claude_model, Err(RpcError::InvalidParamsDetail(_))));
+    assert!(matches!(malformed, Err(RpcError::InvalidParamsDetail(_))));
+    assert!(matches!(empty, Err(RpcError::InvalidParamsDetail(_))));
     // The adapter's state, not the request, is what blocks these.
     assert_eq!(pi, Err(RpcError::Conflict));
     let tasks = api.dispatch("tasks.list", json!({})).unwrap();

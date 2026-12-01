@@ -97,7 +97,7 @@ fn a_card_whose_folder_went_missing_is_denied_at_approval_and_names_the_project(
 
     let result = resolve(&api, &ids[0], "approve", "approve-after-removal").unwrap();
 
-    assert_eq!(result["denied"], "project_unavailable");
+    assert_eq!(result["proposal"]["denial"], "project_unavailable");
     let stored = proposal(&api, &ids[0]);
     assert_eq!(stored.state, ProposalState::Failed);
     assert_eq!(stored.denial.as_deref(), Some("project_unavailable"));

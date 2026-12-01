@@ -150,6 +150,9 @@ fn settle(result: Result<String, ActionError>) -> Result<Value, RpcError> {
 /// What a failed execution stores under its key. The detail is kept with the code, so an
 /// idempotent replay returns the same reason.
 fn failure_record(code: &str, detail: Option<String>) -> Value {
+    let detail = detail
+        .as_deref()
+        .and_then(orchestrator_store::stored_error_detail);
     json!({"error_code": code, "error_detail": detail})
 }
 
