@@ -179,9 +179,25 @@ async fn run_program(
     let mut stderr = child.stderr.take().ok_or(RunError::Failed)?;
     let read = async {
         let stderr_task = tokio::spawn(async move {
+            const STDERR_CAPTURE_MAX: usize = 4096;
             let mut err = Vec::new();
-            let _ = (&mut stderr).take(4096).read_to_end(&mut err).await;
-            err
+            let mut truncated = false;
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                if !truncated {
+                    let remaining = STDERR_CAPTURE_MAX.saturating_sub(err.len());
+                    if n <= remaining {
+                        err.extend_from_slice(&buf[..n]);
+                    } else {
+                        err.clear();
+                        truncated = true;
+                    }
+                }
+            }
+            (err, truncated)
         });
         let mut output = Vec::new();
         (&mut stdout)
@@ -193,19 +209,23 @@ async fn run_program(
             return Err(RunError::TooLarge);
         }
         let status = child.wait().await.map_err(|_| RunError::Failed)?;
-        let err = stderr_task.await.unwrap_or_default();
+        let (err, truncated) = stderr_task.await.unwrap_or_default();
         if status.success() {
             Ok(output)
         } else {
-            let detail = String::from_utf8_lossy(&err);
-            let summary = detail.trim();
-            if !summary.is_empty() {
-                eprintln!(
-                    "desktop updates: gh exited with {status}: {}",
-                    orchestrator_diagnostics::redact(summary)
-                );
+            if truncated {
+                eprintln!("desktop updates: gh exited with {status} (stderr omitted: exceeded capture limit)");
             } else {
-                eprintln!("desktop updates: gh exited with {status}");
+                let detail = String::from_utf8_lossy(&err);
+                let summary = detail.trim();
+                if !summary.is_empty() {
+                    eprintln!(
+                        "desktop updates: gh exited with {status}: {}",
+                        orchestrator_diagnostics::redact(summary)
+                    );
+                } else {
+                    eprintln!("desktop updates: gh exited with {status}");
+                }
             }
             Err(RunError::Failed)
         }
