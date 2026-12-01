@@ -29,6 +29,11 @@ A landing pass runs on a background thread every two seconds. Each pass does thr
 
 The watch never opens, closes, comments on, or merges a pull request. A merge ends the task's wait in success and returns its worktree to the pool. A close ends the wait in failure and asks you what to do with the work. The branch of a merged pull request is deleted only when it still points at the merged commit. Nothing else is deleted.
 
+## Pull request events resume the worker
+
+A worker that opened its pull request and ended its turn is parked as waiting. While it waits, a watch pass runs about every two minutes for each such pull request. It reads the checks of the head, whether the head merges, and the review feedback, including the worker's own posts. When it finds a failed check, a conflict, or new review text, it queues one message for the worker and wakes the scheduler. The scheduler then resumes the same agent session through the usual caps and load gate. The agent fixes the listed events, pushes, replies to the comments it addressed, and ends its turn, so it waits again. A merge or a close ends the wait as before. The watch itself never writes to the forge, and it never starts an agent.
+
+
 ## Provider access
 
 MCAO makes no direct calls to a model provider and has no credential store. The agent CLIs talk to their own providers with your own sign-in.
