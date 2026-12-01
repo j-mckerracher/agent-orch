@@ -32,6 +32,16 @@ const MANUAL_RELEASE_KIND: &str = "cancellation.owner_manually_released";
 const PROBE_INLINE_BYTES: i64 = 1024;
 /// Size of a large writability probe's payload: forces an overflow page allocation as well.
 const PROBE_OVERFLOW_BYTES: i64 = 4096;
+/// What `siem_disarm` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiemDisarm {
+    /// The spool was armed before the call. `false` means nothing was changed.
+    pub was_armed: bool,
+    /// Journal rows past the projection cursor. After a disarm they are the rows rotation may drop
+    /// without the SIEM ever seeing them.
+    pub unexported_rows: u64,
+}
+
 /// A projected record awaiting acknowledgement, exactly as it will be exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpooledEvent {
@@ -188,6 +198,45 @@ impl SqliteStore {
             .await?;
             transaction.commit().await?;
             Ok(armed == 1)
+        })
+    }
+
+    /// Clears the armed flag so audit rotation may drop journal rows again. Records, cursors and the
+    /// chain head stay as they are, so arming again later resumes the same chain.
+    ///
+    /// Journal rows the spool has not projected would be lost to the SIEM once rotation drops them.
+    /// While any exist, an armed spool is left armed and the call is refused, unless
+    /// `accept_unexported_loss` is set. A spool that is already disarmed is never written.
+    pub fn siem_disarm(&self, accept_unexported_loss: bool) -> Result<SiemDisarm, StoreError> {
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let (projected_through, armed): (i64, i64) = sqlx::query_as(
+                "SELECT projected_through, armed FROM siem_export_state WHERE id = 1",
+            )
+            .fetch_one(&mut *transaction)
+            .await?;
+            let unexported_rows: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM durable_events WHERE sequence > ?")
+                    .bind(projected_through)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            let was_armed = armed == 1;
+            if was_armed && unexported_rows > 0 && !accept_unexported_loss {
+                return Err(StoreError::SiemSpool(format!(
+                    "{unexported_rows} journal rows are not yet projected to the SIEM spool; \
+                     disarming lets audit rotation drop them"
+                )));
+            }
+            if was_armed {
+                sqlx::query("UPDATE siem_export_state SET armed = 0 WHERE id = 1")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            transaction.commit().await?;
+            Ok(SiemDisarm {
+                was_armed,
+                unexported_rows: unexported_rows.unsigned_abs(),
+            })
         })
     }
 

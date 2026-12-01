@@ -478,6 +478,119 @@ fn run_refuses_a_held_data_directory_lock_with_holder_pid() {
     );
 }
 
+fn siem_state_query<T>(
+    fixture: &Fixture,
+    query: impl for<'c> FnOnce(
+        &'c mut sqlx::SqliteConnection,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'c>>,
+) -> T {
+    use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+    let options = SqliteConnectOptions::new().filename(fixture.data.join("store.sqlite"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build SQLx runtime")
+        .block_on(async {
+            let mut connection = SqliteConnection::connect_with(&options)
+                .await
+                .expect("connect to store");
+            let result = query(&mut connection).await;
+            connection.close().await.expect("close SQLx connection");
+            result
+        })
+}
+
+fn arm_siem_spool(fixture: &Fixture) {
+    siem_state_query(fixture, |connection| {
+        Box::pin(async move {
+            sqlx::query("UPDATE siem_export_state SET armed = 1 WHERE id = 1")
+                .execute(connection)
+                .await
+                .expect("arm the spool");
+        })
+    });
+}
+
+fn siem_spool_armed(fixture: &Fixture) -> bool {
+    siem_state_query(fixture, |connection| {
+        Box::pin(async move {
+            sqlx::query_scalar::<_, i64>("SELECT armed FROM siem_export_state WHERE id = 1")
+                .fetch_one(connection)
+                .await
+                .expect("read the armed flag")
+                == 1
+        })
+    })
+}
+
+fn siem_disarm(fixture: &Fixture, extra: &[&str]) -> Output {
+    Command::new(CLI)
+        .arg("--data-dir")
+        .arg(&fixture.data)
+        .arg("siem-disarm")
+        .args(extra)
+        .output()
+        .expect("run siem-disarm")
+}
+
+#[test]
+fn siem_disarm_refuses_unprojected_rows_until_the_loss_is_accepted() {
+    let fixture = fixture(successful_script());
+    run_success(&fixture, "journaled-task");
+    arm_siem_spool(&fixture);
+
+    let refused = siem_disarm(&fixture, &[]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("not yet projected"), "{stderr}");
+    assert!(stderr.contains("--accept-unexported-loss"), "{stderr}");
+    assert!(
+        siem_spool_armed(&fixture),
+        "a refused disarm changes nothing"
+    );
+
+    let accepted = siem_disarm(&fixture, &["--accept-unexported-loss"]);
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert!(String::from_utf8_lossy(&accepted.stdout).contains("SIEM export disarmed"));
+    assert!(!siem_spool_armed(&fixture));
+}
+
+#[test]
+fn siem_disarm_of_a_spool_that_is_not_armed_changes_nothing() {
+    let fixture = fixture(successful_script());
+    run_success(&fixture, "journaled-task");
+
+    let output = siem_disarm(&fixture, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("was not armed; nothing changed"));
+    assert!(!siem_spool_armed(&fixture));
+}
+
+#[test]
+fn siem_disarm_refuses_a_held_data_directory_lock_with_holder_pid() {
+    let fixture = fixture(successful_script());
+    run_success(&fixture, "journaled-task");
+    arm_siem_spool(&fixture);
+    let _lock = DataDirectoryLock::acquire(&fixture.data).unwrap();
+
+    let output = siem_disarm(&fixture, &["--accept-unexported-loss"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("holder PID {}", std::process::id())),
+        "{stderr}"
+    );
+    assert!(siem_spool_armed(&fixture));
+}
+
 #[test]
 fn tasks_lists_state_from_store() {
     let fixture = fixture(successful_script());

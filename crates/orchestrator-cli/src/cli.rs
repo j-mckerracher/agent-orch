@@ -95,6 +95,13 @@ enum Commands {
         /// Task identifier.
         task_id: String,
     },
+    /// Clear the SIEM export armed flag so audit rotation may drop journal rows again.
+    SiemDisarm {
+        /// Proceed even when journal rows are not yet projected; rotation may then drop them
+        /// without the SIEM ever seeing them.
+        #[arg(long)]
+        accept_unexported_loss: bool,
+    },
 }
 
 fn parse_profile(value: &str) -> Result<AssignmentProfile, String> {
@@ -168,6 +175,12 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::cleanup_task(&data_dir, &task_id)?;
             Ok(0)
         }
+        Commands::SiemDisarm {
+            accept_unexported_loss,
+        } => {
+            workflow::siem_disarm(&data_dir, accept_unexported_loss)?;
+            Ok(0)
+        }
     }
 }
 
@@ -198,6 +211,8 @@ mod tests {
             ],
             vec!["diff", "task-1"],
             vec!["cleanup", "task-1"],
+            vec!["siem-disarm"],
+            vec!["siem-disarm", "--accept-unexported-loss"],
         ];
         for command in commands {
             let args = common.into_iter().chain(command).collect::<Vec<_>>();

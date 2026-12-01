@@ -1618,6 +1618,31 @@ pub fn show_diff(data_dir: &Path, task_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Clears the SIEM spool's armed flag so audit rotation may drop journal rows again.
+/// Holds the data-directory lock, so it refuses while a daemon or another command owns the store.
+pub fn siem_disarm(data_dir: &Path, accept_unexported_loss: bool) -> Result<(), String> {
+    let _lock = acquire_data_directory_lock(data_dir)?;
+    let store = open_store(data_dir)?;
+    let outcome = store.siem_disarm(accept_unexported_loss).map_err(|error| {
+        format!(
+            "cannot disarm SIEM export: {error}; rerun with --accept-unexported-loss to proceed"
+        )
+    })?;
+    if !outcome.was_armed {
+        println!("SIEM export was not armed; nothing changed");
+        return Ok(());
+    }
+    println!(
+        "SIEM export disarmed; audit rotation may now drop journal rows ({} not yet projected)",
+        outcome.unexported_rows
+    );
+    println!(
+        "starting the daemon with siem-export.json enabled arms it again; \
+         set \"enabled\": false to keep it off"
+    );
+    Ok(())
+}
+
 pub fn cleanup_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
     validate_task_id(task_id)?;
     let _lock = acquire_data_directory_lock(data_dir)?;

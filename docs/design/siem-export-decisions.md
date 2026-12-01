@@ -14,7 +14,7 @@ Each home owns one `siem_spool` table and one cursor row, `siem_export_state`. O
 
 - **Why:** a single writer makes `seq` and the chain deterministic, so a resend after a crash carries the same bytes in the same order. A concurrent writer would need coordination to keep the chain intact.
 - **Cost:** one poison row stalls export head-of-line (see the guide). Projection commits the rows before the refused row, `run_once` delivers and acknowledges them, and only then returns the error. Nothing at or after the refused row is spooled or sent. A quarantine or skip policy is a follow-up and needs a decision about audit integrity.
-- **Rotation:** once armed, rotation refuses to drop journal rows beyond `projected_through`, so the journal cannot lose an event before it is spooled. The cost is that rotation is blocked while export is paused or off after it has started. Re-enable export to drain, then rotate. A disarm command is a follow-up.
+- **Rotation:** once armed, rotation refuses to drop journal rows beyond `projected_through`, so the journal cannot lose an event before it is spooled. The cost is that rotation is blocked while export is paused or off after it has started. Re-enable export to drain, then rotate, or run `agent-orch siem-disarm`, which refuses while rows are unprojected unless `--accept-unexported-loss` is passed.
 
 ### 2. Signed batch v2, receipt required
 
