@@ -112,7 +112,7 @@ Pure helper `resolve_omp(bundled, override_path, path_lookup) -> Option<Resolved
 
 | MCAO Level | OMP Flags | Notes |
 |---|---|---|
-| Restricted | `--approval-mode always-ask --tools read,grep,find,ls` | Read-only tool set; headless dialogs fail closed. |
+| Restricted | `--approval-mode always-ask --tools read,grep,find` | Read-only tool set; headless dialogs fail closed. `ls` is left out because OMP 19.4.0 exits 2 on it. |
 | Extended | `--approval-mode write` | Shell calls fail closed. |
 | Auto | `--approval-mode write --config <data>/omp/auto-v1.yml` | Config sets `tools.approval: { bash: allow, browser: deny, computer: deny, eval: deny }`. Paired with git guard and worktree. Not a sandbox. |
 | Full | `--approval-mode yolo` | Unrestricted tool execution. |
@@ -122,6 +122,7 @@ Composer modes (`modes.rs`) expose one `omp` table with:
 - `permission` group (`restricted`, `extended`, `auto`, `full`)
 - `work` group (`default`, `plan`)
 - Profile format: `omp:<level>:v1` for `work=default` and `omp:<level>+plan:v1` for `work=plan`, matching `modes::resolve` so `choices_of_profile` reconstructs the work mode (retired profiles resolve to `None`).
+- Task profile (`permission.rs` `task_profile`): `omp:<level>:task:v1` for `restricted`, `extended`, `auto` and `full`, recorded on the task's launch event. It is not a chat option, so `choices_of_profile` returns `None` for it, as it does for the Codex and Claude Code task profiles.
 
 ## 5. Daemon RPC Shapes
 
