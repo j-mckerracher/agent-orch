@@ -166,7 +166,12 @@ impl DaemonApi {
             .filter_map(|scope| {
                 let target = target_of(scope)?;
                 let (choice, mode) = self.conversations.wake_composer_selection(&target).ok()?;
-                let (level, mode_label) = composer_mode_summary(&mode);
+                let runtime_agent = self.conversations.runtime_name(choice.as_ref());
+                let agent_for_modes = choice
+                    .as_ref()
+                    .map(|c| c.agent.as_str())
+                    .unwrap_or(runtime_agent.as_str());
+                let (level, mode_label) = composer_mode_summary(agent_for_modes, &mode);
                 Some(json!({
                     "target": target_wire(scope),
                     "agent": choice.as_ref().map(|c| c.agent.as_str()),
@@ -202,10 +207,14 @@ fn target_wire(scope: &str) -> Value {
     }
 }
 
-/// Formats a conversation's stored `ModeRequest` into `(level, mode_label)` for the monitoring
-/// chip's authority summary (e.g. `("auto", "Auto · Standard")` or `("full", "Full")`).
-fn composer_mode_summary(mode: &orchestrator_agents::modes::ModeRequest) -> (String, String) {
-    use orchestrator_agents::modes::ModeRequest;
+/// Resolves a conversation's stored `ModeRequest` against `agent`'s mode table into
+/// `(level, mode_label)` for the monitoring chip's authority summary (e.g. `("full", "Full access · Standard")`).
+/// Falls back to `"unknown"` rather than guessing `"auto"` when the mode cannot be resolved.
+fn composer_mode_summary(
+    agent: &str,
+    mode: &orchestrator_agents::modes::ModeRequest,
+) -> (String, String) {
+    use orchestrator_agents::modes::{groups, resolve, ModeRequest};
     use orchestrator_core::permission::PermissionLevel;
 
     fn level_label(level: PermissionLevel) -> &'static str {
@@ -217,52 +226,40 @@ fn composer_mode_summary(mode: &orchestrator_agents::modes::ModeRequest) -> (Str
         }
     }
 
-    fn title_token(token: &str) -> String {
-        token
-            .split(['-', '_'])
-            .filter(|part| !part.is_empty())
-            .enumerate()
-            .map(|(index, part)| {
-                let mut chars = part.chars();
-                match chars.next() {
-                    Some(first) if index == 0 => {
-                        format!("{}{}", first.to_uppercase(), chars.as_str())
-                    }
-                    Some(first) => format!("{first}{}", chars.as_str()),
-                    None => String::new(),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
+    let resolved = resolve(agent, mode);
+    let agent_groups = groups(agent);
     match mode {
-        ModeRequest::Legacy(level) => (level.as_str().to_owned(), level_label(*level).to_owned()),
+        ModeRequest::Legacy(level) => (
+            resolved
+                .map(|r| r.tier.as_str())
+                .unwrap_or_else(|| level.as_str())
+                .to_owned(),
+            level_label(*level).to_owned(),
+        ),
         ModeRequest::Chosen(map) => {
-            let level = map
-                .get("permission")
-                .map(|raw| match raw.as_str() {
-                    "read-only" | "restricted" => "restricted",
-                    "extended" => "extended",
-                    "full" | "full-access" | "yolo" => "full",
-                    _ => "auto",
+            let level = resolved
+                .as_ref()
+                .map(|r| r.tier.as_str())
+                .unwrap_or("unknown");
+            let labels: Vec<&str> = agent_groups
+                .iter()
+                .filter_map(|group| {
+                    let picked = map.get(group.id).map(String::as_str);
+                    let option = match picked {
+                        Some(id) => group.options.iter().find(|opt| opt.id == id),
+                        None => group.options.iter().find(|opt| opt.default),
+                    };
+                    option.map(|opt| opt.label)
                 })
-                .unwrap_or("auto");
-            let mut parts: Vec<String> = Vec::new();
-            if let Some(perm) = map.get("permission") {
-                parts.push(title_token(perm));
-            }
-            for (group, value) in map {
-                if group != "permission" {
-                    parts.push(title_token(value));
-                }
-            }
-            let label = if parts.is_empty() {
-                "Auto".to_owned()
+                .collect();
+            let mode_label = if !labels.is_empty() {
+                labels.join(" · ")
+            } else if let Some(resolved) = resolved {
+                level_label(resolved.tier).to_owned()
             } else {
-                parts.join(" · ")
+                "Unknown".to_owned()
             };
-            (level.to_owned(), label)
+            (level.to_owned(), mode_label)
         }
     }
 }

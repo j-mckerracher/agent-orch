@@ -3181,7 +3181,7 @@ fn monitoring_get_exposes_next_check_at_and_stored_composer_summary() {
             json!({
                 "target": {"kind": "global"},
                 "selection": {"agent": "omp", "model": "claude-sonnet", "effort": "high"},
-                "mode": {"permission": "auto", "work": "standard"},
+                "mode": {"permission": "auto", "work": "default"},
             }),
         )
         .unwrap();
@@ -3200,7 +3200,7 @@ fn monitoring_get_exposes_next_check_at_and_stored_composer_summary() {
     assert_eq!(global["model"], "claude-sonnet");
     assert_eq!(global["effort"], "high");
     assert_eq!(global["level"], "auto");
-    assert_eq!(global["mode_label"], "Auto · Standard");
+    assert_eq!(global["mode_label"], "Auto · Default");
 }
 
 // ---- usage -------------------------------------------------------------------------------
