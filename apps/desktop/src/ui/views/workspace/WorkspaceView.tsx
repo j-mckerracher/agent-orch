@@ -69,6 +69,8 @@ const globalOption = (live: boolean): TargetOption => ({
 // crates/orchestrator-daemon/src/api_workstreams.rs, stable by design. It is not a target; Global is.
 export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdcaf4a3d3e40116e6cdab78c5ed1a0ff0a84d3e80";
 const POLL_MS = 1000;
+const FLASH_CLASS = "ws-action-card--flash";
+const FLASH_MS = 2000;
 const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan…";
 // MAX_CONVERSATION_MESSAGE_BYTES in crates/orchestrator-store/src/sqlite_conversations.rs; the daemon refuses longer text
 // as invalid-params because the prompt must fit a Windows command line.
@@ -82,8 +84,10 @@ interface SimulatedEntry {
 }
 
 export function WorkspaceView() {
-  const { surfaces, drafts, data } = useServices();
+  const { surfaces, drafts, data, router } = useServices();
   const snapshot = useStore(drafts);
+  const route = useStore(router);
+  const proposalId = route.name === "global" && route.view === "workspace" ? route.proposalId : undefined;
   const { projects: projectList, tasks: taskList } = useStore(data);
   const gate = useGate();
   const monitoring = useMonitoring();
@@ -264,6 +268,7 @@ export function WorkspaceView() {
         }
         onRemoveCoordinator={coordinatorControls ? removeCoordinator : undefined}
         addCoordinator={coordinatorControls ? { onAdd: () => setAddOpen(true), reason: addReason } : undefined}
+        proposalId={proposalId}
       />
       {addOpen && (
         <AddCoordinatorDialog
@@ -380,6 +385,18 @@ interface ConversationProps {
   /** Resolves when the removal ends; its dialog shows pending until then. */
   onRemoveCoordinator?: (projectId: string) => Promise<void>;
   addCoordinator?: { onAdd: () => void; reason: string | null };
+  /** The proposal an "Ask about this" opened the chat for; undefined on an ordinary visit. */
+  proposalId?: string;
+}
+
+/** The loaded card for one proposal. Matched by attribute value, so an id with quotes cannot make the lookup throw. */
+function proposalCardIn(root: HTMLElement | null, proposalId: string): HTMLElement | null {
+  const cards = root?.querySelectorAll<HTMLElement>("[data-proposal-id]") ?? [];
+  return Array.from(cards).find((card) => card.dataset.proposalId === proposalId) ?? null;
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
 function Conversation({
@@ -397,6 +414,7 @@ function Conversation({
   onSimulatedCleared,
   onRemoveCoordinator,
   addCoordinator,
+  proposalId,
 }: ConversationProps) {
   const { surfaces, drafts, history } = useServices();
   const historyEntries = useStore(history).byTarget[option.key] ?? [];
@@ -436,6 +454,34 @@ function Conversation({
     surfaces.conversation.provenance,
   );
   const transcript = useRetained(loaded, option.key);
+
+  // "Ask about this" lands here with a proposal id: scroll to its card, then focus the box. The route object is new on
+  // every echo of the same hash, so the handled marker keys on the id string; it resets once the route drops the id,
+  // so a later "Ask about this" for the same proposal still scrolls. The route is never rewritten here (that would
+  // push another history entry).
+  const conversationRef = useRef<HTMLElement>(null);
+  const handledProposal = useRef<string | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [focusToken, setFocusToken] = useState<string | null>(null);
+  useEffect(() => () => clearTimeout(flashTimer.current), []);
+  useEffect(() => {
+    if (proposalId === undefined) {
+      handledProposal.current = null;
+      setFocusToken(null);
+      return;
+    }
+    if (transcript.status !== "ok" || handledProposal.current === proposalId) return;
+    handledProposal.current = proposalId;
+    const card = proposalCardIn(conversationRef.current, proposalId);
+    if (card) {
+      card.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      card.classList.add(FLASH_CLASS);
+      clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => card.classList.remove(FLASH_CLASS), FLASH_MS);
+    }
+    // A card outside the loaded window still hands focus to the box: the person asked to discuss this item.
+    setFocusToken(proposalId);
+  }, [proposalId, transcript.status]);
 
   // Approval cards: live ones need the capability and the approver role; fixture ones always show (DPES-1105).
   const actionsShown = live ? gate.connection.capabilities.includes("orchestrator_actions") : true;
@@ -921,7 +967,7 @@ function Conversation({
   };
 
   return (
-    <section className="ws-conversation" aria-labelledby={headingId}>
+    <section ref={conversationRef} className="ws-conversation" aria-labelledby={headingId}>
       <header className="ws-head">
         <h2 id={headingId} className="ws-visually-hidden">
           Talking to: {option.label}
@@ -1045,6 +1091,7 @@ function Conversation({
         onInterrupt={surfaces.conversation.interrupt ? () => void interrupt() : undefined}
         interrupting={interrupting}
         queued={queuedMessages}
+        focusToken={focusToken}
         controls={
           <>
             <ModeDropdown agent={choice?.agent} groups={offer.groups} selection={selection} disabled={offer.disabled} onChange={chooseMode} />

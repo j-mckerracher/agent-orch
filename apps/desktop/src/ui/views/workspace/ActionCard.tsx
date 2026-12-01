@@ -108,6 +108,7 @@ export function ActionCard({
       ref={articleRef}
       tabIndex={-1}
       className="ws-action-card"
+      data-proposal-id={proposal.id}
       aria-live="off"
       aria-labelledby={headingId}
       aria-describedby={pillId}
