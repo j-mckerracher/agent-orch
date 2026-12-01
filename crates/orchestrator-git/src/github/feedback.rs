@@ -37,8 +37,24 @@ const THREADS: (&str, &str) = (
 
 /// Reads the review feedback of `number` in `repo` through `gh`. A rate limit carries the time
 /// its quota resets, read from `gh api rate_limit`.
+/// Reads the review feedback of `number` in `repo` through `gh`, without the author's own items.
+/// A rate limit carries the time its quota resets, read from `gh api rate_limit`.
 pub(super) fn read(gh: &GhCli, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
-    feedback_from(
+    read_as(gh, repo, number, feedback_from)
+}
+
+/// As [`read`], but keeps the author's own items (see `GitHub::feedback_all`).
+pub(super) fn read_all(gh: &GhCli, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+    read_as(gh, repo, number, feedback_all_from)
+}
+
+fn read_as(
+    gh: &GhCli,
+    repo: &RepoRef,
+    number: u64,
+    parse: fn(&mut PageCall<'_>) -> Result<Feedback, FeedbackFault>,
+) -> Result<Feedback, FeedbackFault> {
+    parse(
         &mut |query: &str, after: Option<&str>| -> Result<Value, FeedbackFault> {
             let done = gh
                 .run_gh(&graphql_args(repo, number, query, after), gh.view_timeout)
@@ -62,13 +78,32 @@ pub(super) fn read(gh: &GhCli, repo: &RepoRef, number: u64) -> Result<Feedback, 
 /// `pullRequest` object of the response.
 type PageCall<'a> = dyn FnMut(&str, Option<&str>) -> Result<Value, FeedbackFault> + 'a;
 
-/// The feedback of one pull request, from the page calls. Production calls `gh`; tests replay
-/// recorded responses through the same parsing.
+/// Which items of the pull request author a read keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Authors {
+    Dropped,
+    Kept,
+}
+
+/// The feedback of one pull request, from the page calls, without the author's own items. Production
+/// calls `gh`; tests replay recorded responses through the same parsing.
 fn feedback_from(call: &mut PageCall<'_>) -> Result<Feedback, FeedbackFault> {
+    feedback_with(call, Authors::Dropped)
+}
+
+fn feedback_all_from(call: &mut PageCall<'_>) -> Result<Feedback, FeedbackFault> {
+    feedback_with(call, Authors::Kept)
+}
+
+fn feedback_with(call: &mut PageCall<'_>, authors: Authors) -> Result<Feedback, FeedbackFault> {
     let reviews = walk(call, REVIEWS)?;
     let comments = walk(call, COMMENTS)?;
     let threads = walk(call, THREADS)?;
-    let author = reviews.author.as_deref();
+    // With no author to name, `is_author` matches nothing, so every item is kept.
+    let author = match authors {
+        Authors::Dropped => reviews.author.as_deref(),
+        Authors::Kept => None,
+    };
     let mut complete = reviews.complete && comments.complete && threads.complete;
     let mut kept = Feedback::default();
     for node in &reviews.nodes {
@@ -473,6 +508,28 @@ mod tests {
         assert!(feedback.threads[0].is_outdated);
         assert_eq!(feedback.threads[1].line, None);
         assert!(feedback.complete);
+    }
+
+    #[test]
+    fn feedback_for_the_watch_keeps_the_authors_own_items() {
+        let dropped = feedback_from(&mut replay(pages(recorded(PAGE), recorded(THREADS_SECOND))))
+            .expect("recorded read");
+        let kept = feedback_all_from(&mut replay(pages(recorded(PAGE), recorded(THREADS_SECOND))))
+            .expect("recorded read");
+        let comments: Vec<_> = kept.comments.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            comments,
+            ["IC_kwDODKw3uc8AAAABL5Gpyg", "IC_kwDODKw3uc8AAAABM0KrfA"],
+            "the author's own comment is kept"
+        );
+        assert_eq!(kept.comments[1].author.as_deref(), Some("offbyone"));
+        assert_eq!(kept.reviews, dropped.reviews, "no review is the author's");
+        assert!(
+            kept.threads[3].comments.len() > dropped.threads[3].comments.len(),
+            "the author's replies are kept"
+        );
+        assert_eq!(kept.threads.len(), dropped.threads.len());
+        assert!(kept.complete);
     }
 
     #[test]

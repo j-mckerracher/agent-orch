@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use orchestrator_core::landing::{CheckState, MergeMethod, PrState};
 use orchestrator_core::pr_feedback::{Feedback, FeedbackFault};
 
-use crate::github::{CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
+use crate::github::{CheckDetail, CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
 use crate::Repository;
 
 /// The five methods that fail with a `GitHubError`, for scripting a failure. A feedback read
@@ -103,7 +103,13 @@ struct FakeState {
     /// What each pull request's feedback read answers. Unset, a read is `Forbidden`, as the
     /// host answers for a pull request it does not show.
     feedback: BTreeMap<(RepoRef, u64), Result<Feedback, FeedbackFault>>,
+    /// What each pull request's unfiltered feedback read answers. Unset, it answers as `feedback` does.
+    feedback_all: BTreeMap<(RepoRef, u64), Result<Feedback, FeedbackFault>>,
     feedback_calls: Vec<(RepoRef, u64)>,
+    /// Every check of each pull request's head. Unset, the required checks of the view stand in.
+    check_details: BTreeMap<(RepoRef, u64), Vec<CheckDetail>>,
+    /// The login `viewer_login` answers. Unset, it fails as a signed-out `gh` does.
+    viewer: Option<String>,
     /// The commit each remote branch points at, read by `create_pull_request`.
     branch_heads: BTreeMap<(RepoRef, String), String>,
     created: Vec<CreatedPullRequest>,
@@ -178,7 +184,31 @@ impl FakeGitHub {
         self.lock().feedback.insert((repo.clone(), number), answer);
     }
 
-    /// Every feedback read so far, in order.
+    /// What the unfiltered feedback reads of `number` answer from now on, until replaced.
+    pub fn set_feedback_all(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        answer: Result<Feedback, FeedbackFault>,
+    ) {
+        self.lock()
+            .feedback_all
+            .insert((repo.clone(), number), answer);
+    }
+
+    /// Every check of the head of `number`, required or not, from now on, until replaced.
+    pub fn set_check_details(&self, repo: &RepoRef, number: u64, checks: Vec<CheckDetail>) {
+        self.lock()
+            .check_details
+            .insert((repo.clone(), number), checks);
+    }
+
+    /// The login `viewer_login` answers from now on.
+    pub fn set_viewer(&self, login: &str) {
+        self.lock().viewer = Some(login.to_owned());
+    }
+
+    /// Every feedback read so far, in order: the filtered and the unfiltered ones alike.
     pub fn feedback_calls(&self) -> Vec<(RepoRef, u64)> {
         self.lock().feedback_calls.clone()
     }
@@ -355,6 +385,41 @@ impl GitHub for FakeGitHub {
             .get(&(repo.clone(), number))
             .cloned()
             .unwrap_or(Err(FeedbackFault::Forbidden))
+    }
+
+    fn feedback_all(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        let mut state = self.lock();
+        state.feedback_calls.push((repo.clone(), number));
+        let key = (repo.clone(), number);
+        state
+            .feedback_all
+            .get(&key)
+            .or_else(|| state.feedback.get(&key))
+            .cloned()
+            .unwrap_or(Err(FeedbackFault::Forbidden))
+    }
+
+    fn checks(&self, repo: &RepoRef, number: u64) -> Result<Vec<CheckDetail>, GitHubError> {
+        let state = self.lock();
+        let key = (repo.clone(), number);
+        if let Some(checks) = state.check_details.get(&key) {
+            return Ok(checks.clone());
+        }
+        let view = state.pulls.get(&key).ok_or(GitHubError::NotFound)?;
+        Ok(view
+            .checks
+            .iter()
+            .map(|check| CheckDetail {
+                name: check.name.clone(),
+                state: check.state,
+                link: None,
+                workflow: None,
+            })
+            .collect())
+    }
+
+    fn viewer_login(&self) -> Result<String, GitHubError> {
+        self.lock().viewer.clone().ok_or(GitHubError::NotSignedIn)
     }
 
     fn merge(
