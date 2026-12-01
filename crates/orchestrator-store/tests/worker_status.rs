@@ -1252,8 +1252,8 @@ fn a_refused_claim_is_checked_again_only_when_its_worker_reports_it_again() {
     let again = store.claims_to_check(10).unwrap();
     assert_eq!(again.len(), 1);
     assert_eq!(
-        again[0].created_ms, 1_000,
-        "the first report keeps its time"
+        again[0].created_ms, 2_000,
+        "a re-reported refused claim restarts its pending window"
     );
     assert_eq!(
         store

@@ -2200,6 +2200,8 @@ mod tests {
                 "--disallowedTools",
                 "Bash(git push *)",
                 "Bash(git * push *)",
+                "Bash(gh pr merge *)",
+                "Bash(gh api *merge*)",
             ]
         );
         let full = argv(PermissionLevel::Full);
