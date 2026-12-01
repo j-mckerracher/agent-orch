@@ -77,6 +77,8 @@ impl ProbeRunner for SystemProbe {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         EnvPolicy::for_launch(TOOLCHAIN_ENV).apply(&mut command);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => return ProbeRun::Failed(sanitize(&error.to_string())),

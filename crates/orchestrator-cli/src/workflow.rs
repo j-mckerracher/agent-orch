@@ -100,10 +100,11 @@ mod fault_injection {
              WHEN NEW.task_id = '{task_id}' BEGIN \
              SELECT RAISE(ABORT, 'M2-05 injected event write failure'); END;"
         );
-        let output = ProcessCommand::new("sqlite3")
-            .arg("-batch")
-            .arg(database)
-            .arg(sql)
+        let mut command = ProcessCommand::new("sqlite3");
+        command.arg("-batch").arg(database).arg(sql);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let output = command
             .output()
             .map_err(|error| format!("cannot start sqlite3 fault injector: {error}"))?;
         if !output.status.success() {

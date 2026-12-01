@@ -211,10 +211,11 @@ fn setup_error(error: std::io::Error) -> String {
 /// Runs git in `dir` and returns its trimmed stdout. A failure names the Git verb only: the reason is
 /// shown to the user, and git's output can carry paths or agent text.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command
         .output()
         .map_err(|error| format!("could not run git: {error}"))?;
     if !output.status.success() {
