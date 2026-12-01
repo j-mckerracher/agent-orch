@@ -523,12 +523,15 @@ fn a_turn_runs_at_most_the_cap_and_the_rest_stay_cards() {
 #[test]
 fn a_matched_card_of_an_earlier_turn_is_not_run_by_a_later_turn() {
     let (_directory, api) = new_api();
+    // The earlier turn ran with web content read, so its card stays pending for the later turn to match.
     let earlier = turn(&api, "wake-1", Opened::Wake, &workstream("Docs"));
-    assert_eq!(run(&api, "wake-1", &earlier), 1);
+    api.store.mark_turn_read_web("wake-1").unwrap();
+    assert_eq!(run(&api, "wake-1", &earlier), 0);
+    assert_eq!(state(&api, &earlier[0]), ProposalState::Pending);
     let later = turn(&api, "user-1", Opened::User, &workstream("Docs"));
     assert_eq!(later, earlier);
     assert_eq!(run(&api, "user-1", &later), 0);
-    assert_eq!(state(&api, &earlier[0]), ProposalState::Executed);
+    assert_eq!(state(&api, &earlier[0]), ProposalState::Pending);
 }
 
 /// A user's departure from the project's default delivery is stored on that task with the
@@ -917,7 +920,8 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
     );
     assert_eq!(proposal(&api, &over_ids[0]).state, ProposalState::Pending);
 
-    // 4. Unrequested work (without citing the routed request) on a wake turn stays pending.
+    // 4. Unrequested work on a wake turn now runs with the user's authority (recorded as wake_turn
+    //    origin and wake actor), unless the turn read web content.
     let rogue_turn = "ws-wake-06-rogue";
     api.store
         .begin_conversation_turn_as(
@@ -949,9 +953,9 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
         .unwrap();
     assert_eq!(
         api.run_autonomous(rogue_turn, &rogue_ids, crate::executor::unix_now_ms()),
-        0
+        1
     );
-    assert_eq!(proposal(&api, &rogue_ids[0]).state, ProposalState::Pending);
+    assert_eq!(proposal(&api, &rogue_ids[0]).state, ProposalState::Executed);
 }
 
 #[test]
