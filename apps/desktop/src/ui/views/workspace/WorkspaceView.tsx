@@ -665,12 +665,12 @@ function Conversation({
   const modeOnWire = live && gate.can("chat_modes") ? (choice === null ? {} : effective) : undefined;
   const permissionOnWire = live && !gate.can("chat_modes") && gate.can("permission_levels") ? DEFAULT_PERMISSION_LEVEL : undefined;
   const choiceOnWire = choice ?? undefined;
-  // The daemon runs this conversation's automatic replies at the composer's selection, so it is told on initial load
-  // and on each dropdown change. Switching `option.key` keeps `Conversation` mounted (so in-flight decisions and
-  // dropdown focus stay intact) and does NOT overwrite the destination scope's stored selection with the previous
-  // conversation's state: only the initial load and subsequent composer changes send `conversations.set_composer`.
+  // The daemon runs this conversation's automatic replies at the composer's selection, so it is told on load for the
+  // selected conversation and on each dropdown change. Switching `option.key` keeps `Conversation` mounted (so
+  // in-flight decisions and dropdown focus stay intact); each target syncs once on first live load and again whenever
+  // the composer changes. Marked as sent only after the RPC succeeds so a transient failure retries on the next change.
   const composerKey = JSON.stringify([choiceOnWire ?? null, permissionOnWire ?? null, modeOnWire ?? null]);
-  const lastSentComposer = useRef<string | null>(null);
+  const lastSentComposer = useRef<Record<string, string>>({});
   const lastComposerKey = useRef<string | null>(null);
   const lastTargetKey = useRef<string>(option.key);
   useEffect(() => {
@@ -679,14 +679,14 @@ function Conversation({
     lastTargetKey.current = option.key;
     const changed = lastComposerKey.current !== null && lastComposerKey.current !== composerKey;
     lastComposerKey.current = composerKey;
-    if (targetSwitched && !changed) return;
-    const sent = `${option.key}\n${composerKey}`;
-    if (lastSentComposer.current === sent) return;
+    const alreadySyncedTarget = lastSentComposer.current[option.key] !== undefined;
+    if (targetSwitched && !changed && alreadySyncedTarget) return;
+    if (lastSentComposer.current[option.key] === composerKey) return;
     let cancelled = false;
     surfaces.conversation
       .setComposer?.(target, choiceOnWire, permissionOnWire, modeOnWire)
       ?.then(() => {
-        if (!cancelled) lastSentComposer.current = sent;
+        if (!cancelled) lastSentComposer.current[option.key] = composerKey;
       })
       .catch(() => undefined);
     return () => {
