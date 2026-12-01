@@ -1,4 +1,4 @@
-import type { Approval, Session, SessionEntry, TaskAssignmentWire, TaskRecord, TaskState, VerificationPolicy } from "../daemon/types";
+import type { Approval, Session, SessionEntry, TaskAssignmentWire, TaskRecord, TaskState, VerificationPolicy, WaitingOnWire } from "../daemon/types";
 import { NO_HELD, type HeldSets } from "../sources/surfaces/holds";
 import type { TaskStall } from "../sources/surfaces/types";
 import type { TaskFilter } from "./router";
@@ -77,6 +77,14 @@ const STATE_LABELS: Readonly<Record<string, string>> = {
 
 export function stateLabel(state: string): string {
   return STATE_LABELS[state] ?? state;
+}
+
+/** The state text of a task. A Waiting task that waits for its pull request names it (DPES-1108). */
+export function taskStateLabel(state: string, waitingOn?: WaitingOnWire | null): string {
+  if (state === "Waiting" && waitingOn?.kind === "pull_request") {
+    return waitingOn.number === null ? "Waiting on its pull request" : `Waiting on PR #`;
+  }
+  return stateLabel(state);
 }
 
 export const TERMINAL_STATES: ReadonlySet<TaskState> = new Set([

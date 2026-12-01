@@ -9,7 +9,7 @@ import { Crumbs } from "./ConnectionStrip";
 import { Dialog } from "./Dialog";
 import { useLastingAction } from "./lastingAction";
 import { AssignmentFacts } from "./AssignmentFacts";
-import { basename, canArchive, canCancel, pendingApprovals, stateLabel, verificationText } from "./format";
+import { basename, canArchive, canCancel, pendingApprovals, stateLabel, taskStateLabel, verificationText } from "./format";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
 import { useGate, useServices, useSource, useStore } from "./services";
 import { Button, Disclosure, Pill } from "./theme";
@@ -448,7 +448,7 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
             <dt>ID</dt>
             <dd><code>{record.contract.id}</code></dd>
             <dt>State</dt>
-            <dd>{stateLabel(record.state)}</dd>
+            <dd>{taskStateLabel(record.state, record.waiting_on)}</dd>
             <dt>Version</dt>
             <dd>{record.version}</dd>
             <dt>Kind / agent</dt>
