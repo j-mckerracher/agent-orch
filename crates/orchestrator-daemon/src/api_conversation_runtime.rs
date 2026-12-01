@@ -883,7 +883,9 @@ impl ReplySink {
                 // Written last: each card shows, and binds, the level its task runs at.
                 TurnBlock::Accepted(with_default_task_permission(store, block))
             }
-            _ => TurnBlock::Rejected,
+            // Some agents end every reply with a block, empty when there is nothing to do.
+            Err(BlockError::Empty) => TurnBlock::None,
+            Err(_) => TurnBlock::Rejected,
         }
     }
 
