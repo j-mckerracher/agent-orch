@@ -1996,6 +1996,28 @@ fn the_git_guard_is_for_tasks_below_full_only() {
     );
 }
 
+/// An owner is allowed `gh` for its pull request, and keeps every other guarded CLI denied.
+#[test]
+fn an_owner_is_allowed_gh_and_keeps_the_other_guarded_clis_denied() {
+    let guard = CliGuardProjection {
+        denied_clis: vec!["gh".to_owned(), "kubectl".to_owned()],
+        allowed_clis: Vec::new(),
+    };
+    let owned = allow_gh_to_owner(guard);
+    assert_eq!(owned.denied_clis, ["kubectl"]);
+    assert_eq!(owned.allowed_clis, ["gh"]);
+}
+
+/// A grant that already allows `gh` lists it once for an owner.
+#[test]
+fn an_owner_granted_gh_lists_it_once() {
+    let guard = CliGuardProjection {
+        denied_clis: Vec::new(),
+        allowed_clis: vec!["gh".to_owned()],
+    };
+    assert_eq!(allow_gh_to_owner(guard).allowed_clis, ["gh"]);
+}
+
 /// An owner of its pull request pushes through `gh`, at Auto and at Full alike.
 #[test]
 fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {

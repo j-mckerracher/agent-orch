@@ -2254,20 +2254,26 @@ pub(crate) fn cli_guard_for_launch(
 
 /// Task launches (both `Implement` and `Investigate`/scout) run as `CliRole::Worker` so explicit
 /// user grants reach scouts; `CliRole::Reviewer` is reserved for independent verification reviews.
-/// An owner needs `gh` for its pull request, so it is allowed `gh`. The merge deny still holds,
-/// because a deny beats an allow (DPES-1108).
 fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjection {
-    let mut guard = cli_guard_for_launch(
+    let guard = cli_guard_for_launch(
         store,
         CliRole::Worker,
         job.permission,
         Some(&crate::api::project_code(&job.project_id)),
     );
     if job.owns_pull_request {
-        guard.denied_clis.retain(|cli| cli != "gh");
-        if !guard.allowed_clis.iter().any(|cli| cli == "gh") {
-            guard.allowed_clis.push("gh".to_owned());
-        }
+        allow_gh_to_owner(guard)
+    } else {
+        guard
+    }
+}
+
+/// An owner needs `gh` for its pull request, so `gh` moves from denied to allowed. The merge denial
+/// still holds, because a deny beats an allow (DPES-1108).
+fn allow_gh_to_owner(mut guard: CliGuardProjection) -> CliGuardProjection {
+    guard.denied_clis.retain(|cli| cli != "gh");
+    if !guard.allowed_clis.iter().any(|cli| cli == "gh") {
+        guard.allowed_clis.push("gh".to_owned());
     }
     guard
 }

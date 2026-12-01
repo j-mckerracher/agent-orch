@@ -257,6 +257,15 @@ impl DaemonApi {
             branch: workspace.branch.clone(),
             number: None,
         };
+        // A worker that owns its pull request may have opened it for this commit under another branch, or
+        // before it reported. That pull request is adopted, so a second one is never opened (DPES-1108).
+        if let Some(number) = self
+            .github
+            .find_by_head_commit(&remote, &head)
+            .map_err(|error| self.host_refusal(error, now_ms))?
+        {
+            return self.record_head_match(&watched, &remote, number, &target, &head, now_ms);
+        }
         let existing = self
             .github
             .find_by_branch(&remote, &workspace.branch)
@@ -311,6 +320,38 @@ impl DaemonApi {
             Ok(None) => Err("unknown"),
             Err(error) => Err(self.host_refusal(error, now_ms)),
         }
+    }
+
+    /// Records the pull request a worker opened for `head`, whatever branch it was opened from. The branch
+    /// stored is the pull request's own head, so the watch follows what the host shows (DPES-1108).
+    fn record_head_match(
+        &self,
+        watched: &Watched,
+        remote: &RepoRef,
+        number: u64,
+        target: &str,
+        head: &str,
+        now_ms: u64,
+    ) -> Result<(), Refusal> {
+        let view = self
+            .github
+            .view(remote, number)
+            .map_err(|error| self.host_refusal(error, now_ms))?;
+        if !head_branch_ok(&view.head_branch)
+            || !names_candidate(&view, remote, &view.head_branch, target, head)
+        {
+            return Err("pull_request_mismatch");
+        }
+        let adopted = Watched {
+            task_id: watched.task_id.clone(),
+            project_id: watched.project_id.clone(),
+            branch: view.head_branch.clone(),
+            number: watched.number,
+        };
+        self.require_audit_sink_commit()?;
+        self.store_one(&adopted, remote, number, &view, now_ms)
+            .map(|_| ())
+            .map_err(|_| "record_failed")
     }
 
     /// Reads one pull request by number and stores what the host says of it, when it is the pull request this
