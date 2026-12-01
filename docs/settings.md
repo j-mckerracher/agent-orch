@@ -24,7 +24,16 @@ Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Te
 
 ## Machine load limits
 
-New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as whole percents from 50 to 100. Each limit is compared with the average of the last 60 seconds, and 100 turns that check off.
+New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as whole percents from 50 to 100. The defaults are CPU 80, Memory 85, and Disk 90. Each limit is compared with the average of the last 60 seconds, and 100 turns that check off. Running tasks are never stopped.
+
+## Worker limits
+
+Under **Limits**, two numbers cap how many tasks run at once:
+
+- **Max concurrent workers** (default 10): tasks running at once across all projects.
+- **Max workers per project** (default 10): tasks running at once in one project.
+
+Each is a whole number from 1 to 64, and both save together. A task over either limit waits in the queue and starts when a slot opens; the Activity panel shows the slots in use. The machine load limits still apply on top of these.
 
 ## Pull request resume caps
 
@@ -37,15 +46,23 @@ Each is a whole number from 1 to 50. When a resume would pass a cap, MCAO queues
 
 ## Standing approvals
 
-A standing approval lets the orchestrator run chosen kinds of action without asking each time. It applies only inside the project or workstream, time, count, and token limits you set. Nothing is on until you create one, and you can revoke it at any time.
+A standing approval lets the orchestrator run chosen kinds of action without asking each time. It applies only inside the project or workstream, time, count, and token limits you set. Nothing is on until you create one, and you can revoke it at any time. Standing approvals are under **Settings > Agent Permissions**.
+
+A new approval lasts 8 hours and 20 uses unless you change it. It can last from 1 minute to 7 days, allow at most 200 uses, and cover at most 16 kinds of action.
 
 ### Actions that always need approval
 
-Canceling a task, revising a task, and removing a project always need your approval.
+Canceling, revising, or discarding a task, and removing a project, always need your approval. No standing approval can cover them.
 
 ### Unattended merges
 
-"Allow unattended merges" lets the orchestrator merge pull requests for one project without asking each time. It merges only when every required check has passed and the head commit is the one that was checked. A merge cannot be undone from this app, so you must tick a confirmation and enter the branch prefix it may merge.
+"Allow unattended merges" lets the orchestrator merge pull requests for one project without asking each time. It merges only when every required check has passed and the head commit is the one that was checked. A merge cannot be undone from this app, so you must tick a confirmation and enter the branch prefix it may merge. A merge approval lasts at most 24 hours and 20 merges, and allows 5 merges unless you change it.
+
+## Orchestrator rules
+
+**Settings > Orchestrator > Orchestrator rules** holds free text that is added to every global, workstream, and project orchestrator turn. Use it for standing instructions, such as "Always delegate code edits to workers. Prefer small, focused pull requests." The rules apply across all projects unless your message explicitly overrides them, and they apply from the next orchestrator turn. They can be up to 4,096 bytes. Save an empty box to clear them.
+
+Use rules for instructions in your own words. Use [preferences](#preferences-and-learnings) for short named defaults that the orchestrator can also propose.
 
 ## Preferences and learnings
 
@@ -151,10 +168,31 @@ To remove one repository, click **Delete** on its row. To remove every row marke
 
 Removing a repository archives it. Its files on disk are not touched, and its past task history stays. To use it again, click **Add repository** and enter its path. Delete and the bulk button need you to be the approver for this app, as the approver notice on the page says.
 
-## Chat options
+## Agent Permissions
 
-- "Let the orchestrator propose tasks that end in a pull request": you still approve each task.
-- "Give the orchestrator chat read-only task tools": applies from the next chat message.
+**Settings > Agent Permissions** sets what the orchestrator may do without asking you. Each switch saves when you click it.
+
+- **Let the orchestrator act on its own** (on by default): after your messages, the orchestrator starts and retries tasks, messages waiting tasks, organizes workstreams, records learnings, and hands work to project coordinators by itself, and a coordinator starts the tasks for work handed to it. It takes at most 5 such actions a turn. Cancelling, revising, or discarding a task, merging, removing or registering a project, removing a memory entry, holding a decision, and saving a preference are never done on its own. When the switch is off, every action waits for your approval unless a standing approval covers it.
+- **Propose tasks that end in a pull request** (on by default): the chat may propose tasks that deliver by pull request. You still approve each one unless the next switch is on.
+- **Read-only task tools in chat**: lets the chat look up a task's state and report. It applies from the next chat message.
+- **Run pull-request tasks without asking** (off by default): autonomous actions and standing approvals may start a task that ends in a pull request without an approval card.
+- **Run full-permission tasks without asking** (off by default): autonomous actions and standing approvals may start a task at the Full level without an approval card. Full lets the agent run any command and edit any file your account can.
+- **Automatically create GitHub pull requests when workers finish** (off by default): when a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the project's base branch. Turning it on also publishes eligible finished tasks already waiting.
+- **Default worker permission** (Auto by default): the [permission level](permission-levels.md) a new task starts at when nobody chooses one. The choices are Restricted, Auto, and Full.
+
+A task at the Extended level, or one with a work item attached, always waits for an approval card. An automatic turn, such as a check on running work, acts on its own only on existing work: it may retry, message, ask, answer, escalate, route, or report.
+
+### CLI permissions
+
+Common development tools run freely. `gh`, `az`, `gcloud`, `aws`, `kubectl`, and `terraform` are blocked below the Full level until you allow them, and you can allow any other CLI by name the same way. Codex does not enforce these blocks at launch.
+
+To allow one, click **Allow CLI**, then choose:
+
+- the CLI;
+- the scope: **All projects (machine)** or **One project**;
+- the duration: 1 hour, 1 day, 30 days (the default), 6 months, 1 year, or Forever.
+
+Each allowed CLI is listed with its scope and expiry, and you can revoke it from the list. When an agent is blocked by a CLI it has no permission for, a card in the chat or the task's conversation lets you allow it there. Only the app that started the daemon can allow or revoke a CLI; see [When settings are locked](#when-settings-are-locked).
 
 ## How orchestrators handle worker questions
 
@@ -175,7 +213,13 @@ A task with no coordinator goes to the global orchestrator first. Orchestrators 
 
 The orchestrator wakes automatically to check progress while work is active. Each extra work unit halves the interval, down to the fastest interval. As work finishes, the interval grows again; with no work, no timer is armed. At the defaults, 1, 2, 3, 4 and 5 work units give intervals of 10 minutes, 5 minutes, 2 minutes 30 seconds, 75 seconds and 60 seconds. Global counts running tasks plus active workstreams; each workstream counts its own running tasks.
 
-Checks join the 60-second wake debounce, wait for any user turn and the machine load gate, and obey the automatic-reply limits and monitoring mode. These model turns use tokens. The separate stuck-task notices use no tokens: a task is flagged after at least 5 minutes of silence or when it exceeds its wall-time limit. You can set the base interval (minutes), fastest interval (seconds), and wall-time limit (minutes).
+Checks join the 60-second wake debounce, wait for any user turn and the machine load gate, and obey the automatic-reply limits and monitoring mode. These model turns use tokens. The separate stuck-task notices use no tokens: a task is flagged after at least 5 minutes of silence or when it exceeds its wall-time limit. A flagged task keeps running.
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| Check interval with one task running (minutes) | 10 | 1 to 240 |
+| Fastest check interval (seconds) | 60 | 10 up to the base interval |
+| Longest time a task may run before it is flagged (minutes) | 120 | 5 to 1440 |
 
 ## Automatic replies
 
@@ -184,6 +228,19 @@ Automatic replies are updates the orchestrator writes without being asked, and e
 Checks on running work may use only half of each limit. Once they have, the next check is not made, and no notice is shown for it; events such as a failed task, finished work or a worker that waits for help still get a reply from the other half. Stuck-task notices are not affected.
 
 Ready scout reports trigger a Global update without waiting for a periodic check or a user message. The update reads one bounded, redacted report as untrusted data at Restricted permission. A report is marked relayed only after a successful, non-quiet reply; failed or skipped updates leave the manual relay available. Monitoring Off prevents automatic turns; Quiet stores replies without notifying.
+
+## Monitoring and pausing dispatch
+
+Two controls outside Settings change how much the orchestrators do while you are not watching.
+
+The **Monitoring** chip on the Orchestrator Workspace sets the monitoring mode:
+
+- **On** (the default): automatic replies run and notify you.
+- **Quiet**: automatic replies run and are kept, but you are not notified.
+- **Away**: replies stay quiet, standing approvals keep working, and you get a summary when you return. It adds no permissions.
+- **Off**: no automatic replies. You still see a notice for each event, and every worker question comes straight to you.
+
+**Pause new dispatch** in the Activity panel stops all orchestrators from assigning work: autonomous actions and standing approvals do not run, and the scheduler launches no queued task. Click **Resume dispatch** to start again.
 
 ## When settings are locked
 

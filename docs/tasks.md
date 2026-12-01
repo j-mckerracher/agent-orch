@@ -4,7 +4,7 @@ A task is one unit of agent work that runs in its own Git worktree and branch. Y
 
 ## Submit a task
 
-Open a project and use the New task form. Fill in Objective, pick the Agent (`codex` or `claude-code`), and click Submit. The task is queued and starts when the scheduler has capacity.
+Open a project and use the New task form. Fill in Objective, pick the Agent (`codex`, `claude-code`, or `github-copilot`, or leave it on the Settings default), and click Submit. The task is queued and starts when the scheduler has capacity.
 
 ## Form fields
 
@@ -69,7 +69,7 @@ The agent reports these events by adding lines to a status file that MCAO keeps 
 
 ## Machine load
 
-New tasks wait while the machine is busy, and running tasks are never stopped. At most two tasks run at once, and at most two per project. Change the load limits in [Settings](settings.md#machine-load-limits).
+New tasks wait while the machine is busy, and running tasks are never stopped. By default at most 10 tasks run at once, and at most 10 per project. Change these in [worker limits](settings.md#worker-limits) and the load limits in [machine load limits](settings.md#machine-load-limits).
 
 ## Archive finished tasks
 
@@ -95,7 +95,7 @@ Limits. Thinking is capped at 8 MiB per task session. When the cap is reached, t
 
 ## Workflow agent
 
-Every task attempt runs as the pstack `workflow-agent` (Codex, Claude Code and GitHub Copilot, at every permission level). MCAO finds the plugin under `~/.claude/plugins`. If it is missing, the attempt records a warning and runs without it.
+Every task attempt runs as the pstack `workflow-agent` (Codex, Claude Code and GitHub Copilot, at every permission level). MCAO looks for the plugin in the Claude Code plugin list (`~/.claude/plugins/installed_plugins.json`), the Claude Code plugin cache, the Copilot plugin folder (`~/.copilot/installed-plugins`), and the Codex plugin cache. If it is missing, the attempt does not start and fails with `cannot_start`. Install it from **Settings > Agents**; see [Install the pstack plugin](install.md#install-the-pstack-plugin).
 
 ## Where the work lives
 
