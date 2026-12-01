@@ -159,6 +159,56 @@ impl SqliteStore {
             .transpose()
         })
     }
+
+    /// Records the run marker of a verification about to start for `task_id`. A later record replaces it.
+    pub fn record_verification_marker(
+        &self,
+        task_id: &str,
+        run_marker: &str,
+    ) -> Result<(), StoreError> {
+        let task_id = task_id.to_owned();
+        let run_marker = run_marker.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query(
+                "INSERT OR REPLACE INTO verification_run_markers (task_id, run_marker) VALUES (?, ?)",
+            )
+            .bind(task_id)
+            .bind(run_marker)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Clears the marker of `task_id`'s verification once its processes are swept.
+    pub fn clear_verification_marker(&self, task_id: &str) -> Result<(), StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query("DELETE FROM verification_run_markers WHERE task_id = ?")
+                .bind(task_id)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+    }
+
+    /// Returns and clears every verification marker. Called once at startup, before any verification
+    /// of this process exists: the markers belong to runs that a stopped daemon left in flight.
+    pub fn take_verification_run_markers(&self) -> Result<Vec<String>, StoreError> {
+        self.call(|pool| async move {
+            let mut transaction = pool.begin().await?;
+            let markers = sqlx::query_scalar::<_, String>(
+                "SELECT run_marker FROM verification_run_markers ORDER BY task_id",
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            sqlx::query("DELETE FROM verification_run_markers")
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+            Ok(markers)
+        })
+    }
 }
 
 fn decode_identity(row: SqliteRow) -> Result<ProcessIdentity, StoreError> {

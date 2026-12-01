@@ -75,6 +75,9 @@ pub struct KillReport {
     pub signalled: usize,
     /// Selected processes still alive after the SIGKILL pass.
     pub survivors: Vec<u32>,
+    /// True when the process listing failed, so survivors cannot be ruled out. A
+    /// caller must keep whatever record it would otherwise clear.
+    pub unverified: bool,
 }
 
 /// Stops every process that carries `marker` or descends from `leader`.

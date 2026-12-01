@@ -483,6 +483,12 @@ impl ChildSupervisor {
             tokio::time::sleep(CANCEL_GRACE).await;
             let _ = unsafe { libc::kill(grp, libc::SIGKILL) };
         }
+        // Descendants that left the group survive the group kill. Sweep their marker here, so
+        // they are gone before the caller can release this handle or its runtime.
+        let marker = self.run_marker.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || kill_tree(Some(&marker), None, EXIT_SWEEP_GRACE))
+                .await;
     }
 }
 

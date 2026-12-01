@@ -5,22 +5,38 @@ use super::sweep::{run_marker_in_environment, ProcessEntry};
 /// Slots beyond the reported count, for processes started between the two libproc calls.
 const PID_SLACK: usize = 256;
 
-/// Every process owned by the current user, with its parent, group and marker.
-pub(super) fn scan_processes() -> Vec<ProcessEntry> {
+/// Every process owned by the current user. `None` when libproc cannot list the
+/// processes, so a caller cannot treat the empty result as "nothing running".
+pub(super) fn scan_processes() -> Option<Vec<ProcessEntry>> {
     // SAFETY: geteuid reads the calling process's credentials and cannot fail.
     let uid = unsafe { libc::geteuid() };
-    all_pids()
-        .into_iter()
-        .filter_map(|pid| {
-            let info = bsd_info(pid)?;
-            (info.pbi_uid == uid).then(|| ProcessEntry {
-                pid,
-                ppid: info.pbi_ppid,
-                pgid: info.pbi_pgid,
-                marker: marker_of(pid),
-            })
-        })
-        .collect()
+    Some(
+        all_pids()?
+            .into_iter()
+            .filter_map(|pid| entry_for_uid(pid, uid))
+            .collect(),
+    )
+}
+
+/// The process as it is now, or `None` when it is gone or belongs to another user.
+pub(super) fn entry_of(pid: u32) -> Option<ProcessEntry> {
+    // SAFETY: geteuid reads the calling process's credentials and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    entry_for_uid(pid, uid)
+}
+
+fn entry_for_uid(pid: u32, uid: libc::uid_t) -> Option<ProcessEntry> {
+    let info = bsd_info(pid)?;
+    (info.pbi_uid == uid).then(|| ProcessEntry {
+        pid,
+        ppid: info.pbi_ppid,
+        pgid: info.pbi_pgid,
+        start: info
+            .pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec),
+        marker: marker_of(pid),
+    })
 }
 
 /// A zombie has exited and waits only to be reaped, so it does not count as alive.
@@ -28,23 +44,24 @@ pub(super) fn is_live(pid: u32) -> bool {
     bsd_info(pid).is_some_and(|info| info.pbi_status != libc::SZOMB)
 }
 
-fn all_pids() -> Vec<u32> {
+fn all_pids() -> Option<Vec<u32>> {
     // SAFETY: a null buffer with size zero asks libproc only for the process count.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    let Ok(capacity) = usize::try_from(count) else {
-        return Vec::new();
-    };
+    let capacity = usize::try_from(count).ok()?;
     let mut pids: Vec<libc::c_int> = vec![0; capacity + PID_SLACK];
-    let Ok(bytes) = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::c_int>()) else {
-        return Vec::new();
-    };
+    let bytes = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::c_int>()).ok()?;
     // SAFETY: libproc writes at most `bytes` bytes, which is exactly the length of `pids`.
-    // Unwritten slots stay zero, so the return value is not needed to find the end.
-    let _ = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    pids.into_iter()
-        .filter_map(|pid| u32::try_from(pid).ok())
-        .filter(|pid| *pid > 0)
-        .collect()
+    // Unwritten slots stay zero, so the count is only checked for failure.
+    let written = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    if written < 0 {
+        return None;
+    }
+    Some(
+        pids.into_iter()
+            .filter_map(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid > 0)
+            .collect(),
+    )
 }
 
 fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {

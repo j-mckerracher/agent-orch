@@ -679,7 +679,7 @@ pub(crate) struct Inner {
     admission: AdmissionGate,
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
-    verifying: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    verifying: Mutex<BTreeMap<String, (Arc<AtomicBool>, RunMarker)>>,
     /// Active mid-turn control channels for running tasks, keyed by task id.
     turn_commands: Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>,
     /// Supervisor and resumed-verification threads that have started and not ended.
@@ -828,7 +828,7 @@ impl Executor {
     /// Interrupts the verification run of `task_id`, if one is in flight. The
     /// run records nothing; the caller settles the cancellation.
     pub(crate) fn cancel_verification(&self, task_id: &str) {
-        if let Some(flag) = lock(&self.inner.verifying).get(task_id) {
+        if let Some((flag, _)) = lock(&self.inner.verifying).get(task_id) {
             flag.store(true, Ordering::SeqCst);
         }
     }
@@ -916,14 +916,40 @@ impl Executor {
             }
         }
         self.inner.stop.store(true, Ordering::SeqCst);
-        self.inner.stop_running_agents();
         self.inner.request_pass();
-        self.inner.interrupt_verifications();
+        // The scheduler stops launching once it sees `stop`. Joining it first means no session
+        // can appear after the sweep below takes its snapshot.
         if let Some(handle) = lock(&self.scheduler).take() {
             let _ = handle.join();
         }
+        self.inner.stop_running_agents();
+        self.inner.interrupt_verifications();
         self.inner.wait_for_workers();
     }
+}
+
+/// Tasks whose cancellation owner is a live process other than this daemon, such
+/// as a CLI run that holds its own agent. The daemon's own runs register their
+/// owner with the daemon's PID, so they are not foreign. `None` when the owners
+/// cannot be read, so nothing is stopped blind.
+fn foreign_owned_tasks(store: &SqliteStore) -> Option<BTreeSet<String>> {
+    use orchestrator_core::identity::ProcessClassification;
+    use orchestrator_runtime::reconcile::observe_owner_process;
+
+    let owners = store.open_cancellation_owners().ok()?;
+    let own_pid = std::process::id();
+    Some(
+        owners
+            .into_iter()
+            .filter(|owner| {
+                owner.exact_process_identity().is_some_and(|identity| {
+                    identity.identity.pid != own_pid
+                        && observe_owner_process(identity) == ProcessClassification::Alive
+                })
+            })
+            .map(|owner| owner.task_id)
+            .collect(),
+    )
 }
 
 /// Ends one session's process tree from its recorded identity and run marker.
@@ -1017,6 +1043,8 @@ pub(crate) struct VerificationSlot<'a> {
 impl Drop for VerificationSlot<'_> {
     fn drop(&mut self) {
         kill_tree(Some(&self.run_marker), None, VERIFICATION_SWEEP_GRACE);
+        // A failed clear leaves a row the next start sweeps again, which is harmless.
+        let _ = self.inner.store.clear_verification_marker(&self.task_id);
         lock(&self.inner.verifying).remove(&self.task_id);
     }
 }
@@ -1027,15 +1055,16 @@ impl Inner {
         self.wake.notify_all();
     }
 
-    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight. The entry
-    /// exists before the run reads any state.
+    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight or shutdown has
+    /// begun. The entry exists before the run reads any state. Shutdown sets `stop` and then sweeps the map under the
+    /// same lock, so a claim taken after that sweep is refused; the attempt stays `CandidateReady` and the next start
+    /// resumes it.
     pub(crate) fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
-        self.register_verification(task_id, false)
+        self.register_verification(task_id, true)
     }
 
-    /// [`Inner::claim_verification`] for a cloud candidate's checks, which never start once shutdown has begun.
-    /// Shutdown sets `stop` and then sweeps the map under the same lock, so a claim taken after the sweep is refused
-    /// (DPES-882). Local verification is not refused: a run that finishes during shutdown still settles.
+    /// [`Inner::claim_verification`] for a cloud candidate's checks (DPES-882). Both refuse a claim once shutdown
+    /// has begun.
     pub(crate) fn claim_candidate_verification(
         &self,
         task_id: &str,
@@ -1056,12 +1085,25 @@ impl Inner {
             return None;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        verifying.insert(task_id.to_owned(), cancel.clone());
+        let run_marker = RunMarker::new_unique();
+        // Recorded before any command starts, so a daemon killed mid-run leaves the marker for the next start.
+        if let Err(error) = self
+            .store
+            .record_verification_marker(task_id, run_marker.as_str())
+        {
+            self.config.diagnostics.error(
+                LOG,
+                "verification_marker_unrecorded",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            return None;
+        }
+        verifying.insert(task_id.to_owned(), (cancel.clone(), run_marker.clone()));
         Some(VerificationSlot {
             inner: self,
             task_id: task_id.to_owned(),
             cancel,
-            run_marker: RunMarker::new_unique(),
+            run_marker,
         })
     }
 
@@ -1069,6 +1111,20 @@ impl Inner {
     /// Runs once, when the restart gate first opens: no supervisor of this
     /// process exists yet, so nothing else settles those attempts.
     fn resume_verifications(self: &Arc<Self>) {
+        // Runs a stopped daemon left in flight may still hold the worktree. Their processes end before
+        // any resumed run starts, so two verifications never share a checkout.
+        match self.store.take_verification_run_markers() {
+            Ok(markers) => {
+                for marker in markers.iter().filter_map(|marker| RunMarker::parse(marker)) {
+                    kill_tree(Some(&marker), None, SESSION_STOP_GRACE);
+                }
+            }
+            Err(error) => self.config.diagnostics.error(
+                LOG,
+                "verification_markers_unreadable",
+                &[("error", &error.to_string())],
+            ),
+        }
         let pending = match pending_verifications(&self.store) {
             Ok(pending) => pending,
             Err(error) => {
@@ -1181,8 +1237,14 @@ impl Inner {
     /// Sets the cancel flag of every verification run in flight, then waits up
     /// to [`VERIFICATION_SHUTDOWN_WAIT`] for them to unregister.
     fn interrupt_verifications(&self) {
-        for flag in lock(&self.verifying).values() {
+        // Copied out first: a run that ends during the sweep takes the lock to unregister.
+        let runs: Vec<(Arc<AtomicBool>, RunMarker)> =
+            lock(&self.verifying).values().cloned().collect();
+        for (flag, run_marker) in &runs {
             flag.store(true, Ordering::SeqCst);
+            // A command's descendant that keeps its output pipes open holds the run in
+            // `run_command`, so its marked processes are ended here, not only at the slot's drop.
+            kill_tree(Some(run_marker), None, VERIFICATION_SWEEP_GRACE);
         }
         let deadline = Instant::now() + VERIFICATION_SHUTDOWN_WAIT;
         while !lock(&self.verifying).is_empty() && Instant::now() < deadline {
@@ -1211,9 +1273,20 @@ impl Inner {
                 return;
             }
         };
+        let Some(foreign) = foreign_owned_tasks(&self.store) else {
+            diag.error(
+                LOG,
+                "shutdown_owners_unreadable",
+                &[(
+                    "recovery",
+                    "agent processes are not stopped by this shutdown; the next start stops the orphans it can prove",
+                )],
+            );
+            return;
+        };
         let sessions: Vec<(&str, &str)> = tasks
             .iter()
-            .filter(|task| task.state == TaskState::Running)
+            .filter(|task| task.state == TaskState::Running && !foreign.contains(&task.contract.id))
             .flat_map(|task| {
                 task.sessions
                     .iter()
@@ -2958,6 +3031,14 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
             ),
         );
         return Err(message);
+    }
+    // Shutdown's sweep reads the records, so an agent launched after it took its snapshot
+    // must stop itself here: its identity is recorded before this check.
+    if inner.stop.load(Ordering::SeqCst) {
+        reap(&mut *handle, job).await;
+        return Err(
+            "daemon stopped while the agent was starting; its process tree was stopped".into(),
+        );
     }
     store
         .update_session_state(&job.task_id, &job.session_id, SessionState::Running)

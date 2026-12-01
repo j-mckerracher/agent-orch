@@ -248,6 +248,30 @@ fn a_repeat_with_a_different_run_marker_is_refused_without_replacing_the_first()
 }
 
 #[test]
+fn verification_markers_are_taken_once_and_a_cleared_one_is_not_returned() {
+    let directory = tempfile::tempdir().expect("unique SQLite directory");
+    let store = open_store(&directory);
+    store
+        .record_verification_marker("task-1", "mcao-1-2-3")
+        .expect("record marker");
+    store
+        .record_verification_marker("task-2", "mcao-4-5-6")
+        .expect("record marker");
+    store
+        .clear_verification_marker("task-2")
+        .expect("clear marker");
+
+    assert_eq!(
+        store.take_verification_run_markers().expect("take markers"),
+        vec!["mcao-1-2-3".to_owned()]
+    );
+    assert!(store
+        .take_verification_run_markers()
+        .expect("take markers again")
+        .is_empty());
+}
+
+#[test]
 fn identity_for_unknown_session_is_rejected() {
     let directory = tempfile::tempdir().expect("unique SQLite directory");
     let store = open_store(&directory);

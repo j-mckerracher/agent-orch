@@ -19,14 +19,23 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// alive after it is reported as a survivor.
 const KILL_WAIT: Duration = Duration::from_secs(2);
 
-/// One process as a platform listing sees it.
+/// One process as a platform listing sees it. `start` tells a reused PID apart
+/// from the process that was listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProcessEntry {
     pub(super) pid: u32,
     pub(super) ppid: u32,
     pub(super) pgid: u32,
+    /// Start time on the platform's clock. Only equality is meaningful.
+    pub(super) start: u64,
     /// The `MCAO_RUN` value from the process environment, when it is readable.
     pub(super) marker: Option<String>,
+}
+
+/// The same process: PID, start time, group and marker. The parent is left out
+/// because it changes when the parent exits and the process is reparented.
+pub(super) fn same_process(a: &ProcessEntry, b: &ProcessEntry) -> bool {
+    a.pid == b.pid && a.start == b.start && a.pgid == b.pgid && a.marker == b.marker
 }
 
 pub(super) fn kill_tree(
@@ -39,43 +48,83 @@ pub(super) fn kill_tree(
     }
     let daemon_pid = std::process::id();
     let daemon_group = daemon_process_group();
-    let first = targets(marker, leader, daemon_pid, daemon_group);
+    let Some(first) = targets(marker, leader, daemon_pid, daemon_group) else {
+        return KillReport {
+            unverified: true,
+            ..KillReport::default()
+        };
+    };
     if first.is_empty() {
         return KillReport::default();
     }
-    for pid in &first {
-        signal(*pid, libc::SIGTERM);
-    }
-    survivors_after(&first, grace);
+    signal_all(&first, libc::SIGTERM);
+    survivors_after(&pids(&first), grace);
 
-    // A fresh scan keeps a reused PID out of the kill set and catches
-    // processes forked during the grace period.
-    let second = targets(marker, leader, daemon_pid, daemon_group);
-    for pid in &second {
-        signal(*pid, libc::SIGKILL);
-    }
+    // A fresh scan keeps reused PIDs out and catches processes forked during the
+    // grace period. First-pass targets that are still the same process stay in
+    // the kill set, so a child reparented when its leader died is not missed.
+    let Some(current) = platform::scan_processes() else {
+        return KillReport {
+            signalled: first.len(),
+            survivors: Vec::new(),
+            unverified: true,
+        };
+    };
+    let mut second = select_entries(&current, marker, leader, daemon_pid, daemon_group);
+    second.extend(retained(&first, &current));
+    second.sort_by_key(|entry| entry.pid);
+    second.dedup_by_key(|entry| entry.pid);
+    signal_all(&second, libc::SIGKILL);
     KillReport {
         signalled: first.len(),
-        survivors: survivors_after(&second, KILL_WAIT),
+        survivors: survivors_after(&pids(&second), KILL_WAIT),
+        unverified: false,
     }
 }
 
+/// The processes one pass owns, from a fresh scan. `None` when the process
+/// listing itself failed, so nothing can be proven.
 fn targets(
     marker: Option<&RunMarker>,
     leader: Option<ProcessIdentity>,
     daemon_pid: u32,
     daemon_group: u32,
-) -> Vec<u32> {
-    let entries = platform::scan_processes();
+) -> Option<Vec<ProcessEntry>> {
+    let entries = platform::scan_processes()?;
+    Some(select_entries(
+        &entries,
+        marker,
+        leader,
+        daemon_pid,
+        daemon_group,
+    ))
+}
+
+fn select_entries(
+    entries: &[ProcessEntry],
+    marker: Option<&RunMarker>,
+    leader: Option<ProcessIdentity>,
+    daemon_pid: u32,
+    daemon_group: u32,
+) -> Vec<ProcessEntry> {
     let verified_leader = leader
         .filter(|expected| observe_process(*expected) == ProcessObservation::Alive(*expected))
         .map(|expected| expected.pid);
-    select_targets(&entries, marker, verified_leader, daemon_pid, daemon_group)
+    let selected: HashSet<u32> =
+        select_targets(entries, marker, verified_leader, daemon_pid, daemon_group)
+            .into_iter()
+            .collect();
+    entries
+        .iter()
+        .filter(|entry| selected.contains(&entry.pid))
+        .cloned()
+        .collect()
 }
 
 /// Pure selection. A marker selects exact value matches. A verified leader
-/// selects itself and its parent-child descendants. The daemon, PIDs 0 and 1,
-/// and the daemon's own process group are never selected.
+/// selects itself, its parent-child descendants, and its process group, which
+/// covers children that were reparented after their parent exited. The daemon,
+/// PIDs 0 and 1, and the daemon's own process group are never selected.
 pub(super) fn select_targets(
     entries: &[ProcessEntry],
     marker: Option<&RunMarker>,
@@ -95,6 +144,12 @@ pub(super) fn select_targets(
     if let Some(leader) = verified_leader {
         selected.insert(leader);
         selected.extend(descendants(entries, leader));
+        selected.extend(
+            entries
+                .iter()
+                .filter(|entry| entry.pgid == leader)
+                .map(|entry| entry.pid),
+        );
     }
     entries
         .iter()
@@ -102,6 +157,19 @@ pub(super) fn select_targets(
         .filter(|entry| entry.pid > 1 && entry.pid != daemon_pid && entry.pgid != daemon_group)
         .map(|entry| entry.pid)
         .collect()
+}
+
+/// First-pass targets that are still the same process in a fresh scan.
+fn retained(first: &[ProcessEntry], current: &[ProcessEntry]) -> Vec<ProcessEntry> {
+    current
+        .iter()
+        .filter(|entry| first.iter().any(|earlier| same_process(earlier, entry)))
+        .cloned()
+        .collect()
+}
+
+fn pids(entries: &[ProcessEntry]) -> Vec<u32> {
+    entries.iter().map(|entry| entry.pid).collect()
 }
 
 /// Walks parent-to-child links iteratively, so a deep chain cannot overflow the
@@ -132,9 +200,22 @@ pub(super) fn run_marker_in_environment(block: &[u8]) -> Option<String> {
         .and_then(|value| String::from_utf8(value.to_vec()).ok())
 }
 
+/// Signals each entry only if it is still the same process. The check is one
+/// fresh read of that PID, made just before the signal, so a PID reused since
+/// the scan is skipped. A window of one syscall remains between the check and
+/// the signal; no portable interface closes it.
+fn signal_all(entries: &[ProcessEntry], signal: libc::c_int) {
+    for entry in entries {
+        let still_same = platform::entry_of(entry.pid).is_some_and(|now| same_process(&now, entry));
+        if still_same {
+            send(entry.pid, signal);
+        }
+    }
+}
+
 /// Sends one signal to one process. Only a positive PID is accepted, so a
 /// value that does not fit `pid_t` can never address a process group.
-fn signal(pid: u32, signal: libc::c_int) {
+fn send(pid: u32, signal: libc::c_int) {
     let Ok(os_pid) = libc::pid_t::try_from(pid) else {
         return;
     };

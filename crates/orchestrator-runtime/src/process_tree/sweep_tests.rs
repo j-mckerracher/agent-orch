@@ -12,8 +12,20 @@ fn entry(pid: u32, ppid: u32, pgid: u32, marker: Option<&str>) -> ProcessEntry {
         pid,
         ppid,
         pgid,
+        start: 0,
         marker: marker.map(str::to_owned),
     }
+}
+
+#[test]
+fn verified_leader_selects_its_group_members_after_they_are_reparented() {
+    let entries = [
+        entry(200, 1, 200, None),
+        entry(300, 1, 200, None),
+        entry(400, 1, 400, None),
+    ];
+
+    assert_eq!(select(&entries, None, Some(200)), vec![200, 300]);
 }
 
 fn marker(value: &str) -> RunMarker {

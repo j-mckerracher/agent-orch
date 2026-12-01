@@ -268,6 +268,9 @@ struct ConfiguredDefault {
     effort: Option<String>,
 }
 
+/// How long shutdown waits for cancelled turns to unregister before it sweeps their process trees.
+const TURN_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+
 pub(crate) struct AgentRuntime {
     exec: ExecutorConfig,
     cache: Arc<CatalogCache>,
@@ -777,10 +780,15 @@ impl ConversationRuntime for AgentRuntime {
     }
 
     fn shutdown(&self) {
-        self.closing.store(true, Ordering::Release);
+        self.closing.store(true, Ordering::SeqCst);
         self.sessions.retire_all(SESSION_SHUTDOWN_HANDOFF);
-        // Turns still running on detached threads: end their agents' process trees
-        // now, so none outlives the daemon.
+        // Turns still running on detached threads were cancelled by the service. Wait briefly for
+        // them to unregister, so a turn that was starting has its record before the sweep reads it.
+        let deadline = Instant::now() + TURN_SHUTDOWN_WAIT;
+        while self.running.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // End the process trees of any turn that is still running, so none outlives the daemon.
         orphans::reap(&self.config.agents);
         self.versions.wait_idle(VERSION_SHUTDOWN_GRACE);
     }
@@ -918,6 +926,11 @@ impl ConversationRuntime for AgentRuntime {
         }
         let mode = request.mode.clone().ok_or(RuntimeFailure::Unavailable)?;
         let slot = Slot::take(&self.running).ok_or(RuntimeFailure::Busy)?;
+        // Checked after the slot is taken: shutdown sets `closing`, then waits for slots to clear.
+        // A turn either holds a slot that shutdown waits for, or sees `closing` and is refused.
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(RuntimeFailure::Unavailable);
+        }
         // A turn that may keep its agent alive runs in the conversation's session. Any other turn,
         // or a session that cannot start, runs one-shot below.
         // A declined turn keeps its place and its request, and runs one-shot below.
@@ -1202,7 +1215,7 @@ pub(super) struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
     fn take(running: &Arc<AtomicUsize>) -> Option<Self> {
-        let taken = running.fetch_add(1, Ordering::AcqRel);
+        let taken = running.fetch_add(1, Ordering::SeqCst);
         if taken >= MAX_RUNNING_TURNS {
             running.fetch_sub(1, Ordering::AcqRel);
             return None;

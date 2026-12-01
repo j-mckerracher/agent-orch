@@ -92,32 +92,49 @@ pub(crate) fn reap(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
-    let mut reaped = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some(RECORD_EXTENSION) {
-            continue;
-        }
-        let keep = match read_record(&path) {
-            None => false,
-            Some((identity, marker)) => {
-                if marker.is_none() && observe_process(identity) == ProcessObservation::Unknown {
-                    eprintln!(
-                        "orchestrator-daemon: conversation agent {} could not be identified; \
-                         left running",
-                        identity.pid
-                    );
-                    true
-                } else {
-                    let report = kill_tree(marker.as_ref(), Some(identity), STOP_GRACE);
-                    reaped += usize::from(report.signalled > 0);
-                    !report.survivors.is_empty()
-                }
+    let paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some(RECORD_EXTENSION))
+        .collect();
+    // Each record stops its own agent. Records run side by side, so N agents that
+    // ignore SIGTERM cost one grace period, not N.
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = paths
+            .iter()
+            .map(|path| scope.spawn(move || reap_record(path)))
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap_or(0))
+            .sum()
+    })
+}
+
+/// Stops the agent a record names and clears the record once its tree is gone.
+/// Returns 1 when an agent was signaled.
+fn reap_record(path: &Path) -> usize {
+    let (keep, reaped) = match read_record(path) {
+        None => (false, 0),
+        Some((identity, marker)) => {
+            if marker.is_none() && observe_process(identity) == ProcessObservation::Unknown {
+                eprintln!(
+                    "orchestrator-daemon: conversation agent {} could not be identified; \
+                     left running",
+                    identity.pid
+                );
+                (true, 0)
+            } else {
+                let report = kill_tree(marker.as_ref(), Some(identity), STOP_GRACE);
+                (
+                    report.unverified || !report.survivors.is_empty(),
+                    usize::from(report.signalled > 0),
+                )
             }
-        };
-        if !keep {
-            let _ = std::fs::remove_file(&path);
         }
+    };
+    if !keep {
+        let _ = std::fs::remove_file(path);
     }
     reaped
 }
