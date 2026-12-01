@@ -227,7 +227,7 @@ The block format, given verbatim in the preamble:
 }
 ```
 
-The block is fenced with the info string `mcao-actions`. Parser rules: only the current reply is parsed, after the turn completes, never user text or history; at most one block, at the end; more than one rejects all; 16 KiB maximum; at most 10 actions; unknown kinds and unknown fields reject the block; `ref` links actions inside one block only. The block is removed from the stored reply text and replaced by the cards. A rejected block becomes one notice: "The orchestrator suggested an action the app could not read. Nothing was changed."
+The block is fenced with the info string `mcao-actions`. Parser rules: only the current reply is parsed, after the turn completes, never user text or history; at most one block, at the end; more than one rejects all; 16 KiB maximum; at most 10 actions; unknown kinds and unknown fields reject the block; `ref` links actions inside one block only. The block is removed from the stored reply text and replaced by the cards. A rejected block becomes one notice: "The orchestrator suggested an action the app could not read. Nothing was changed." An empty `actions` array (DPES-1105) is not a rejection: an agent that proposes nothing counts as no block, and no notice shows.
 
 Partial accept (DPES-1105): an envelope error above rejects the whole block. An action that fails its own checks is refused alone: a bad field value, a `ref` that names no earlier create, a duplicate create `ref`, a store lookup that finds its objective or task outside this conversation, or a kind the conversation's scope does not allow. The other actions proceed, and a kept action keeps its parent when that parent is kept. A refused create refuses each action that names its `ref`. The turn keeps one code line per refused action, never the action's text, and the next turn's snapshot lists them under "Refused in your last reply". The block is `rejected` only when no action is kept. Why: one bad action used to discard a whole reply's work, and the agent could not tell which part to repeat.
 
@@ -376,7 +376,7 @@ Unlanded work: `tasks.archive` refuses, and the slot is not returned, while a ta
 
 Daemon tests with the fake CLI harness in `crates/orchestrator-daemon/tests/conversation_runtime.rs`:
 
-- Parser: one valid block gives pending proposals; malformed JSON, unknown kind, unknown field, over 16 KiB, over 10 actions, and two blocks each give no proposal and one notice; a block split across stream chunks parses after the turn; a block quoted in the user's message or in history is never parsed; a block in a canceled or failed turn is ignored.
+- Parser: one valid block gives pending proposals; malformed JSON, unknown kind, unknown field, over 16 KiB, over 10 actions, and two blocks each give no proposal and one notice; an empty block (`"actions": []`, DPES-1105) counts as no block and gives no notice; a block split across stream chunks parses after the turn; a block quoted in the user's message or in history is never parsed; a block in a canceled or failed turn is ignored.
 - Injection: a workstream title in the snapshot carrying a block or an instruction yields no execution without approval.
 - Approval: approve executes once; the same key twice returns the cached result; two keys for one proposal give `proposal_not_pending`; reject then approve conflicts; approve after clear gives `proposal_not_found`; a daemon restart between approve and execute completes once.
 - Duplicates: the same request twice gives one pending card.
