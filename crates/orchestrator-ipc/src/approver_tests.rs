@@ -657,6 +657,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "storage.cleanup",
             "agents.pstack_install",
             "agents.login",
+            "conversations.set_composer",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));

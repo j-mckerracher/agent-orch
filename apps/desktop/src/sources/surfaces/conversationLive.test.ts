@@ -540,6 +540,18 @@ describe("live conversation adapter", () => {
     expect(second!.idempotency_key).not.toBe(first!.idempotency_key);
   });
 
+  it("stores the composer selection on the daemon, with only the fields it is given", async () => {
+    const fake = populate(new FakeDaemon());
+    fake.stub("conversations.set_composer", { ok: true, scope: "conversation:global" });
+    const s = await live(fake);
+    const choice = { agent: "codex", model: "gpt-a", effort: "high" };
+    await s.conversation.setComposer!({ kind: "workstream", workstreamId: "ws-1" }, choice, undefined, { permission: "read-only", work: "standard" });
+    await s.conversation.setComposer!({ kind: "global" }, undefined, "auto");
+    const [withChoice, permissionOnly] = fake.callsTo("conversations.set_composer").map((c) => c.params);
+    expect(withChoice).toEqual({ target: { kind: "workstream", workstream_id: "ws-1" }, selection: choice, mode: { permission: "read-only", work: "standard" } });
+    expect(permissionOnly).toEqual({ target: { kind: "global" }, permission: "auto" });
+  });
+
   it("sends the chosen mode with the message, and no permission level alongside it", async () => {
     const fake = populate(new FakeDaemon());
     stubConversation(fake);

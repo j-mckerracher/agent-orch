@@ -187,6 +187,9 @@ pub enum SkipReason {
     LimitTokens,
     /// The default agent is failing: automatic updates are paused.
     AgentFailing,
+    /// The selected agent of a conversation cannot run its turn: its records are skipped with a
+    /// notice, and no turn runs at another agent or level.
+    AgentUnavailable,
 }
 
 impl SkipReason {
@@ -197,6 +200,7 @@ impl SkipReason {
             Self::LimitDaily => "limit_daily",
             Self::LimitTokens => "limit_tokens",
             Self::AgentFailing => "agent_failing",
+            Self::AgentUnavailable => "agent_unavailable",
         }
     }
 
@@ -207,6 +211,7 @@ impl SkipReason {
             "limit_daily" => Some(Self::LimitDaily),
             "limit_tokens" => Some(Self::LimitTokens),
             "agent_failing" => Some(Self::AgentFailing),
+            "agent_unavailable" => Some(Self::AgentUnavailable),
             _ => None,
         }
     }

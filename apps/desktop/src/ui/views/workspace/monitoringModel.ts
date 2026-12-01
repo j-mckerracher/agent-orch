@@ -86,6 +86,8 @@ export function skipText(reason: string | null): string {
       return PAUSED_TEXT;
     case "agent_failing":
       return "Automatic updates are paused while the agent is failing";
+    case "agent_unavailable":
+      return "Skipped: the selected agent is unavailable";
     default:
       return "Not handled for a reason this app does not know";
   }

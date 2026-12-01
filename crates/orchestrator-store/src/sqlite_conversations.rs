@@ -250,6 +250,16 @@ pub struct QueuedConversationMessage {
     pub created_at: String,
 }
 
+/// A conversation's composer selection (DPES-1108 phase 8), as `composer_selection` reads it.
+/// `selection_json` is the agent, model and effort as a serialized choice, or `None` for the
+/// daemon's default agent. `mode_json` is the stored mode request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerSelectionRow {
+    pub selection_json: Option<String>,
+    pub mode_json: String,
+    pub updated_at: String,
+}
+
 /// A conversation mutation failed.
 #[derive(Debug)]
 pub enum ConversationError {
@@ -1381,6 +1391,59 @@ impl SqliteStore {
             .await?
             .map(decode_entry)
             .transpose()
+        })
+    }
+
+    /// Stores the composer selection of one conversation, replacing its earlier one. A wake of the
+    /// conversation runs at it (DPES-1108 phase 8).
+    pub fn set_composer_selection(
+        &self,
+        target: &ConversationTarget,
+        selection_json: Option<&str>,
+        mode_json: &str,
+    ) -> Result<(), StoreError> {
+        let scope = target.id();
+        let selection_json = selection_json.map(str::to_owned);
+        let mode_json = mode_json.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query(
+                "INSERT INTO conversation_composer_selections \
+                 (scope, selection_json, mode_json, updated_at) \
+                 VALUES (?, ?, ?, CURRENT_TIMESTAMP) \
+                 ON CONFLICT (scope) DO UPDATE SET selection_json = excluded.selection_json, \
+                 mode_json = excluded.mode_json, updated_at = excluded.updated_at",
+            )
+            .bind(scope)
+            .bind(selection_json)
+            .bind(mode_json)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// The stored composer selection of one conversation, or `None` when it has none.
+    pub fn composer_selection(
+        &self,
+        target: &ConversationTarget,
+    ) -> Result<Option<ComposerSelectionRow>, StoreError> {
+        let scope = target.id();
+        self.call(move |pool| async move {
+            let Some(row) = sqlx::query(
+                "SELECT selection_json, mode_json, updated_at \
+                 FROM conversation_composer_selections WHERE scope = ?",
+            )
+            .bind(scope)
+            .fetch_optional(&pool)
+            .await?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(ComposerSelectionRow {
+                selection_json: row.try_get("selection_json")?,
+                mode_json: row.try_get("mode_json")?,
+                updated_at: row.try_get("updated_at")?,
+            }))
         })
     }
 

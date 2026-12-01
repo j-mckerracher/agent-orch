@@ -102,11 +102,11 @@ pub use sqlite_authority::{AuthorityError, OriginKind, TaskOrigin, TaskOverride}
 pub use sqlite_cli_permissions::CliPermissionStoreError;
 pub use sqlite_conversation_usage::{ConversationUsageReceipt, TurnTrigger};
 pub use sqlite_conversations::{
-    BegunTurn, ConversationEntry, ConversationError, ConversationPage, ConversationTarget,
-    ConversationTurn, QueuedConversationMessage, TurnOutcome, TurnPermission, TurnState,
-    INTERRUPTED_BY_RESTART, MAX_CONVERSATION_MESSAGE_BYTES, MAX_QUEUED_CONVERSATION_MESSAGES,
-    MAX_REPLY_BYTES_PER_TURN, MAX_REPLY_CHUNK_BYTES, MAX_THINKING_BYTES_PER_TURN, MAX_TOOL_STARTS,
-    MAX_WORKSTREAM_ID_BYTES,
+    BegunTurn, ComposerSelectionRow, ConversationEntry, ConversationError, ConversationPage,
+    ConversationTarget, ConversationTurn, QueuedConversationMessage, TurnOutcome, TurnPermission,
+    TurnState, INTERRUPTED_BY_RESTART, MAX_CONVERSATION_MESSAGE_BYTES,
+    MAX_QUEUED_CONVERSATION_MESSAGES, MAX_REPLY_BYTES_PER_TURN, MAX_REPLY_CHUNK_BYTES,
+    MAX_THINKING_BYTES_PER_TURN, MAX_TOOL_STARTS, MAX_WORKSTREAM_ID_BYTES,
 };
 pub use sqlite_coordinators::{
     CoordinatorError, CoordinatorFact, CoordinatorReport, CoordinatorSummary, CoordinatorTarget,

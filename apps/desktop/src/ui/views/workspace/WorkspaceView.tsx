@@ -665,6 +665,35 @@ function Conversation({
   const modeOnWire = live && gate.can("chat_modes") ? (choice === null ? {} : effective) : undefined;
   const permissionOnWire = live && !gate.can("chat_modes") && gate.can("permission_levels") ? DEFAULT_PERMISSION_LEVEL : undefined;
   const choiceOnWire = choice ?? undefined;
+  // The daemon runs this conversation's automatic replies at the composer's selection, so it is told on load for the
+  // selected conversation and on each dropdown change. Switching `option.key` keeps `Conversation` mounted (so
+  // in-flight decisions and dropdown focus stay intact); each target syncs once on first live load and again whenever
+  // the composer changes. Marked as sent only after the RPC succeeds so a transient failure retries on the next change.
+  const composerKey = JSON.stringify([choiceOnWire ?? null, permissionOnWire ?? null, modeOnWire ?? null]);
+  const lastSentComposer = useRef<Record<string, string>>({});
+  const lastComposerKey = useRef<string | null>(null);
+  const lastTargetKey = useRef<string>(option.key);
+  useEffect(() => {
+    if (!live || modelCatalog.status !== "ok" || choiceBlocked !== null) return;
+    const targetSwitched = lastTargetKey.current !== option.key;
+    lastTargetKey.current = option.key;
+    const changed = lastComposerKey.current !== null && lastComposerKey.current !== composerKey;
+    lastComposerKey.current = composerKey;
+    const alreadySyncedTarget = lastSentComposer.current[option.key] !== undefined;
+    if (targetSwitched && !changed && alreadySyncedTarget) return;
+    if (lastSentComposer.current[option.key] === composerKey) return;
+    let cancelled = false;
+    surfaces.conversation
+      .setComposer?.(target, choiceOnWire, permissionOnWire, modeOnWire)
+      ?.then(() => {
+        if (!cancelled) lastSentComposer.current[option.key] = composerKey;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // The wire values are the ones `composerKey` holds, so the effect re-runs when they change.
+  }, [live, option.key, composerKey, modelCatalog.status, choiceBlocked]);
   // What the last reply ran in, from the daemon. A wake turn was not sent by the user, so it reports nothing (DPES-1105).
   const reportedMode = live && turn && turn.trigger !== "wake" ? (turn.mode ?? null) : null;
   const sentRecord = turn ? sentModes.current.get(turn.id) : undefined;

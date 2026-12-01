@@ -495,6 +495,11 @@ export interface ConversationSource {
     mode?: ModeSelection,
   ): Promise<SendReceipt>;
   /**
+   * Stores the composer selection this conversation's automatic replies run at. Derived: `conversations.set_composer`.
+   * Rejects for `fixture:` ids. Fixture adapters omit it.
+   */
+  setComposer?(target: ConversationTarget, selection?: ModelChoice, permission?: PermissionLevel, mode?: ModeSelection): Promise<void>;
+  /**
    * DPES-1105. Approves or rejects one proposed action through `actions.resolve`. `digest` is the proposal's
    * `digest` from the transcript. Fixture: simulated, nothing sent. The receipt's `proposal` is the state the
    * daemon confirmed; the caller reloads before showing a decided card.
@@ -1078,7 +1083,7 @@ export interface WakeRecord {
    * event, so its notice stays visible.
    */
   outcome: string | null;
-  /** `mode_off`, `limit_hourly`, `limit_daily`, `limit_tokens` or `agent_failing`; null unless skipped. */
+  /** `mode_off`, `limit_hourly`, `limit_daily`, `limit_tokens`, `agent_failing` or `agent_unavailable`; null unless skipped. */
   skipReason: string | null;
   turnId: string | null;
   anchorSequence: number;

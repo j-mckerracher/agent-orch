@@ -168,6 +168,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "storage.cleanup",
     "agents.pstack_install",
     "agents.login",
+    "conversations.set_composer",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

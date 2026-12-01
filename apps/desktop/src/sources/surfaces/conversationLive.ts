@@ -476,7 +476,7 @@ export function createLiveConversation(
   provenance: Provenance,
   keys: IdempotencyTracker,
   now: () => number,
-): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve">> & {
+): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve" | "setComposer">> & {
   transcript: ConversationSource["transcript"];
   send: (
     target: ConversationTarget,
@@ -702,6 +702,12 @@ export function createLiveConversation(
     },
 
     resolve: createLiveResolve(connection, provenance, keys),
+
+    /** Stores the composer selection this conversation's automatic replies run at. Fixture targets are refused. */
+    async setComposer(target, selection, permission, mode) {
+      refuseFixture(target);
+      await connection.api().conversationsSetComposer(toWireTarget(target), selection, permission, mode);
+    },
 
     async cancel(target, turnId) {
       refuseFixture(target);

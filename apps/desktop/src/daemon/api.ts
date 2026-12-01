@@ -869,6 +869,24 @@ export class DaemonApi {
   }
 
   /**
+   * Stores the composer selection this conversation's automatic replies run at. Sends only the choices the caller has;
+   * the daemon refuses `permission` and `mode` together.
+   */
+  async conversationsSetComposer(
+    target: ConversationWireTarget,
+    selection?: ConversationSelectionWire,
+    permission?: PermissionLevelWire,
+    mode?: ModeSelectionWire,
+  ): Promise<{ ok: boolean; scope: string }> {
+    return this.session.request("conversations.set_composer", {
+      target: realTarget(target),
+      ...(selection === undefined ? {} : { selection }),
+      ...(permission === undefined ? {} : { permission }),
+      ...(mode === undefined ? {} : { mode }),
+    });
+  }
+
+  /**
    * DPES-1105. Approves or rejects one proposed action. The daemon answers with the proposal as it now stands,
    * which may be `failed` with an `error_code` when the approved change could not be applied.
    */

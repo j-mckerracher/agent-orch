@@ -701,6 +701,7 @@ impl RpcHandler for DaemonApi {
             "conversations.steer" => self
                 .conversations_steer(params, context.negotiated(Capability::OrchestratorActions)),
             "conversations.clear" => self.conversations_clear(params),
+            "conversations.set_composer" => self.conversations_set_composer(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
             "review.request_changes" => self.review_request_changes(params),

@@ -1298,14 +1298,15 @@ impl ConversationService {
         )
     }
 
-    /// Starts a wake turn: the daemon's default model choice, and actions allowed. A session
-    /// route runs it at the chat's level in the conversation's live session, when this runtime
-    /// keeps a session for the selected agent. Any other wake runs one-shot at Restricted. A block
-    /// becomes pending proposals; the autonomy pass runs on its own only those that act on existing
-    /// work (retry, message, ask), because a wake turn has no user words to cite, and the rest wait
-    /// for the user (DPES-1108 phase 5). `turn_id` is stable per batch, so a second call returns
-    /// the stored turn (`created == false`). A turn already running in the conversation is an
-    /// error, never cancelled: a wake never takes a turn from the user.
+    /// Starts a wake turn at the conversation's composer selection (`wake_composer_selection`),
+    /// with actions allowed. A session route joins the conversation's live session when this
+    /// runtime keeps one for the selected agent; otherwise the turn runs one-shot. A turn that
+    /// reads agent text (`evidence`) runs one-shot at Restricted with the default agent. A block
+    /// becomes pending proposals; the autonomy pass runs on its own only those that act on
+    /// existing work (retry, message, ask), because a wake turn has no user words to cite, and
+    /// the rest wait for the user (DPES-1108 phase 5). `turn_id` is stable per batch, so a second
+    /// call returns the stored turn (`created == false`). A turn already running in the
+    /// conversation is an error, never cancelled: a wake never takes a turn from the user.
     pub(crate) fn start_wake(
         &self,
         target: &ConversationTarget,
@@ -1314,17 +1315,44 @@ impl ConversationService {
         evidence: Option<&Evidence>,
         route: WakeRoute,
     ) -> Result<BegunTurn, ConversationError> {
+        let (choice, mode) = self.wake_composer_selection(target).map_err(|_| {
+            ConversationError::InvalidInput("stored composer selection is unreadable")
+        })?;
+        self.start_wake_with(
+            target,
+            turn_id,
+            brief,
+            evidence,
+            route,
+            choice.as_ref(),
+            mode,
+        )
+    }
+
+    /// Starts a wake turn with an already-resolved and prepared `(choice, mode)` so a concurrent
+    /// dropdown change between `prepare` and launch cannot run a different selection.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_wake_with(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+        brief: &WakeBrief,
+        evidence: Option<&Evidence>,
+        route: WakeRoute,
+        choice: Option<&Choice>,
+        mode: ModeRequest,
+    ) -> Result<BegunTurn, ConversationError> {
         let text = brief.opening_text();
-        let (level, routed) = match route {
-            WakeRoute::OneShot => (PermissionLevel::Restricted, false),
-            WakeRoute::Session => self.wake_session_level(target),
+        let routed = match route {
+            WakeRoute::OneShot => false,
+            WakeRoute::Session => self.runtime.session_available(choice),
         };
         self.start_as(
             target,
             turn_id,
             &text,
-            None,
-            ModeRequest::Legacy(level),
+            choice,
+            mode,
             true,
             Some(brief),
             evidence,
@@ -1332,43 +1360,93 @@ impl ConversationService {
         )
     }
 
-    /// The level a session wake runs at, and whether it joins the session. The chat's session runs
-    /// at the chat's level, so a wake joins it at Auto when the chat is on Auto. Any other chat
-    /// level, or an Auto this agent cannot resolve, gives Restricted. Without a session for the
-    /// selected agent the wake is not routed: it runs one-shot at Restricted.
-    fn wake_session_level(&self, target: &ConversationTarget) -> (PermissionLevel, bool) {
-        if !self.runtime.session_available(None) {
-            return (PermissionLevel::Restricted, false);
+    /// The agent, model and effort, and the mode, a wake of `target` runs at: the conversation's
+    /// stored composer selection. Only when no row is stored (`Ok(None)`) does it fall back to the
+    /// level of the newest user message, then Restricted. A store read or decode failure returns
+    /// `Err` rather than silently falling back to a potentially higher historical level.
+    pub(crate) fn wake_composer_selection(
+        &self,
+        target: &ConversationTarget,
+    ) -> Result<(Option<Choice>, ModeRequest), String> {
+        let store = &self.shared.store;
+        match store.composer_selection(target) {
+            Ok(Some(row)) => {
+                let choice = row
+                    .selection_json
+                    .as_deref()
+                    .map(serde_json::from_str::<Choice>)
+                    .transpose()
+                    .map_err(|_| "stored composer agent selection could not be read".to_owned())?;
+                let mode = decode_mode_request(&row.mode_json)
+                    .ok_or_else(|| "stored composer mode could not be read".to_owned())?;
+                return Ok((choice, mode));
+            }
+            Ok(None) => {}
+            Err(_) => {
+                return Err("stored composer selection could not be read from the store".to_owned());
+            }
         }
-        let auto = self.chat_level(target) == Some(PermissionLevel::Auto)
-            && matches!(
-                self.runtime
-                    .permission(None, &ModeRequest::Legacy(PermissionLevel::Auto)),
-                Ok(Some(_))
-            );
-        let level = if auto {
-            PermissionLevel::Auto
-        } else {
-            PermissionLevel::Restricted
-        };
-        (level, true)
+        let level = store
+            .conversation_history_by_trigger(target, TurnTrigger::User, 1)
+            .ok()
+            .and_then(|entries| {
+                let turn_id = entries
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.kind == "user_message")?
+                    .turn_id
+                    .clone();
+                store.conversation_turn(&turn_id).ok()??.permission_level
+            });
+        Ok((
+            None,
+            ModeRequest::Legacy(level.unwrap_or(PermissionLevel::Restricted)),
+        ))
     }
 
-    /// The level of the chat's newest user message, or `None` when that turn recorded none.
-    /// Shortcut: a scout-report relay is a user turn too, so after a relay an Auto chat reads as
-    /// Restricted until the next message. Skip the report-reading turns here if that matters.
-    fn chat_level(&self, target: &ConversationTarget) -> Option<PermissionLevel> {
-        let store = &self.shared.store;
-        let entries = store
-            .conversation_history_by_trigger(target, TurnTrigger::User, 1)
-            .ok()?;
-        let turn_id = entries
-            .iter()
-            .rev()
-            .find(|entry| entry.kind == "user_message")?
-            .turn_id
-            .clone();
-        store.conversation_turn(&turn_id).ok()??.permission_level
+    /// Stores the composer selection of `target`: the agent, model and effort (`None` for the
+    /// default agent) and the mode a wake of the conversation runs at.
+    pub(crate) fn set_composer(
+        &self,
+        target: &ConversationTarget,
+        choice: Option<&Choice>,
+        mode: &ModeRequest,
+    ) -> Result<(), ConversationError> {
+        let selection_json = choice
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| ConversationError::InvalidInput("selection"))?;
+        let mode_json = encode_mode_request(mode)?;
+        self.shared
+            .store
+            .set_composer_selection(target, selection_json.as_deref(), &mode_json)?;
+        Ok(())
+    }
+
+    /// Why the prepared `(choice, mode)` cannot run a wake turn, or `None` when it can.
+    pub(crate) fn selection_unavailable(
+        &self,
+        choice: Option<&Choice>,
+        mode: &ModeRequest,
+    ) -> Option<String> {
+        const MISSING: &str = "the selected agent is not available. Install or sign in to it, or \
+            choose another agent for this conversation.";
+        if self.runtime.identity(choice).name == UNAVAILABLE_RUNTIME_NAME {
+            return Some(MISSING.to_owned());
+        }
+        match self.runtime.permission(choice, mode) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(MISSING.to_owned()),
+            Err(failure) => Some(format!(
+                "the selected agent cannot run this turn ({})",
+                failure.code()
+            )),
+        }
+    }
+
+    /// The runtime name that would answer a turn for `choice`.
+    pub(crate) fn runtime_name(&self, choice: Option<&Choice>) -> String {
+        self.runtime.identity(choice).name
     }
 
     /// Starts the turn of a user's relay of a scout report (DPES-1105 phase 4a): Restricted
@@ -1403,10 +1481,10 @@ impl ConversationService {
         )
     }
 
-    /// The one start path. A `wake` brief makes the turn a wake turn and forces the level to
-    /// Restricted, unless `routed` puts it in a session at the level the caller passed. Evidence
-    /// (a delimited block of agent text) forces Restricted and drops the caller's model choice, so
-    /// a turn that read agent text always runs at the least authority.
+    /// The one start path. A `wake` brief makes the turn a wake turn and keeps the caller's
+    /// composer selection and mode. A user relay of agent text (`evidence.is_some() && wake.is_none()`)
+    /// forces Restricted and drops the caller's model choice; any turn with evidence runs one-shot
+    /// outside the conversation's live session.
     #[allow(clippy::too_many_arguments)]
     fn start_as(
         &self,
@@ -1420,15 +1498,17 @@ impl ConversationService {
         evidence: Option<&Evidence>,
         routed: bool,
     ) -> Result<BegunTurn, ConversationError> {
-        // Agent text is read at Restricted only. A wake runs at Restricted unless the pipeline
-        // routed it into a session, which keeps the level the caller passed.
+        // A user relay of agent text runs at Restricted with the default agent. A wake turn always
+        // runs at the conversation's composer selection and mode, even when its input includes
+        // agent text, though evidence still keeps the turn one-shot rather than in a live session.
         let routed = routed && evidence.is_none();
-        let mode = if evidence.is_some() || (wake.is_some() && !routed) {
+        let force_restricted = evidence.is_some() && wake.is_none();
+        let mode = if force_restricted {
             ModeRequest::Legacy(PermissionLevel::Restricted)
         } else {
             mode
         };
-        let choice = if evidence.is_some() { None } else { choice };
+        let choice = if force_restricted { None } else { choice };
         let trigger = wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake);
         // A project coordinator acts like any orchestrator conversation (DPES-1108 phase 7); its
         // block is held to its own project when the turn completes.
@@ -1863,12 +1943,6 @@ impl ConversationService {
             mode,
             queued.actions,
         );
-    }
-
-    /// The identity the default agent reports, which wake turns record. It is `unavailable`
-    /// until `prepare` has settled the default.
-    pub(crate) fn default_identity(&self) -> RuntimeIdentity {
-        self.runtime.identity(None)
     }
 }
 

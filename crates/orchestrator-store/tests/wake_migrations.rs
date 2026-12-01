@@ -177,3 +177,118 @@ fn migrations_0040_and_0041_apply_on_a_copy_of_the_0039_schema() {
     let turn = store.conversation_turn("t1").unwrap().unwrap();
     assert_eq!(turn.trigger, TurnTrigger::User);
 }
+
+#[test]
+fn migration_0115_rebuilds_wake_records_preserving_rows_indexes_and_triggers() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy_dir = directory.path().join("legacy-migrations-0114");
+    fs::create_dir(&legacy_dir).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for entry in fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap().path();
+        let version: u32 = entry
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('_')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        if version <= 114 {
+            fs::copy(&entry, legacy_dir.join(entry.file_name().unwrap())).unwrap();
+        }
+    }
+    let path = directory.path().join("store.sqlite");
+    let dump_sql = "SELECT json_array(rowid, id, scope, event_kind, subject, dedupe_key, notice, \
+        needs_model, state, outcome, skip_reason, batch_id, turn_id, attempts, anchor_sequence, \
+        notify_reply, seen, task_id) FROM wake_records ORDER BY rowid";
+    let before = runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        Migrator::new(legacy_dir.as_path())
+            .await
+            .unwrap()
+            .run(&mut connection)
+            .await
+            .unwrap();
+        for sql in [
+            "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, \
+             needs_model, state, task_id) VALUES \
+             ('w-pend', 'conversation:global', 'work_check', 'work', 'k-pend', 'Pending check', 1, 'pending', 'task-1')",
+            "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, \
+             needs_model, state, batch_id, turn_id, attempts, task_id) VALUES \
+             ('w-run', 'conversation:global', 'task_failed', 't2', 'k-run', 'Running check', 1, 'running', 'b-1', 'turn-1', 1, 'task-2')",
+            "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, \
+             needs_model, state, outcome, task_id) VALUES \
+             ('w-done', 'conversation:global', 'work_check', 'work', 'k-done', 'Done check', 1, 'handled', 'replied', NULL)",
+            "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, \
+             needs_model, state, skip_reason, task_id) VALUES \
+             ('w-skip', 'conversation:global', 'work_check', 'work', 'k-skip', 'Skipped check', 1, 'skipped', 'mode_off', 'task-3')",
+        ] {
+            sqlx::query(sql).execute(&mut connection).await.unwrap();
+        }
+        sqlx::query_scalar::<_, String>(dump_sql)
+            .fetch_all(&mut connection)
+            .await
+            .unwrap()
+    });
+
+    let _store = SqliteStore::new(&path).unwrap();
+    assert_eq!(scalars(&path, dump_sql), before);
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'wake_records' \
+             AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name"
+        ),
+        vec![
+            "wake_records_by_batch",
+            "wake_records_by_scope",
+            "wake_records_by_state",
+        ]
+    );
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'wake_records' \
+             ORDER BY name"
+        ),
+        vec![
+            "wake_records_fixed_fields",
+            "wake_records_gated_delete",
+            "wake_records_notice_fixed",
+            "wake_records_state_transitions",
+        ]
+    );
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, \
+             needs_model, state, skip_reason) VALUES \
+             ('w-unavail', 'conversation:global', 'work_check', 'work', 'k-unavail', 'Unavailable', 1, 'skipped', 'agent_unavailable')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        let invalid = sqlx::query(
+            "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, \
+             needs_model, state, skip_reason) VALUES \
+             ('w-bad', 'conversation:global', 'work_check', 'work', 'k-bad', 'Bad', 1, 'skipped', 'bogus_reason')",
+        )
+        .execute(&mut connection)
+        .await;
+        assert!(invalid.is_err());
+    });
+}
