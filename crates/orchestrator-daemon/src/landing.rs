@@ -490,6 +490,7 @@ impl DaemonApi {
     ) -> Result<PullRequestChange, GitHubError> {
         let seen = seen_of(task, number, view);
         let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        let previous = self.store.pull_request(&task.task_id).ok().flatten();
         let change = self
             .store
             .observe_pull_request(&seen, now)
@@ -504,6 +505,9 @@ impl DaemonApi {
             PullRequestChange::Created | PullRequestChange::Changed
         ) {
             self.supersede_stale_merges(&task.task_id, number, view);
+        }
+        if let Some(previous) = previous.filter(|row| row.adopted) {
+            self.follow_adopted_pull_request(&previous);
         }
         Ok(change)
     }

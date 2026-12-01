@@ -39,7 +39,8 @@ const MAX_NUMBER: u64 = 999_999;
 const MAX_REFUSAL_CHARS: usize = 64;
 const MAX_POLL_FAILURES: i64 = 1_000_000;
 
-const PULL_REQUEST_COLUMNS: &str = "task_id, project_id, number, branch, base_branch, state, \
+pub(crate) const PULL_REQUEST_COLUMNS: &str =
+    "task_id, project_id, number, branch, base_branch, state, \
      head_sha, mergeable, required_total, required_passed, required_failed, required_unknown, \
      checks_json, title, merged_at, closed_at, observed_ms, changed_ms, poll_failures, adopted";
 
@@ -970,7 +971,7 @@ pub(crate) fn small(row: &SqliteRow, column: &str) -> Result<u32, StoreError> {
     u32::try_from(value).map_err(|_| corrupt(format!("{column} is out of range")))
 }
 
-fn pull_request_from_row(row: &SqliteRow) -> Result<PullRequestRow, StoreError> {
+pub(crate) fn pull_request_from_row(row: &SqliteRow) -> Result<PullRequestRow, StoreError> {
     let state: String = row.try_get("state")?;
     let state = PrState::parse(&state)
         .ok_or_else(|| corrupt("a stored pull request state is unknown".to_owned()))?;

@@ -9,16 +9,27 @@
 //! pull request is not on the host yet is checked again, and refused once it has waited
 //! [`PENDING_CLAIM_MS`].
 //!
+//! The adopted pull request then ends the worker's wait when it settles. A merge ends the wait in
+//! success, and its branch is deleted once its head is still the merged one. A close ends the wait in
+//! failure, and a question asks the user whether to keep the work, retry it or discard it. A head
+//! that does not build on the one MCAO last saw raises a question, and the worker does not resume
+//! until it is answered.
+//!
 //! The check reads the host and writes only the store. Nothing is pushed, opened, merged or closed.
 
 use std::path::Path;
 
 use orchestrator_core::landing::PrState;
-use orchestrator_git::branch_push;
+use orchestrator_core::question::QuestionOption;
+use orchestrator_core::task::TaskState;
+use orchestrator_git::branch_push::{self, delete_merged_branch, is_ancestor};
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::Repository;
-use orchestrator_store::{MessageAuthor, PullRequestClaim, Store};
+use orchestrator_store::{
+    DecisionQuestion, MessageAuthor, PullRequestClaim, PullRequestRow, Store,
+};
 
+use super::idempotency;
 use super::landing::{lock, seen_of, trim, Watched};
 use super::landing_api::is_own_upstream;
 use super::pr_create::head_branch_ok;
@@ -32,6 +43,8 @@ const MAX_CLAIMS_PER_PASS: i64 = 5;
 const RETRY_MS: u64 = 30_000;
 /// How long a claim waits for its pull request to appear on the host before it is refused.
 const PENDING_CLAIM_MS: i64 = 10 * 60 * 1000;
+/// Adopted pull requests whose outcome is ended in one pass.
+const MAX_OUTCOMES_PER_PASS: i64 = 10;
 
 /// What one check of a claim found.
 enum Check {
@@ -47,6 +60,7 @@ impl DaemonApi {
     /// One pass of claim adoption on the landing thread: checks the claims that are due, at most
     /// [`MAX_CLAIMS_PER_PASS`] of them. A rate limit pauses the landing poller, as every GitHub caller's does.
     pub(super) fn adopt_pull_requests(&self, now_ms: u64) {
+        self.end_waiting_pull_requests();
         let claims = match self.store.claims_to_check(MAX_CLAIMS_PER_PASS) {
             Ok(claims) => claims,
             Err(_) => {
@@ -163,6 +177,240 @@ impl DaemonApi {
             &[("task", &claim.task_id), ("number", &number.to_string())],
         );
         Ok(Check::Adopted)
+    }
+
+    /// Follows an adopted pull request after a read of it, against the row the read replaced: a head
+    /// that does not build on the last one raises a question, and a settled pull request ends the wait.
+    pub(super) fn follow_adopted_pull_request(&self, previous: &PullRequestRow) {
+        let Ok(Some(current)) = self.store.pull_request(&previous.task_id) else {
+            return;
+        };
+        if current.state != PrState::Open {
+            self.end_adopted_pull_request(&current);
+        } else if current.head_sha != previous.head_sha {
+            self.rewritten_pull_request(
+                &current.task_id,
+                current.number,
+                &previous.head_sha,
+                &current.head_sha,
+                &current.project_id,
+            );
+        }
+    }
+
+    /// Ends the adopted pull requests whose outcome was read while their task waited for a question.
+    /// Their wait is still open, and the question never let the outcome end it.
+    pub(super) fn end_waiting_pull_requests(&self) {
+        let Ok(rows) = self
+            .store
+            .pull_requests_awaiting_outcome(MAX_OUTCOMES_PER_PASS)
+        else {
+            self.config
+                .diagnostics
+                .warn(LOG, "outcomes_read_failed", &[]);
+            return;
+        };
+        for row in rows {
+            self.end_adopted_pull_request(&row);
+        }
+    }
+
+    /// Acts on the outcome of an adopted pull request. A task that runs again is left to its park: a
+    /// merge that lands while its worker runs is recorded as `pr_merged_by_worker`, and the wait ends
+    /// once the worker parks. A merge ends the wait in success; a close ends it in failure.
+    pub(super) fn end_adopted_pull_request(&self, row: &PullRequestRow) {
+        if row.state == PrState::Open {
+            return;
+        }
+        let running = self
+            .store
+            .get(&row.task_id)
+            .is_ok_and(|task| task.state == TaskState::Running);
+        if running {
+            if row.state == PrState::Merged {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "pr_merged_by_worker",
+                    &[("task", &row.task_id), ("number", &row.number.to_string())],
+                );
+            }
+            return;
+        }
+        match row.state {
+            PrState::Merged => self.merged_pull_request(row),
+            PrState::Closed => self.closed_pull_request(&row.task_id, row.number),
+            PrState::Open => {}
+        }
+    }
+
+    /// Ends a waiting task in success, returns its workspaces to the pool, and deletes the worker's
+    /// branch when it still points at the merged head. Nothing is done unless the wait ends.
+    fn merged_pull_request(&self, row: &PullRequestRow) {
+        match self.store.merge_pull_request_wait(&row.task_id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "pull_request_merge_not_recorded",
+                    &[("task", &row.task_id)],
+                );
+                return;
+            }
+        }
+        self.config.diagnostics.info(
+            LOG,
+            "pull_request_merged",
+            &[("task", &row.task_id), ("number", &row.number.to_string())],
+        );
+        match self.store.workspaces_for_task(&row.task_id) {
+            Ok(workspaces) => {
+                if let Some(executor) = &self.executor {
+                    executor.release_workspaces(&workspaces);
+                }
+            }
+            Err(_) => self.config.diagnostics.warn(
+                LOG,
+                "workspaces_unread_after_merge",
+                &[("task", &row.task_id)],
+            ),
+        }
+        match delete_merged_branch(Path::new(&row.project_id), &row.branch, &row.head_sha) {
+            Ok(true) => self.config.diagnostics.info(
+                LOG,
+                "merged_branch_deleted",
+                &[("task", &row.task_id)],
+            ),
+            Ok(false) => {}
+            Err(error) => self.config.diagnostics.warn(
+                LOG,
+                "merged_branch_not_deleted",
+                &[("task", &row.task_id), ("error", &error.to_string())],
+            ),
+        }
+    }
+
+    /// Ends a waiting task in failure, with the reason the pull request was closed, and asks the user
+    /// what to do with the work. The question's key and id are fixed by the pull request, so a second
+    /// read raises nothing.
+    fn closed_pull_request(&self, task_id: &str, number: u64) {
+        let reason = format!("PR #{number} was closed without merging");
+        match self.store.close_pull_request_wait(task_id, &reason) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "pull_request_close_not_recorded",
+                    &[("task", task_id)],
+                );
+                return;
+            }
+        }
+        self.config.diagnostics.info(
+            LOG,
+            "pull_request_closed",
+            &[("task", task_id), ("number", &number.to_string())],
+        );
+        let question = format!(
+            "PR #{number} was closed without merging, so the task failed and its worktree is kept. \
+             Keep the work, retry the task (its worker opens a new pull request), or discard it?"
+        );
+        let options: Vec<QuestionOption> = ["Keep", "Retry", "Discard"]
+            .into_iter()
+            .map(|label| QuestionOption::from(label.to_owned()))
+            .collect();
+        let id = idempotency::stable_id("pr-closed", &format!("{task_id}:{number}"));
+        if self
+            .ask_inner(
+                &id,
+                Some(task_id),
+                None,
+                None,
+                &question,
+                &options,
+                None,
+                Some("pr-closed"),
+            )
+            .is_err()
+        {
+            self.config.diagnostics.warn(
+                LOG,
+                "pull_request_question_not_raised",
+                &[("task", task_id)],
+            );
+        }
+    }
+
+    /// Raises the question for a head that does not build on the one MCAO last saw. The pull request
+    /// stays watched, and the question holds the worker's next resume until it is answered.
+    pub(super) fn rewritten_pull_request(
+        &self,
+        task_id: &str,
+        number: u64,
+        previous: &str,
+        head: &str,
+        project_id: &str,
+    ) {
+        if matches!(is_ancestor(Path::new(project_id), previous, head), Ok(true)) {
+            return;
+        }
+        self.config.diagnostics.warn(
+            LOG,
+            "pull_request_rewritten",
+            &[("task", task_id), ("number", &number.to_string())],
+        );
+        let question = format!(
+            "The head of PR #{number} moved to a commit that does not build on {}, the one MCAO last \
+             saw. The branch was rewritten or replaced. MCAO keeps watching the pull request, and the \
+             worker does not resume until you answer.",
+            &previous[..previous.len().min(12)]
+        );
+        let options = vec![QuestionOption::from("Keep watching".to_owned())];
+        let id = idempotency::stable_id("pr-rewritten", &format!("{task_id}:{head}"));
+        if self
+            .ask_inner(
+                &id,
+                Some(task_id),
+                None,
+                None,
+                &question,
+                &options,
+                None,
+                Some("pr-rewritten"),
+            )
+            .is_err()
+        {
+            self.config.diagnostics.warn(
+                LOG,
+                "pull_request_question_not_raised",
+                &[("task", task_id)],
+            );
+        }
+    }
+
+    /// Acts on the answer to a pull request question. `Retry` retries a task whose pull request closed,
+    /// and `Discard` discards its work. `Keep` and `Keep watching` change nothing. A refused action is
+    /// logged, and the answer stands.
+    pub(super) fn pull_request_answered(&self, question: &DecisionQuestion, answer: &str) {
+        if question.key.as_deref() != Some("pr-closed") {
+            return;
+        }
+        let Some(task_id) = question.task_id.as_deref() else {
+            return;
+        };
+        let outcome = match answer.trim() {
+            "Retry" => self.retry_task_inner(task_id).map(|_| ()),
+            "Discard" => self.discard_task_locked(task_id).map(|_| ()),
+            _ => return,
+        };
+        if outcome.is_err() {
+            self.config.diagnostics.warn(
+                LOG,
+                "pull_request_answer_not_applied",
+                &[("task", task_id)],
+            );
+        }
     }
 
     /// Refuses a claim and tells its worker why, in one orchestrator message. The message's key is

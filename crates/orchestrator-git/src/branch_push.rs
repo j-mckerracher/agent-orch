@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::git::git;
+use crate::git::{git, slot_git_command};
 use crate::process::{run_bounded, RunError};
 use crate::{Error, Repository};
 
@@ -155,6 +155,49 @@ fn rewrite_prefixes(repository: &Repository) -> Result<Vec<String>, Error> {
 /// The commit the work tree at `worktree` has checked out.
 pub fn head_commit(worktree: &Path) -> Result<String, Error> {
     git("read_head", worktree, ["rev-parse", "--verify", "HEAD"])
+}
+
+/// Whether `ancestor` is `descendant` itself or one of its ancestors, in the repository at
+/// `repository`. An unknown commit is an error: the caller cannot tell, and treats that as no
+/// descent.
+pub fn is_ancestor(repository: &Path, ancestor: &str, descendant: &str) -> Result<bool, Error> {
+    let status = slot_git_command(repository)
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .status()
+        .map_err(Error::Io)?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::Git {
+            step: "is_ancestor",
+            status,
+            stderr: String::new(),
+        }),
+    }
+}
+
+/// Deletes `branch` from the repository at `repository`, but only while its tip is `expected`: the
+/// head of a pull request that merged. A branch that has moved on is kept, and so is one a work tree
+/// still has checked out, since `git branch -D` refuses that. A branch that does not exist is nothing
+/// to delete. Returns whether it deleted the branch.
+pub fn delete_merged_branch(
+    repository: &Path,
+    branch: &str,
+    expected: &str,
+) -> Result<bool, Error> {
+    let reference = format!("refs/heads/{branch}");
+    let Ok(tip) = git(
+        "read_branch",
+        repository,
+        ["rev-parse", "--verify", "--quiet", reference.as_str()],
+    ) else {
+        return Ok(false);
+    };
+    if tip != expected {
+        return Ok(false);
+    }
+    git("delete_branch", repository, ["branch", "-D", "--", branch])?;
+    Ok(true)
 }
 
 /// Pushes `branch` to `remote` at `sha`, create-only, then reads the remote back. The lease refuses a

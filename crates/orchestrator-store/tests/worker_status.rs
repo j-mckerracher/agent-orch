@@ -1246,3 +1246,88 @@ fn a_refused_claim_moves_once_and_is_not_offered_again() {
         .unwrap());
     assert!(store.claims_to_check(10).unwrap().is_empty());
 }
+
+fn adopted_pull_request(store: &SqliteStore, id: &str, number: u64) {
+    let claim = PullRequestClaim {
+        task_id: id.into(),
+        attempt_id: format!("{id}-a1"),
+        url: format!("https://github.com/acme/widgets/pull/{number}"),
+        head_branch: "feat/x".into(),
+        created_ms: 1_000,
+    };
+    store
+        .enter_waiting(
+            id,
+            &format!("{id}-a1"),
+            &format!("{id}-s1"),
+            WaitReason::PullRequest,
+            &[],
+        )
+        .unwrap();
+    store
+        .adopt_pull_request_claim(&claim, &observed(number, "feat/x", PrState::Open), 2_000)
+        .unwrap();
+}
+
+#[test]
+fn a_merged_pull_request_ends_a_pull_request_wait_and_only_that() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 1_000)
+        .unwrap();
+    adopted_pull_request(&store, "t1", 7);
+    assert!(store.pull_requests_awaiting_outcome(10).unwrap().is_empty());
+    store
+        .observe_pull_request(&observed(7, "feat/x", PrState::Merged), 3_000)
+        .unwrap();
+    assert_eq!(store.pull_requests_awaiting_outcome(10).unwrap().len(), 1);
+
+    assert!(store.merge_pull_request_wait("t1").unwrap());
+    let task = store.get("t1").unwrap();
+    assert_eq!(task.state, TaskState::Succeeded);
+    assert_eq!(task.attempts[0].state, AttemptState::Succeeded);
+    assert_eq!(task.events.last(), Some(&AuditEvent::PullRequestMerged));
+    assert!(store.pull_requests_awaiting_outcome(10).unwrap().is_empty());
+    assert!(!store.merge_pull_request_wait("t1").unwrap());
+
+    run_task(&store, "t2");
+    wait_for_decision(&store, "t2");
+    assert!(!store.merge_pull_request_wait("t2").unwrap());
+    assert_eq!(store.get("t2").unwrap().state, TaskState::Waiting);
+}
+
+#[test]
+fn a_closed_pull_request_fails_a_pull_request_wait_with_its_reason_and_only_that() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 1_000)
+        .unwrap();
+    adopted_pull_request(&store, "t1", 7);
+    store
+        .observe_pull_request(&observed(7, "feat/x", PrState::Closed), 3_000)
+        .unwrap();
+
+    assert!(store
+        .close_pull_request_wait("t1", "PR #7 was closed without merging")
+        .unwrap());
+    let task = store.get("t1").unwrap();
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(
+        task.attempts[0].failure_reason.as_deref(),
+        Some("PR #7 was closed without merging")
+    );
+    assert!(!store
+        .close_pull_request_wait("t1", "PR #7 was closed without merging")
+        .unwrap());
+
+    run_task(&store, "t2");
+    wait_for_decision(&store, "t2");
+    assert!(!store
+        .close_pull_request_wait("t2", "PR #8 was closed without merging")
+        .unwrap());
+    assert_eq!(store.get("t2").unwrap().state, TaskState::Waiting);
+}

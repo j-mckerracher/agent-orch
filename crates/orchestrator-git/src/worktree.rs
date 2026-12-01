@@ -16,6 +16,7 @@ use crate::treehouse::{Released, Treehouse, MAX_TREES};
 /// failure the slot is returned to the pool when treehouse allows it. Creation and release never
 /// delete a worktree, branch, or file; only the explicit removals in [`crate::maintenance`] and
 /// [`Treehouse::destroy`] do, for idle slots and git-ignored dependency folders.
+/// A merged pull request's branch is deleted by [`crate::branch_push::delete_merged_branch`], not here.
 #[derive(Debug)]
 pub struct TaskWorktree {
     path: PathBuf,

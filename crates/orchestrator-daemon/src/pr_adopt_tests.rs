@@ -3,7 +3,9 @@
 //! and an `origin` remote, so the worktree's HEAD and the endpoint are the ones the checks read.
 
 use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget};
+use orchestrator_core::landing::PrState;
 use orchestrator_core::permission::PermissionLevel;
+use orchestrator_core::task::TaskState;
 use orchestrator_core::task::{Attempt, Session, SessionState, WaitReason};
 use orchestrator_core::worker_status::PullRequestReport;
 use orchestrator_git::github::PullRequestView;
@@ -93,7 +95,7 @@ fn waiting_task(api: &DaemonApi, project: &str, id: &str, branch: &str, url: &st
         verification: VerificationPolicy::None,
         delivery: DeliveryPolicy::PullRequest,
         autonomy: AutonomyPolicy::ApprovalRequired,
-        max_retries: 0,
+        max_retries: 1,
         max_repairs: 0,
         model_selection: None,
         permission: PermissionLevel::Restricted,
@@ -354,4 +356,215 @@ fn a_branch_the_task_did_not_name_is_never_adopted() {
     assert!(l.api.store.pull_request(&task).unwrap().is_none());
     assert!(reply_texts(&l, &task).is_empty());
     assert_eq!(l.api.store.claims_to_check(10).unwrap().len(), 1);
+}
+
+/// Moves the stored pull request to `state` at `head`, as the forge would report it.
+fn settle(l: &Landing, head: &str, state: PrState) {
+    let (merged_at, closed_at) = match state {
+        PrState::Merged => (Some("2026-11-30T10:00:00Z".to_owned()), None),
+        PrState::Closed => (None, Some("2026-11-30T10:00:00Z".to_owned())),
+        PrState::Open => (None, None),
+    };
+    l.github.set_pull_request(
+        &l.repo,
+        PullRequestView {
+            head_sha: head.to_owned(),
+            state,
+            merged_at,
+            closed_at,
+            ..view(NUMBER, WORKER_BRANCH)
+        },
+    );
+}
+
+/// Adopts the worker's open pull request at `head`, as the first landing pass does.
+fn adopted_at(l: &Landing, head: &str) {
+    settle(l, head, PrState::Open);
+    l.api.adopt_pull_requests(now());
+}
+
+fn branch_exists(project: &str, branch: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{branch}"))
+        .current_dir(project)
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn question_with_key(l: &Landing, key: &str) -> Option<orchestrator_store::DecisionQuestion> {
+    l.api
+        .store
+        .open_questions()
+        .unwrap()
+        .into_iter()
+        .find(|question| question.key.as_deref() == Some(key))
+}
+
+#[test]
+fn a_merged_pull_request_ends_the_wait_in_success_and_deletes_its_branch() {
+    let (l, head, task) = harness();
+    git(&l.project, &["branch", WORKER_BRANCH, &head]);
+    adopted_at(&l, &head);
+
+    settle(&l, &head, PrState::Merged);
+    l.tick(now());
+
+    assert_eq!(l.api.store.get(&task).unwrap().state, TaskState::Succeeded);
+    assert!(!branch_exists(&l.project, WORKER_BRANCH));
+}
+
+#[test]
+fn a_branch_that_moved_on_after_the_merge_is_kept() {
+    let (l, head, task) = harness();
+    git(&l.project, &["branch", WORKER_BRANCH, &head]);
+    adopted_at(&l, &head);
+    git(
+        &l.project,
+        &[
+            "-c",
+            "user.name=MCAO Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "later",
+        ],
+    );
+    let later = git(&l.project, &["rev-parse", "HEAD"]);
+    git(&l.project, &["branch", "-f", WORKER_BRANCH, &later]);
+
+    settle(&l, &head, PrState::Merged);
+    l.tick(now());
+
+    assert_eq!(l.api.store.get(&task).unwrap().state, TaskState::Succeeded);
+    assert!(branch_exists(&l.project, WORKER_BRANCH));
+}
+
+#[test]
+fn a_closed_pull_request_fails_the_wait_and_asks_what_to_do_with_the_work() {
+    let (l, head, task) = harness();
+    adopted_at(&l, &head);
+
+    settle(&l, &head, PrState::Closed);
+    l.tick(now());
+
+    let failed = l.api.store.get(&task).unwrap();
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(
+        failed.attempts[0].failure_reason.as_deref(),
+        Some("PR #7 was closed without merging")
+    );
+    let question = question_with_key(&l, "pr-closed").expect("the pr-closed question");
+    assert_eq!(question.task_id.as_deref(), Some(task.as_str()));
+    let labels: Vec<&str> = question
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Keep", "Retry", "Discard"]);
+}
+
+#[test]
+fn answering_retry_to_a_closed_pull_request_queues_its_task_again() {
+    let (l, head, task) = harness();
+    adopted_at(&l, &head);
+    settle(&l, &head, PrState::Closed);
+    l.tick(now());
+    let question = question_with_key(&l, "pr-closed").unwrap();
+
+    l.api
+        .dispatch(
+            "decisions.answer",
+            json!({
+                "question_id": question.id,
+                "answer": "Retry",
+                "idempotency_key": "pr-closed-retry"
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(l.api.store.get(&task).unwrap().state, TaskState::Queued);
+}
+
+#[test]
+fn answering_discard_to_a_closed_pull_request_discards_its_work() {
+    let (l, head, task) = harness();
+    adopted_at(&l, &head);
+    settle(&l, &head, PrState::Closed);
+    l.tick(now());
+    let question = question_with_key(&l, "pr-closed").unwrap();
+
+    l.api
+        .dispatch(
+            "decisions.answer",
+            json!({
+                "question_id": question.id,
+                "answer": "Discard",
+                "idempotency_key": "pr-closed-discard"
+            }),
+        )
+        .unwrap();
+
+    assert!(l.api.store.task_discarded(&task).unwrap());
+}
+
+#[test]
+fn a_head_that_does_not_build_on_the_adopted_one_raises_a_question() {
+    let (l, head, task) = harness();
+    adopted_at(&l, &head);
+
+    settle(&l, OTHER, PrState::Open);
+    l.tick(now());
+
+    let question = question_with_key(&l, "pr-rewritten").expect("the pr-rewritten question");
+    assert_eq!(question.task_id.as_deref(), Some(task.as_str()));
+    assert_eq!(
+        l.api.store.pull_request(&task).unwrap().unwrap().head_sha,
+        OTHER
+    );
+}
+
+#[test]
+fn a_head_that_builds_on_the_adopted_one_raises_nothing() {
+    let (l, head, _task) = harness();
+    adopted_at(&l, &head);
+    git(
+        &l.project,
+        &[
+            "-c",
+            "user.name=MCAO Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "follow-up",
+        ],
+    );
+    let follow_up = git(&l.project, &["rev-parse", "HEAD"]);
+
+    settle(&l, &follow_up, PrState::Open);
+    l.tick(now());
+
+    assert!(question_with_key(&l, "pr-rewritten").is_none());
+}
+
+#[test]
+fn a_cancelled_wait_stays_cancelled_when_its_pull_request_merges() {
+    let (l, head, task) = harness();
+    adopted_at(&l, &head);
+    l.api
+        .store
+        .transition(&task, TaskEvent::CancelRequested)
+        .unwrap();
+
+    settle(&l, &head, PrState::Merged);
+    l.tick(now());
+
+    assert_eq!(l.api.store.get(&task).unwrap().state, TaskState::Cancelled);
 }

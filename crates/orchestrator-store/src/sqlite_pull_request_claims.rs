@@ -9,13 +9,16 @@
 //! repeats that test inside its transaction, so a task that started waiting for a question in
 //! the meantime adopts nothing.
 
-use orchestrator_core::task::{AttemptState, TaskState};
+use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
 use orchestrator_core::worker_status::PullRequestReport;
 use sqlx::sqlite::SqliteRow;
-use sqlx::Row;
+use sqlx::{Row, Sqlite, Transaction};
 
-use crate::sqlite_ops::{encode, validate_task_id};
-use crate::sqlite_pull_requests::PullRequestChange;
+use crate::sqlite_ops::{apply_task_event_in, encode, validate_task_id};
+use crate::sqlite_pull_requests::{
+    pull_request_from_row, PullRequestChange, PullRequestRow, PULL_REQUEST_COLUMNS,
+};
+use crate::sqlite_worker_status::{set_attempt_state, waiting_attempt};
 use crate::{PullRequestSeen, SqliteStore, StoreError};
 
 /// The wait a task is parked for, as its event journal records it: the last wait is the pull
@@ -215,4 +218,97 @@ fn claim_from_row(row: &SqliteRow) -> Result<PullRequestClaim, StoreError> {
         head_branch: row.try_get("head_branch")?,
         created_ms: row.try_get("created_ms")?,
     })
+}
+
+/// Whether the task's last journaled wait is the pull request one.
+async fn waits_for_pull_request(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+) -> Result<bool, StoreError> {
+    let last: Option<String> = sqlx::query_scalar(
+        "SELECT kind FROM events WHERE task_id = ? \
+         AND kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest') \
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    Ok(last.as_deref() == Some("WorkerAwaitingPullRequest"))
+}
+
+impl SqliteStore {
+    /// Ends the wait of a task that waits for its pull request in success, in one transaction: the
+    /// waiting attempt and the task go to `Succeeded`. `Ok(false)` when the task does not wait for its
+    /// pull request, and nothing is written.
+    pub fn merge_pull_request_wait(&self, task_id: &str) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if !waits_for_pull_request(&mut transaction, &task_id).await? {
+                return Ok(false);
+            }
+            let Some(attempt_id) = waiting_attempt(&mut transaction, &task_id).await? else {
+                return Ok(false);
+            };
+            set_attempt_state(
+                &mut transaction,
+                &task_id,
+                &attempt_id,
+                AttemptState::Succeeded,
+            )
+            .await?;
+            apply_task_event_in(&mut transaction, &task_id, TaskEvent::PullRequestMerged).await?;
+            transaction.commit().await?;
+            Ok(true)
+        })
+    }
+
+    /// Ends the wait of a task that waits for its pull request in failure, with `reason`, through
+    /// `fail_waiting_task`. `Ok(false)` when the task does not wait for its pull request. The check
+    /// and the failure are two transactions. Only the landing thread ends a pull request wait, so the
+    /// wait cannot change its reason between them.
+    pub fn close_pull_request_wait(&self, task_id: &str, reason: &str) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let checked = task_id.to_owned();
+        let waits = self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let waits = waits_for_pull_request(&mut transaction, &checked).await?
+                && waiting_attempt(&mut transaction, &checked).await?.is_some();
+            transaction.commit().await?;
+            Ok(waits)
+        })?;
+        if !waits {
+            return Ok(false);
+        }
+        self.fail_waiting_task(task_id, reason)?;
+        Ok(true)
+    }
+
+    /// Adopted pull requests that ended while their task waited for something else: the outcome was
+    /// read during a question, and the task still waits for its pull request. Oldest first, at most
+    /// `limit`.
+    pub fn pull_requests_awaiting_outcome(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<PullRequestRow>, StoreError> {
+        let waiting = encode(&TaskState::Waiting)?;
+        self.call(move |pool| async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `PULL_REQUEST_COLUMNS` is a fixed list of column names; every value is bound.
+                "SELECT {PULL_REQUEST_COLUMNS} FROM pull_requests p \
+                 WHERE p.adopted = 1 AND p.state <> 'open' \
+                   AND (SELECT t.state FROM tasks t WHERE t.id = p.task_id) = ? \
+                   AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
+                        AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest') \
+                        ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest' \
+                 ORDER BY p.changed_ms LIMIT ?"
+            )))
+            .bind(&waiting)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter().map(pull_request_from_row).collect()
+        })
+    }
 }

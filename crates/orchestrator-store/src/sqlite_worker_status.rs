@@ -1082,7 +1082,7 @@ async fn message_queued(
 }
 
 /// The waiting attempt of a waiting task, or `None` when the task does not wait.
-async fn waiting_attempt(
+pub(crate) async fn waiting_attempt(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
 ) -> Result<Option<String>, StoreError> {
@@ -1251,7 +1251,7 @@ async fn set_session_state(
     .await
 }
 
-async fn set_attempt_state(
+pub(crate) async fn set_attempt_state(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
     attempt_id: &str,
