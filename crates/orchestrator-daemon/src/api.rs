@@ -1089,6 +1089,7 @@ impl DaemonApi {
             None,
             submit_channel(&status_dir, ChannelSupport::ALL),
             &CliGuardProjection::default(),
+            orchestrator_agents::task_session::TaskFlags::default(),
         )
         .is_none()
         {
@@ -1131,6 +1132,7 @@ impl DaemonApi {
                         workflow_agent.as_ref(),
                         submit_channel(&status_dir, support),
                         &CliGuardProjection::default(),
+                        orchestrator_agents::task_session::TaskFlags::default(),
                     ) else {
                         return Ok(());
                     };
@@ -1754,7 +1756,7 @@ impl DaemonApi {
                         program,
                         args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
                         working_dir: cwd,
-                        git_guard: false,
+                        git_guard: orchestrator_runtime::GitGuard::None,
                     },
                     orchestrator_agents::OmpMode::RpcUi,
                 )
@@ -1809,7 +1811,7 @@ impl DaemonApi {
                         program,
                         args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
                         working_dir: cwd,
-                        git_guard: false,
+                        git_guard: orchestrator_runtime::GitGuard::None,
                     },
                     orchestrator_agents::OmpMode::RpcUi,
                 )
@@ -1865,6 +1867,12 @@ impl DaemonApi {
             workflow_agent.as_ref(),
             submit_channel(&status_dir, ChannelSupport::ALL),
             &CliGuardProjection::default(),
+            orchestrator_agents::task_session::TaskFlags {
+                owns_pull_request: crate::executor::worker_environment::owns_pull_request_for(
+                    &self.store,
+                    contract,
+                ),
+            },
         ) else {
             return Ok(());
         };
@@ -3230,7 +3238,7 @@ mod intake;
 #[path = "landing.rs"]
 mod landing;
 #[path = "api_landing.rs"]
-mod landing_api;
+pub(crate) mod landing_api;
 #[path = "landing_feedback.rs"]
 mod landing_feedback;
 #[path = "api_load.rs"]

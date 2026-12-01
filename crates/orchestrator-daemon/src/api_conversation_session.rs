@@ -845,7 +845,7 @@ impl Session {
     /// Starts the process in `dir`, and records what the orphan registry and the sweep need.
     async fn start(&mut self, dir: SessionDir, argv: Vec<String>) -> Result<(), RuntimeFailure> {
         let request = AgentLaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program: self.spec.program.clone(),
             args: argv,
             working_dir: dir.path().to_path_buf(),

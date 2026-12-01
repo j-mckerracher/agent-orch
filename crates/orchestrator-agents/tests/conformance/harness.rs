@@ -173,7 +173,7 @@ fn launch_request(
         args.push(argument.to_owned());
     }
     AgentLaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program: child.program.clone(),
         args,
         working_dir: child.directory().to_path_buf(),
@@ -413,7 +413,7 @@ async fn launch(adapter: Adapter, child: &FakeChild) {
     );
 
     let request = AgentLaunchRequest {
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
         program: child.directory().join("missing-executable"),
         args: vec!["verbatim argument".to_owned()],
         working_dir: child.directory().to_path_buf(),

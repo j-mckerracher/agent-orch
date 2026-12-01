@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use crate::reconcile::{capture_process_identity, ProcessIdentity};
 use orchestrator_git::env_policy::EnvPolicy;
+use orchestrator_git::GitGuard;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -76,10 +77,10 @@ pub struct LaunchRequest {
     /// these names, and the user's `AGENT_ORCH_ENV_PASSTHROUGH` list; see
     /// `orchestrator_git::env_policy`. Names only, never values.
     pub env_names: Vec<String>,
-    /// Whether to set `orchestrator_git::TASK_GIT_GUARD_ENV` after the allowlist. Only a task
-    /// launch below Full sets it: no credential prompt or helper, no hooks, and the daemon's
-    /// commit identity. Every other launch leaves it false.
-    pub git_guard: bool,
+    /// The Git guard the child runs under, applied after the allowlist. See
+    /// [`orchestrator_git::GitGuard`]: a task below Full gets `Local`, an owner of its pull
+    /// request gets `Push`, and every other launch gets `None`.
+    pub git_guard: GitGuard,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -246,10 +247,17 @@ impl ChildSupervisor {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .env_clear()
-            .envs(EnvPolicy::for_launch(&request.env_names).from_process_env());
-        if request.git_guard {
-            cmd.envs(orchestrator_git::TASK_GIT_GUARD_ENV);
-        }
+            .envs(
+                EnvPolicy::for_launch(
+                    request
+                        .env_names
+                        .iter()
+                        .map(String::as_str)
+                        .chain(request.git_guard.env_names().iter().copied()),
+                )
+                .from_process_env(),
+            );
+        cmd.envs(request.git_guard.env().iter().copied());
 
         #[cfg(unix)]
         // Own process group: PGID 0 means "use the child's own PID as the
@@ -582,7 +590,7 @@ mod tests {
 
     fn request(program: &str) -> LaunchRequest {
         LaunchRequest {
-            git_guard: false,
+            git_guard: GitGuard::None,
             program: PathBuf::from(program),
             args: Vec::new(),
             working_dir: std::env::current_dir().expect("current directory"),

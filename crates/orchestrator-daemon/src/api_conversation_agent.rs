@@ -971,7 +971,7 @@ impl ConversationRuntime for AgentRuntime {
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
                 program: selected.program.clone(),
                 args,
                 working_dir,
@@ -997,7 +997,7 @@ impl ConversationRuntime for AgentRuntime {
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
             let launch = AgentLaunchRequest {
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
                 program: selected.program.clone(),
                 args,
                 working_dir,

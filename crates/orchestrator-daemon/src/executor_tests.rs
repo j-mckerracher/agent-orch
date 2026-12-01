@@ -1902,6 +1902,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             None,
             channel,
             &CliGuardProjection::default(),
+            task_session::TaskFlags::default(),
         )
         .map(|(_, args)| args)
     };
@@ -1956,7 +1957,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
 }
 
 /// The git guard reaches a task below Full only. Full is unrestricted, and chat's launch sets
-/// `git_guard: false` where it builds its request.
+/// `git_guard: orchestrator_runtime::GitGuard::None` where it builds its request.
 #[test]
 fn the_git_guard_is_for_tasks_below_full_only() {
     let job = |permission| Job {
@@ -1970,6 +1971,7 @@ fn the_git_guard_is_for_tasks_below_full_only() {
         permission,
         worktree: PathBuf::from("."),
         in_place: false,
+        owns_pull_request: false,
         base_commit: String::new(),
         slot: None,
         status_dir: PathBuf::new(),
@@ -1982,9 +1984,48 @@ fn the_git_guard_is_for_tasks_below_full_only() {
         PermissionLevel::Extended,
         PermissionLevel::Auto,
     ] {
-        assert!(job(permission).git_guard(), "{permission:?}");
+        assert_eq!(
+            job(permission).git_guard(),
+            orchestrator_git::GitGuard::Local,
+            "{permission:?}"
+        );
     }
-    assert!(!job(PermissionLevel::Full).git_guard());
+    assert_eq!(
+        job(PermissionLevel::Full).git_guard(),
+        orchestrator_git::GitGuard::None
+    );
+}
+
+/// An owner of its pull request pushes through `gh`, at Auto and at Full alike.
+#[test]
+fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {
+    let owner = |permission| Job {
+        task_id: "t".into(),
+        project_id: "p".into(),
+        attempt_id: "a".into(),
+        session_id: "s".into(),
+        agent: "claude-code".into(),
+        objective: "o".into(),
+        model_selection: None,
+        permission,
+        worktree: PathBuf::from("."),
+        in_place: false,
+        owns_pull_request: true,
+        base_commit: String::new(),
+        slot: None,
+        status_dir: PathBuf::new(),
+        session: JobSession::New(String::new()),
+        diag: orchestrator_diagnostics::Diagnostics::memory(),
+        output: Default::default(),
+    };
+    for permission in [PermissionLevel::Auto, PermissionLevel::Full] {
+        assert_eq!(
+            owner(permission).git_guard(),
+            orchestrator_git::GitGuard::Push,
+            "{permission:?}"
+        );
+        assert!(owner(permission).task_flags().owns_pull_request);
+    }
 }
 
 /// A launched task grants its slot's four git directories at every level, and never the shared
@@ -3846,6 +3887,7 @@ mod usage_paths {
             permission: Default::default(),
             worktree: PathBuf::new(),
             in_place: false,
+            owns_pull_request: false,
             base_commit: String::new(),
             slot: None,
             status_dir: PathBuf::new(),
@@ -4071,6 +4113,7 @@ mod usage_paths {
             permission: PermissionLevel::Restricted,
             worktree: PathBuf::from("."),
             in_place: false,
+            owns_pull_request: false,
             base_commit: String::new(),
             slot: None,
             status_dir: PathBuf::new(),
@@ -5287,6 +5330,7 @@ mod steer_paths {
                     permission: Default::default(),
                     worktree: PathBuf::new(),
                     in_place: false,
+                    owns_pull_request: false,
                     base_commit: String::new(),
                     slot: None,
                     status_dir: PathBuf::new(),
