@@ -1298,7 +1298,25 @@
    "api::queue_tests::a_queued_cloud_task_has_no_local_position_and_is_counted_apart",
    "api::queue_tests::a_running_cloud_task_takes_no_local_capacity",
    "api::queue_tests::local_scheduling_reads_only_the_cloud_tasks_a_local_task_depends_on",
-   "idempotency::tests::a_completed_reply_is_replayed_even_when_the_guard_now_refuses"
+   "idempotency::tests::a_completed_reply_is_replayed_even_when_the_guard_now_refuses",
+   "api::project_root_tests::a_task_for_a_project_whose_folder_is_gone_is_denied_with_its_label_and_no_path",
+   "api::project_root_tests::a_card_whose_folder_went_missing_is_denied_at_approval_and_names_the_project",
+   "api::project_root_tests::a_task_that_fails_at_execution_keeps_its_reason_on_the_card_and_in_the_log",
+   "api::project_root_tests::projects_list_marks_a_project_whose_folder_is_gone_and_leaves_a_healthy_one_unmarked",
+   "api::project_root_tests::projects_register_names_the_primary_checkout_when_given_a_linked_worktree",
+   "api::project_root_tests::projects_register_refuses_a_linked_worktree_of_a_bare_repository_with_its_reason",
+   "api::project_root_tests::projects_register_refuses_a_folder_that_is_not_a_work_tree_with_its_reason",
+   "api::project_root_tests::a_treehouse_slot_registers_its_primary_checkout_and_never_the_slot",
+   "api::project_root::tests::a_folder_that_is_gone_is_missing",
+   "api::project_root::tests::a_folder_without_git_is_not_a_repository",
+   "api::project_root::tests::a_folder_with_a_git_directory_is_a_primary_checkout",
+   "api::project_root::tests::a_git_file_pointing_at_a_common_directory_is_a_linked_worktree",
+   "api::project_root::tests::a_submodule_pointer_without_a_common_directory_is_a_repository",
+   "api::project_root::tests::an_in_place_project_only_needs_its_folder",
+   "api::project_root::tests::the_wire_name_is_absent_for_a_usable_root",
+   "api::conversation_snapshot::error_detail_tests::a_failure_shows_its_detail_after_its_code_and_any_denial",
+   "api::conversation_snapshot::error_detail_tests::a_failure_without_a_detail_keeps_its_short_outcome",
+   "api::conversation_snapshot::error_detail_tests::the_project_list_notes_a_gone_folder_without_its_path"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",
@@ -1515,7 +1533,8 @@
   "cli-cleanup-safety": [
    "cleanup_refuses_staged_deleted_and_unlanded_work_in_a_landed_worktree",
    "cleanup_refuses_clean_worktree_while_run_owner_is_live",
-   "cleanup_follows_existing_contract_for_provably_exited_run_owner"
+   "cleanup_follows_existing_contract_for_provably_exited_run_owner",
+   "a_linked_worktree_names_its_primary_checkout_as_the_project"
   ],
   "private-fs": [
    "a_missing_path_is_not_an_error_to_restrict",
@@ -2168,7 +2187,16 @@
    "a_queue_of_5000_cloud_tasks_is_counted_and_paged_in_bounded_windows",
    "a_task_without_an_execution_target_is_refused_at_create",
    "an_expired_request_uuid_rotates_once_and_a_stale_rotation_is_refused",
-   "a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_rolls_back"
+   "a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_rolls_back",
+   "migration_0108_keeps_every_proposal_and_leaves_its_detail_null",
+   "a_failure_detail_longer_than_the_column_is_cut_to_the_column_limit",
+   "the_column_refuses_a_raw_detail_longer_than_the_limit_and_takes_one_at_the_limit",
+   "a_token_in_a_failure_detail_is_stored_as_redacted",
+   "an_empty_or_absent_failure_detail_is_stored_as_no_detail",
+   "a_failure_detail_at_the_column_limit_is_stored_whole",
+   "a_replayed_failure_keeps_its_detail_and_a_different_detail_is_refused",
+   "a_card_time_denial_stores_its_detail_beside_its_key",
+   "a_denial_stores_the_detail_that_names_the_refused_project"
   ],
   "diagnostics": [
    "field_values_are_redacted_and_credential_named_fields_are_masked",
