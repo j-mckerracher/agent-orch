@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use orchestrator_agents::omp::ResolvedOmp;
 use orchestrator_agents::OmpSource;
 
+use super::models::{SharedReads, Source};
 use super::*;
 #[cfg(unix)]
 use crate::executor::tests::Fixture;
@@ -34,19 +35,43 @@ fn fake_agent() -> PathBuf {
     path
 }
 
-/// An `omp` that reports `omp/{version}` for `--version`. Every other call runs the fake, which answers the
-/// `models --json` probe and the OMP RPC handshake.
+/// The OMP flags the fake's `--help` lists: every flag the chat argv passes, as the session tests' wrapper lists them.
 #[cfg(unix)]
-fn fake_omp(fixture: &Fixture, version: &str) -> PathBuf {
+const OMP_HELP_FLAGS: [&str; 10] = [
+    "--mode",
+    "--approval-mode",
+    "--tools",
+    "--config",
+    "--model",
+    "--thinking",
+    "--session-dir",
+    "--resume",
+    "--plan",
+    "--append-system-prompt",
+];
+
+/// An `omp` that reports `omp/{version}` for `--version` and lists `flags` in `--help`. Every other call runs
+/// the fake, which answers the `models --json` probe and the OMP RPC handshake.
+#[cfg(unix)]
+fn fake_omp_with_help(fixture: &Fixture, version: &str, flags: &[&str]) -> PathBuf {
+    let help: String = flags
+        .iter()
+        .map(|flag| format!("echo '  {flag} <value>'\n"))
+        .collect();
     let path = fixture.script(
         "fake-omp",
         &format!(
-            "case \"$1\" in\n--version) echo 'omp/{version}'; exit 0;;\nesac\nexec '{agent}' \"$@\"\n",
+            "case \"$1\" in\n--version) echo 'omp/{version}'; exit 0;;\n--help) echo 'Usage: omp [options]'\n{help}exit 0;;\nesac\nexec '{agent}' \"$@\"\n",
             agent = fake_agent().display(),
         ),
     );
     await_executable(&path);
     path
+}
+
+#[cfg(unix)]
+fn fake_omp(fixture: &Fixture, version: &str) -> PathBuf {
+    fake_omp_with_help(fixture, version, &OMP_HELP_FLAGS)
 }
 
 /// A script this test has just written can fail to exec with `ETXTBSY` while a fork from another test
@@ -227,13 +252,14 @@ fn an_installed_omp_row_reports_its_binary_source_version_and_capabilities() {
     assert_eq!(omp["version"], "omp/19.4.0");
     assert_eq!(omp["capabilities"]["streaming"], true);
     assert_eq!(omp["capabilities"]["approvals"], true);
+    assert_eq!(omp["mode_compatibility"], Value::Null);
 }
 
 #[cfg(unix)]
 #[test]
 fn an_omp_older_than_the_minimum_version_is_listed_as_not_installed() {
     let fixture = Fixture::new();
-    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.2.0"));
+    let api = api_with_omp(&fixture, fake_omp_with_help(&fixture, "19.2.0", &[]));
 
     let capabilities = api.dispatch("agents.capabilities", Value::Null).unwrap();
 
@@ -284,4 +310,82 @@ fn check_sign_in_reads_omp_login_providers_and_narrows_to_one_provider() {
         .dispatch("agents.check_sign_in", json!({"provider": "anthropic"}))
         .unwrap();
     assert_eq!(provider_ids(&one), ["anthropic"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_omp_missing_a_required_flag_stays_installed_and_reports_the_failed_modes() {
+    let fixture = Fixture::new();
+    let flags: Vec<&str> = OMP_HELP_FLAGS
+        .iter()
+        .copied()
+        .filter(|flag| *flag != "--session-dir")
+        .collect();
+    let api = api_with_omp(&fixture, fake_omp_with_help(&fixture, "19.4.0", &flags));
+
+    let capabilities = api.dispatch("agents.capabilities", Value::Null).unwrap();
+    let omp = row(&capabilities, "omp");
+
+    assert_eq!(omp["installed"], true);
+    assert_eq!(omp["launchable"], true);
+    assert!(
+        omp["mode_compatibility"]
+            .as_object()
+            .is_some_and(|modes| !modes.is_empty()),
+        "{omp}"
+    );
+}
+
+#[test]
+fn forgetting_an_agent_drops_its_cached_read_so_the_next_source_starts_a_new_read() {
+    let reads: Arc<SharedReads<String, u32>> = Arc::default();
+    let ttl = Duration::from_secs(60);
+    let deadline = || Instant::now() + Duration::from_secs(10);
+
+    let Source::Reading(first) = reads.source("omp".to_owned(), ttl, |_| true, 0, || 1) else {
+        panic!("the first source starts a read");
+    };
+    assert_eq!(first.wait_until(deadline()), Some(1));
+    assert!(matches!(
+        reads.source("omp".to_owned(), ttl, |_| true, 0, || 2),
+        Source::Cached(1)
+    ));
+
+    reads.forget(&"omp".to_owned());
+
+    let Source::Reading(second) = reads.source("omp".to_owned(), ttl, |_| true, 0, || 2) else {
+        panic!("a forgotten key starts a new read");
+    };
+    assert_eq!(second.wait_until(deadline()), Some(2));
+}
+
+#[test]
+fn a_read_that_forget_detached_is_not_cached_when_it_finishes() {
+    let reads: Arc<SharedReads<String, u32>> = Arc::default();
+    let ttl = Duration::from_secs(60);
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+
+    let Source::Reading(detached) = reads.source(
+        "omp".to_owned(),
+        ttl,
+        |_| true,
+        0,
+        move || {
+            gate.recv().unwrap();
+            1
+        },
+    ) else {
+        panic!("the first source starts a read");
+    };
+    reads.forget(&"omp".to_owned());
+    release.send(()).unwrap();
+    assert_eq!(
+        detached.wait_until(Instant::now() + Duration::from_secs(10)),
+        Some(1)
+    );
+
+    assert!(matches!(
+        reads.source("omp".to_owned(), ttl, |_| true, 0, || 2),
+        Source::Reading(_)
+    ));
 }

@@ -241,23 +241,43 @@ where
             .and_then(|(fresh, value)| fresh.then_some(value))
     }
 
+    /// Drops the entry for `key` and the read still running for it, so the next caller starts a fresh read.
+    pub(crate) fn forget(&self, key: &K) {
+        let mut flights = self
+            .flights
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        flights.remove(key);
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(key);
+    }
+
     fn finish(&self, key: &K, flight: &Flight<V>, value: V, _ttl: Duration, keep: fn(&V) -> bool) {
         {
             let mut flights = self
                 .flights
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            // A read that `forget` detached may hold an answer from before the change. Its waiters
+            // still receive it, but the table does not keep it.
+            let current = flights
+                .get(key)
+                .is_some_and(|running| std::ptr::eq(Arc::as_ptr(running), flight));
             // A failed or partial read is not a fact worth reusing: it would
             // refuse selections after one slow probe. Keep any previously known
             // entry intact rather than evicting it on a transient failure.
-            if keep(&value) {
+            if current && keep(&value) {
                 let mut entries = self
                     .entries
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 entries.insert(key.clone(), (Instant::now(), value.clone()));
             }
-            flights.remove(key);
+            if current {
+                flights.remove(key);
+            }
         }
         flight.set(value);
     }
@@ -334,6 +354,15 @@ impl CatalogCache {
     /// ignores the TTL: the store keeps the last definitive entry of each key.
     pub(crate) fn last_known(&self, agent: &str) -> Option<AgentCatalog> {
         self.reads.snapshot().remove(agent)
+    }
+
+    /// Drops the catalog of `agent`, and any read still running for it, and persists what remains, so the
+    /// next read reflects a change in sign-in state (including after a restart).
+    pub(crate) fn forget(&self, agent: &str) {
+        self.reads.forget(&agent.to_owned());
+        if let Some(path) = &self.cache_file {
+            persist_catalog_cache(path, &self.reads.snapshot());
+        }
     }
 }
 

@@ -1040,7 +1040,7 @@ fn daemon_serves_the_agent_catalog_and_selection_check_over_ipc() {
         .iter()
         .map(|entry| entry["agent"].as_str().unwrap())
         .collect();
-    assert_eq!(agents, ["codex", "claude-code", "github-copilot"]);
+    assert_eq!(agents, ["codex", "claude-code", "github-copilot", "omp"]);
     let text = catalog.to_string();
     for path in [&fixture.data, &fixture.agent, &fixture.repo] {
         assert!(!text.contains(&path.display().to_string()), "{text}");

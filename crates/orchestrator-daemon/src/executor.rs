@@ -595,8 +595,9 @@ impl ExecutorConfig {
             claude_program: std::env::var_os("AGENT_ORCH_CLAUDE_PROGRAM").map(PathBuf::from),
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
             copilot_program: std::env::var_os("AGENT_ORCH_COPILOT_PROGRAM").map(PathBuf::from),
+            // Release builds ignore the override, as `locate_omp` does (see `resolve_omp_for_mode`).
             omp_program: std::env::var_os("AGENT_ORCH_OMP_PROGRAM")
-                .filter(|v| !v.is_empty())
+                .filter(|v| !v.is_empty() && cfg!(debug_assertions))
                 .map(PathBuf::from)
                 .or_else(|| orchestrator_agents::omp::locate_omp().map(|r| r.program)),
             treehouse_program: treehouse_program(),

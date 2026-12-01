@@ -1641,8 +1641,8 @@ impl DaemonApi {
         });
         let limit = self.config.probe_timeout;
         let omp = self.config.resolved_omp();
-        let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat, omp_probe) = runtime
-            .block_on(async {
+        let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat, omp_chat, omp_probe) =
+            runtime.block_on(async {
                 tokio::join!(
                     probe(limit, codex.detect()),
                     probe(limit, claude.detect()),
@@ -1656,6 +1656,7 @@ impl DaemonApi {
                     conversation_agent::check_chat_provider(&self.config, "codex"),
                     conversation_agent::check_chat_provider(&self.config, "claude-code"),
                     conversation_agent::check_chat_provider(&self.config, COPILOT_AGENT),
+                    conversation_agent::check_chat_provider(&self.config, OMP_AGENT),
                     probe_omp(omp.as_ref(), &self.config.data_dir, limit),
                 )
             });
@@ -1678,7 +1679,11 @@ impl DaemonApi {
                 COPILOT_AGENT,
                 copilot_chat
             ),
-            omp_entry(omp.as_ref().map(|resolved| resolved.source), omp_probe),
+            omp_entry(
+                omp.as_ref().map(|resolved| resolved.source),
+                omp_probe,
+                omp_chat,
+            ),
         ]))
     }
 
@@ -1761,6 +1766,7 @@ impl DaemonApi {
             }
             Ok::<_, RpcError>(list)
         })?;
+        self.catalog_cache.forget(OMP_AGENT);
         serde_json::to_value(orchestrator_agents::omp::CheckSignInResponse { providers })
             .map_err(|_| RpcError::Internal)
     }
@@ -1832,6 +1838,7 @@ impl DaemonApi {
                 detail: resp.error,
             })
         })?;
+        self.catalog_cache.forget(OMP_AGENT);
         serde_json::to_value(response).map_err(|_| RpcError::Internal)
     }
 
@@ -3045,14 +3052,24 @@ async fn probe_omp(
 }
 
 /// The OMP row. It is launchable only where its binary passed the version gate, and it names the binary's
-/// source and the version it read, which the desktop shows.
+/// source and the version it read, which the desktop shows. Its mode checks count only past that gate, so
+/// a failed gate is never reported as installed.
 fn omp_entry(
     source: Option<orchestrator_agents::OmpSource>,
     probed: orchestrator_agents::Result<(String, AgentCapabilities)>,
+    chat: Option<
+        Vec<(
+            &'static str,
+            Result<(), orchestrator_agents::cli_compat::CompatibilityError>,
+        )>,
+    >,
 ) -> Value {
     let launchable = probed.is_ok();
     let version = probed.as_ref().ok().map(|(version, _)| version.clone());
     let mut entry = agent_entry(OMP_AGENT, launchable, probed.map(|(_, caps)| caps));
+    if launchable {
+        entry = with_chat_compatibility(entry, OMP_AGENT, chat);
+    }
     entry["source"] = json!(source);
     entry["version"] = json!(version);
     entry

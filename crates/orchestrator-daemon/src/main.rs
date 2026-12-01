@@ -57,6 +57,9 @@ fn main() {
     {
         std::env::set_var("PATH", path);
     }
+    // Self-update is off for every OMP launch (docs/design/omp-backend.md section 1). Set before any thread
+    // starts, so the OMP adapters forward it to their children whatever the user's environment says.
+    std::env::set_var("OMP_NO_UPDATE_CHECK", "1");
     let diagnostics = Diagnostics::stderr();
     install_panic_hook(diagnostics.clone(), "daemon");
     diagnostics.info(
