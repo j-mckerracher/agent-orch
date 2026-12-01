@@ -32,6 +32,7 @@
 //! [`ConversationRuntime::identity`] only reads the result.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,10 +45,10 @@ use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::omp::{build_argv as build_omp_argv, AUTO_V1_CONFIG_YAML};
 use orchestrator_agents::{
     is_web_tool, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentHandle,
-    AgentLaunchRequest, CatalogState, ClaudeCodeAdapter, CodexAdapter, CodexSessionProfile,
-    CopilotAdapter, CopilotRun, CopilotSignIn, InteractiveAgentHandle, McpWiring, OmpAdapter,
-    OmpLaunch, OmpMode, OmpSession, OmpSource, SelectionReason, SignInState, TurnOutcome,
-    UsageReport, COPILOT_PINNED_VERSION, MCP_TOOLS,
+    AgentLaunchRequest, ApprovalDecision, CatalogState, ClaudeCodeAdapter, CodexAdapter,
+    CodexSessionProfile, CopilotAdapter, CopilotRun, CopilotSignIn, InteractiveAgentHandle,
+    McpWiring, OmpAdapter, OmpHandle, OmpLaunch, OmpMode, OmpSession, OmpSource, SelectionReason,
+    SignInState, TurnOutcome, UsageReport, COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
 use orchestrator_core::cli_permission::{CliGuardProjection, CliRole};
 use orchestrator_core::orchestrator_action::TASK_AGENTS;
@@ -2417,19 +2418,84 @@ fn flush_thinking(co: &mut Coalescer, out: &dyn TurnOutput, open: &mut bool) {
     }
 }
 
+/// The process of a one-shot turn, whichever agent runs it. It derefs to the agent's handle, so the
+/// turn reads it the same way. An OMP process stays concrete, so its confirmations can be answered.
+enum OneShot {
+    Agent(Box<dyn AgentHandle>),
+    Omp(Box<OmpHandle>),
+}
+
+impl Deref for OneShot {
+    type Target = dyn AgentHandle;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Agent(handle) => &**handle,
+            Self::Omp(handle) => &**handle,
+        }
+    }
+}
+
+impl DerefMut for OneShot {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Agent(handle) => &mut **handle,
+            Self::Omp(handle) => &mut **handle,
+        }
+    }
+}
+
+impl OneShot {
+    /// Denies an approval the agent asked for, on the channel a session answers it on. Only an OMP
+    /// process takes such an answer, so any other process refuses it.
+    async fn deny(&mut self, approval_id: Uuid) -> Result<(), AgentError> {
+        match self {
+            Self::Omp(handle) => {
+                let denial = ApprovalDecision::Deny {
+                    reason: super::conversation_session::APPROVAL_DENIED.to_owned(),
+                };
+                handle.respond_approval(approval_id, denial).await
+            }
+            Self::Agent(_) => Err(AgentError::Protocol(
+                "this process takes no approval answer".to_owned(),
+            )),
+        }
+    }
+}
+
 async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
     if !turn.executable.matches(&turn.launch.program) {
         sink.fail(RuntimeFailure::RuntimeChanged);
         return;
     }
     let spawned = if turn.agent == CODEX {
-        CodexAdapter::new().spawn(turn.launch).await
+        CodexAdapter::new()
+            .spawn(turn.launch)
+            .await
+            .map(OneShot::Agent)
     } else if turn.agent == GITHUB_COPILOT {
-        spawn_copilot(turn.launch, turn.run).await
+        spawn_copilot(turn.launch, turn.run)
+            .await
+            .map(OneShot::Agent)
     } else if turn.agent == OMP {
-        spawn_omp_turn(turn.launch, &turn.message).await
+        // Starting the process and sending it the prompt run within the turn's deadline, and stop when the
+        // turn is cancelled. The spawn's handle is dropped on either, which kills the process.
+        let started = tokio::select! {
+            started = tokio::time::timeout(turn.timeout, spawn_omp_turn(turn.launch, &turn.message)) => started,
+            () = wait_for_cancel(&turn.cancelled) => return,
+        };
+        match started {
+            Ok(spawned) => spawned.map(|handle| OneShot::Omp(Box::new(handle))),
+            Err(_) => {
+                sink.fail(RuntimeFailure::Timeout);
+                return;
+            }
+        }
     } else {
-        ClaudeCodeAdapter::new().spawn(turn.launch).await
+        ClaudeCodeAdapter::new()
+            .spawn(turn.launch)
+            .await
+            .map(OneShot::Agent)
     };
     // Declared before `handle` so the record is removed only after the handle
     // has dropped and the agent's process group is gone.
@@ -2453,42 +2519,52 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
     };
     _record = orphans::AgentRecord::register(&turn.agents, handle.pid());
     let mut state = PumpState::new();
-    let ended = pump(
-        &mut *handle,
-        Run {
-            agent: turn.agent,
-            // An OMP process stays up after its turn, so the turn ends at the agent's report and the
-            // process is closed after it, below.
-            ends: if turn.agent == OMP {
-                Ends::AtTurnEnd
-            } else {
-                Ends::AtExit
+    let ended = loop {
+        let ended = pump(
+            &mut *handle,
+            Run {
+                agent: turn.agent,
+                // An OMP process stays up after its turn, so the turn ends at the agent's report and the
+                // process is closed after it, below.
+                ends: if turn.agent == OMP {
+                    Ends::AtTurnEnd
+                } else {
+                    Ends::AtExit
+                },
+                timeout: turn.timeout,
+                cancelled: &turn.cancelled,
+                commands: &mut turn.cmd_rx,
             },
-            timeout: turn.timeout,
-            cancelled: &turn.cancelled,
-            commands: &mut turn.cmd_rx,
-        },
-        sink,
-        &mut state,
-    )
-    .await;
+            sink,
+            &mut state,
+        )
+        .await;
+        let Ended::Approval(approval_id) = ended else {
+            break ended;
+        };
+        // An OMP confirmation is denied on its channel, and the turn goes on, as a session's does. Any
+        // other approval, or a refused answer, ends the turn below.
+        if turn.agent != OMP || handle.deny(approval_id).await.is_err() {
+            break Ended::Approval(approval_id);
+        }
+    };
     // The turn ended as the pump says. A one-shot turn ends when its process does, so an
     // agent-reported end still waits for the exit before the turn is closed.
-    match ended {
+    let reported = match ended {
         Ended::Stopped => return,
-        // A one-shot turn never waits on an approval: the process is stopped instead.
+        // A one-shot turn never waits on an approval it cannot answer: the process is stopped instead.
         Ended::Approval(_) => {
             let _ = handle.cancel().await;
             drain(&mut *handle, sink, &mut state);
             sink.fail(RuntimeFailure::Failed);
             return;
         }
-        Ended::Exited | Ended::Turn(_) => {}
-    }
-    let exit = if turn.agent == OMP {
-        close_omp_turn(&mut *handle).await
-    } else {
-        handle.wait().await
+        Ended::Exited => None,
+        Ended::Turn(outcome) => Some(outcome),
+    };
+    let exit = match reported {
+        Some(outcome) if turn.agent == OMP => close_omp_turn(&mut *handle, outcome).await,
+        _ => handle.wait().await,
     };
     drain(&mut *handle, sink, &mut state);
     if turn.agent == GITHUB_COPILOT {
@@ -2573,29 +2649,56 @@ pub(super) fn stage_omp_dir(mode: &ResolvedMode, dir: &Path) -> std::io::Result<
 }
 
 /// Starts an OMP chat process and sends it the turn's message, which OMP reads from its RPC channel.
+/// The caller bounds this with the turn's deadline: dropping the handle kills the process.
 async fn spawn_omp_turn(
     launch: AgentLaunchRequest,
     message: &str,
-) -> Result<Box<dyn AgentHandle>, AgentError> {
+) -> Result<OmpHandle, AgentError> {
     let mut handle = OmpAdapter::with_program(launch.program.clone())
         .spawn_interactive(launch)
         .await?;
     handle.send_turn(message).await?;
-    Ok(Box::new(handle))
+    Ok(handle)
 }
 
-/// Waits for an OMP process to exit after its turn. The reply was delivered when the turn ended, so a
-/// process still running after the grace period is cancelled, and its turn completes.
-async fn close_omp_turn(handle: &mut dyn AgentHandle) -> Result<AgentExit, AgentError> {
+/// Waits for an OMP process to exit after its turn. A process still running after the grace period is
+/// cancelled, and the turn keeps the outcome it reported.
+async fn close_omp_turn(
+    handle: &mut dyn AgentHandle,
+    outcome: TurnOutcome,
+) -> Result<AgentExit, AgentError> {
     if let Ok(exit) = tokio::time::timeout(OMP_CLOSE_GRACE, handle.wait()).await {
         return exit;
     }
     let _ = handle.cancel().await;
     let _ = tokio::time::timeout(OMP_CLOSE_GRACE, handle.wait()).await;
-    Ok(AgentExit::Completed {
-        code: None,
-        last_message: None,
-    })
+    Ok(omp_exit_after_grace(outcome))
+}
+
+/// The exit of an OMP process that outlived its grace period. It follows the outcome the turn reported,
+/// as the adapter's own exit does, so a failed or interrupted reply is never recorded as completed.
+fn omp_exit_after_grace(outcome: TurnOutcome) -> AgentExit {
+    match outcome {
+        TurnOutcome::Success => AgentExit::Completed {
+            code: None,
+            last_message: None,
+        },
+        TurnOutcome::Failure => AgentExit::Failed {
+            code: None,
+            reason: Some("turn ended with failure".to_owned()),
+        },
+        TurnOutcome::Interrupted => AgentExit::Failed {
+            code: None,
+            reason: Some("turn interrupted".to_owned()),
+        },
+    }
+}
+
+/// Resolves once the turn is cancelled. The flag is polled as the pump polls it.
+async fn wait_for_cancel(cancelled: &AtomicBool) {
+    while !cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// Names the CLIs policy holds back until the user grants them, inside the instructions. Only Auto
@@ -3222,6 +3325,22 @@ mod tests {
             std::fs::read_to_string(dir.path().join(OMP_AUTO_CONFIG)).unwrap(),
             AUTO_V1_CONFIG_YAML
         );
+    }
+
+    #[test]
+    fn an_omp_exit_past_its_grace_keeps_the_outcome_its_turn_reported() {
+        assert!(matches!(
+            omp_exit_after_grace(TurnOutcome::Success),
+            AgentExit::Completed { .. }
+        ));
+        assert!(matches!(
+            omp_exit_after_grace(TurnOutcome::Failure),
+            AgentExit::Failed { .. }
+        ));
+        assert!(matches!(
+            omp_exit_after_grace(TurnOutcome::Interrupted),
+            AgentExit::Failed { .. }
+        ));
     }
 
     #[test]

@@ -75,7 +75,7 @@ const HANDOFF_PROMPT: &str = "This session is about to stop, and a new session w
 conversation from your handoff. Reply with the handoff text only, under 2000 characters: the goals, \
 the constraints, the open commitments and the next steps.";
 /// Answers an approval a chat session was not expecting. A chat session never acts on one.
-const APPROVAL_DENIED: &str = "Chat sessions answer no approvals.";
+pub(super) const APPROVAL_DENIED: &str = "Chat sessions answer no approvals.";
 
 /// What a live session was started with. A turn that would start it differently replaces it.
 #[derive(Clone, Debug, PartialEq, Eq)]
