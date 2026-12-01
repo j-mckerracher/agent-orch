@@ -122,6 +122,7 @@ fn api_with(
     let mut api = DaemonApi::new(directory.path()).unwrap();
     api.conversations = ConversationService::new(
         api.store.clone(),
+        api.project_roots.clone(),
         runtime,
         workstreams,
         pinned,

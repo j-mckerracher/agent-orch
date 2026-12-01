@@ -1310,13 +1310,15 @@
    "api::project_root::tests::a_folder_that_is_gone_is_missing",
    "api::project_root::tests::a_folder_without_git_is_not_a_repository",
    "api::project_root::tests::a_folder_with_a_git_directory_is_a_primary_checkout",
-   "api::project_root::tests::a_git_file_pointing_at_a_common_directory_is_a_linked_worktree",
    "api::project_root::tests::a_submodule_pointer_without_a_common_directory_is_a_repository",
    "api::project_root::tests::an_in_place_project_only_needs_its_folder",
    "api::project_root::tests::the_wire_name_is_absent_for_a_usable_root",
    "api::conversation_snapshot::error_detail_tests::a_failure_shows_its_detail_after_its_code_and_any_denial",
    "api::conversation_snapshot::error_detail_tests::a_failure_without_a_detail_keeps_its_short_outcome",
-   "api::conversation_snapshot::error_detail_tests::the_project_list_notes_a_gone_folder_without_its_path"
+   "api::conversation_snapshot::error_detail_tests::the_project_list_notes_a_gone_folder_without_its_path",
+   "api::project_root::tests::a_linked_worktree_made_by_git_is_a_linked_worktree_and_its_main_is_not",
+   "api::project_root::tests::fake_roots_report_ok_unless_a_test_names_the_project",
+   "api::project_root_tests::projects_list_gives_each_row_the_code_of_its_id"
   ],
   "tauri": [
    "forwards_frames_and_closing_a_window_leaves_the_daemon_running",

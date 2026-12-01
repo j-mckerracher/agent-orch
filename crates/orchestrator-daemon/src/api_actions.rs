@@ -27,7 +27,7 @@ use orchestrator_store::{
 };
 
 use super::authority::AUTONOMOUS_ACTOR;
-use super::project_root::{root_denial, task_root_detail, unusable_root_detail};
+use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
 use super::projects_defaults::envelope_for;
 use super::workstreams::{
     AddObjectiveParams, CreateParams, GateParams, LinkTaskParams, ReviseObjectiveParams,
@@ -1098,8 +1098,12 @@ impl ReviseTaskExec {
 /// `promote_from` whose source is not a finished scout of the same project with a relayed report
 /// is refused too. Any other proposal is not refused. An unreadable store refuses, so nothing
 /// passes on a guess.
-pub(super) fn task_denial(store: &SqliteStore, propose: &ProposeTask) -> Option<Denial> {
-    if let Some(denial) = root_denial(store, &propose.project) {
+pub(super) fn task_denial(
+    store: &SqliteStore,
+    roots: &dyn ProjectRoots,
+    propose: &ProposeTask,
+) -> Option<Denial> {
+    if let Some(denial) = root_denial(store, roots, &propose.project) {
         return Some(denial);
     }
     if dependency_missing(store, &propose.dependencies) {
@@ -1347,7 +1351,9 @@ impl DaemonApi {
     ) -> Result<Option<orchestrator_core::task_envelope::Denial>, RpcError> {
         Ok(
             match serde_json::from_str::<Action>(&proposal.params_json) {
-                Ok(Action::TaskPropose(propose)) => task_denial(&self.store, &propose),
+                Ok(Action::TaskPropose(propose)) => {
+                    task_denial(&self.store, self.project_roots.as_ref(), &propose)
+                }
                 _ => None,
             },
         )
@@ -1792,7 +1798,9 @@ impl DaemonApi {
             return None;
         }
         match serde_json::from_str::<Action>(&proposal.params_json) {
-            Ok(Action::TaskPropose(propose)) => task_root_detail(&self.store, &propose.project),
+            Ok(Action::TaskPropose(propose)) => {
+                task_root_detail(&self.store, self.project_roots.as_ref(), &propose.project)
+            }
             _ => None,
         }
     }
@@ -2446,7 +2454,9 @@ impl DaemonApi {
         let project_id = project?;
         // The card was refused at its making if the folder was already gone. This catches one that
         // went missing since, before a base is chosen from it.
-        if let Some(detail) = unusable_root_detail(&self.store, &project_id) {
+        if let Some(detail) =
+            unusable_root_detail(&self.store, self.project_roots.as_ref(), &project_id)
+        {
             return Err(RpcError::InvalidParamsDetail(detail).into());
         }
         let model_selection = propose.selection();

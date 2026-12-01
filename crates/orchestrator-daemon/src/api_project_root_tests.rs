@@ -8,17 +8,30 @@ use std::process::Command;
 use orchestrator_core::orchestrator_action::{Action, ProposeTask};
 use orchestrator_core::records::Project;
 use orchestrator_core::task_envelope::Denial;
-use orchestrator_git::Repository;
+use orchestrator_git::{Error as GitError, Repository};
 use orchestrator_store::ProposalState;
 
 use super::actions::{project_code, task_denial};
 use super::actions_task_tests::{register_project, ALPHA};
 use super::actions_tests::{call, new_api, proposal, propose, resolve};
-use super::project_root::task_root_detail;
+use super::project_root::{task_root_detail, FakeRoots, RootState};
 use super::*;
-use crate::base_resolver::BASE_UNSELECTABLE;
+use crate::base_resolver::{BaseResolver, BASE_UNSELECTABLE};
 
 const OBJECTIVE: &str = "Add unit tests for the retry module.";
+
+/// A base that names no commit, so admission refuses the task as it would for a repository whose
+/// base branch is gone.
+struct UnresolvableBase;
+
+impl BaseResolver for UnresolvableBase {
+    fn resolve(&self, _project_id: &str, _base_branch: Option<&str>) -> Result<String, GitError> {
+        Err(GitError::InvalidBaseRef {
+            refspec: "HEAD".to_owned(),
+            detail: "names no commit".to_owned(),
+        })
+    }
+}
 
 fn git(path: &Path, args: &[&str]) {
     let status = Command::new("git")
@@ -30,13 +43,6 @@ fn git(path: &Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success(), "git {args:?} failed");
-}
-
-/// A folder that is a root: it exists and holds a `.git`, so no refusal applies to it.
-fn existing_root(directory: &Path, name: &str) -> String {
-    let root = directory.join(name);
-    std::fs::create_dir_all(root.join(".git")).unwrap();
-    root.display().to_string()
 }
 
 /// The `task.propose` a block holds, as the envelope reads it.
@@ -70,24 +76,24 @@ fn a_task_for_a_project_whose_folder_is_gone_is_denied_with_its_label_and_no_pat
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
+    let roots = FakeRoots::new().with(ALPHA, RootState::Missing);
 
     assert_eq!(
-        task_denial(&api.store, &proposed(&task_json(&code))),
+        task_denial(&api.store, &roots, &proposed(&task_json(&code))),
         Some(Denial::ProjectUnavailable)
     );
-    let detail = task_root_detail(&api.store, &code).unwrap();
+    let detail = task_root_detail(&api.store, &roots, &code).unwrap();
     assert!(detail.contains(&format!("alpha ({code})")), "{detail}");
     assert!(!detail.contains("canary-root"), "{detail}");
 }
 
 #[test]
 fn a_card_whose_folder_went_missing_is_denied_at_approval_and_names_the_project() {
-    let (directory, api) = new_api();
-    let root = existing_root(directory.path(), "alpha");
-    register_project(&api, &root);
-    let code = project_code(&root);
+    let (_directory, mut api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
     let ids = propose(&api, "t1", &task_json(&code));
-    std::fs::remove_dir_all(&root).unwrap();
+    api.project_roots = Arc::new(FakeRoots::new().with(ALPHA, RootState::Missing));
 
     let result = resolve(&api, &ids[0], "approve", "approve-after-removal").unwrap();
 
@@ -97,16 +103,16 @@ fn a_card_whose_folder_went_missing_is_denied_at_approval_and_names_the_project(
     assert_eq!(stored.denial.as_deref(), Some("project_unavailable"));
     let detail = stored.error_detail.unwrap();
     assert!(detail.contains(&format!("alpha ({code})")), "{detail}");
-    assert!(!detail.contains(&root), "{detail}");
+    assert!(!detail.contains(ALPHA), "{detail}");
 }
 
 #[test]
 fn a_task_that_fails_at_execution_keeps_its_reason_on_the_card_and_in_the_log() {
-    let (directory, mut api) = new_api();
+    let (_directory, mut api) = new_api();
     api.config.diagnostics = orchestrator_diagnostics::Diagnostics::memory();
-    let root = existing_root(directory.path(), "alpha");
-    register_project(&api, &root);
-    let ids = propose(&api, "t1", &task_json(&project_code(&root)));
+    api.base_resolver = Arc::new(UnresolvableBase);
+    register_project(&api, ALPHA);
+    let ids = propose(&api, "t1", &task_json(&project_code(ALPHA)));
 
     let result = resolve(&api, &ids[0], "approve", "approve-failing-base").unwrap();
 
@@ -125,9 +131,9 @@ fn a_task_that_fails_at_execution_keeps_its_reason_on_the_card_and_in_the_log() 
 
 #[test]
 fn projects_list_marks_a_project_whose_folder_is_gone_and_leaves_a_healthy_one_unmarked() {
-    let (directory, api) = new_api();
+    let (directory, mut api) = new_api();
     let gone = directory.path().join("gone").display().to_string();
-    let healthy = existing_root(directory.path(), "healthy");
+    let healthy = directory.path().join("healthy").display().to_string();
     for root in [&gone, &healthy] {
         api.store
             .register_project(&Project {
@@ -137,11 +143,22 @@ fn projects_list_marks_a_project_whose_folder_is_gone_and_leaves_a_healthy_one_u
             })
             .unwrap();
     }
+    api.project_roots = Arc::new(FakeRoots::new().with(&gone, RootState::Missing));
 
     let rows = listed(&api);
 
     assert_eq!(row_of(&rows, &gone)["root_state"], "missing");
     assert!(row_of(&rows, &healthy).get("root_state").is_none());
+}
+
+#[test]
+fn projects_list_gives_each_row_the_code_of_its_id() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+
+    let rows = listed(&api);
+
+    assert_eq!(row_of(&rows, ALPHA)["code"], project_code(ALPHA));
 }
 
 #[test]

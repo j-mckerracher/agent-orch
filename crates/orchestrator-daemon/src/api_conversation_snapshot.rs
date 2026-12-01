@@ -32,7 +32,9 @@ use super::conversation_agent::sanitize;
 use super::conversation_runtime::Choice;
 use super::landing_api::landing_of;
 use super::load::LoadReading;
-use super::project_root::{root_note, root_state};
+#[cfg(test)]
+use super::project_root::FakeRoots;
+use super::project_root::{root_note, ProjectRoots};
 use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 
 /// Largest snapshot, in bytes. Shares the command line with the preamble.
@@ -157,7 +159,16 @@ pub(crate) fn build_snapshot(
     actions: bool,
     load: &LoadReading,
 ) -> String {
-    build_snapshot_from(store, target, actions, load, true, &[], None)
+    build_snapshot_from(
+        store,
+        &FakeRoots::new(),
+        target,
+        actions,
+        load,
+        true,
+        &[],
+        None,
+    )
 }
 
 /// [`build_snapshot`] for a turn of a known origin. `from_user` is false for a turn with no
@@ -165,6 +176,7 @@ pub(crate) fn build_snapshot(
 /// its own.
 pub(crate) fn build_snapshot_from(
     store: &SqliteStore,
+    roots: &dyn ProjectRoots,
     target: &ConversationTarget,
     actions: bool,
     load: &LoadReading,
@@ -202,7 +214,7 @@ pub(crate) fn build_snapshot_from(
     if *target == ConversationTarget::Global {
         blocks.extend(coordinators(store));
     }
-    blocks.push(projects(store));
+    blocks.push(projects(store, roots));
     blocks.push(workstreams(store, actions));
     blocks.extend(tasks(store));
     blocks.push(approvals(store));
@@ -731,7 +743,7 @@ fn this_workstream_tasks(store: &SqliteStore, workstream_id: &str, actions: bool
     }
 }
 
-fn projects(store: &SqliteStore) -> Block {
+fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
     match store.list_projects() {
         Ok(mut projects) => {
             let archived = store.archived_project_ids().unwrap_or_default();
@@ -765,7 +777,7 @@ fn projects(store: &SqliteStore) -> Block {
                     if project.is_in_place() {
                         notes.push("runs in place: delivery ReportOnly".to_owned());
                     }
-                    if let Some(note) = root_note(root_state(project)) {
+                    if let Some(note) = root_note(roots.state(project)) {
                         notes.push(note.to_owned());
                     }
                     let label = project_label(&project.id);
@@ -1712,6 +1724,7 @@ mod tests {
     ) -> String {
         build_snapshot_from(
             store,
+            &FakeRoots::new(),
             &ConversationTarget::Global,
             actions,
             &open_load(),
@@ -1819,6 +1832,7 @@ mod tests {
         let global = ConversationTarget::Global;
         let user = line(&build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &global,
             true,
             &load,
@@ -1845,6 +1859,7 @@ mod tests {
         }
         let wake = line(&build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &global,
             true,
             &load,
@@ -1866,6 +1881,7 @@ mod tests {
         let project = ConversationTarget::Project("p1".to_owned());
         let coordinator_user = line(&build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &project,
             true,
             &load,
@@ -1887,6 +1903,7 @@ mod tests {
         );
         let coordinator_wake = line(&build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &project,
             true,
             &load,
@@ -1909,6 +1926,7 @@ mod tests {
             .unwrap();
         let off = line(&build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &global,
             true,
             &load,
@@ -2980,6 +2998,7 @@ mod tests {
         };
         let snapshot = build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &ConversationTarget::Global,
             true,
             &open_load(),
@@ -2999,6 +3018,7 @@ mod tests {
         };
         let snapshot_no_effort = build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &ConversationTarget::Global,
             true,
             &open_load(),
@@ -3013,6 +3033,7 @@ mod tests {
 
         let no_actions = build_snapshot_from(
             &store,
+            &FakeRoots::new(),
             &ConversationTarget::Global,
             false,
             &open_load(),
@@ -3273,7 +3294,9 @@ mod error_detail_tests {
             })
             .unwrap();
 
-        let text = projects(&api.store).items.join("\n");
+        let roots = crate::api::project_root::FakeRoots::new()
+            .with(&gone, crate::api::project_root::RootState::Missing);
+        let text = projects(&api.store, &roots).items.join("\n");
 
         assert!(text.contains("root missing: do not use"), "{text}");
         assert!(!text.contains(&gone), "{text}");

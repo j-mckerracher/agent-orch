@@ -1,8 +1,11 @@
 //! Whether a project's root folder can still hold a task (DPES-1106). A Treehouse slot is deleted
 //! on return and a folder can be moved or removed, so a project can point at nothing usable.
 //!
-//! This reads the filesystem and runs no git: the snapshot checks every project on every turn.
+//! Production reads the filesystem, without running git: the snapshot checks every project on
+//! every turn. Tests register fake roots, so every check goes through [`ProjectRoots`], and a
+//! test that needs a missing or linked root swaps in a stub that reports the state it chose.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use orchestrator_core::records::Project;
@@ -37,6 +40,54 @@ impl RootState {
     }
 }
 
+/// Reports the state of a project's root. It is a seam, as `BaseResolver` is: production asks the
+/// disk, and a test that registers fake roots must not depend on folders that do not exist.
+pub(crate) trait ProjectRoots: Send + Sync {
+    fn state(&self, project: &Project) -> RootState;
+}
+
+/// Reads the root from the filesystem.
+pub(crate) struct FilesystemRoots;
+
+impl ProjectRoots for FilesystemRoots {
+    fn state(&self, project: &Project) -> RootState {
+        root_state(project)
+    }
+}
+
+/// Every root reports [`RootState::Ok`] unless a test names it, so the tests that approve or run
+/// a task on a fake root keep working as they did before the root check existed.
+#[cfg(test)]
+pub(crate) struct FakeRoots {
+    states: BTreeMap<String, RootState>,
+}
+
+#[cfg(test)]
+impl FakeRoots {
+    pub(crate) fn new() -> Self {
+        Self {
+            states: BTreeMap::new(),
+        }
+    }
+
+    /// The same roots, with `project_id`'s root reporting `state`.
+    pub(crate) fn with(mut self, project_id: &str, state: RootState) -> Self {
+        self.states.insert(project_id.to_owned(), state);
+        self
+    }
+}
+
+#[cfg(test)]
+impl ProjectRoots for FakeRoots {
+    fn state(&self, project: &Project) -> RootState {
+        self.states
+            .get(&project.id)
+            .copied()
+            .unwrap_or(RootState::Ok)
+    }
+}
+
+/// The state of a project's root folder on disk.
 pub(crate) fn root_state(project: &Project) -> RootState {
     let root = Path::new(&project.root_path);
     if !root.is_dir() {
@@ -85,24 +136,36 @@ fn unusable_root_text(project_id: &str) -> String {
 
 /// The refusal text for a project whose root cannot hold a task (missing, or not a repository),
 /// or `None` when it can, or when it is not registered.
-pub(crate) fn unusable_root_detail(store: &SqliteStore, project_id: &str) -> Option<String> {
+pub(crate) fn unusable_root_detail(
+    store: &SqliteStore,
+    roots: &dyn ProjectRoots,
+    project_id: &str,
+) -> Option<String> {
     let project = store.get_project(project_id).ok()?;
-    match root_state(&project) {
+    match roots.state(&project) {
         RootState::Missing | RootState::NotGit => Some(unusable_root_text(project_id)),
         RootState::Ok | RootState::LinkedWorktree => None,
     }
 }
 
 /// [`unusable_root_detail`] for a task, which names its project by code.
-pub(crate) fn task_root_detail(store: &SqliteStore, project_code: &str) -> Option<String> {
+pub(crate) fn task_root_detail(
+    store: &SqliteStore,
+    roots: &dyn ProjectRoots,
+    project_code: &str,
+) -> Option<String> {
     let project_id = super::projects_defaults::project_id_for_code(store, project_code)?;
-    unusable_root_detail(store, &project_id)
+    unusable_root_detail(store, roots, &project_id)
 }
 
 /// The refusal of a task whose project has no usable root. It comes before every other refusal of
 /// the task, so its detail is written only with this denial.
-pub(crate) fn root_denial(store: &SqliteStore, project_code: &str) -> Option<Denial> {
-    task_root_detail(store, project_code).map(|_| Denial::ProjectUnavailable)
+pub(crate) fn root_denial(
+    store: &SqliteStore,
+    roots: &dyn ProjectRoots,
+    project_code: &str,
+) -> Option<Denial> {
+    task_root_detail(store, roots, project_code).map(|_| Denial::ProjectUnavailable)
 }
 
 #[cfg(test)]
@@ -115,6 +178,18 @@ mod tests {
             root_path: root.display().to_string(),
             settings,
         }
+    }
+
+    fn git(path: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(path)
+            .env("GIT_CONFIG_GLOBAL", "/nonexistent-git-global")
+            .env("GIT_CONFIG_SYSTEM", "/nonexistent-git-system")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
     }
 
     #[test]
@@ -143,17 +218,32 @@ mod tests {
     }
 
     #[test]
-    fn a_git_file_pointing_at_a_common_directory_is_a_linked_worktree() {
+    fn a_linked_worktree_made_by_git_is_a_linked_worktree_and_its_main_is_not() {
         let directory = tempfile::tempdir().unwrap();
-        let gitdir = directory.path().join("main/.git/worktrees/slot");
-        std::fs::create_dir_all(&gitdir).unwrap();
-        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
-        let slot = directory.path().join("slot");
-        std::fs::create_dir(&slot).unwrap();
-        std::fs::write(slot.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
-        let project = project_at(&slot, serde_json::json!({}));
+        let main = directory.path().join("main");
+        let linked = directory.path().join("linked");
+        std::fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        );
 
-        assert_eq!(root_state(&project), RootState::LinkedWorktree);
+        assert_eq!(
+            root_state(&project_at(&linked, serde_json::json!({}))),
+            RootState::LinkedWorktree
+        );
+        assert_eq!(
+            root_state(&project_at(&main, serde_json::json!({}))),
+            RootState::Ok
+        );
     }
 
     #[test]
@@ -194,6 +284,23 @@ mod tests {
         assert_eq!(
             RootState::LinkedWorktree.wire_name(),
             Some("linked_worktree")
+        );
+    }
+
+    #[test]
+    fn fake_roots_report_ok_unless_a_test_names_the_project() {
+        let fake = FakeRoots::new().with("/roots/gone", RootState::Missing);
+
+        assert_eq!(
+            fake.state(&project_at(Path::new("/roots/gone"), serde_json::json!({}))),
+            RootState::Missing
+        );
+        assert_eq!(
+            fake.state(&project_at(
+                Path::new("/roots/other"),
+                serde_json::json!({})
+            )),
+            RootState::Ok
         );
     }
 }

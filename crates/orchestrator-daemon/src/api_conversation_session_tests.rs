@@ -109,6 +109,7 @@ fn session_api_for(dir: &Path, idle: Duration, agent: &'static str) -> DaemonApi
     let pinned = !runtime.pins().is_empty();
     api.conversations = ConversationService::new(
         api.store.clone(),
+        api.project_roots.clone(),
         runtime,
         Arc::new(StoreWorkstreams(api.store.clone())),
         pinned,

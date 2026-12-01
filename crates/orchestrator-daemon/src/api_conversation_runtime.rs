@@ -44,7 +44,7 @@ use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
-use super::project_root::{root_denial, task_root_detail};
+use super::project_root::{root_denial, task_root_detail, ProjectRoots};
 use super::projects_defaults::{denial_of, revise_denial};
 use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
@@ -374,6 +374,8 @@ impl WorkstreamDirectory for NoWorkstreams {
 
 struct Shared {
     store: Arc<SqliteStore>,
+    /// Reads each project's root when a card is made, and when a snapshot lists the projects.
+    project_roots: Arc<dyn ProjectRoots>,
     /// Read for the snapshot's machine load line. A closed gate never holds a turn.
     load: Arc<LoadHandle>,
     controls: Mutex<HashMap<String, Box<dyn TurnControl>>>,
@@ -838,6 +840,7 @@ impl ReplySink {
             Ok(block) => {
                 let block = block.screened(|_, action| self.target_refusal(action));
                 let store = &*self.shared.store;
+                let roots = self.shared.project_roots.as_ref();
                 // A merge without a method gets the project's method now, so the card shows
                 // and the digest binds the method that will run.
                 let block = with_project_merge_methods(store, block);
@@ -845,9 +848,9 @@ impl ReplySink {
                 let block = with_in_place_delivery(store, block);
                 let block = block.checked_with(|action| {
                     match action {
-                        Action::TaskPropose(propose) => root_denial(store, &propose.project)
+                        Action::TaskPropose(propose) => root_denial(store, roots, &propose.project)
                             .or_else(|| denial_of(store, propose))
-                            .or_else(|| task_denial(store, propose)),
+                            .or_else(|| task_denial(store, roots, propose)),
                         Action::TaskRevise(revise) => revise_denial(store, revise),
                         // A merge for a pull request the app has not read, at another head, or
                         // that would be refused now is stored already `failed`, never approvable.
@@ -872,7 +875,9 @@ impl ReplySink {
                 });
                 // The words for a refused task are written here, where its project is known.
                 let block = block.with_denial_details(|action| match action {
-                    Action::TaskPropose(propose) => task_root_detail(store, &propose.project),
+                    Action::TaskPropose(propose) => {
+                        task_root_detail(store, roots, &propose.project)
+                    }
                     _ => None,
                 });
                 // Written last: each card shows, and binds, the level its task runs at.
@@ -1133,6 +1138,7 @@ pub(crate) struct ConversationService {
 impl ConversationService {
     pub(crate) fn new(
         store: Arc<SqliteStore>,
+        project_roots: Arc<dyn ProjectRoots>,
         runtime: Arc<dyn ConversationRuntime>,
         workstreams: Arc<dyn WorkstreamDirectory>,
         pinned: bool,
@@ -1140,6 +1146,7 @@ impl ConversationService {
     ) -> Self {
         let shared = Arc::new(Shared {
             store,
+            project_roots,
             load,
             controls: Mutex::new(HashMap::new()),
             completed: Mutex::new(Vec::new()),
@@ -1544,6 +1551,7 @@ impl ConversationService {
             context: Some({
                 let snapshot = build_snapshot_from(
                     &self.shared.store,
+                    self.shared.project_roots.as_ref(),
                     target,
                     actions,
                     &self.shared.load.read(Instant::now()),
@@ -1611,8 +1619,13 @@ impl ConversationService {
                 .orchestrator_settings()
                 .map(|settings| settings.mcp.enabled)
                 .unwrap_or(false);
-        turn_mcp(enabled, wake)
-            .then(|| Arc::new(McpView::new(self.shared.store.clone(), turn_id.to_owned())))
+        turn_mcp(enabled, wake).then(|| {
+            Arc::new(McpView::new(
+                self.shared.store.clone(),
+                self.shared.project_roots.clone(),
+                turn_id.to_owned(),
+            ))
+        })
     }
 
     /// Refuses a selected agent only when the daemon has no pins at all. A

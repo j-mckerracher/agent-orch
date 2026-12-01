@@ -1026,6 +1026,7 @@ fn update_idle_is_refused_while_a_conversation_turn_runs() {
     let (_directory, mut api) = new_api();
     api.conversations = ConversationService::new(
         api.store.clone(),
+        api.project_roots.clone(),
         Arc::new(Turning),
         Arc::new(conversation_agent::StoreWorkstreams(api.store.clone())),
         false,
@@ -1291,6 +1292,7 @@ fn api_with_memory_sink() -> (
         config,
         Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
         Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+        Arc::new(crate::api::project_root::FakeRoots::new()),
     )
     .unwrap();
     (directory, api, diagnostics)
@@ -1477,6 +1479,7 @@ fn a_submission_whose_base_cannot_be_resolved_is_refused_and_writes_nothing() {
         ExecutorConfig::for_data_dir(directory.path()),
         Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
         Arc::new(crate::base_resolver::GitBaseResolver),
+        Arc::new(crate::api::project_root::FakeRoots::new()),
     )
     .unwrap();
     register_project(&api);

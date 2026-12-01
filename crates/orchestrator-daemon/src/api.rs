@@ -59,6 +59,7 @@ use crate::idempotency;
 use crate::retention::RetentionService;
 use crate::verification_readiness::{self, Readiness};
 use orchestrator_diagnostics::Level;
+use project_root::ProjectRoots;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const EVENT_PAGE_SIZE: usize = 256;
@@ -111,6 +112,8 @@ pub(crate) struct DaemonApi {
     config: ExecutorConfig,
     /// The base commit each admitted task pins (DPES-763). Tests inject a fake one.
     base_resolver: Arc<dyn BaseResolver>,
+    /// Reads each project's root folder (DPES-1106). Tests inject a fake that reports every root usable.
+    project_roots: Arc<dyn ProjectRoots>,
     /// Absent for API-only use (tests); `main` always starts one.
     executor: Option<Executor>,
     idempotency_gate: Mutex<()>,
@@ -384,6 +387,7 @@ impl DaemonApi {
             ExecutorConfig::for_data_dir(data_dir),
             github,
             Arc::new(crate::base_resolver::FakeBaseResolver::new()),
+            Arc::new(project_root::FakeRoots::new()),
         )
     }
 
@@ -392,6 +396,7 @@ impl DaemonApi {
         config: ExecutorConfig,
         github: Arc<dyn GitHub>,
         base_resolver: Arc<dyn BaseResolver>,
+        project_roots: Arc<dyn ProjectRoots>,
     ) -> Result<Self, String> {
         let store = Arc::new(
             SqliteStore::new(&data_dir.join("store.sqlite"))
@@ -430,6 +435,7 @@ impl DaemonApi {
         let live_sessions = runtime.clone();
         let conversations = conversation_runtime::ConversationService::new(
             store.clone(),
+            project_roots.clone(),
             runtime,
             Arc::new(conversation_agent::StoreWorkstreams(store.clone())),
             pinned,
@@ -473,6 +479,7 @@ impl DaemonApi {
             harness_checks: Arc::default(),
             pstack_installer: Arc::default(),
             base_resolver,
+            project_roots,
             slot_gate,
             retention,
             usage_cache: Mutex::new(None),
@@ -491,8 +498,13 @@ impl DaemonApi {
             &conversation_agent::ConversationConfig::for_data_dir(data_dir).agents,
         );
         let github: Arc<dyn GitHub> = Arc::new(orchestrator_git::github::GhCli::from_env());
-        let mut api =
-            Self::with_config(data_dir, config.clone(), github, Arc::new(GitBaseResolver))?;
+        let mut api = Self::with_config(
+            data_dir,
+            config.clone(),
+            github,
+            Arc::new(GitBaseResolver),
+            Arc::new(project_root::FilesystemRoots),
+        )?;
         let executor = Executor::start_gated(
             api.store.clone(),
             config,
@@ -884,8 +896,13 @@ impl DaemonApi {
                 .filter(|project| !archived.contains(&project.id))
                 .map(|project| {
                     let coordinator_active = !without_coordinator.contains(&project.id);
-                    let mut row =
-                        json!({"id": project.id, "coordinator_active": coordinator_active});
+                    // `code` is the project's `p-xxxxxxxx` name, which an action card gives in place
+                    // of its path. It is always present, and no other field depends on it.
+                    let mut row = json!({
+                        "id": project.id,
+                        "code": project_code(&project.id),
+                        "coordinator_active": coordinator_active
+                    });
                     if let Some(mode) = modes.get(&project.id) {
                         row["mode"] = json!(mode);
                     }
@@ -897,7 +914,7 @@ impl DaemonApi {
                     }
                     // `root_state` appears only for a root that cannot take a task as it is, so a
                     // healthy project lists as before. Desktop Settings flags those rows.
-                    if let Some(state) = project_root::root_state(&project).wire_name() {
+                    if let Some(state) = self.project_roots.state(&project).wire_name() {
                         row["root_state"] = json!(state);
                     }
                     row

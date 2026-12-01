@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::api::project_root::{root_note, root_state};
+use crate::api::project_root::{root_note, ProjectRoots};
 use crate::mcp_relay::{PORT_FLAG, RELAY_FLAG, SECRET_ENV};
 
 const POLL: Duration = Duration::from_millis(50);
@@ -204,12 +204,21 @@ impl Drop for McpTurnServer {
 /// do on its own, never widen it.
 pub(crate) struct McpView {
     store: Arc<SqliteStore>,
+    project_roots: Arc<dyn ProjectRoots>,
     turn_id: String,
 }
 
 impl McpView {
-    pub(crate) fn new(store: Arc<SqliteStore>, turn_id: String) -> Self {
-        Self { store, turn_id }
+    pub(crate) fn new(
+        store: Arc<SqliteStore>,
+        project_roots: Arc<dyn ProjectRoots>,
+        turn_id: String,
+    ) -> Self {
+        Self {
+            store,
+            project_roots,
+            turn_id,
+        }
     }
 
     /// Marks this turn as one that read a scout report (DPES-1105 round 2). A turn that cannot be
@@ -757,7 +766,7 @@ impl Turn<'_> {
             .filter(|project| !archived.contains(&project.id))
             .map(|project| {
                 let mut row = json!({"project": project_label(&project.id)});
-                if let Some(note) = root_note(root_state(&project)) {
+                if let Some(note) = root_note(self.view.project_roots.state(&project)) {
                     row["note"] = json!(note);
                 }
                 row

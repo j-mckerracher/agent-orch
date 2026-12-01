@@ -474,7 +474,9 @@ impl DaemonApi {
         };
         match action {
             Action::TaskPropose(propose) => {
-                if let Some(denial) = root_denial(&self.store, &propose.project) {
+                if let Some(denial) =
+                    root_denial(&self.store, self.project_roots.as_ref(), &propose.project)
+                {
                     return Ok(Some(denial));
                 }
                 let Some(project_id) = project_id_for_code(&self.store, &propose.project) else {
