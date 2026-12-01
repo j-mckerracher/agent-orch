@@ -3790,8 +3790,10 @@ fn queue_snapshot_orders_the_queue_from_the_executors_fairness_cursor() {
     assert_eq!(result["queued"][0]["position"], 1);
     assert_eq!(result["queued"][0]["waiting_reason"], "global_cap");
     api.shutdown();
-    fs::write(&release, "go").unwrap();
-    wait_state(&api, "p1", "Succeeded");
+    // Shutdown stops the running agent, so its run is left Running for the next start's reconcile
+    // gate and is not settled as Succeeded.
+    let store = SqliteStore::new(&data.join("store.sqlite")).unwrap();
+    assert_eq!(store.get("p1").unwrap().state, TaskState::Running);
 }
 
 mod usage_paths {

@@ -163,6 +163,7 @@ mod tests {
     use super::*;
     use orchestrator_runtime::process_tree::RUN_MARKER_ENV;
     use orchestrator_runtime::supervisor::process_group_alive;
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::time::Instant;
@@ -180,6 +181,25 @@ mod tests {
     }
 
     /// A shell that leads its own process group, carries `marker`, and runs `script`.
+    /// A shell that leads its own group and backgrounds a sleeper. Returns the sleeper's PID once
+    /// it has been forked, so the test never registers or reaps before the sleeper exists.
+    fn leader_with_sleeper() -> (Child, u32) {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 60 & echo $! ; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = command.spawn().expect("spawn leader");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("leader stdout"))
+            .read_line(&mut line)
+            .expect("sleeper pid line");
+        let sleeper = line.trim().parse().expect("sleeper pid");
+        (child, sleeper)
+    }
+
     fn marked_leader(script: &str, marker: &RunMarker) -> Child {
         let mut command = Command::new("/bin/sh");
         command
@@ -207,7 +227,7 @@ mod tests {
     #[test]
     fn a_live_group_with_the_recorded_identity_is_killed_with_its_descendants() {
         let dir = tempfile::tempdir().unwrap();
-        let mut child = leader("sleep 60 & wait");
+        let (mut child, _sleeper) = leader_with_sleeper();
         std::mem::forget(AgentRecord::register(dir.path(), child.id(), None).expect("registered"));
         assert_eq!(records(dir.path()), 1);
 
