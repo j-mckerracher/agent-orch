@@ -8,12 +8,11 @@ import { Notice } from "../../widgets";
 import { releaseBusyKey } from "./useHolds";
 import type { ActionDecisions } from "../workspace/useActionDecisions";
 import {
-  actionPhrase,
   approvedByText,
-  cardTitle,
   fieldsOf,
   newerRecord,
   overrideLines,
+  proposalHeadline,
   requestErrorText,
   viewOf,
   type WorkstreamNames,
@@ -142,9 +141,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
     deciding,
     names: env.names,
   });
-  const heading = cardTitle(proposal.kind, proposal.params).replace(/^Proposed: /, "");
-  const phrase = actionPhrase(proposal, env.names);
-  const subject = phrase.slice(heading.length).trim();
+  const { heading, subject, phrase } = proposalHeadline(proposal, env.names);
   const notice = decisions.notices.get(proposal.id) ?? null;
   const error = decisions.errors.get(proposal.id) ?? null;
   const approvedBy = approvedByText(proposal);
