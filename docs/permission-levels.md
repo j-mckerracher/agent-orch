@@ -23,17 +23,6 @@ Full gives OMP the same access as your account (`--approval-mode yolo`): any com
 
 Only Restricted is kept across a reload. Auto, Extended, and Full reset to Auto. Choosing Full opens a confirmation first.
 
-## Pull request owners
-
-An implementation task that owns its pull request ([Project defaults](project-defaults.md#who-opens-the-pull-request)) runs with these guards:
-
-- **Loosened:** `git push` and `gh` are allowed. Claude drops its `git push` deny, Copilot drops its `shell(git push)` deny, and Codex Full has no sandbox to lift. For `gh`, the CLI guard moves it from denied to allowed.
-- **Kept at every level, Full included:** Claude denies `gh pr merge`, `gh api` calls with `merge` in them, and force, delete, mirror and refspec pushes. It keeps its `git remote`, `git credential` and `git config` denies. Chats are unchanged.
-- **Not enforced per command:** Codex has no per-command deny, and Copilot cannot express the `gh api` merge form. Merges and force-pushes there rely on the brief and on MCAO's detection. A new head that is not a descendant of the last one MCAO saw stops resumes and asks you.
-- **Git credentials:** pushes run through `gh auth git-credential`, with the terminal prompt and the hooks off.
-
-Codex at Auto keeps the old rules: `git push` and `gh` stay denied.
-
 ## Older daemons
 
 A daemon that predates permission levels runs chats as Restricted and shows a notice. Update the daemon, or choose Restricted, to clear the notice.

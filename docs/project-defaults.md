@@ -18,7 +18,9 @@ On a project whose delivery is a pull request, an implementation task opens its 
 - tasks that are not implementation tasks, or whose delivery is not a pull request;
 - Codex at Auto, whose agent cannot be resumed at its level, and Restricted, which gives the worker no shell.
 
-The agent never merges and never force-pushes. Its git and `gh` use the GitHub account that is active in `gh` on this machine, not a per-task account. See [Permission levels](permission-levels.md#pull-request-owners).
+The agent never merges and never force-pushes. Its git and `gh` use the GitHub account that is active in `gh` on this machine, not a per-task account.
+
+The gate above, the rules that let the agent push and open its pull request, and the merge and force-push denies land with the worker-owned pull request change (DPES-1108 part A). A build without that change keeps the old flow for every task.
 
 ## Base branch
 
