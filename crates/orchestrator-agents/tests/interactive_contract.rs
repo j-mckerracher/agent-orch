@@ -31,6 +31,9 @@ impl AgentHandle for FakeInteractiveHandle {
     fn pid(&self) -> u32 {
         0
     }
+    fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+        None
+    }
 
     fn try_exited(&self) -> std::io::Result<bool> {
         Ok(self.exited)

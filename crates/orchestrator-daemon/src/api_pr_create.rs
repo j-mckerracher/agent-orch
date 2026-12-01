@@ -48,7 +48,7 @@ use orchestrator_core::verification_selection::{run_admits_delivery, TESTS_NOT_R
 use orchestrator_core::work_item::SourceKind;
 use orchestrator_git::branch_prefix::{is_safe_branch_name, MAX_BRANCH_NAME_LEN};
 use orchestrator_git::branch_push::{self, PushError};
-use orchestrator_git::github::{NewPullRequest, RepoRef, MAX_TITLE_CHARS};
+use orchestrator_git::github::{NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS};
 use orchestrator_git::pr_evidence::{
     build_evidence_body, program_word, ChangeType, CommitSha, Evidence, ImportStatus, JiraKey,
     NoChecksReason, RepoSlug, RunId, TestProvenance, VerificationOutcome, VerificationRecord,
@@ -828,6 +828,21 @@ impl DaemonApi {
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task, jira);
 
+        // A pull request already open for this commit is adopted, whatever its branch, so a second one is never
+        // opened (DPES-1108). A cloud worker cannot push, so this covers only a pull request opened for the commit
+        // outside MCAO.
+        match self.github.find_by_head_commit(remote, &candidate.commit) {
+            Ok(Some(number)) => {
+                let view = self
+                    .github
+                    .view(remote, number)
+                    .map_err(|_| "lookup_failed")?;
+                let branch = view.head_branch.clone();
+                return self.settle_read_back(task_id, candidate, remote, &view, &branch);
+            }
+            Ok(None) => {}
+            Err(_) => return Err("lookup_failed"),
+        }
         // A returned receipt was looked up before the settings were read (see `reconcile_returned`). A pull
         // request that appears after that look is left to the next pass, not refused here.
         if receipt.version <= 2 {
@@ -964,10 +979,25 @@ impl DaemonApi {
             _ => return Err("unknown"),
         };
         let view = self.github.view(remote, number).map_err(|_| "unknown")?;
-        // Settling a pull request this call created: the repository name must match the one bound.
+        self.settle_read_back(task_id, candidate, remote, &view, &candidate.branch)
+    }
+
+    /// Settles a pull request read back for `candidate`: open, for `branch` into the candidate's target at its
+    /// pushed commit, in `remote`. Used for one this call created and for one already open for the commit.
+    fn settle_read_back(
+        &self,
+        task_id: &str,
+        candidate: &Candidate,
+        remote: &RepoRef,
+        view: &PullRequestView,
+        branch: &str,
+    ) -> Result<(), Refusal> {
+        let run = candidate.run_id.as_str();
+        let attempt = candidate.attempt_number;
+        // The repository name must match the one bound.
         let canonical = format!("https://github.com/{remote}/pull/{}", view.number);
         if view.state != PrState::Open
-            || view.head_branch != candidate.branch
+            || view.head_branch != branch
             || view.base_branch != candidate.target
             || view.head_sha != candidate.commit
             || !view.url.eq_ignore_ascii_case(&canonical)
@@ -976,7 +1006,7 @@ impl DaemonApi {
         }
         let facts = HandoffPullRequest {
             number: u32::try_from(view.number).map_err(|_| "readback_mismatch")?,
-            url: view.url,
+            url: view.url.clone(),
             repository: remote.to_string(),
             base_branch: candidate.target.clone(),
             pushed_sha: candidate.commit.clone(),

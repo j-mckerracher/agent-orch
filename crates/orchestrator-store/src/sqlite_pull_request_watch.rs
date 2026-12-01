@@ -69,6 +69,15 @@ impl SqliteStore {
         &self,
         limit: i64,
     ) -> Result<Vec<PullRequestRow>, StoreError> {
+        self.pull_requests_awaiting_events_page(limit, 0)
+    }
+
+    /// One page of [`Self::pull_requests_awaiting_events`], ordered stably by `changed_ms, task_id`.
+    pub fn pull_requests_awaiting_events_page(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<PullRequestRow>, StoreError> {
         let waiting = encode(&TaskState::Waiting)?;
         self.call(move |pool| async move {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -79,10 +88,11 @@ impl SqliteStore {
                    AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
                         AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest') \
                         ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest' \
-                 ORDER BY p.changed_ms LIMIT ?"
+                 ORDER BY p.changed_ms, p.task_id LIMIT ? OFFSET ?"
             )))
             .bind(&waiting)
             .bind(limit)
+            .bind(offset)
             .fetch_all(&pool)
             .await?;
             rows.iter().map(pull_request_from_row).collect()

@@ -508,6 +508,9 @@ mod tests {
         // Same bytes, new mtime: git re-hashes a.txt, and the required filter fails when it runs.
         fs::write(root.join("a.txt"), "base\n").unwrap();
         let repository = Repository::new(root).unwrap();
-        assert!(repository.guarded_uncommitted_paths(root).unwrap().is_empty());
+        assert!(repository
+            .guarded_uncommitted_paths(root)
+            .unwrap()
+            .is_empty());
     }
 }

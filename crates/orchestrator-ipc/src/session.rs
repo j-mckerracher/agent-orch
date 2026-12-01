@@ -20,7 +20,7 @@ pub(crate) struct State {
     /// sees a consistent state: a count reaching zero and the idle clock
     /// restarting are a single step.
     activity: Mutex<Activity>,
-    pub(crate) stopping: AtomicBool,
+    pub(crate) stopping: Arc<AtomicBool>,
     pub(crate) handler: Option<Arc<dyn RpcHandler>>,
     pub(crate) capabilities: Vec<Capability>,
     /// The secret a session must present to call a user-only method. Fixed at
@@ -29,6 +29,12 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Shares the caller's stop flag, so a signal and an IPC `shutdown` end the server the same way.
+    pub(crate) fn with_stop_flag(mut self, stopping: Arc<AtomicBool>) -> Self {
+        self.stopping = stopping;
+        self
+    }
+
     pub(crate) fn new(
         secret: Arc<Secret>,
         data_dir: PathBuf,
@@ -62,7 +68,7 @@ impl State {
                 live_subscriptions: 0,
                 in_flight: 0,
             }),
-            stopping: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
             handler,
             capabilities,
             approver,

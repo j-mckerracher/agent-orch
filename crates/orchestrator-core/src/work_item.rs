@@ -508,11 +508,10 @@ mod tests {
             texts(&item),
             ["Keys are recorded", "Text is bounded", "Drafts are marked"]
         );
-        assert!(
-            item.acceptance_criteria
-                .iter()
-                .all(|c| !c.drafted && !c.confirmed)
-        );
+        assert!(item
+            .acceptance_criteria
+            .iter()
+            .all(|c| !c.drafted && !c.confirmed));
     }
 
     #[test]
@@ -531,11 +530,10 @@ mod tests {
             normalize("Ship it\n- [ ] one\n* [x] two\n[X] three\n- not a criterion").unwrap();
         assert_eq!(texts(&item), ["one", "two", "three"]);
         assert_eq!(item.ask, "- not a criterion");
-        assert!(
-            item.acceptance_criteria
-                .iter()
-                .all(|c| !c.confirmed && !c.drafted)
-        );
+        assert!(item
+            .acceptance_criteria
+            .iter()
+            .all(|c| !c.confirmed && !c.drafted));
     }
 
     #[test]
@@ -662,12 +660,10 @@ mod tests {
             serde_json::to_value(&text.source).unwrap(),
             serde_json::json!({"kind": "text", "reference": null})
         );
-        assert!(
-            serde_json::from_value::<WorkItem>(serde_json::json!({
-                "source": {"kind": "text", "reference": null}, "title": "t", "ask": "a",
-                "acceptance_criteria": [], "extra": 1
-            }))
-            .is_err()
-        );
+        assert!(serde_json::from_value::<WorkItem>(serde_json::json!({
+            "source": {"kind": "text", "reference": null}, "title": "t", "ask": "a",
+            "acceptance_criteria": [], "extra": 1
+        }))
+        .is_err());
     }
 }

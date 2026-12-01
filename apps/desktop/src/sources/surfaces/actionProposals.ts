@@ -47,6 +47,7 @@ export function mapProposal(wire: ActionProposalWire): ActionProposal {
     errorCode: wire.error_code,
     // An older daemon sends neither field.
     denial: wire.denial ?? null,
+    errorDetail: wire.error_detail ?? null,
     // Left out when nobody approved yet, so a card read from an older daemon has the shape it always had.
     ...(approvedBy !== null && { approvedBy }),
     // Both are left out when absent or empty, so an older daemon's card keeps its shape.

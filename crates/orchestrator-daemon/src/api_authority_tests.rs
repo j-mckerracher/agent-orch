@@ -986,7 +986,10 @@ fn work_paused_stops_autonomous_actions_and_grant_matching_and_announces_pause_i
         &[],
         None,
     );
-    assert!(snap.contains("Work assignment: paused by the user"), "{snap}");
+    assert!(
+        snap.contains("Work assignment: paused by the user"),
+        "{snap}"
+    );
 
     // 2. Autonomous actions do not execute while work is paused.
     let action = format!(

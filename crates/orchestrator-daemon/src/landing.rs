@@ -107,10 +107,8 @@ pub(super) struct Schedule {
     pub(super) returned_due: BTreeMap<String, u64>,
     /// No watch read of this waiting pull request's task before this time (`pr_watch`).
     pub(super) pr_watch_due: BTreeMap<String, u64>,
-    /// No watch pass at all before this time: a rate limit answered it (`pr_watch`).
-    pub(super) pr_watch_paused_until_ms: u64,
-    /// The login the worker posts as, read once per daemon run (`pr_watch`).
-    pub(super) viewer: Option<String>,
+    /// The login the worker posts as and when the cache entry expires (`pr_watch`).
+    pub(super) viewer: Option<(String, u64)>,
 }
 
 /// The landing thread's handle, signal and schedule, kept by the API.
@@ -498,6 +496,19 @@ impl DaemonApi {
         let seen = seen_of(task, number, view);
         let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
         let previous = self.store.pull_request(&task.task_id).ok().flatten();
+        if previous.as_ref().is_some_and(|row| row.adopted) {
+            let bound = self
+                .store
+                .pull_request_repo(&task.task_id)
+                .map_err(|_| GitHubError::Failed("store"))?;
+            if let Some((owner, name)) = bound {
+                if !owner.eq_ignore_ascii_case(repo.owner())
+                    || !name.eq_ignore_ascii_case(repo.name())
+                {
+                    return Err(GitHubError::Failed("remote_mismatch"));
+                }
+            }
+        }
         let change = self
             .store
             .observe_pull_request(&seen, now)

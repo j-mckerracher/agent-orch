@@ -42,12 +42,16 @@ use crate::tool_audit::ToolAudit;
 use orchestrator_agents::cli_compat::{
     CliHelp, CompatibilityCache, CompatibilityError, Executable,
 };
+use orchestrator_agents::omp::{
+    build_omp_catalog, locate_omp, parse_login_providers, probe_omp_models, ResolvedOmp,
+};
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
 use orchestrator_agents::{
     locate_program, pi_catalog, resume_refusal, task_session, AgentAdapter, AgentCatalog,
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ClaudeCodeAdapter,
     CodexAdapter, CopilotAdapter, CopilotRun, CopilotSignIn, TaskSession, COPILOT_AGENT,
 };
+use orchestrator_agents::{OmpSource, OMP_AGENT};
 use orchestrator_cloud::limits::{
     CLOUD_MAX_CONCURRENT_RUNS, CLOUD_MAX_QUEUED_TASKS, CLOUD_OVERRIDE_CEILING_FACTOR,
     CLOUD_SOURCE_MAX_BYTES,
@@ -72,7 +76,10 @@ use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
 };
-use orchestrator_runtime::reconcile::{capture_exact_process_identity, capture_process_identity};
+use orchestrator_runtime::process_tree::{kill_tree, KillReport, RunMarker, RUN_MARKER_ENV};
+use orchestrator_runtime::reconcile::{
+    capture_exact_process_identity, capture_process_identity, ProcessIdentity,
+};
 use orchestrator_store::{
     CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError, TaskRecord,
     UsageReceipt, UsageSource, WorkerQuestion,
@@ -90,6 +97,12 @@ const CODEX_AGENT: &str = "codex";
 
 /// How long shutdown waits for interrupted verification runs to unregister.
 const VERIFICATION_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+/// How long shutdown waits for supervisor threads after their processes are stopped.
+const SHUTDOWN_WORKER_WAIT: Duration = Duration::from_secs(5);
+/// SIGTERM grace for one session's process tree before it is SIGKILLed.
+const SESSION_STOP_GRACE: Duration = Duration::from_secs(3);
+/// SIGTERM grace for a finished verification's leftover descendants.
+const VERIFICATION_SWEEP_GRACE: Duration = Duration::from_secs(1);
 const CLAUDE_AGENT: &str = "claude-code";
 const BLOCKED_RETRY: Duration = Duration::from_secs(5);
 const LOG: &str = "executor";
@@ -398,6 +411,7 @@ impl ExecutorConfig {
                         .unwrap_or(Path::new("copilot")),
                 )
                 .locate(),
+            OMP_AGENT => self.omp_executable(),
             _ => None,
         }
     }
@@ -455,6 +469,36 @@ impl ExecutorConfig {
         }
     }
 
+    /// The OMP program the daemon runs, with where it came from.
+    pub(crate) fn resolved_omp(&self) -> Option<ResolvedOmp> {
+        resolve_omp_program(self.omp_program.as_deref(), locate_omp())
+    }
+
+    /// The OMP program the daemon runs, when its file exists.
+    fn omp_executable(&self) -> Option<PathBuf> {
+        self.resolved_omp()
+            .map(|resolved| resolved.program)
+            .filter(|program| program.is_file())
+    }
+
+    /// Reads OMP's models and sign-in state. The models come only from providers that are signed in.
+    async fn omp_catalog(&self, working_dir: &Path, limit: Duration) -> AgentCatalog {
+        let Some(program) = self.omp_executable() else {
+            return AgentCatalog::unknown(OMP_AGENT, "the omp executable was not found");
+        };
+        let login = async {
+            let answer = tokio::time::timeout(
+                limit,
+                omp_login_providers(program.clone(), working_dir.to_owned()),
+            )
+            .await;
+            answer.ok()?.ok()?.as_ref().and_then(parse_login_providers)
+        };
+        let (models, providers) =
+            tokio::join!(probe_omp_models(&program, working_dir, limit), login);
+        build_omp_catalog(models, providers)
+    }
+
     /// Reads one agent's catalog from its installed CLI. An agent the daemon
     /// cannot launch with a selection is reported `unsupported`.
     pub(crate) async fn read_catalog(
@@ -488,12 +532,56 @@ impl ExecutorConfig {
                     .catalog(limit, &self.copilot_sign_in.snapshot())
                     .await
             }
+            OMP_AGENT => self.omp_catalog(working_dir, limit).await,
             other => AgentCatalog::unsupported_agent(
                 other,
                 "the daemon has no launcher for this agent, so selection is unsupported",
             ),
         }
     }
+}
+
+/// The OMP program that runs and where it came from. `configured` is the daemon's `omp_program`, which
+/// already folds in the `AGENT_ORCH_OMP_PROGRAM` override and the located binary. It keeps the source
+/// `located` reports only when both name the same file; any other program is an override.
+pub(crate) fn resolve_omp_program(
+    configured: Option<&Path>,
+    located: Option<ResolvedOmp>,
+) -> Option<ResolvedOmp> {
+    match (configured, located) {
+        (None, located) => located,
+        (Some(program), Some(found)) if found.program.as_path() == program => Some(found),
+        (Some(program), _) => Some(ResolvedOmp {
+            program: program.to_path_buf(),
+            source: OmpSource::Override,
+        }),
+    }
+}
+
+/// Asks an OMP program for its login providers over RPC and returns the response data. The sign-in
+/// check and the catalog read both use it, so they report the same providers.
+pub(crate) async fn omp_login_providers(
+    program: PathBuf,
+    working_dir: PathBuf,
+) -> orchestrator_agents::Result<Option<serde_json::Value>> {
+    let adapter = orchestrator_agents::OmpAdapter::with_program(program.clone());
+    let mut handle = adapter
+        .spawn_omp(
+            AgentLaunchRequest {
+                program,
+                args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
+                working_dir,
+                git_guard: orchestrator_runtime::GitGuard::None,
+            },
+            orchestrator_agents::OmpMode::RpcUi,
+        )
+        .await?;
+    let response = handle
+        .send_command(serde_json::json!({ "type": "get_login_providers" }))
+        .await?;
+    let _ = handle.cancel().await;
+    let _ = handle.wait().await;
+    Ok(response.data)
 }
 
 /// Whether the host sampler feeds the load gate. Read once, from the daemon's own
@@ -517,8 +605,9 @@ impl ExecutorConfig {
             claude_program: std::env::var_os("AGENT_ORCH_CLAUDE_PROGRAM").map(PathBuf::from),
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
             copilot_program: std::env::var_os("AGENT_ORCH_COPILOT_PROGRAM").map(PathBuf::from),
+            // Release builds ignore the override, as `locate_omp` does (see `resolve_omp_for_mode`).
             omp_program: std::env::var_os("AGENT_ORCH_OMP_PROGRAM")
-                .filter(|v| !v.is_empty())
+                .filter(|v| !v.is_empty() && cfg!(debug_assertions))
                 .map(PathBuf::from)
                 .or_else(|| orchestrator_agents::omp::locate_omp().map(|r| r.program)),
             treehouse_program: treehouse_program(),
@@ -671,7 +760,7 @@ pub(crate) struct Inner {
     admission: AdmissionGate,
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
-    verifying: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    verifying: Mutex<BTreeMap<String, (Arc<AtomicBool>, RunMarker)>>,
     /// Active mid-turn control channels for running tasks, keyed by task id.
     turn_commands: Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>,
     /// Supervisor and resumed-verification threads that have started and not ended.
@@ -820,7 +909,7 @@ impl Executor {
     /// Interrupts the verification run of `task_id`, if one is in flight. The
     /// run records nothing; the caller settles the cancellation.
     pub(crate) fn cancel_verification(&self, task_id: &str) {
-        if let Some(flag) = lock(&self.inner.verifying).get(task_id) {
+        if let Some((flag, _)) = lock(&self.inner.verifying).get(task_id) {
             flag.store(true, Ordering::SeqCst);
         }
     }
@@ -883,8 +972,10 @@ impl Executor {
         lock(&self.inner.blocked).clone()
     }
 
-    /// Stops the scheduler thread. Running agents keep their own threads and
-    /// are reconciled by the next daemon start if this process exits first.
+    /// Stops the daemon's work. Sets `stop`, ends the process tree of every
+    /// unfinished session of a running task, interrupts verifications, and waits
+    /// for the supervisor threads. Stopped sessions keep their records: the next
+    /// start's reconcile gate records the interruption once their processes are gone.
     pub(crate) fn shutdown(&self) {
         let diag = &self.inner.config.diagnostics;
         match running_task_ids(&self.inner.store, diag, "shutdown") {
@@ -899,7 +990,7 @@ impl Executor {
                         ("task_ids", &task_ids),
                         (
                             "recovery",
-                            "agents are reconciled and their worktrees kept on the next daemon start",
+                            "agents are stopped before the daemon exits; the next start records the interruption and keeps their worktrees",
                         ),
                     ],
                 );
@@ -907,11 +998,55 @@ impl Executor {
         }
         self.inner.stop.store(true, Ordering::SeqCst);
         self.inner.request_pass();
-        self.inner.interrupt_verifications();
+        // The scheduler stops launching once it sees `stop`. Joining it first means no session
+        // can appear after the sweep below takes its snapshot.
         if let Some(handle) = lock(&self.scheduler).take() {
             let _ = handle.join();
         }
+        self.inner.stop_running_agents();
+        self.inner.interrupt_verifications();
+        self.inner.wait_for_workers();
     }
+}
+
+/// Tasks whose cancellation owner is a live process other than this daemon, such
+/// as a CLI run that holds its own agent. The daemon's own runs register their
+/// owner with the daemon's PID, so they are not foreign. `None` when the owners
+/// cannot be read, so nothing is stopped blind.
+fn foreign_owned_tasks(store: &SqliteStore) -> Option<BTreeSet<String>> {
+    use orchestrator_core::identity::ProcessClassification;
+    use orchestrator_runtime::reconcile::observe_owner_process;
+
+    let owners = store.open_cancellation_owners().ok()?;
+    let own_pid = std::process::id();
+    Some(
+        owners
+            .into_iter()
+            .filter(|owner| {
+                owner.exact_process_identity().is_some_and(|identity| {
+                    identity.identity.pid != own_pid
+                        && observe_owner_process(identity) == ProcessClassification::Alive
+                })
+            })
+            .map(|owner| owner.task_id)
+            .collect(),
+    )
+}
+
+/// Ends one session's process tree from its recorded identity and run marker.
+/// Returns `None` when the session recorded no process, so there was nothing to stop.
+fn stop_session_tree(
+    store: &SqliteStore,
+    task_id: &str,
+    session_id: &str,
+) -> Option<(ProcessIdentity, KillReport)> {
+    let Ok(Some((identity, marker))) = store.session_process(task_id, session_id) else {
+        return None;
+    };
+    // A stored marker that does not parse is treated as no marker: the leader rule applies.
+    let marker = marker.as_deref().and_then(RunMarker::parse);
+    let report = kill_tree(marker.as_ref(), Some(identity), SESSION_STOP_GRACE);
+    Some((identity, report))
 }
 
 /// Ids of local tasks recorded as Running, or `None` after logging why the store
@@ -976,16 +1111,21 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// A verification run registered in `Inner::verifying`. Dropping it removes the
-/// entry, so a run that panics cannot leave one behind.
+/// A verification run registered in `Inner::verifying`. Dropping it ends the
+/// run's leftover processes and then removes the entry, so a run that panics
+/// cannot leave either behind, and shutdown waiting on the entry waits for the kill.
 pub(crate) struct VerificationSlot<'a> {
     inner: &'a Inner,
     task_id: String,
     pub(crate) cancel: Arc<AtomicBool>,
+    run_marker: RunMarker,
 }
 
 impl Drop for VerificationSlot<'_> {
     fn drop(&mut self) {
+        kill_tree(Some(&self.run_marker), None, VERIFICATION_SWEEP_GRACE);
+        // A failed clear leaves a row the next start sweeps again, which is harmless.
+        let _ = self.inner.store.clear_verification_marker(&self.task_id);
         lock(&self.inner.verifying).remove(&self.task_id);
     }
 }
@@ -996,15 +1136,16 @@ impl Inner {
         self.wake.notify_all();
     }
 
-    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight. The entry
-    /// exists before the run reads any state.
+    /// Registers a verification run for `task_id`, or returns `None` when one is already in flight or shutdown has
+    /// begun. The entry exists before the run reads any state. Shutdown sets `stop` and then sweeps the map under the
+    /// same lock, so a claim taken after that sweep is refused; the attempt stays `CandidateReady` and the next start
+    /// resumes it.
     pub(crate) fn claim_verification(&self, task_id: &str) -> Option<VerificationSlot<'_>> {
-        self.register_verification(task_id, false)
+        self.register_verification(task_id, true)
     }
 
-    /// [`Inner::claim_verification`] for a cloud candidate's checks, which never start once shutdown has begun.
-    /// Shutdown sets `stop` and then sweeps the map under the same lock, so a claim taken after the sweep is refused
-    /// (DPES-882). Local verification is not refused: a run that finishes during shutdown still settles.
+    /// [`Inner::claim_verification`] for a cloud candidate's checks (DPES-882). Both refuse a claim once shutdown
+    /// has begun.
     pub(crate) fn claim_candidate_verification(
         &self,
         task_id: &str,
@@ -1025,11 +1166,25 @@ impl Inner {
             return None;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        verifying.insert(task_id.to_owned(), cancel.clone());
+        let run_marker = RunMarker::new_unique();
+        // Recorded before any command starts, so a daemon killed mid-run leaves the marker for the next start.
+        if let Err(error) = self
+            .store
+            .record_verification_marker(task_id, run_marker.as_str())
+        {
+            self.config.diagnostics.error(
+                LOG,
+                "verification_marker_unrecorded",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            return None;
+        }
+        verifying.insert(task_id.to_owned(), (cancel.clone(), run_marker.clone()));
         Some(VerificationSlot {
             inner: self,
             task_id: task_id.to_owned(),
             cancel,
+            run_marker,
         })
     }
 
@@ -1037,6 +1192,20 @@ impl Inner {
     /// Runs once, when the restart gate first opens: no supervisor of this
     /// process exists yet, so nothing else settles those attempts.
     fn resume_verifications(self: &Arc<Self>) {
+        // Runs a stopped daemon left in flight may still hold the worktree. Their processes end before
+        // any resumed run starts, so two verifications never share a checkout.
+        match self.store.take_verification_run_markers() {
+            Ok(markers) => {
+                for marker in markers.iter().filter_map(|marker| RunMarker::parse(marker)) {
+                    kill_tree(Some(&marker), None, SESSION_STOP_GRACE);
+                }
+            }
+            Err(error) => self.config.diagnostics.error(
+                LOG,
+                "verification_markers_unreadable",
+                &[("error", &error.to_string())],
+            ),
+        }
         let pending = match pending_verifications(&self.store) {
             Ok(pending) => pending,
             Err(error) => {
@@ -1089,8 +1258,14 @@ impl Inner {
         attempt_id: &str,
         approved: Option<&str>,
     ) {
-        let outcome =
-            verify_attempt_bound(&self.store, task_id, attempt_id, approved, &slot.cancel);
+        let outcome = verify_attempt_bound(
+            &self.store,
+            task_id,
+            attempt_id,
+            approved,
+            &slot.cancel,
+            Some((RUN_MARKER_ENV, slot.run_marker.as_str())),
+        );
         drop(slot);
         let diag = &self.config.diagnostics;
         match outcome {
@@ -1143,12 +1318,107 @@ impl Inner {
     /// Sets the cancel flag of every verification run in flight, then waits up
     /// to [`VERIFICATION_SHUTDOWN_WAIT`] for them to unregister.
     fn interrupt_verifications(&self) {
-        for flag in lock(&self.verifying).values() {
+        // Copied out first: a run that ends during the sweep takes the lock to unregister.
+        let runs: Vec<(Arc<AtomicBool>, RunMarker)> =
+            lock(&self.verifying).values().cloned().collect();
+        for (flag, run_marker) in &runs {
             flag.store(true, Ordering::SeqCst);
+            // A command's descendant that keeps its output pipes open holds the run in
+            // `run_command`, so its marked processes are ended here, not only at the slot's drop.
+            kill_tree(Some(run_marker), None, VERIFICATION_SWEEP_GRACE);
         }
         let deadline = Instant::now() + VERIFICATION_SHUTDOWN_WAIT;
         while !lock(&self.verifying).is_empty() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Ends the process tree of every unfinished session of every running task. The
+    /// sessions are stopped in parallel, so N tasks take about one kill pass, not N.
+    fn stop_running_agents(&self) {
+        let diag = &self.config.diagnostics;
+        let tasks = match self.store.list_local_tasks() {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                diag.error(
+                    LOG,
+                    "shutdown_agents_unlisted",
+                    &[
+                        ("error", &error.to_string()),
+                        (
+                            "recovery",
+                            "agent processes are not stopped by this shutdown; the next start stops the orphans it can prove",
+                        ),
+                    ],
+                );
+                return;
+            }
+        };
+        let Some(foreign) = foreign_owned_tasks(&self.store) else {
+            diag.error(
+                LOG,
+                "shutdown_owners_unreadable",
+                &[(
+                    "recovery",
+                    "agent processes are not stopped by this shutdown; the next start stops the orphans it can prove",
+                )],
+            );
+            return;
+        };
+        let sessions: Vec<(&str, &str)> = tasks
+            .iter()
+            .filter(|task| task.state == TaskState::Running && !foreign.contains(&task.contract.id))
+            .flat_map(|task| {
+                task.sessions
+                    .iter()
+                    .filter(|session| !session.state.is_terminal())
+                    .map(move |session| (task.contract.id.as_str(), session.id.as_str()))
+            })
+            .collect();
+        let store = self.store.as_ref();
+        let reports: Vec<KillReport> = thread::scope(|scope| {
+            let stops: Vec<_> = sessions
+                .iter()
+                .map(|&(task_id, session_id)| {
+                    scope.spawn(move || stop_session_tree(store, task_id, session_id))
+                })
+                .collect();
+            stops
+                .into_iter()
+                .filter_map(|stop| stop.join().ok().flatten())
+                .map(|(_, report)| report)
+                .collect()
+        });
+        let signalled: usize = reports.iter().map(|report| report.signalled).sum();
+        let survivors: Vec<String> = reports
+            .iter()
+            .flat_map(|report| report.survivors.iter().map(u32::to_string))
+            .collect();
+        diag.info(
+            LOG,
+            "shutdown_stopped_agents",
+            &[
+                ("sessions", &sessions.len().to_string()),
+                ("signalled", &signalled.to_string()),
+                ("survivors", &survivors.join(",")),
+            ],
+        );
+    }
+
+    /// Waits up to [`SHUTDOWN_WORKER_WAIT`] for supervisor threads to finish after
+    /// their processes were stopped, and reports any that are still running.
+    fn wait_for_workers(&self) {
+        let deadline = Instant::now() + SHUTDOWN_WORKER_WAIT;
+        while self.workers.load(Ordering::Acquire) != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let remaining = self.workers.load(Ordering::Acquire);
+        if remaining != 0 {
+            self.config.diagnostics.warn(
+                LOG,
+                "shutdown_workers_pending",
+                &[("workers", &remaining.to_string())],
+            );
         }
     }
 
@@ -1447,6 +1717,10 @@ impl Inner {
             base_commit: String::new(),
             slot: None,
             in_place: false,
+            owns_pull_request: worker_environment::owns_pull_request_for(
+                &self.store,
+                &task.contract,
+            ),
             status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
             session: JobSession::New(uuid::Uuid::new_v4().hyphenated().to_string()),
             diag: self.config.diagnostics.clone(),
@@ -1643,6 +1917,7 @@ impl Inner {
                 inputs: &launch.inputs,
                 denied_clis: &cli_guard.denied_clis,
                 cli_guard_enforced: job.agent != CODEX_AGENT,
+                owns_pull_request: job.owns_pull_request,
             },
             &status_file,
             template,
@@ -1819,12 +2094,12 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
         let rendered: Vec<_> = replies.iter().map(reply_for_worker).collect();
-        let prompt = if target.follow_up {
-            orchestrator_core::brief::render_follow_up(&rendered)
+        let batch = if target.follow_up {
+            orchestrator_core::brief::render_follow_up_batch(&rendered)
         } else {
-            orchestrator_core::brief::render_resume(&rendered)
+            orchestrator_core::brief::render_resume_batch(&rendered)
         };
-        let Some(prompt) = prompt else {
+        let Some((prompt, delivered_count)) = batch else {
             return fail("the replies are too long to send in one turn");
         };
         let number = target.attempt_number;
@@ -1870,6 +2145,7 @@ impl Inner {
             base_commit: workspace.base_commit.clone(),
             slot: None,
             in_place: workspace.is_in_place(),
+            owns_pull_request: worker_environment::owns_pull_request_for(store, contract),
             // A follow-up reports to the status file it was first told about.
             status_dir: worker_status::status_dir(
                 &self.config.data_dir,
@@ -1894,7 +2170,11 @@ impl Inner {
                     .map_err(|error| format!("cannot fail the waiting task: {error}"));
             }
         }
-        let reply_ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+        let reply_ids: Vec<i64> = replies
+            .iter()
+            .take(delivered_count)
+            .map(|reply| reply.id)
+            .collect();
         store
             .begin_resume(
                 &task_id,
@@ -1991,6 +2271,8 @@ struct Job {
     slot: Option<SlotDirs>,
     /// The task runs in its project's directory, not a worktree: nothing to commit.
     in_place: bool,
+    /// The worker opens and owns its pull request, decided once per launch and resume (DPES-1108).
+    owns_pull_request: bool,
     /// The attempt's status directory, the one path outside the worktree the agent may write.
     status_dir: PathBuf,
     session: JobSession,
@@ -2249,12 +2531,27 @@ pub(crate) fn cli_guard_for_launch(
 /// Task launches (both `Implement` and `Investigate`/scout) run as `CliRole::Worker` so explicit
 /// user grants reach scouts; `CliRole::Reviewer` is reserved for independent verification reviews.
 fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjection {
-    cli_guard_for_launch(
+    let guard = cli_guard_for_launch(
         store,
         CliRole::Worker,
         job.permission,
         Some(&crate::api::project_code(&job.project_id)),
-    )
+    );
+    if job.owns_pull_request {
+        allow_gh_to_owner(guard)
+    } else {
+        guard
+    }
+}
+
+/// An owner needs `gh` for its pull request, so `gh` moves from denied to allowed. The merge denial
+/// still holds, because a deny beats an allow (DPES-1108).
+fn allow_gh_to_owner(mut guard: CliGuardProjection) -> CliGuardProjection {
+    guard.denied_clis.retain(|cli| cli != "gh");
+    if !guard.allowed_clis.iter().any(|cli| cli == "gh") {
+        guard.allowed_clis.push("gh".to_owned());
+    }
+    guard
 }
 
 /// The program and argument vector the daemon launches for `agent`, or `None`
@@ -2263,6 +2560,7 @@ fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjecti
 /// cannot disagree; the selected model, effort, workflow agent, status directory and session
 /// are part of the vector, so the check measures them too. The channel flags come after the
 /// level's own, so a CLI that lacks a level flag is named for that flag first.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_command(
     config: &ExecutorConfig,
     agent: &str,
@@ -2272,6 +2570,7 @@ pub(crate) fn agent_command(
     workflow_agent: Option<&WorkflowAgent>,
     channel: RunChannel<'_>,
     cli_guard: &CliGuardProjection,
+    task: task_session::TaskFlags,
 ) -> Option<(PathBuf, Vec<String>)> {
     let model = selection.and_then(|s| s.model.as_deref());
     let effort = selection.and_then(|s| s.effort.as_deref());
@@ -2318,6 +2617,7 @@ pub(crate) fn agent_command(
                 effort,
                 workflow_agent,
                 cli_guard,
+                task,
             );
             args.extend(task_session::add_dir_args(&channel.write_dirs()));
             if let Some(session) = channel.session {
@@ -2343,6 +2643,7 @@ pub(crate) fn agent_command(
                 config.copilot_credit_cap,
                 workflow_agent,
                 cli_guard,
+                task,
             );
             args.extend(CopilotAdapter::selection_args(model, effort));
             extend_copilot_channel(&mut args, permission, channel);
@@ -2374,10 +2675,23 @@ fn extend_copilot_channel(
 }
 
 impl Job {
-    /// Whether the child gets the task git guard. Only a task below Full: Full is unrestricted by
-    /// definition, and chat never comes through here.
-    fn git_guard(&self) -> bool {
-        self.permission != PermissionLevel::Full
+    /// The Git guard the child runs under. An owner pushes through `gh`. A task below Full gets
+    /// the local guard. Full is unrestricted by definition, and chat never comes through here.
+    fn git_guard(&self) -> orchestrator_git::GitGuard {
+        if self.owns_pull_request {
+            orchestrator_git::GitGuard::Push
+        } else if self.permission != PermissionLevel::Full {
+            orchestrator_git::GitGuard::Local
+        } else {
+            orchestrator_git::GitGuard::None
+        }
+    }
+
+    /// What the run may do beyond its level's flags.
+    fn task_flags(&self) -> task_session::TaskFlags {
+        task_session::TaskFlags {
+            owns_pull_request: self.owns_pull_request,
+        }
     }
 
     /// The run's channel, limited to what the CLI offers.
@@ -2477,6 +2791,7 @@ async fn spawn_copilot(
         config.copilot_credit_cap,
         workflow_agent.as_ref(),
         cli_guard,
+        job.task_flags(),
     );
     let selection = job.model_selection.as_ref();
     args.extend(CopilotAdapter::selection_args(
@@ -2574,6 +2889,7 @@ async fn spawn_agent(
         workflow_agent.as_ref(),
         job.channel(support),
         cli_guard,
+        job.task_flags(),
     ) else {
         return Err(format!(
             "agent {:?} has no daemon launcher for this run at {} permission",
@@ -2640,6 +2956,7 @@ pub(crate) async fn launch_harness_check(
         base_commit: scratch.base_commit.clone(),
         slot: Some(scratch.slot.clone()),
         in_place: false,
+        owns_pull_request: false,
         status_dir: scratch.status_dir.clone(),
         session: JobSession::New(session_id),
         diag: config.diagnostics.clone(),
@@ -2814,9 +3131,15 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    let run_marker = handle.run_marker();
     let identity = match capture_process_identity(handle.pid()) {
         Ok(identity) => store
-            .record_session_identity(&job.task_id, &job.session_id, &identity)
+            .record_session_identity_with_marker(
+                &job.task_id,
+                &job.session_id,
+                &identity,
+                run_marker.as_ref().map(RunMarker::as_str),
+            )
             .map_err(|error| format!("cannot persist process identity: {error}")),
         Err(error) => match handle.try_exited() {
             Ok(true) => {
@@ -2837,6 +3160,14 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
             ),
         );
         return Err(message);
+    }
+    // Shutdown's sweep reads the records, so an agent launched after it took its snapshot
+    // must stop itself here: its identity is recorded before this check.
+    if inner.stop.load(Ordering::SeqCst) {
+        reap(&mut *handle, job).await;
+        return Err(
+            "daemon stopped while the agent was starting; its process tree was stopped".into(),
+        );
     }
     store
         .update_session_state(&job.task_id, &job.session_id, SessionState::Running)
@@ -2933,6 +3264,13 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let monitored = monitored.map_err(|reason| {
         format!("supervision failed, task stays Running for restart reconciliation: {reason}")
     })?;
+    // Shutdown stopped this agent, so its exit is not the agent's own outcome. The
+    // open records wait for the reconcile gate, which records the interruption.
+    if inner.stop.load(Ordering::SeqCst) {
+        return Err(
+            "daemon stopped while the agent ran; the next start reconciles its records".into(),
+        );
+    }
     finish(inner, store, job, &owner, monitored, &tail)
 }
 
@@ -4107,14 +4445,14 @@ fn commit_candidate(
     Ok((files > 0).then_some(files))
 }
 
-/// Terminates agents whose owner daemon is gone, using only an exact identity
-/// match, then lets the reconcile gate record the interruption. Unix only: on
-/// Windows the supervising Job Object has already killed the tree.
+/// Terminates the process trees of agents whose owner daemon is gone, then lets
+/// the reconcile gate record the interruption. A session's marked processes die
+/// even when its leader has exited. Unix only: on Windows the supervising Job
+/// Object has already killed the tree.
 #[cfg(unix)]
 fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
-    use orchestrator_core::identity::{ProcessClassification, ProcessObservation};
-    use orchestrator_runtime::reconcile::{observe_owner_process, observe_process};
-    use orchestrator_runtime::supervisor::process_group_alive;
+    use orchestrator_core::identity::ProcessClassification;
+    use orchestrator_runtime::reconcile::observe_owner_process;
 
     let (Ok(tasks), Ok(owners)) = (store.list_local_tasks(), store.open_cancellation_owners())
     else {
@@ -4137,28 +4475,12 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
             .iter()
             .filter(|session| !session.state.is_terminal())
         {
-            let Ok(Some(identity)) = store.session_identity(&task.contract.id, &session.id) else {
+            let Some((identity, report)) = stop_session_tree(store, &task.contract.id, &session.id)
+            else {
                 continue;
             };
-            let ProcessObservation::Alive(observed) = observe_process(identity) else {
+            if report.signalled == 0 {
                 continue;
-            };
-            // Signal only the exact recorded process group leader.
-            if observed != identity || identity.process_group != Some(identity.pid) {
-                continue;
-            }
-            let group = -(identity.pid as i32);
-            for (signal, patience) in [(libc::SIGTERM, 30), (libc::SIGKILL, 60)] {
-                unsafe { libc::kill(group, signal) };
-                for _ in 0..patience {
-                    if !process_group_alive(identity.pid) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
-                if !process_group_alive(identity.pid) {
-                    break;
-                }
             }
             diag.warn(
                 LOG,
@@ -4167,6 +4489,8 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
                     ("task_id", &task.contract.id),
                     ("session_id", &session.id),
                     ("pid", &identity.pid.to_string()),
+                    ("signalled", &report.signalled.to_string()),
+                    ("survivors", &report.survivors.len().to_string()),
                     (
                         "recovery",
                         "agent of a gone daemon stopped; reconcile records the interruption and keeps the worktree",

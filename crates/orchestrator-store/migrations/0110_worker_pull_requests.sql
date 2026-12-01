@@ -65,9 +65,16 @@ CREATE TABLE pull_request_claims (
 CREATE INDEX pull_request_claims_claimed ON pull_request_claims(state) WHERE state = 'claimed';
 
 CREATE TRIGGER pull_request_claims_fixed
-BEFORE UPDATE OF task_id, attempt_id, url, head_branch, created_ms ON pull_request_claims
+BEFORE UPDATE OF task_id, attempt_id, url ON pull_request_claims
 BEGIN
-    SELECT RAISE(ABORT, 'a pull request claim never changes its target');
+    SELECT RAISE(ABORT, 'a pull request claim never changes its identity');
+END;
+
+CREATE TRIGGER pull_request_claims_branch_fixed_unless_reclaimed
+BEFORE UPDATE OF head_branch, created_ms ON pull_request_claims
+WHEN NOT (OLD.state = 'refused' AND NEW.state = 'claimed')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request claim updates its branch or timer only when re-reported after refusal');
 END;
 
 -- A claim is checked from `claimed`, and ends `adopted` or `refused`. A refused claim goes back to

@@ -494,7 +494,7 @@ pub async fn run_task(
     let wrapper_args = capture_args(&agent_path, &task_paths, objective, workflow_agent.as_ref())?;
     let handle = match adapter
         .spawn(AgentLaunchRequest {
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
             program: wrapper,
             args: wrapper_args,
             working_dir: metadata.worktree.clone(),
@@ -524,11 +524,19 @@ pub async fn run_task(
             task_paths.metadata.display()
         ));
     }
+    let run_marker = handle.run_marker();
     let identity_recorded = match fault_injection::before_identity_capture(&*handle)
         .and_then(|()| capture_process_identity(agent_pid))
     {
         Ok(identity) => store
-            .record_session_identity(&task_id, &session_id, &identity)
+            .record_session_identity_with_marker(
+                &task_id,
+                &session_id,
+                &identity,
+                run_marker
+                    .as_ref()
+                    .map(orchestrator_runtime::process_tree::RunMarker::as_str),
+            )
             .map_err(|error| format!("cannot persist identity for session {session_id}: {error}")),
         Err(error) => match handle.try_exited() {
             Ok(true) => {

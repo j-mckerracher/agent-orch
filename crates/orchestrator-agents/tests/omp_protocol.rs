@@ -41,15 +41,20 @@ async fn non_terminal_agent_end_does_not_finish_turn_and_prompt_result_false_doe
         json!({"type": "agent_end", "isTerminal": true, "aborted": false}).to_string(),
     ]
     .join("\n");
-    let turn2 = json!({"type": "prompt_result", "agentInvoked": false, "isError": false}).to_string();
-    std::fs::write(dir.path().join("script.jsonl"), format!("{turn1}\n---\n{turn2}")).unwrap();
+    let turn2 =
+        json!({"type": "prompt_result", "agentInvoked": false, "isError": false}).to_string();
+    std::fs::write(
+        dir.path().join("script.jsonl"),
+        format!("{turn1}\n---\n{turn2}"),
+    )
+    .unwrap();
 
     let mut handle = OmpAdapter::with_program(FAKE_OMP.1.clone())
         .spawn_interactive(AgentLaunchRequest {
             program: FAKE_OMP.1.clone(),
             args: Vec::new(),
             working_dir: dir.path().to_path_buf(),
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
         })
         .await
         .expect("spawn");
@@ -109,7 +114,7 @@ async fn rpc_ui_auto_cancels_non_confirm_dialogs_and_surfaces_confirm() {
             program: FAKE_OMP.1.clone(),
             args: Vec::new(),
             working_dir: dir.path().to_path_buf(),
-            git_guard: false,
+            git_guard: orchestrator_runtime::GitGuard::None,
         })
         .await
         .expect("spawn");
@@ -141,7 +146,9 @@ async fn rpc_ui_auto_cancels_non_confirm_dialogs_and_surfaces_confirm() {
 
     let stdin_log = std::fs::read_to_string(dir.path().join("stdin.log")).unwrap();
     assert!(stdin_log.contains(r#""id":"ui-select""#) && stdin_log.contains(r#""cancelled":true"#));
-    assert!(stdin_log.contains(r#""id":"ui-confirm""#) && stdin_log.contains(r#""confirmed":true"#));
+    assert!(
+        stdin_log.contains(r#""id":"ui-confirm""#) && stdin_log.contains(r#""confirmed":true"#)
+    );
 }
 
 /// Opt-in live test against a real installed `omp` binary (`--ignored`).
@@ -154,7 +161,10 @@ async fn live_omp_handshake_and_login_providers() {
     let adapter = OmpAdapter::with_program(resolved.program.clone());
     let dir = tempfile::tempdir().expect("dir");
 
-    let version = adapter.check_version(dir.path()).await.expect("version >= 19.3.0");
+    let version = adapter
+        .check_version(dir.path())
+        .await
+        .expect("version >= 19.3.0");
     assert!(!version.is_empty());
 
     let mut handle = adapter
@@ -163,7 +173,7 @@ async fn live_omp_handshake_and_login_providers() {
                 program: resolved.program,
                 args: vec!["--approval-mode".to_owned(), "always-ask".to_owned()],
                 working_dir: dir.path().to_path_buf(),
-                git_guard: false,
+                git_guard: orchestrator_runtime::GitGuard::None,
             },
             OmpMode::RpcUi,
         )
@@ -185,7 +195,10 @@ async fn live_omp_handshake_and_login_providers() {
         providers_resp.data.as_ref().expect("providers data"),
     )
     .expect("parse login providers");
-    assert!(!providers.is_empty(), "expected at least one login provider");
+    assert!(
+        !providers.is_empty(),
+        "expected at least one login provider"
+    );
 
     handle.cancel().await.expect("cancel");
     let _ = handle.wait().await;

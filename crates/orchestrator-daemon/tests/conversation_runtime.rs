@@ -653,6 +653,113 @@ fn process_alive(pid: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The turn's pid and the three child pids `[fake:detach]` wrote, once all four are there.
+#[cfg(unix)]
+fn detached_pids(pid_file: &Path) -> Vec<String> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let content = std::fs::read_to_string(pid_file).unwrap_or_default();
+        let pids: Vec<String> = content.lines().map(str::to_owned).collect();
+        if content.ends_with('\n') && pids.len() == 4 {
+            return pids;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the turn started no children: {pids:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Every pid must be gone. A zombie still answers `kill -0` until its reaper collects it.
+#[cfg(unix)]
+fn assert_all_gone(pids: &[String]) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for pid in pids {
+        while process_alive(pid) {
+            assert!(Instant::now() < deadline, "process {pid} survived the stop");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ipc_shutdown_ends_a_running_chat_turn_and_every_process_it_started() {
+    let layout = Layout::new();
+    let pid_file = layout.data.join("agent.pid");
+    let daemon = start(
+        &layout,
+        &[
+            ("AGENT_ORCH_CONVERSATION_TIMEOUT_MS", "600000"),
+            ("FAKE_AGENT_PID_FILE", pid_file.to_str().unwrap()),
+        ],
+    );
+    let mut chat = Chat::open(&layout);
+    chat.send(&global(), "[fake:detach-hang]", "m-1");
+    let pids = detached_pids(&pid_file);
+
+    stop(&layout, daemon, chat);
+
+    assert_all_gone(&pids);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sigterm_ends_a_running_chat_turn_and_logs_a_clean_stop() {
+    let layout = Layout::new();
+    let pid_file = layout.data.join("agent.pid");
+    let mut daemon = start(
+        &layout,
+        &[
+            ("AGENT_ORCH_CONVERSATION_TIMEOUT_MS", "600000"),
+            ("FAKE_AGENT_PID_FILE", pid_file.to_str().unwrap()),
+        ],
+    );
+    let mut chat = Chat::open(&layout);
+    chat.send(&global(), "[fake:detach-hang]", "m-1");
+    let pids = detached_pids(&pid_file);
+    drop(chat);
+
+    daemon.terminate();
+    daemon.wait_for_exit();
+
+    assert_all_gone(&pids);
+    let log = std::fs::read_to_string(&layout.log).unwrap_or_default();
+    assert!(log.contains("daemon_stop"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sigkilled_daemon_leaves_detached_agent_processes_that_the_next_start_ends() {
+    let layout = Layout::new();
+    let pid_file = layout.data.join("agent.pid");
+    let env = [
+        ("AGENT_ORCH_CONVERSATION_TIMEOUT_MS", "600000"),
+        ("FAKE_AGENT_PID_FILE", pid_file.to_str().unwrap()),
+    ];
+    let mut first = start(&layout, &env);
+    let mut chat = Chat::open(&layout);
+    chat.send(&global(), "[fake:detach-hang]", "m-1");
+    let pids = detached_pids(&pid_file);
+    drop(chat);
+    first.kill();
+    assert!(
+        process_alive(&pids[0]),
+        "the turn should outlive the daemon"
+    );
+
+    let second = start(&layout, &env);
+    assert_all_gone(&pids);
+    let mut chat = Chat::open(&layout);
+    let page = chat.get(&global(), 0);
+    assert_eq!(
+        page["turn"]["error_code"], "interrupted_by_restart",
+        "{page}"
+    );
+    stop(&layout, second, chat);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_agent_orphaned_by_a_killed_daemon_is_reaped_on_the_next_start() {

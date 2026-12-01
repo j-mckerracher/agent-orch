@@ -62,7 +62,7 @@ pub fn verify_attempt(
     attempt_id: &str,
     cancel: &AtomicBool,
 ) -> Result<Verified, String> {
-    verify_attempt_bound(store, task_id, attempt_id, None, cancel)
+    verify_attempt_bound(store, task_id, attempt_id, None, cancel, None)
 }
 
 /// [`verify_attempt`] with the checks bound to `approved`: a candidate branch that no longer points at that
@@ -73,6 +73,7 @@ pub fn verify_attempt_bound(
     attempt_id: &str,
     approved: Option<&str>,
     cancel: &AtomicBool,
+    extra_env: Option<(&str, &str)>,
 ) -> Result<Verified, String> {
     let task = store
         .get(task_id)
@@ -128,6 +129,7 @@ pub fn verify_attempt_bound(
                 started_at_ms,
                 approved,
                 cancel,
+                extra_env,
             },
         ) {
             Some(evidence) => evidence,
@@ -233,6 +235,7 @@ fn verify_candidate(
                     policy: &setup.policy,
                     cancel: Some(run.cancel),
                     guarded: run.approved.is_some(),
+                    extra_env: run.extra_env,
                 },
             );
             Evidence::from_result(&result, gate_name(&selected.verification), &selected.record)
@@ -249,6 +252,7 @@ struct CandidateRun<'a> {
     started_at_ms: i64,
     approved: Option<&'a str>,
     cancel: &'a AtomicBool,
+    extra_env: Option<(&'a str, &'a str)>,
 }
 
 /// The checks one run executes, with the record of why the profile requires exactly those.

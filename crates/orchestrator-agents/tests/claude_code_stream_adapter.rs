@@ -49,7 +49,7 @@ fn child(script: &str) -> (tempfile::TempDir, AgentLaunchRequest) {
         program,
         args: Vec::new(),
         working_dir: dir.path().to_path_buf(),
-        git_guard: false,
+        git_guard: orchestrator_runtime::GitGuard::None,
     };
     (dir, request)
 }

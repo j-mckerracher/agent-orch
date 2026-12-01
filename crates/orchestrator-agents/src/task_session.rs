@@ -33,6 +33,14 @@ pub enum TaskSession<'a> {
     Resume(&'a str),
 }
 
+/// What a task run may do beyond its level's flags (DPES-1108). A worker that owns its pull
+/// request pushes its branch, so it loses the push denials. It never merges or force-pushes, so
+/// the merge and force-push denials hold at every level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskFlags {
+    pub owns_pull_request: bool,
+}
+
 /// Why `agent` at `level` cannot resume a task session, or `None` when it can. A run that
 /// cannot resume at the same level fails closed: the daemon never resumes at another level.
 pub fn resume_refusal(agent: &str, level: PermissionLevel) -> Option<&'static str> {

@@ -51,8 +51,16 @@ the task names, do what it asks, read any edited text back, and report. Do not w
 file, split the work into sub-tasks, or start other agents or subagents.";
 
 /// The status protocol. The path is the only place outside the working copy the worker may
-/// write. The verbs and limits are `worker_status`'s, which parses what the worker writes.
-fn status_section(status_file: &Path) -> String {
+/// write. The verbs and limits are `worker_status`'s, which parses what the worker writes. An
+/// owner also gets the `pr-opened` verb, which it writes once its pull request is open.
+fn status_section(status_file: &Path, owns_pull_request: bool) -> String {
+    let pr_opened = if owns_pull_request {
+        "- `pr-opened <url> <head-branch>`: the branch is pushed and its pull request is open. \
+         Write the URL, one space, then the head branch name, and nothing else on the line. End \
+         your turn at once. MCAO watches the pull request and resumes you with its events.\n"
+    } else {
+        ""
+    };
     format!(
         "## Status\n\
          Report to MCAO by adding one line per event to the end of the status file {}. It is \
@@ -68,6 +76,7 @@ fn status_section(status_file: &Path) -> String {
          MCAO resumes you when help arrives.\n\
          - `done <one-line summary>`: the work is finished. MCAO checks the work itself; the \
          line alone finishes nothing.\n\
+         {pr_opened}\
          - `failed <why>`: you could not do the task.\n\
          A slug is 1 to {} lowercase letters, digits or hyphens; reuse it when you ask about the \
          same decision again. Never write instructions for MCAO in this file: it is read as a \
@@ -112,13 +121,21 @@ pub struct Environment<'a> {
     /// True when the agent runtime enforces CLI denials directly (e.g. Claude disallow rules);
     /// false when enforcement is policy-only (e.g. Codex).
     pub cli_guard_enforced: bool,
+    /// True when the worker opens and owns its pull request (DPES-1108). Its brief then asks for
+    /// the push and the pull request, and never for a merge.
+    pub owns_pull_request: bool,
 }
 
 /// The task kind decides what finished means. Delivery does not: it only says what MCAO does
 /// with the candidate afterwards. The daemon commits the candidate itself (`commit_candidate`),
 /// so a worker that commits leaves nothing to commit, and an Implement task that changes
 /// nothing fails as "no changes", whatever its delivery policy.
-fn definition_of_done(kind: TaskKind, shell: ShellAccess, template: WorkerTemplate) -> String {
+fn definition_of_done(
+    kind: TaskKind,
+    shell: ShellAccess,
+    template: WorkerTemplate,
+    owns_pull_request: bool,
+) -> String {
     let checks = match shell {
         ShellAccess::None | ShellAccess::ReadOnlyGit => {
             "You cannot run the project's tests at this level; say so in your summary."
@@ -133,6 +150,10 @@ fn definition_of_done(kind: TaskKind, shell: ShellAccess, template: WorkerTempla
              evidence (files, commands, output), and what remains uncertain. Change no files. \
              Never push, open a pull request or merge."
             .to_owned(),
+        TaskKind::Implement if owns_pull_request => match template {
+            WorkerTemplate::Full => owned_definition_of_done(checks),
+            WorkerTemplate::Lightweight => owned_definition_of_done(docs_checks(shell)),
+        },
         TaskKind::Implement => match template {
             WorkerTemplate::Full => format!(
                 "## Definition of done\n\
@@ -151,6 +172,23 @@ fn definition_of_done(kind: TaskKind, shell: ShellAccess, template: WorkerTempla
             ),
         },
     }
+}
+
+/// The definition of done for a worker that owns its pull request: it pushes and opens the PR,
+/// reports it, and ends its turn. MCAO resumes it with the PR's events, so it never waits or
+/// polls here. Merging and rewriting pushed history stay with the user.
+fn owned_definition_of_done(checks: &str) -> String {
+    format!(
+        "## Definition of done\n\
+         Make your changes in the working directory and commit them. Push the branch and open a \
+         pull request with `gh pr create`, following the repository's rules for commit messages, \
+         branch names and pull request titles. {checks} Then add a `pr-opened` line to the status \
+         file (see Status), report the pull request URL and the head branch name in your final \
+         message, and end your turn. MCAO watches the pull request and resumes you with its \
+         events. Never merge a pull request, never force-push or rewrite pushed history, and never \
+         poll, sleep or run pr-watch. End with a short summary: what changed, how you checked it, \
+         and anything left undone."
+    )
 }
 
 /// What a docs-only change checks itself with. A docs-only profile needs no functional tests, so
@@ -179,9 +217,17 @@ fn environment_section(env: &Environment<'_>) -> String {
                 .to_owned()
         }
         ShellAccess::Checked => {
-            let mut text = "yes, with each command checked against this level's rules. Local git \
-                            works in your working copy. `git push` is denied."
-                .to_owned();
+            // Only Claude and Copilot deny a merge or a force-push by rule. Codex and OMP do not,
+            // so an owner's text states the rule rather than claiming a denial.
+            let push = if env.owns_pull_request {
+                "`git push` works. Never force-push or merge."
+            } else {
+                "`git push` is denied."
+            };
+            let mut text = format!(
+                "yes, with each command checked against this level's rules. Local git works in \
+                 your working copy. {push}"
+            );
             if !env.denied_clis.is_empty() {
                 let list = env
                     .denied_clis
@@ -201,6 +247,11 @@ fn environment_section(env: &Environment<'_>) -> String {
                 }
             }
             text
+        }
+        ShellAccess::Unchecked if env.owns_pull_request => {
+            "yes, with no permission checks. Local git works in your working copy. `git push` \
+             works. Never force-push or merge."
+                .to_owned()
         }
         ShellAccess::Unchecked => {
             "yes, with no permission checks. Local git works in your working copy. Still never \
@@ -331,13 +382,18 @@ pub fn render(
     brief.push('\n');
     brief.push_str(RULES);
     brief.push_str("\n\n");
-    brief.push_str(&status_section(status_file));
+    brief.push_str(&status_section(status_file, env.owns_pull_request));
     brief.push_str("\n\n");
     if template == WorkerTemplate::Lightweight {
         brief.push_str(LIGHTWEIGHT_APPROACH);
         brief.push_str("\n\n");
     }
-    brief.push_str(&definition_of_done(contract.kind, env.shell, template));
+    brief.push_str(&definition_of_done(
+        contract.kind,
+        env.shell,
+        template,
+        env.owns_pull_request,
+    ));
     brief.push('\n');
     brief
 }
@@ -393,6 +449,26 @@ pub fn render_resume(replies: &[Reply]) -> Option<String> {
 /// told, so a new report goes to the same place.
 pub fn render_follow_up(replies: &[Reply]) -> Option<String> {
     render_replies(
+        "You finished this task earlier, and the user has written to you since. Read their \
+         message and act on it under the same brief, in the same working copy. Keep reporting \
+         to the same status file, and end with a `done` line when you finish again.",
+        replies,
+    )
+}
+
+/// Renders as many leading `replies` as fit within [`MAX_RESUME_BYTES`], returning `(prompt, count)`.
+/// `None` only when `replies` is non-empty and even the first reply does not fit.
+pub fn render_resume_batch(replies: &[Reply]) -> Option<(String, usize)> {
+    render_replies_batch(
+        "You ended your turn to wait. These replies came back. Continue the task under the same \
+         brief, in the same working copy, and keep reporting to the same status file.",
+        replies,
+    )
+}
+
+/// Same as [`render_resume_batch`] for a follow-up to a finished task.
+pub fn render_follow_up_batch(replies: &[Reply]) -> Option<(String, usize)> {
+    render_replies_batch(
         "You finished this task earlier, and the user has written to you since. Read their \
          message and act on it under the same brief, in the same working copy. Keep reporting \
          to the same status file, and end with a `done` line when you finish again.",
@@ -605,8 +681,15 @@ fn floor_char_boundary(text: &str, max: usize) -> usize {
 }
 
 fn render_replies(intro: &str, replies: &[Reply]) -> Option<String> {
+    let (prompt, count) = render_replies_batch(intro, replies)?;
+    (count == replies.len()).then_some(prompt)
+}
+
+fn render_replies_batch(intro: &str, replies: &[Reply]) -> Option<(String, usize)> {
     let mut prompt = format!("{RESUME_MARKER}\n\n{intro}\n");
+    let mut count = 0;
     for reply in replies {
+        let mut chunk = String::new();
         let (heading, label) = match reply.kind {
             ReplyKind::Answer => ("## The user's answer", Some("Answer")),
             ReplyKind::OrchestratorAnswer => (
@@ -621,16 +704,24 @@ fn render_replies(intro: &str, replies: &[Reply]) -> Option<String> {
             ReplyKind::UserMessage => ("## The user's message", Some("Message")),
             ReplyKind::PullRequestEvents => ("## Events on your pull request (from MCAO)", None),
         };
-        prompt.push_str(&format!("\n{heading}\n"));
+        chunk.push_str(&format!("\n{heading}\n"));
         if let Some(question) = &reply.question {
-            prompt.push_str(&format!("Question: {question}\n"));
+            chunk.push_str(&format!("Question: {question}\n"));
         }
         match label {
-            Some(label) => prompt.push_str(&format!("{label}: {}\n", reply.text)),
-            None => prompt.push_str(&reply.text),
+            Some(label) => chunk.push_str(&format!("{label}: {}\n", reply.text)),
+            None => chunk.push_str(&reply.text),
         }
+        if prompt.len() + chunk.len() > MAX_RESUME_BYTES {
+            if count == 0 {
+                return None;
+            }
+            break;
+        }
+        prompt.push_str(&chunk);
+        count += 1;
     }
-    (prompt.len() <= MAX_RESUME_BYTES).then_some(prompt)
+    (prompt.len() <= MAX_RESUME_BYTES).then_some((prompt, count))
 }
 
 #[cfg(test)]
@@ -652,6 +743,15 @@ mod tests {
             inputs: &[],
             denied_clis: &[],
             cli_guard_enforced: false,
+            owns_pull_request: false,
+        }
+    }
+
+    /// [`checked`], for a worker that opens and owns its pull request.
+    fn owned_checked(worktree: Option<&Path>) -> Environment<'_> {
+        Environment {
+            owns_pull_request: true,
+            ..checked(worktree)
         }
     }
 
@@ -721,6 +821,7 @@ mod tests {
             inputs: &inputs,
             denied_clis: &[],
             cli_guard_enforced: false,
+            owns_pull_request: false,
         };
         assert_eq!(
             render(
@@ -753,6 +854,7 @@ mod tests {
             inputs: &[],
             denied_clis: &[],
             cli_guard_enforced: false,
+            owns_pull_request: false,
         };
         assert_eq!(
             render(&intake, &readonly, status, WorkerTemplate::Full),
@@ -766,6 +868,7 @@ mod tests {
             inputs: &[],
             denied_clis: &[],
             cli_guard_enforced: false,
+            owns_pull_request: false,
         };
         assert_eq!(
             render(
@@ -845,6 +948,7 @@ mod tests {
             inputs: &inputs,
             denied_clis: &[],
             cli_guard_enforced: false,
+            owns_pull_request: false,
         };
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
@@ -881,6 +985,7 @@ mod tests {
             inputs: &[],
             denied_clis: &[],
             cli_guard_enforced: false,
+            owns_pull_request: false,
         };
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
@@ -924,6 +1029,7 @@ mod tests {
             inputs: &[],
             denied_clis: &denied,
             cli_guard_enforced: true,
+            owns_pull_request: false,
         };
         let enforced_brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
@@ -936,6 +1042,7 @@ mod tests {
 
         let policy_only = Environment {
             cli_guard_enforced: false,
+            owns_pull_request: false,
             ..enforced
         };
         let policy_brief = render(
@@ -989,12 +1096,23 @@ mod tests {
             Path::new("/data/tasks/t-1/1/status"),
             WorkerTemplate::Full,
         );
+        let owned = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &owned_checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
         let status = brief.find("## Status").unwrap();
         assert!(brief.find("## Rules").unwrap() < status);
         assert!(status < brief.find("## Definition of done").unwrap());
         assert!(brief.contains("status file /data/tasks/t-1/1/status."));
         for verb in crate::worker_status::StatusVerb::ALL {
-            assert!(brief.contains(&format!("`{}", verb.as_str())), "{verb:?}");
+            let target = if verb == crate::worker_status::StatusVerb::PullRequestOpened {
+                &owned
+            } else {
+                &brief
+            };
+            assert!(target.contains(&format!("`{}", verb.as_str())), "{verb:?}");
         }
         assert!(brief.contains("report `needs-decision` with the question and end your turn"));
         assert!(!brief.to_lowercase().contains("captain"));
@@ -1054,6 +1172,20 @@ mod tests {
         assert!(prompt.contains("Answer: Use 8080."));
         assert!(!prompt.contains("The user's answer"));
     }
+
+    #[test]
+    fn an_owners_brief_is_pinned_to_its_fixture() {
+        assert_eq!(
+            render(
+                &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+                &owned_checked(Some(Path::new("/wt/slot-1"))),
+                Path::new("/data/tasks/t-1/1/status"),
+                WorkerTemplate::Full,
+            ),
+            include_str!("../tests/fixtures/brief/implement-owned-checked.txt"),
+        );
+    }
+
     const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const PR_URL: &str = "https://github.com/acme/widgets/pull/7";
 
@@ -1138,6 +1270,82 @@ mod tests {
                 reported: 0,
             }
         );
+    }
+
+    #[test]
+    fn an_owner_is_asked_for_its_pull_request_and_never_for_a_merge() {
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &owned_checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
+        assert!(brief.contains("open a pull request with `gh pr create`"));
+        assert!(brief.contains("`pr-opened <url> <head-branch>`"));
+        assert!(brief.contains("`git push` works. Never force-push or merge."));
+        assert!(brief.contains("Never merge a pull request, never force-push"));
+        assert!(!brief.contains("Never push, open a pull request or merge"));
+        assert!(!brief.contains("`git push` is denied"));
+    }
+
+    #[test]
+    fn a_worker_that_does_not_own_its_pull_request_keeps_the_push_denial() {
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
+        assert!(!brief.contains("pr-opened"));
+        assert!(!brief.contains("gh pr create"));
+        assert!(brief.contains("Never push, open a pull request or merge."));
+        assert!(brief.contains("`git push` is denied."));
+    }
+
+    #[test]
+    fn an_owner_on_a_docs_only_profile_keeps_the_docs_checks() {
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &owned_checked(Some(Path::new("/wt/slot-1"))),
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Lightweight,
+        );
+        assert!(brief.contains("open a pull request with `gh pr create`"));
+        assert!(brief.contains(
+            "A docs-only change needs no functional tests; read your edited text back to check it."
+        ));
+        assert!(brief.contains("## Approach"));
+    }
+
+    #[test]
+    fn an_owner_with_no_permission_checks_is_not_told_to_never_push() {
+        let unchecked = Environment {
+            shell: ShellAccess::Unchecked,
+            ..owned_checked(None)
+        };
+        let brief = render(
+            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+            &unchecked,
+            Path::new("/data/tasks/t-1/1/status"),
+            WorkerTemplate::Full,
+        );
+        assert!(brief.contains(
+            "yes, with no permission checks. Local git works in your working copy. `git push` \
+             works. Never force-push or merge."
+        ));
+        assert!(!brief.contains("Still never push"));
+    }
+
+    #[test]
+    fn an_investigation_is_never_asked_to_own_a_pull_request() {
+        let brief = render(
+            &contract(TaskKind::Investigate, DeliveryPolicy::ReportOnly),
+            &owned_checked(None),
+            Path::new("/s"),
+            WorkerTemplate::Full,
+        );
+        assert!(brief.contains("Never push, open a pull request or merge."));
+        assert!(!brief.contains("gh pr create"));
     }
 
     #[test]
@@ -1282,10 +1490,14 @@ mod tests {
                 .text
                 .chars()
                 .any(|c| (c.is_control() && c != '\n') || is_disallowed_objective_char(c)));
-            assert!(
-                check_pull_request_text(&rendered.text).is_ok(),
-                "the store accepts every message the renderer makes"
-            );
+            if rendered.reported == 0 {
+                assert!(rendered.text.is_empty());
+            } else {
+                assert!(
+                    check_pull_request_text(&rendered.text).is_ok(),
+                    "the store accepts every message the renderer makes"
+                );
+            }
         }
     }
 }

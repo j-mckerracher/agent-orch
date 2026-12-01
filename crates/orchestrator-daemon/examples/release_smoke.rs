@@ -342,6 +342,7 @@ impl Daemon {
             .env("AGENT_ORCH_CLAUDE_PROGRAM", env.work.join("no-such-agent"))
             .env("AGENT_ORCH_PI_PROGRAM", env.work.join("no-such-agent"))
             .env("AGENT_ORCH_COPILOT_PROGRAM", env.work.join("no-such-agent"))
+            .env("AGENT_ORCH_OMP_PROGRAM", env.work.join("no-such-agent"))
             .env(AGENT_ROLE, &env.pid_file)
             .env("AGENT_ORCH_ENV_PASSTHROUGH", AGENT_ROLE)
             .stdin(if as_host {

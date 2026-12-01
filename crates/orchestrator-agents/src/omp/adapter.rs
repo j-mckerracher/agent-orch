@@ -32,6 +32,7 @@ use crate::omp::{OmpMode, REQUIRED_PROTOCOL_VERSION};
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::{input_summary, result_summary};
 use crate::usage::UsageReport;
+use orchestrator_runtime::process_tree::RunMarker;
 
 const STARTUP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -249,7 +250,9 @@ impl OmpHandle {
     pub async fn perform_handshake(&mut self) -> Result<()> {
         let ready = tokio::time::timeout(STARTUP_HANDSHAKE_TIMEOUT, self.wait_for_ready())
             .await
-            .map_err(|_| AgentError::Protocol("timed out waiting for OMP ready frame".to_owned()))??;
+            .map_err(|_| {
+                AgentError::Protocol("timed out waiting for OMP ready frame".to_owned())
+            })??;
         if !ready.supports_v2() {
             return Err(AgentError::Unavailable(format!(
                 "OMP does not support RPC protocol v{REQUIRED_PROTOCOL_VERSION} (supported: {:?})",
@@ -265,7 +268,9 @@ impl OmpHandle {
             tokio::time::timeout(STARTUP_HANDSHAKE_TIMEOUT, self.wait_for_response(&neg_id))
                 .await
                 .map_err(|_| {
-                    AgentError::Protocol("timed out waiting for negotiate_protocol response".to_owned())
+                    AgentError::Protocol(
+                        "timed out waiting for negotiate_protocol response".to_owned(),
+                    )
                 })??;
         if !neg_resp.success {
             return Err(AgentError::Protocol(format!(
@@ -361,9 +366,10 @@ impl OmpHandle {
             .session_id
             .map(|id| id.to_string())
             .unwrap_or_else(|| "unknown".to_owned());
-        let report = resp.data.as_ref().and_then(|data| {
-            omp_session_stats_usage(data, &session_str, self.model_id.as_deref())
-        });
+        let report = resp
+            .data
+            .as_ref()
+            .and_then(|data| omp_session_stats_usage(data, &session_str, self.model_id.as_deref()));
         if let Some(r) = &report {
             self.usage.push(r.clone());
         }
@@ -444,7 +450,9 @@ impl OmpHandle {
 
         if record_type == "rpc_chunk" {
             match self.reassembler.push(object) {
-                Ok(Some(reassembled)) => return Box::pin(self.handle_stdout_line(&reassembled)).await,
+                Ok(Some(reassembled)) => {
+                    return Box::pin(self.handle_stdout_line(&reassembled)).await
+                }
                 Ok(None) => return Ok(None),
                 Err(err) => {
                     let ev = self.record_protocol_error(err);
@@ -675,6 +683,9 @@ impl AgentHandle for OmpHandle {
     fn pid(&self) -> u32 {
         self.supervisor.pid()
     }
+    fn run_marker(&self) -> Option<RunMarker> {
+        Some(self.supervisor.run_marker())
+    }
 
     fn try_exited(&self) -> std::io::Result<bool> {
         if self.exited {
@@ -779,7 +790,9 @@ impl AgentHandle for OmpHandle {
 impl InteractiveAgentHandle for OmpHandle {
     async fn send_turn(&mut self, prompt: &str) -> Result<()> {
         if self.exited {
-            return Err(AgentError::Protocol("session has already exited".to_owned()));
+            return Err(AgentError::Protocol(
+                "session has already exited".to_owned(),
+            ));
         }
         if self.turn_open {
             return Err(AgentError::Protocol("a turn is already running".to_owned()));
@@ -821,7 +834,9 @@ impl InteractiveAgentHandle for OmpHandle {
 
     async fn interrupt_turn(&mut self) -> Result<()> {
         if self.exited || !self.turn_open {
-            return Err(AgentError::Protocol("no active turn to interrupt".to_owned()));
+            return Err(AgentError::Protocol(
+                "no active turn to interrupt".to_owned(),
+            ));
         }
         let id = self.alloc_id("abort");
         let cmd = json!({ "id": id, "type": "abort" });
@@ -845,10 +860,7 @@ fn ensure_omp_mode(args: &mut Vec<String>, mode: OmpMode) -> Result<()> {
         OmpMode::Rpc => "rpc",
         OmpMode::RpcUi => "rpc-ui",
     };
-    let options_end = args
-        .iter()
-        .position(|a| a == "--")
-        .unwrap_or(args.len());
+    let options_end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let mut found = false;
     let mut idx = 0;
     while idx < options_end {
@@ -882,4 +894,3 @@ fn ensure_omp_mode(args: &mut Vec<String>, mode: OmpMode) -> Result<()> {
     }
     Ok(())
 }
-

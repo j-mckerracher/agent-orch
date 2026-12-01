@@ -190,4 +190,27 @@ describe("ChatComposer", () => {
     fireEvent.doubleClick(handle);
     expect(box.style.height).toBe("");
   });
+
+  it("moves focus into the box with the caret at the end when the focus token changes", () => {
+    const draft = "About your approval card: ";
+    const { rerender } = render(<Harness initial={draft} />);
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    expect(box).not.toHaveFocus();
+
+    rerender(<Harness initial={draft} focusToken="proposal-1" />);
+
+    expect(box).toHaveFocus();
+    expect(box.selectionStart).toBe(draft.length);
+    expect(box.selectionEnd).toBe(draft.length);
+  });
+
+  it("keeps the caret where the person left it when a render repeats the same focus token", () => {
+    const { rerender } = render(<Harness initial="draft text" focusToken="proposal-1" />);
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    box.setSelectionRange(2, 2);
+
+    rerender(<Harness initial="draft text" focusToken="proposal-1" />);
+
+    expect(box.selectionStart).toBe(2);
+  });
 });

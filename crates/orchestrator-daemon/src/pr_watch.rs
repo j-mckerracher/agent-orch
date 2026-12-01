@@ -32,14 +32,15 @@ const LOG: &str = "pr_watch";
 pub(super) const PR_WATCH_INTERVAL_MS: u64 = 120_000;
 /// Pull requests one pass reads at most.
 pub(super) const PR_WATCH_READS_PER_TICK: usize = 5;
-/// Waiting pull requests one pass lists.
-const WATCH_SET_LIMIT: i64 = 100;
+/// Page size when scanning waiting pull requests.
+const WATCH_SET_PAGE: i64 = 100;
+/// How long the cached `viewer` login is reused before re-reading `gh` (handles `gh auth switch`).
+const VIEWER_CACHE_TTL_MS: u64 = 5 * 60 * 1_000;
 /// A task id longer than this is replaced by its digest in a message key, so the key fits its column.
 const MAX_TASK_KEY_CHARS: usize = 64;
 /// Length of a GitHub timestamp, `2026-11-30T09:00:00Z`. Only a timestamp of this shape compares
 /// against a session window.
 const TIMESTAMP_CHARS: usize = 20;
-
 /// Why one watch read stopped before it wrote anything.
 enum Stop {
     Host(GitHubError),
@@ -63,12 +64,14 @@ impl Stop {
         }
     }
 
-    fn is_rate_limit(&self) -> bool {
-        matches!(
-            self,
-            Self::Host(GitHubError::RateLimited)
-                | Self::Feedback(FeedbackFault::RateLimited { .. })
-        )
+    fn rate_limit_reset_ms(&self) -> Option<Option<u64>> {
+        match self {
+            Self::Host(GitHubError::RateLimited) => Some(None),
+            Self::Feedback(FeedbackFault::RateLimited { reset_at_ms }) => {
+                Some(reset_at_ms.and_then(|ms| u64::try_from(ms).ok()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -298,7 +301,7 @@ impl DaemonApi {
     /// that wait for theirs, and queues a message for each that has new events. Returns the number
     /// of pull requests read.
     pub(super) fn pr_watch_tick(&self, now_ms: u64) -> usize {
-        if now_ms < lock(&self.landing.schedule).pr_watch_paused_until_ms {
+        if now_ms < lock(&self.landing.schedule).paused_until_ms {
             return 0;
         }
         let Ok(due) = self.pr_watch_due(now_ms) else {
@@ -308,19 +311,23 @@ impl DaemonApi {
         let mut reads = 0;
         for row in due {
             reads += 1;
-            let outcome = self.pr_watch_one(&row);
+            let outcome = self.pr_watch_one(&row, now_ms);
             if let Err(stop) = &outcome {
                 self.config.diagnostics.warn(
                     LOG,
                     "watch_read_failed",
                     &[("task", row.task_id.as_str()), ("fault", stop.kind())],
                 );
+                if let Some(reset_at_ms) = stop.rate_limit_reset_ms() {
+                    let until = reset_at_ms
+                        .filter(|&ms| ms > now_ms)
+                        .unwrap_or(now_ms + BACKOFF_CAP_MS);
+                    let mut schedule = lock(&self.landing.schedule);
+                    schedule.paused_until_ms = schedule.paused_until_ms.max(until);
+                    return reads;
+                }
             }
             let mut schedule = lock(&self.landing.schedule);
-            if outcome.as_ref().is_err_and(Stop::is_rate_limit) {
-                schedule.pr_watch_paused_until_ms = now_ms + BACKOFF_CAP_MS;
-                return reads;
-            }
             trim(&mut schedule.pr_watch_due, now_ms);
             schedule
                 .pr_watch_due
@@ -330,7 +337,8 @@ impl DaemonApi {
     }
 
     /// The waiting pull requests of projects on GitHub whose wait has passed, longest-unread first,
-    /// at most [`PR_WATCH_READS_PER_TICK`]. An archived or local-only project is never read.
+    /// at most [`PR_WATCH_READS_PER_TICK`]. Pages through all waiting pull requests so more than
+    /// 100 stable waiting PRs (or archived/local-only projects) never starve later tasks.
     fn pr_watch_due(&self, now_ms: u64) -> Result<Vec<PullRequestRow>, ()> {
         let archived: BTreeSet<String> = self
             .store
@@ -339,22 +347,30 @@ impl DaemonApi {
             .into_iter()
             .collect();
         let mut due: Vec<(u64, PullRequestRow)> = Vec::new();
-        for row in self
-            .store
-            .pull_requests_awaiting_events(WATCH_SET_LIMIT)
-            .map_err(|_| ())?
-        {
-            if archived.contains(&row.project_id) || !self.on_github(&row.project_id) {
-                continue;
+        let mut offset: i64 = 0;
+        loop {
+            let page = self
+                .store
+                .pull_requests_awaiting_events_page(WATCH_SET_PAGE, offset)
+                .map_err(|_| ())?;
+            let count = page.len();
+            for row in page {
+                if archived.contains(&row.project_id) || !self.on_github(&row.project_id) {
+                    continue;
+                }
+                let next = lock(&self.landing.schedule)
+                    .pr_watch_due
+                    .get(&row.task_id)
+                    .copied()
+                    .unwrap_or(0);
+                if now_ms >= next {
+                    due.push((next, row));
+                }
             }
-            let next = lock(&self.landing.schedule)
-                .pr_watch_due
-                .get(&row.task_id)
-                .copied()
-                .unwrap_or(0);
-            if now_ms >= next {
-                due.push((next, row));
+            if i64::try_from(count).unwrap_or(0) < WATCH_SET_PAGE {
+                break;
             }
+            offset += WATCH_SET_PAGE;
         }
         due.sort_by_key(|(next, _)| *next);
         due.truncate(PR_WATCH_READS_PER_TICK);
@@ -362,19 +378,49 @@ impl DaemonApi {
     }
 
     /// Reads one watched pull request, plans what is new, and records the pass.
-    fn pr_watch_one(&self, row: &PullRequestRow) -> Result<(), Stop> {
+    fn pr_watch_one(&self, row: &PullRequestRow, now_ms: u64) -> Result<(), Stop> {
         let task = row.task_id.as_str();
         let repo = self.repo_for_project(&row.project_id).map_err(Stop::Host)?;
-        let viewer = self.viewer_login()?;
+        // Validate bound repository before reading events so an origin change never acts on a
+        // different repository's PR with the same number.
+        if let Some((owner, name)) = self
+            .store
+            .pull_request_repo(task)
+            .map_err(|_| Stop::Local("repo_binding_unreadable"))?
+        {
+            if !owner.eq_ignore_ascii_case(repo.owner()) || !name.eq_ignore_ascii_case(repo.name())
+            {
+                return Err(Stop::Local("remote_mismatch"));
+            }
+        }
+        let viewer = self.viewer_login(now_ms)?;
         let view = self.github.view(&repo, row.number).map_err(Stop::Host)?;
         if view.state != PrState::Open {
             return Ok(());
+        }
+        // Validate head ancestry against the last known head before queuing any events so a
+        // force-push/rewrite establishes the `pr-rewritten` hold first.
+        if view.head_sha != row.head_sha {
+            self.rewritten_pull_request(
+                task,
+                row.number,
+                &row.head_sha,
+                &view.head_sha,
+                &row.project_id,
+            );
         }
         let checks = self.github.checks(&repo, row.number).map_err(Stop::Host)?;
         let feedback = self
             .github
             .feedback_all(&repo, row.number)
             .map_err(Stop::Feedback)?;
+        if !feedback.complete {
+            self.config.diagnostics.warn(
+                LOG,
+                "watch_feedback_incomplete",
+                &[("task", task), ("number", &row.number.to_string())],
+            );
+        }
         let windows = self
             .store
             .worker_session_windows(task)
@@ -418,13 +464,15 @@ impl DaemonApi {
         Ok(())
     }
 
-    /// The login the worker posts as, read once per daemon run.
-    fn viewer_login(&self) -> Result<String, Stop> {
-        if let Some(login) = lock(&self.landing.schedule).viewer.clone() {
-            return Ok(login);
+    /// The login the worker posts as, refreshed periodically so `gh auth switch` is picked up.
+    fn viewer_login(&self, now_ms: u64) -> Result<String, Stop> {
+        if let Some((login, expires_ms)) = lock(&self.landing.schedule).viewer.clone() {
+            if now_ms < expires_ms {
+                return Ok(login);
+            }
         }
         let login = self.github.viewer_login().map_err(Stop::Host)?;
-        lock(&self.landing.schedule).viewer = Some(login.clone());
+        lock(&self.landing.schedule).viewer = Some((login.clone(), now_ms + VIEWER_CACHE_TTL_MS));
         Ok(login)
     }
 }

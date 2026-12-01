@@ -887,8 +887,12 @@ fn a_pr_pending_receipt_returns_to_adopted_and_one_caller_issues_it_again() {
         .unwrap();
     assert_eq!((back.state, back.version), (HandoffState::Adopted, 4));
     // The compare-and-set that moves adopted to pr_pending is the only way back in.
-    assert!(store.issue_handoff_pr("cloud-1", RUN, 1, None, None).unwrap());
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None, None).unwrap());
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
     let issued = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((issued.state, issued.version), (HandoffState::PrPending, 5));
 }
@@ -977,7 +981,9 @@ fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
         .unwrap();
     store.discard_task_candidate("cloud-1").unwrap();
     assert!(store.task_discarded("cloud-1").unwrap());
-    assert!(!store.issue_handoff_pr("cloud-1", RUN, 1, None, None).unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
 }

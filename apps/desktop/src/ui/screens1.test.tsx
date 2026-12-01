@@ -111,6 +111,56 @@ describe("S1 project list", () => {
     expect(await screen.findByRole("heading", { name: "repo" })).toBeInTheDocument();
   });
 
+  describe("filter", () => {
+    const projectsNamed = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ id: `/work/${index % 2 === 0 ? "alpha" : "beta"}/service-${index}` }));
+    const filterBox = () => screen.getByRole("searchbox", { name: "Filter projects" });
+    const shownRows = () => within(screen.getByRole("list", { name: "Projects" })).getAllByRole("listitem");
+
+    async function mountWith(count: number) {
+      const fake = new FakeDaemon();
+      fake.projects = projectsNamed(count);
+      const view = await mount(fake);
+      await screen.findByRole("list", { name: "Projects" });
+      return view;
+    }
+
+    it("offers no filter for ten projects", async () => {
+      await mountWith(10);
+      expect(screen.queryByRole("searchbox", { name: "Filter projects" })).not.toBeInTheDocument();
+      expect(shownRows()).toHaveLength(10);
+    });
+
+    it("offers a filter for eleven projects", async () => {
+      await mountWith(11);
+      expect(filterBox()).toBeInTheDocument();
+      expect(shownRows()).toHaveLength(11);
+    });
+
+    it("narrows the rows by project name", async () => {
+      const { user } = await mountWith(12);
+      await user.type(filterBox(), "service-3");
+      expect(shownRows()).toHaveLength(1);
+      expect(shownRows()[0]).toHaveTextContent("/work/beta/service-3");
+    });
+
+    it("narrows the rows by path, ignoring case", async () => {
+      const { user } = await mountWith(12);
+      await user.type(filterBox(), "/ALPHA/");
+      expect(shownRows()).toHaveLength(6);
+      for (const row of shownRows()) expect(row).toHaveTextContent("/work/alpha/");
+    });
+
+    it("says nothing matches and restores the rows when the filter is cleared", async () => {
+      const { user } = await mountWith(12);
+      await user.type(filterBox(), "no-such-project");
+      expect(screen.queryByRole("list", { name: "Projects" })).not.toBeInTheDocument();
+      expect(screen.getByText("No projects match “no-such-project”.")).toBeInTheDocument();
+      await user.clear(filterBox());
+      expect(shownRows()).toHaveLength(12);
+    });
+  });
+
   it("registers a repository and navigates to its detail", async () => {
     const fake = new FakeDaemon();
     const { user } = await mount(fake);

@@ -41,6 +41,7 @@ use crate::copilot_sign_in::{
 };
 use crate::mcp_wiring::{McpWiring, MCP_SERVER_NAME};
 use crate::modes::{self, ModeGroup, ResolvedMode};
+use crate::task_session::TaskFlags;
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
 
 const CODEX_AGENT: &str = "codex";
@@ -49,6 +50,18 @@ const PI_AGENT: &str = "pi";
 const CODEX_PROVIDER: &str = "openai";
 const CLAUDE_PROVIDER: &str = "anthropic";
 const COPILOT_PROVIDER: &str = "github";
+/// Claude's push denials for a worker that does not own its pull request (DPES-1108).
+const PUSH_DENIALS: [&str; 2] = ["Bash(git push *)", "Bash(git * push *)"];
+/// Merges, denied to every chat at Auto and to every owner at every level.
+const MERGE_DENIALS: [&str; 2] = ["Bash(gh pr merge *)", "Bash(gh api *merge*)"];
+/// Pushes that rewrite or delete history, denied to every owner at every level.
+const FORCE_PUSH_DENIALS: [&str; 5] = [
+    "Bash(git push *--force*)",
+    "Bash(git push *-f *)",
+    "Bash(git push *+*)",
+    "Bash(git push *--delete*)",
+    "Bash(git push *--mirror*)",
+];
 /// Copilot's models come from its `--acp` server (see `copilot_models`). When that read fails,
 /// the facet is `unknown` with this text, and a run cannot name a model.
 const COPILOT_MODELS_UNREAD: &str = "The Copilot model list could not be read. Retry shortly.";
@@ -1087,6 +1100,26 @@ fn toml_basic_string(text: &str) -> String {
         .replace('\u{7f}', "\\u007F")
 }
 
+/// The merge and force-push denials every owner keeps at every level.
+fn merge_and_force_denials() -> Vec<&'static str> {
+    MERGE_DENIALS
+        .iter()
+        .chain(FORCE_PUSH_DENIALS.iter())
+        .copied()
+        .collect()
+}
+
+/// The Bash denials a task worker has at Auto, beyond remote, credential and config. A worker
+/// that does not own its pull request cannot push; one that does may push, and never merges or
+/// rewrites pushed history.
+fn auto_bash_denials(flags: TaskFlags) -> Vec<&'static str> {
+    if flags.owns_pull_request {
+        merge_and_force_denials()
+    } else {
+        PUSH_DENIALS.to_vec()
+    }
+}
+
 impl ClaudeCodeAdapter {
     /// Read this adapter's catalog from the installed CLI. Each probe is
     /// bounded by `limit`; the probes run together.
@@ -1116,6 +1149,9 @@ impl ClaudeCodeAdapter {
     /// keep no session-persistence flag, because a task is not a chat turn. No
     /// spend cap is passed.
     ///
+    /// A worker that owns its pull request (`flags`) swaps the push denials for the
+    /// merge and force-push denials, and those hold at Full too; see [`auto_bash_denials`].
+    ///
     /// `agent`, when given, loads its plugin dir and runs as its workflow agent
     /// at every level. The flags go before the model and effort flags.
     pub fn args_for_task(
@@ -1125,6 +1161,7 @@ impl ClaudeCodeAdapter {
         effort: Option<&str>,
         agent: Option<&WorkflowAgent>,
         cli_guard: &CliGuardProjection,
+        flags: TaskFlags,
     ) -> Vec<String> {
         let mut args: Vec<String> = match level {
             PermissionLevel::Restricted => Self::args_for_prompt(objective),
@@ -1172,15 +1209,19 @@ impl ClaudeCodeAdapter {
                     "--allowedTools",
                     "Read,Edit,Write",
                     "--disallowedTools",
-                    "Bash(git push *)",
-                    "Bash(git * push *)",
-                    "Bash(git remote *)",
-                    "Bash(git credential *)",
-                    "Bash(git config *)",
                 ]
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
+                args.extend(auto_bash_denials(flags).into_iter().map(str::to_owned));
+                args.extend(
+                    [
+                        "Bash(git remote *)",
+                        "Bash(git credential *)",
+                        "Bash(git config *)",
+                    ]
+                    .map(str::to_owned),
+                );
                 for cli in &cli_guard.denied_clis {
                     args.push(format!("Bash({cli} *)"));
                 }
@@ -1209,11 +1250,24 @@ impl ClaudeCodeAdapter {
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-                if !cli_guard.denied_clis.is_empty() {
+                let owner_denials = if flags.owns_pull_request {
+                    merge_and_force_denials()
+                } else {
+                    Vec::new()
+                };
+                let denials: Vec<String> = owner_denials
+                    .into_iter()
+                    .map(str::to_owned)
+                    .chain(
+                        cli_guard
+                            .denied_clis
+                            .iter()
+                            .map(|cli| format!("Bash({cli} *)")),
+                    )
+                    .collect();
+                if !denials.is_empty() {
                     args.push("--disallowedTools".into());
-                    for cli in &cli_guard.denied_clis {
-                        args.push(format!("Bash({cli} *)"));
-                    }
+                    args.extend(denials);
                 }
                 args
             }
@@ -1273,15 +1327,7 @@ impl ClaudeCodeAdapter {
         effort: Option<&str>,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(
-            mode,
-            prompt,
-            instructions,
-            model,
-            effort,
-            None,
-            cli_guard,
-        )
+        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, cli_guard)
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -1399,6 +1445,7 @@ impl ClaudeCodeAdapter {
             flags.push("--disallowedTools".into());
             flags.push("Bash(git push *)".into());
             flags.push("Bash(git * push *)".into());
+            flags.extend(MERGE_DENIALS.map(str::to_owned));
             for cli in &cli_guard.denied_clis {
                 flags.push(format!("Bash({cli} *)"));
             }
@@ -2308,6 +2355,7 @@ mod tests {
             None,
             None,
             &CliGuardProjection::default(),
+            TaskFlags::default(),
         );
         let at = argv
             .iter()
@@ -2323,6 +2371,103 @@ mod tests {
                 "Bash(git config *)",
             ]
         );
+    }
+
+    /// An owner pushes its own branch at Auto, so the push denials go. It never merges or
+    /// force-pushes, and it is allowed `gh` for its pull request.
+    #[test]
+    fn an_owner_at_auto_may_push_but_never_merges_or_force_pushes() {
+        let owner_gh = CliGuardProjection {
+            denied_clis: Vec::new(),
+            allowed_clis: vec!["gh".to_owned()],
+        };
+        let argv = ClaudeCodeAdapter::args_for_task(
+            PermissionLevel::Auto,
+            "do it",
+            None,
+            None,
+            None,
+            &owner_gh,
+            TaskFlags {
+                owns_pull_request: true,
+            },
+        );
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--disallowedTools")
+            .unwrap();
+        assert_eq!(
+            argv[at + 1..],
+            [
+                "Bash(gh pr merge *)",
+                "Bash(gh api *merge*)",
+                "Bash(git push *--force*)",
+                "Bash(git push *-f *)",
+                "Bash(git push *+*)",
+                "Bash(git push *--delete*)",
+                "Bash(git push *--mirror*)",
+                "Bash(git remote *)",
+                "Bash(git credential *)",
+                "Bash(git config *)",
+                "--allowedTools",
+                "Bash(gh *)",
+            ]
+        );
+    }
+
+    /// An owner's merge and force-push denials hold at Full, where no other deny applies.
+    #[test]
+    fn an_owners_merge_and_force_push_denials_hold_at_full() {
+        let argv = ClaudeCodeAdapter::args_for_task(
+            PermissionLevel::Full,
+            "do it",
+            None,
+            None,
+            None,
+            &CliGuardProjection::default(),
+            TaskFlags {
+                owns_pull_request: true,
+            },
+        );
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--disallowedTools")
+            .unwrap();
+        assert_eq!(
+            argv[at + 1..],
+            [
+                "Bash(gh pr merge *)",
+                "Bash(gh api *merge*)",
+                "Bash(git push *--force*)",
+                "Bash(git push *-f *)",
+                "Bash(git push *+*)",
+                "Bash(git push *--delete*)",
+                "Bash(git push *--mirror*)",
+            ]
+        );
+    }
+
+    /// A task that does not own its pull request is argv-identical to before: the push denials at
+    /// Auto, and no deny list at Full.
+    #[test]
+    fn a_task_that_does_not_own_its_pull_request_keeps_its_push_denial_and_no_full_denial() {
+        let plain = |level| {
+            ClaudeCodeAdapter::args_for_task(
+                level,
+                "do it",
+                None,
+                None,
+                None,
+                &CliGuardProjection::default(),
+                TaskFlags::default(),
+            )
+        };
+        let auto = plain(PermissionLevel::Auto);
+        assert!(auto.iter().any(|arg| arg == "Bash(git push *)"));
+        assert!(!auto.iter().any(|arg| arg == "Bash(gh pr merge *)"));
+        assert!(!plain(PermissionLevel::Full)
+            .iter()
+            .any(|arg| arg == "--disallowedTools"));
     }
 
     /// The session argv for each level, exactly. Full and Extended have none, and no level has `-p`.
@@ -2388,6 +2533,8 @@ mod tests {
                     "--disallowedTools",
                     "Bash(git push *)",
                     "Bash(git * push *)",
+                    "Bash(gh pr merge *)",
+                    "Bash(gh api *merge*)",
                     "Bash(gh *)",
                 ],
             ]
@@ -2402,7 +2549,13 @@ mod tests {
             flags: Vec::new(),
         };
         assert_eq!(
-            ClaudeCodeAdapter::args_for_session(&extended, None, None, None, &CliGuardProjection::default()),
+            ClaudeCodeAdapter::args_for_session(
+                &extended,
+                None,
+                None,
+                None,
+                &CliGuardProjection::default()
+            ),
             None
         );
     }
@@ -2474,6 +2627,7 @@ mod tests {
             None,
             None,
             &guard,
+            TaskFlags::default(),
         );
         assert!(task_auto.iter().any(|a| a == "Bash(git push *)"));
         assert!(task_auto.iter().any(|a| a == "Bash(gh *)"));
@@ -2486,6 +2640,7 @@ mod tests {
             None,
             None,
             &CliGuardProjection::default(),
+            TaskFlags::default(),
         );
         assert!(task_empty.iter().any(|a| a == "Bash(git push *)"));
         assert!(!task_empty.iter().any(|a| a == "Bash(gh *)"));
@@ -2497,6 +2652,7 @@ mod tests {
             None,
             None,
             &guard,
+            TaskFlags::default(),
         );
         assert!(task_full.iter().any(|a| a == "--disallowedTools"));
         assert!(task_full.iter().any(|a| a == "Bash(gh *)"));
@@ -2573,6 +2729,7 @@ mod tests {
                 None,
                 None,
                 &CliGuardProjection::default(),
+                TaskFlags::default(),
             ),
             [
                 "-p",
@@ -2603,6 +2760,7 @@ mod tests {
                 Some("max"),
                 None,
                 &CliGuardProjection::default(),
+                TaskFlags::default(),
             );
             let with = ClaudeCodeAdapter::args_for_task(
                 level,
@@ -2611,6 +2769,7 @@ mod tests {
                 Some("max"),
                 Some(&agent),
                 &CliGuardProjection::default(),
+                TaskFlags::default(),
             );
             let at = plain.iter().position(|arg| arg == "--model").unwrap();
             let mut want = plain.clone();

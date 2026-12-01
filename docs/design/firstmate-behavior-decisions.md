@@ -498,6 +498,50 @@ DPES-1108, branch `feat/DPES-1108_integration`, based on phase 4. It merges phas
 - A resume was then tried with a candidate Auto vector of my own (`exec resume --json --ignore-user-config` with `sandbox_mode`, `approval_policy="on-request"` and `approvals_reviewer="auto_review"` set by `-c`). `--strict-config` accepted those keys, showing that the config is valid. The live resume also stopped at the same spend-cap error before any model turn.
 - Result: inconclusive. Nothing about resume at Auto was observed. Resume stays disabled. A follow-up needs a workspace with spend available, then a designed Auto resume vector, then the live run.
 
+## DPES-1108: workers own their pull requests (flags, credentials, adoption)
+
+This reverses O8 for one kind of task: a worker that owns its pull request pushes its branch and opens it. The stack has three parts. This section records part A: the brief, the agent flags, the credentials, and adoption of a pull request a worker already opened. Part B adds the waiting lifecycle and its end states. Part C adds the event-driven resume and the caps.
+
+### Decisions
+
+- **Who owns.** One predicate, `worker_environment::owns_pull_request`, decides once per launch and once per resume. It is true for an Implement task with PullRequest delivery, in a project that is not LocalOnly, at Auto or Full, whose agent's session resumes at that level (`task_session::resume_refusal`). Owners: Claude and Copilot at Auto and Full, OMP at Auto and Full, Codex at Full. Codex at Auto keeps the old lifecycle. The plan said `resume_refusal` also excluded Codex at Restricted; it does not, so the level check states the rule directly.
+- **Ownership can change mid-task.** The predicate runs again on resume. A project switched to LocalOnly while its worker waits resumes as a non-owner.
+- **Codex argv is unchanged.** Codex has no per-command deny, and Codex Full already runs with no sandbox, so there is nothing for the owner flag to change in its argv.
+- **The brief.** An owner's Implement brief asks for the push, the pull request and a `pr-opened` status line, then the end of its turn. A non-owner brief is byte-identical; `implement-owned-checked.txt` pins the owner brief. The owner's environment says "never force-push or merge", not "denied": Codex and OMP have no denial to point to, so the sentence states the rule.
+- **The `pr-opened` verb.** The brief documents it for owners only. The parser is Part B's. Until it lands, an owner's `pr-opened` line is an unknown verb. The run then ends as a run without a wait line, and publish adopts the pull request by head commit, so no second one opens.
+- **Git guard.** `GitGuard { None, Local, Push }` replaces the boolean. `Push` is the owner's guard: Git authenticates only through `gh auth git-credential`, the prompt and hooks stay off, and the daemon's identity stays. `Push` applies at Full too, so a Full owner's commits no longer run the repository's hooks. That is new. The launch also forwards `GH_CONFIG_DIR` and `SSH_AUTH_SOCK`.
+- **CLI guard.** An owner at Auto is allowed `gh`. Claude's disallow beats its allow, and Copilot's deny beats its allow, so the merge denial still holds. Chats and Investigate keep `gh` denied.
+- **Identity finding.** The org PR Validate reusable workflow (`mc-ci-reusable-workflows`, pinned v2.0.1, action v1.4.3) checks the PR title, the branch name, the body and each commit's subject (Conventional Commits, Jira key). It does not read commit authors or committers. `Agent Orchestrator <agent-orch@localhost>` is therefore not rejected, and the identity variables stay set for owners.
+- **Chats.** A chat at Auto gains the merge denial on Claude and Copilot. A chat at Full has no denial, because Full is unrestricted by definition.
+- **Cloud.** A cloud worker returns a bundle that the daemon pushes, so it cannot push. The cloud path adopts a pull request already open for the pushed commit before the `pr_exists` refusal. That covers only a pull request opened for the commit outside MCAO.
+- **Adoption by head commit.** `find_by_head_commit` runs `gh pr list --state open --search <sha>` and keeps exact head matches from the same repository, not forks. GitHub's search by commit is best-effort: a pull request that search misses falls back to today's behavior, which opens one. An adopted pull request is stored under its own head branch, so the watch follows what GitHub shows.
+
+### Merge and force-push denials, by agent
+
+- **Claude** (`--disallowedTools`, owners only): `Bash(gh pr merge *)`, `Bash(gh api *merge*)`, `Bash(git push *--force*)`, `Bash(git push *-f *)`, `Bash(git push *+*)`, `Bash(git push *--delete*)`, `Bash(git push *--mirror*)`. A rule matches a command prefix, so `gh -R <repo> pr merge` slips past the merge rule.
+- **Copilot** (`--deny-tool`, owners only): `shell(gh pr merge)`, `shell(git push --force)`, `shell(git push -f)`, `shell(git push --mirror)`, `shell(git push --delete)`, taken from `copilot --help`. Copilot matches leading words, so a `gh api` merge and a force flag placed after the remote cannot be named. A `+<refspec>` force cannot be named either.
+- **OMP.** Its config sets approval modes and no per-command rule, so OMP has no merge or force denial. OMP's push was refused before only because the credential helper was blank; the push guard lifts that for owners.
+- **Codex.** No per-command rule exists, and Full adds no sandbox, so Codex has no merge or force denial.
+- **The gaps.** For OMP, Codex and the cases above, the brief and detection are the only controls. Detection is Part B's: a force-push that is not a descendant of the last adopted head, and a pull request that shows merged during a worker's session, which is recorded as `pr_merged_by_worker`.
+
+### Account risk
+
+A worker uses whichever `gh` account is active for the daemon's user. The daemon does not pin one, so a worker's pushes and pull requests carry that account. Pinning was declined by the user.
+
+### Slot write grants
+
+`SlotDirs.grants` covers the slot's Git directory, the shared object store, and the branch's ref and reflog directories. A `git push` also writes `refs/remotes/origin/<branch>`, and `git push -u` writes the shared `config`. Neither is granted (the shared config is never granted). Claude and OMP at Auto run with no OS sandbox, so the push is not blocked there. Copilot's and Codex's handling of these writes is unverified, and a push may be refused there. No grant was added. Add the remote-tracking directory and a config write if a live run shows a refusal.
+
+### Not verified locally
+
+- No `cargo test` and no vitest were run; CI runs them. Locally: `cargo check --all-targets` and `cargo clippy` on the changed crates.
+- A real worker's `gh pr create`, and the owner's end-to-end run.
+- Claude's and Copilot's behavior under the new rules, including the Copilot rule matching and the Claude prefix matching.
+- The identity result is read from the workflow source, not from a run against the org.
+- The slot grants under a real `git push -u` on Copilot and Codex.
+- Whether GitHub's search by commit finds every open pull request for a head commit.
+- The Jira key comes from the branch name (`feat/DPES-1108_...`). It was not checked against the board.
+
 ## DPES-1108: Waiting on a pull request (claims, end states)
 
 - **1. The wait is a task state.** A worker that reports `pr-opened <url> <head-branch>` ends its turn, and its task parks as Waiting with `WaitReason::PullRequest` (audit `WorkerAwaitingPullRequest`). Wake classification starts no orchestrator turn for it. The wait is routine, and the watch reports how it ends.

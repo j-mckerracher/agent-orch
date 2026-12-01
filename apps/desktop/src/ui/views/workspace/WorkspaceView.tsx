@@ -47,7 +47,7 @@ import { ReturnBrief } from "./ReturnBrief";
 import { RoutedInStrip } from "./RoutedInStrip";
 import { CoordinatorStrip } from "./CoordinatorStrip";
 import { REMOVE_OPEN_WORK_TEXT, scopeLockReason } from "./coordinatorModel";
-import { newerRecord } from "./actionCardModel";
+import { newerRecord, projectFoldersOf } from "./actionCardModel";
 import { DEFAULT_PERMISSION_LEVEL } from "./permissionLevel";
 import { effectiveMode, modeLabels, modeOffer, modesDiffer, readSavedMode, saveMode } from "./modeChoice";
 import { GLOBAL_TARGET, parseTargetKey, projectLabel, targetId, targetKey, type TargetOption } from "./targets";
@@ -69,6 +69,8 @@ const globalOption = (live: boolean): TargetOption => ({
 // crates/orchestrator-daemon/src/api_workstreams.rs, stable by design. It is not a target; Global is.
 export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdcaf4a3d3e40116e6cdab78c5ed1a0ff0a84d3e80";
 const POLL_MS = 1000;
+const FLASH_CLASS = "ws-action-card--flash";
+const FLASH_MS = 2000;
 const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan…";
 // MAX_CONVERSATION_MESSAGE_BYTES in crates/orchestrator-store/src/sqlite_conversations.rs; the daemon refuses longer text
 // as invalid-params because the prompt must fit a Windows command line.
@@ -82,9 +84,12 @@ interface SimulatedEntry {
 }
 
 export function WorkspaceView() {
-  const { surfaces, drafts, data } = useServices();
+  const { surfaces, drafts, data, router } = useServices();
   const snapshot = useStore(drafts);
+  const route = useStore(router);
+  const proposalId = route.name === "global" && route.view === "workspace" ? route.proposalId : undefined;
   const { projects: projectList, tasks: taskList } = useStore(data);
+  const projectFolders = useMemo(() => projectFoldersOf(projectList.data ?? []), [projectList.data]);
   const gate = useGate();
   const monitoring = useMonitoring();
   const live = surfaces.conversation.provenance.kind === "daemon";
@@ -248,6 +253,7 @@ export function WorkspaceView() {
         option={option}
         options={options}
         workstreamNames={workstreamNames}
+        projectFolders={projectFolders}
         taskRoute={taskRoute}
         live={live}
         monitoring={monitoring}
@@ -264,6 +270,7 @@ export function WorkspaceView() {
         }
         onRemoveCoordinator={coordinatorControls ? removeCoordinator : undefined}
         addCoordinator={coordinatorControls ? { onAdd: () => setAddOpen(true), reason: addReason } : undefined}
+        proposalId={proposalId}
       />
       {addOpen && (
         <AddCoordinatorDialog
@@ -365,6 +372,7 @@ interface ConversationProps {
   option: TargetOption;
   options: readonly TargetOption[];
   workstreamNames: ReadonlyMap<string, string>;
+  projectFolders: ReadonlyMap<string, string>;
   taskRoute: (taskId: string) => Route | null;
   live: boolean;
   /** Monitoring mode and counts, read by the Workspace view (DPES-1105 Phase 3). */
@@ -380,12 +388,37 @@ interface ConversationProps {
   /** Resolves when the removal ends; its dialog shows pending until then. */
   onRemoveCoordinator?: (projectId: string) => Promise<void>;
   addCoordinator?: { onAdd: () => void; reason: string | null };
+  /** The proposal an "Ask about this" opened the chat for; undefined on an ordinary visit. */
+  proposalId?: string;
+}
+
+/** The loaded card for one proposal. Matched by attribute value, so an id with quotes cannot make the lookup throw. */
+function proposalCardIn(root: HTMLElement | null, proposalId: string): HTMLElement | null {
+  const cards = root?.querySelectorAll<HTMLElement>("[data-proposal-id]") ?? [];
+  return Array.from(cards).find((card) => card.dataset.proposalId === proposalId) ?? null;
+}
+
+interface Flash {
+  card: HTMLElement;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Ends a flash now, so the card it marked never keeps the ring after its own timer is gone. */
+function endFlash(flash: Flash | null): void {
+  if (!flash) return;
+  clearTimeout(flash.timer);
+  flash.card.classList.remove(FLASH_CLASS);
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
 function Conversation({
   option,
   options,
   workstreamNames,
+  projectFolders,
   taskRoute,
   live,
   monitoring,
@@ -397,6 +430,7 @@ function Conversation({
   onSimulatedCleared,
   onRemoveCoordinator,
   addCoordinator,
+  proposalId,
 }: ConversationProps) {
   const { surfaces, drafts, history } = useServices();
   const historyEntries = useStore(history).byTarget[option.key] ?? [];
@@ -436,6 +470,34 @@ function Conversation({
     surfaces.conversation.provenance,
   );
   const transcript = useRetained(loaded, option.key);
+
+  // "Ask about this" lands here with a proposal id: scroll to its card, then focus the box. The route object is new on
+  // every echo of the same hash, so the handled marker keys on the id string; it resets once the route drops the id,
+  // so a later "Ask about this" for the same proposal still scrolls. The route is never rewritten here (that would
+  // push another history entry).
+  const conversationRef = useRef<HTMLElement>(null);
+  const handledProposal = useRef<string | null>(null);
+  const flash = useRef<Flash | null>(null);
+  const [focusToken, setFocusToken] = useState<string | null>(null);
+  useEffect(() => () => endFlash(flash.current), []);
+  useEffect(() => {
+    if (proposalId === undefined) {
+      handledProposal.current = null;
+      setFocusToken(null);
+      return;
+    }
+    if (transcript.status !== "ok" || handledProposal.current === proposalId) return;
+    handledProposal.current = proposalId;
+    const card = proposalCardIn(conversationRef.current, proposalId);
+    if (card) {
+      card.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      endFlash(flash.current);
+      card.classList.add(FLASH_CLASS);
+      flash.current = { card, timer: setTimeout(() => card.classList.remove(FLASH_CLASS), FLASH_MS) };
+    }
+    // A card outside the loaded window still hands focus to the box: the person asked to discuss this item.
+    setFocusToken(proposalId);
+  }, [proposalId, transcript.status]);
 
   // Approval cards: live ones need the capability and the approver role; fixture ones always show (DPES-1105).
   const actionsShown = live ? gate.connection.capabilities.includes("orchestrator_actions") : true;
@@ -766,6 +828,7 @@ function Conversation({
         proposal={p}
         parent={parent}
         names={workstreamNames}
+        projectFolders={projectFolders}
         scope={target.kind === "workstream" ? target.workstreamId : null}
         taskRoute={taskRoute}
         live={live}
@@ -921,7 +984,7 @@ function Conversation({
   };
 
   return (
-    <section className="ws-conversation" aria-labelledby={headingId}>
+    <section ref={conversationRef} className="ws-conversation" aria-labelledby={headingId}>
       <header className="ws-head">
         <h2 id={headingId} className="ws-visually-hidden">
           Talking to: {option.label}
@@ -934,6 +997,10 @@ function Conversation({
           globalUnseen={monitoring.supported ? unseenFor(monitoring.state, GLOBAL_TARGET) : 0}
         />
         {!live && <Badge tone="placeholder">PLACEHOLDER DATA (D10)</Badge>}
+        {/* Outside ConversationActions: its children sit in a menu that stays hidden until opened. */}
+        {target.kind === "project" && live && (
+          <NavLink to={{ name: "defaults", projectId: target.projectId }}>Project settings</NavLink>
+        )}
         <ConversationActions
           option={option}
           live={live}
@@ -1045,6 +1112,7 @@ function Conversation({
         onInterrupt={surfaces.conversation.interrupt ? () => void interrupt() : undefined}
         interrupting={interrupting}
         queued={queuedMessages}
+        focusToken={focusToken}
         controls={
           <>
             <ModeDropdown agent={choice?.agent} groups={offer.groups} selection={selection} disabled={offer.disabled} onChange={chooseMode} />

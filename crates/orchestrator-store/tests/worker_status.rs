@@ -1331,8 +1331,18 @@ fn a_closed_pull_request_fails_a_pull_request_wait_with_its_reason_and_only_that
         .observe_pull_request(&observed(7, "feat/x", PrState::Closed), 3_000)
         .unwrap();
 
+    let options = vec![
+        orchestrator_core::question::QuestionOption::from("Keep".to_owned()),
+        orchestrator_core::question::QuestionOption::from("Discard".to_owned()),
+    ];
     assert!(store
-        .close_pull_request_wait("t1", "PR #7 was closed without merging")
+        .close_pull_request_wait(
+            "t1",
+            "PR #7 was closed without merging",
+            "q-t1-7",
+            "PR #7 was closed without merging. Keep or discard?",
+            &options,
+        )
         .unwrap());
     let task = store.get("t1").unwrap();
     assert_eq!(task.state, TaskState::Failed);
@@ -1340,14 +1350,27 @@ fn a_closed_pull_request_fails_a_pull_request_wait_with_its_reason_and_only_that
         task.attempts[0].failure_reason.as_deref(),
         Some("PR #7 was closed without merging")
     );
+    assert_eq!(store.open_questions().unwrap().len(), 1);
     assert!(!store
-        .close_pull_request_wait("t1", "PR #7 was closed without merging")
+        .close_pull_request_wait(
+            "t1",
+            "PR #7 was closed without merging",
+            "q-t1-7",
+            "PR #7 was closed without merging. Keep or discard?",
+            &options,
+        )
         .unwrap());
 
     run_task(&store, "t2");
     wait_for_decision(&store, "t2");
     assert!(!store
-        .close_pull_request_wait("t2", "PR #8 was closed without merging")
+        .close_pull_request_wait(
+            "t2",
+            "PR #8 was closed without merging",
+            "q-t2-8",
+            "PR #8 was closed without merging. Keep or discard?",
+            &options,
+        )
         .unwrap());
     assert_eq!(store.get("t2").unwrap().state, TaskState::Waiting);
 }

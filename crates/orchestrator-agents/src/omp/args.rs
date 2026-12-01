@@ -4,8 +4,9 @@ use orchestrator_core::permission::PermissionLevel;
 
 use crate::omp::{OmpLaunch, OmpMode};
 
-/// Read-only tool list enforced at `PermissionLevel::Restricted`.
-pub const RESTRICTED_TOOLS: &str = "read,grep,find,ls";
+/// Read-only tool list enforced at `PermissionLevel::Restricted`. OMP 19.4.0 has no `ls` tool and
+/// exits at startup on it as unknown, so it is not listed.
+pub const RESTRICTED_TOOLS: &str = "read,grep,find";
 
 /// YAML written to `<data>/omp/auto-v1.yml` for `PermissionLevel::Auto`.
 /// Restricts tools without claiming OS-level sandboxing.
@@ -70,7 +71,11 @@ pub fn build_argv(launch: &OmpLaunch) -> Vec<String> {
     if let Some(session) = &launch.session {
         args.push("--session-dir".to_owned());
         args.push(session.session_dir.to_string_lossy().into_owned());
-        if let Some(resume_id) = session.resume_session_id.as_deref().filter(|r| !r.is_empty()) {
+        if let Some(resume_id) = session
+            .resume_session_id
+            .as_deref()
+            .filter(|r| !r.is_empty())
+        {
             args.push("--resume".to_owned());
             args.push(resume_id.to_owned());
         }
@@ -120,7 +125,7 @@ mod tests {
                 "--approval-mode",
                 "always-ask",
                 "--tools",
-                "read,grep,find,ls",
+                "read,grep,find",
                 "--model",
                 "anthropic/claude-sonnet-4-5",
                 "--thinking",

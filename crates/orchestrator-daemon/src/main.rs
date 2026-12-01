@@ -8,6 +8,10 @@
 //! the approver secret to its stdin and closes the pipe. The daemon reads it
 //! before it creates anything, so a missing or malformed secret ends the start.
 //! Without the flag the daemon never reads stdin and no session can approve.
+//!
+//! SIGTERM, SIGINT and SIGHUP stop it cleanly (see `stop_signals`). On Windows the
+//! daemon is spawned detached with no console, so console control events never
+//! reach it; a stop there is the IPC `shutdown` call or a process termination.
 mod activity;
 mod api;
 mod base_resolver;
@@ -21,6 +25,7 @@ mod mcp_relay;
 mod mcp_server;
 mod retention;
 mod steer;
+mod stop_signals;
 mod task_view;
 mod tool_audit;
 mod turn_command;
@@ -35,6 +40,7 @@ use orchestrator_store::SqliteStore;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: orchestrator-daemon [--data-dir PATH] [--approver-stdin]";
@@ -50,6 +56,9 @@ fn main() {
     {
         std::process::exit(mcp_relay::run(std::env::args_os().skip(1)));
     }
+    // A daemon started from inside an agent inherits that agent's run marker. Dropping it here,
+    // before any thread exists, keeps the marker out of this daemon's own children.
+    orchestrator_runtime::process_tree::remove_inherited_run_marker();
     // A Finder-launched app hands the daemon launchd's minimal PATH, and every agent and
     // shell it starts inherits it, so Homebrew CLIs such as `gh` were "not found".
     if let Some(path) =
@@ -57,6 +66,9 @@ fn main() {
     {
         std::env::set_var("PATH", path);
     }
+    // Self-update is off for every OMP launch (docs/design/omp-backend.md section 1). Set before any thread
+    // starts, so the OMP adapters forward it to their children whatever the user's environment says.
+    std::env::set_var("OMP_NO_UPDATE_CHECK", "1");
     let diagnostics = Diagnostics::stderr();
     install_panic_hook(diagnostics.clone(), "daemon");
     diagnostics.info(
@@ -67,14 +79,32 @@ fn main() {
             ("pid", &std::process::id().to_string()),
         ],
     );
-    if let Err(error) = run() {
+    let stopping = Arc::new(AtomicBool::new(false));
+    if let Err(error) = stop_signals::install(stopping.clone(), diagnostics.clone()) {
+        diagnostics.error(
+            "daemon",
+            "stop_signals_unavailable",
+            &[
+                ("error", &error.to_string()),
+                (
+                    "recovery",
+                    "a signal ends the daemon without a clean stop; the next start stops its orphaned agents",
+                ),
+            ],
+        );
+    }
+    if let Err(error) = run(stopping) {
         diagnostics.error("daemon", "daemon_failed", &[("error", &error)]);
         std::process::exit(1);
     }
-    diagnostics.info("daemon", "daemon_stop", &[("reason", "idle or shutdown")]);
+    diagnostics.info(
+        "daemon",
+        "daemon_stop",
+        &[("reason", "idle, shutdown or signal")],
+    );
 }
 
-fn run() -> Result<(), String> {
+fn run(stopping: Arc<AtomicBool>) -> Result<(), String> {
     let (configured, approver_stdin) = parse_args(std::env::args_os().skip(1))?;
     // Validated before anything is read or created: a bad limit ends the start.
     let admission = AdmissionConfig::from_env()?;
@@ -109,7 +139,8 @@ fn run() -> Result<(), String> {
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);
     handler.start_grant_matcher();
     handler.start_landing();
-    let mut server = ServerConfig::new(data_dir, env!("CARGO_PKG_VERSION"));
+    let mut server =
+        ServerConfig::new(data_dir, env!("CARGO_PKG_VERSION")).with_stop_flag(stopping);
     if let Some(secret) = approver {
         handler.warm_catalog();
         server = server.with_approver(secret);

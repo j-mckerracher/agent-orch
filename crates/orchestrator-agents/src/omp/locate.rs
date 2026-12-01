@@ -60,7 +60,12 @@ pub fn bundled_candidates(exe_path: &Path) -> Vec<PathBuf> {
         out.push(dir.join(binary_name));
         out.push(dir.join("omp").join(binary_name));
         if cfg!(target_os = "macos") {
-            out.push(dir.join("..").join("Resources").join("omp").join(binary_name));
+            out.push(
+                dir.join("..")
+                    .join("Resources")
+                    .join("omp")
+                    .join(binary_name),
+            );
         }
     }
     out
@@ -167,12 +172,8 @@ mod tests {
             })
         );
 
-        let from_path = resolve_omp_for_mode(
-            true,
-            None,
-            None,
-            Some(PathBuf::from("/usr/local/bin/omp")),
-        );
+        let from_path =
+            resolve_omp_for_mode(true, None, None, Some(PathBuf::from("/usr/local/bin/omp")));
         assert_eq!(
             from_path,
             Some(ResolvedOmp {
