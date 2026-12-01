@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use orchestrator_agents::cli_compat::Executable;
 use orchestrator_agents::{
-    AgentAdapter, AgentCapabilities, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
-    COPILOT_AGENT, OMP_AGENT,
+    AgentAdapter, AgentCapabilities, COPILOT_AGENT, ClaudeCodeAdapter, CodexAdapter,
+    CopilotAdapter, OMP_AGENT, SignInRecord,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
@@ -30,14 +30,14 @@ use orchestrator_core::policy_layers::TaskChoice;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
-use orchestrator_core::task::{AttemptState, TaskEvent, TaskState};
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 use orchestrator_core::verification_selection::select_verification_commands;
+use orchestrator_git::Repository;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
     DeliveryRequest, DeliveryStep, VerificationCheck,
 };
 use orchestrator_git::github::GitHub;
-use orchestrator_git::Repository;
 use orchestrator_ipc::{CallContext, Capability, IpcEvent, RpcError, RpcHandler};
 use orchestrator_runtime::reconcile::observe_owner_process;
 use orchestrator_store::{
@@ -45,15 +45,15 @@ use orchestrator_store::{
     MergeState, MessageAuthor, SettingsPatch, SqliteStore, Store, StoreError, WaitError,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use orchestrator_core::permission::PermissionLevel;
 
-use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
+use crate::base_resolver::{BASE_UNSELECTABLE, BaseResolver, GitBaseResolver};
 use crate::executor::{
-    agent_command, log_safe, placeholder_status_dir, serving, submit_channel, ChannelSupport,
-    Executor, ExecutorConfig, SlotGate, StopGate, COPILOT_RUNS_DIR,
+    COPILOT_RUNS_DIR, ChannelSupport, Executor, ExecutorConfig, SlotGate, StopGate, agent_command,
+    log_safe, placeholder_status_dir, serving, submit_channel,
 };
 use crate::idempotency;
 use crate::retention::RetentionService;
@@ -67,8 +67,8 @@ const LOCAL_USER: &str = "local-user";
 
 /// The local user's approval policy (DPES-882): the actor that requests and decides approvals, and the
 /// allowlist that admits it. No other identity may approve.
-pub(crate) fn local_approval_policy(
-) -> Result<(Actor, ApproverAllowlist), orchestrator_core::approval::ApprovalError> {
+pub(crate) fn local_approval_policy()
+-> Result<(Actor, ApproverAllowlist), orchestrator_core::approval::ApprovalError> {
     Ok((
         Actor::User(LOCAL_USER.to_owned()),
         ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())?,
@@ -2012,7 +2012,35 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
+        value["waiting_on"] = self.waiting_on(record)?;
         Ok(value)
+    }
+
+    /// What a waiting task waits for, as the desktop names it (DPES-1108): the pull request its worker
+    /// opened, with its number once MCAO has adopted it. Null for every other task, and for a waiting
+    /// task whose last wait is a question or a blocker, which the wait reason already names.
+    fn waiting_on(&self, record: &orchestrator_store::TaskRecord) -> Result<Value, RpcError> {
+        let last_wait = record.events.iter().rev().find(|event| {
+            matches!(
+                event,
+                AuditEvent::WorkerNeedsDecision
+                    | AuditEvent::WorkerBlocked
+                    | AuditEvent::WorkerAwaitingPullRequest
+                    | AuditEvent::FollowUpQueued
+            )
+        });
+        if record.state != TaskState::Waiting
+            || last_wait != Some(&AuditEvent::WorkerAwaitingPullRequest)
+        {
+            return Ok(Value::Null);
+        }
+        let number = self
+            .store
+            .pull_request(&record.contract.id)
+            .map_err(map_store_error)?
+            .filter(|row| row.adopted && row.state == orchestrator_core::landing::PrState::Open)
+            .map(|row| row.number);
+        Ok(json!({"kind": "pull_request", "number": number}))
     }
 
     fn get_task(&self, params: Value) -> Result<Value, RpcError> {
