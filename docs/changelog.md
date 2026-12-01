@@ -5,6 +5,35 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.75](https://github.com/mc-innersource/motif-mcao/compare/v0.1.74...v0.1.75) (2026-12-01)
+
+
+### Features
+
+* **decisions:** DPES-1220 - Add worker question routing and stance ([1eb1754](https://github.com/mc-innersource/motif-mcao/commit/1eb1754041092b17e7ddb9e633124370f0b8904e))
+* **decisions:** DPES-1220 - Add worker question routing and stance ([67f6f0d](https://github.com/mc-innersource/motif-mcao/commit/67f6f0d9ed9a669b3fe19b5f5d2388b647be61e2))
+* **decisions:** DPES-1220 - Address review on worker question routing ([606e08a](https://github.com/mc-innersource/motif-mcao/commit/606e08aac12096fefe993c1f793d4e064a92ccbc))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1220 - Count open questions in the Attention section ([102d6bc](https://github.com/mc-innersource/motif-mcao/commit/102d6bcbc8a9342d66bcef476b545213f0d36763))
+* **desktop:** DPES-1220 - Count open questions in the Attention section ([86445fa](https://github.com/mc-innersource/motif-mcao/commit/86445fa4ffb9580a87332e586a1c766d38dcdd28))
+* **ipc:** DPES-1106 - Drain replies and write in bursts in the relay ([8bddf9c](https://github.com/mc-innersource/motif-mcao/commit/8bddf9c512f8f2b29a88102de1e9671c124bedc8))
+* **ipc:** DPES-1106 - Keep the relay reading while it writes ([45c4290](https://github.com/mc-innersource/motif-mcao/commit/45c4290f2e4057a92aa95f3e63ce0cea9716f318))
+* **ipc:** DPES-1106 - Keep the relay reading while it writes ([9668b2d](https://github.com/mc-innersource/motif-mcao/commit/9668b2dbbc6581d0c4d78196df5de671889e0862))
+
+
+### Upgrades
+
+* **deps:** DPES-1235 - Bump curve25519-dalek to 5.1.0 ([bb86f3d](https://github.com/mc-innersource/motif-mcao/commit/bb86f3d10e06917acf446049165af5b435bcf608))
+
+
+### Tests
+
+* **ipc:** DPES-1106 - Cover relay write deadline and read starvation ([b00467c](https://github.com/mc-innersource/motif-mcao/commit/b00467ccd381aa43f72d75b2436ea8ce80cc8c80))
+* **ipc:** DPES-1106 - Reproduce the relay write deadlock ([fcdd2df](https://github.com/mc-innersource/motif-mcao/commit/fcdd2df0a2549b4e0d59f559432d31ebe5b418b8))
+
 ## [0.1.74](https://github.com/mc-innersource/motif-mcao/compare/v0.1.73...v0.1.74) (2026-11-30)
 
 
