@@ -56,6 +56,9 @@ fn main() {
     {
         std::process::exit(mcp_relay::run(std::env::args_os().skip(1)));
     }
+    // A daemon started from inside an agent inherits that agent's run marker. Dropping it here,
+    // before any thread exists, keeps the marker out of this daemon's own children.
+    orchestrator_runtime::process_tree::remove_inherited_run_marker();
     // A Finder-launched app hands the daemon launchd's minimal PATH, and every agent and
     // shell it starts inherits it, so Homebrew CLIs such as `gh` were "not found".
     if let Some(path) =

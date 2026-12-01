@@ -102,3 +102,9 @@ pub fn kill_tree(
 ) -> KillReport {
     KillReport::default()
 }
+
+/// Drops a marker this process inherited, so its own children do not carry an
+/// enclosing agent's marker. Call it before any thread starts.
+pub fn remove_inherited_run_marker() {
+    std::env::remove_var(RUN_MARKER_ENV);
+}
