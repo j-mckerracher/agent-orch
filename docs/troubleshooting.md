@@ -38,7 +38,7 @@ Task attempts require `pstack@mayo-skills` from [`mc-innersource/mayo-skills`](h
 
 ## A task stays queued
 
-The scheduler runs at most two tasks at once, and two per project. New tasks also wait while the machine is over a [load limit](settings.md#machine-load-limits). Raise a limit to 100 to turn that check off.
+The scheduler runs at most as many tasks as **Max concurrent workers** allows, and at most **Max workers per project** in one project (10 and 10 by default; see [worker limits](settings.md#worker-limits)). Raise them under **Settings > Limits**. New tasks also wait while the machine is over a [load limit](settings.md#machine-load-limits). Raise a limit to 100 to turn that check off.
 
 ## A proposed task fails as invalid
 
