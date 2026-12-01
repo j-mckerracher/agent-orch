@@ -5,4 +5,4 @@ rules:
     ignore:
       - dependabot-ai-impact.yml:33
       - pr-review-orchestrator.yml:4
-      - docs-sync.lock.yml:56
+      - docs-sync.lock.yml:55
