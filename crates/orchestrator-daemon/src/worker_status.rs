@@ -152,8 +152,17 @@ impl StatusTail {
 
 /// A line with its note redacted the way other worker text is, and cut to the question limit.
 /// A note that redacts to nothing visible is dropped, except a question, which keeps the
-/// marker the redaction left.
+/// marker the redaction left. `pr-opened` carries `<url> <head-branch>` already shape-checked
+/// by `parse_line`; only credential/control redaction (`report_body`) applies so the URL and
+/// slash-separated branch name stay intact for claim recording.
 fn redacted(mut line: StatusLine) -> StatusLine {
+    if line.verb == orchestrator_core::worker_status::StatusVerb::PullRequestOpened {
+        line.note = line
+            .note
+            .map(|note| crate::api::report::report_body(&note).0)
+            .filter(|note| !note.trim().is_empty());
+        return line;
+    }
     line.note = line
         .note
         .map(|note| bounded_text(&note, MAX_QUESTION_BYTES))

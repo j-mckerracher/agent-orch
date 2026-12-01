@@ -48,7 +48,10 @@ pub fn omp_message_end_usage(record: &Map<String, Value>) -> Option<UsageReport>
     };
     let cost = usage
         .get("cost")
-        .and_then(|c| c.as_f64().or_else(|| c.get("total").and_then(Value::as_f64)))
+        .and_then(|c| {
+            c.as_f64()
+                .or_else(|| c.get("total").and_then(Value::as_f64))
+        })
         .and_then(ReportedCost::from_usd);
 
     let report = UsageReport {
@@ -89,7 +92,10 @@ pub fn omp_session_stats_usage(
     let cache_write = count(tokens, "cacheWrite");
     let cost = object
         .get("cost")
-        .and_then(|c| c.as_f64().or_else(|| c.get("total").and_then(Value::as_f64)))
+        .and_then(|c| {
+            c.as_f64()
+                .or_else(|| c.get("total").and_then(Value::as_f64))
+        })
         .and_then(ReportedCost::from_usd);
     let all_zero = [input, output, cache_read, cache_write]
         .iter()

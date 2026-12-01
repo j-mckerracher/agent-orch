@@ -23,7 +23,7 @@ use orchestrator_core::landing::{CheckState, MergeMethod, PrObservation, PrState
 use orchestrator_core::task::TaskState;
 use serde_json::{json, Value};
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 use crate::sqlite_conversations::corrupt;
 use crate::sqlite_events::append_durable_event;
@@ -39,9 +39,10 @@ const MAX_NUMBER: u64 = 999_999;
 const MAX_REFUSAL_CHARS: usize = 64;
 const MAX_POLL_FAILURES: i64 = 1_000_000;
 
-const PULL_REQUEST_COLUMNS: &str = "task_id, project_id, number, branch, base_branch, state, \
+pub(crate) const PULL_REQUEST_COLUMNS: &str =
+    "task_id, project_id, number, branch, base_branch, state, \
      head_sha, mergeable, required_total, required_passed, required_failed, required_unknown, \
-     checks_json, title, merged_at, closed_at, observed_ms, changed_ms, poll_failures";
+     checks_json, title, merged_at, closed_at, observed_ms, changed_ms, poll_failures, adopted";
 
 /// Succeeded local tasks that deliver by pull request and have no pull request row, outside archived and discarded
 /// tasks and archived projects. The project's mode is checked by the caller: a project with no saved defaults
@@ -123,6 +124,8 @@ pub struct PullRequestRow {
     pub observed_ms: i64,
     pub changed_ms: i64,
     pub poll_failures: u32,
+    /// The worker opened this pull request and MCAO adopted it (`claim` in `sqlite_pull_request_claims`).
+    pub adopted: bool,
 }
 
 impl PullRequestRow {
@@ -377,7 +380,22 @@ impl SqliteStore {
         seen: &PullRequestSeen,
         now_ms: i64,
     ) -> Result<PullRequestChange, StoreError> {
-        let number = valid_number(seen.number)?;
+        let seen = Self::validated_observation(seen, now_ms)?;
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let change = Self::observe_in(&mut transaction, &seen, now_ms).await?;
+            transaction.commit().await?;
+            Ok(change)
+        })
+    }
+
+    /// The checks `observe_pull_request` applies before it writes, and the cleaning it applies to
+    /// remote text. A refused observation writes nothing.
+    pub(crate) fn validated_observation(
+        seen: &PullRequestSeen,
+        now_ms: i64,
+    ) -> Result<PullRequestSeen, StoreError> {
+        valid_number(seen.number)?;
         if !valid_sha(&seen.head_sha) {
             return Err(PullRequestError::BadSha.into());
         }
@@ -394,124 +412,130 @@ impl SqliteStore {
         for check in &mut seen.checks {
             check.name = plain(&check.name, MAX_CHECK_NAME_CHARS);
         }
-        self.call(move |pool| async move {
-            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let project =
-                sqlx::query_scalar::<_, String>("SELECT project_id FROM tasks WHERE id = ?")
-                    .bind(&seen.task_id)
-                    .fetch_optional(&mut *transaction)
-                    .await?
-                    .ok_or_else(|| StoreError::RecordNotFound {
-                        entity: "task",
-                        id: seen.task_id.clone(),
-                    })?;
-            if project != seen.project_id {
-                return Err(StoreError::from(PullRequestError::ProjectMismatch));
+        Ok(seen)
+    }
+
+    /// The write of [`SqliteStore::observe_pull_request`], in the caller's transaction. `seen` must
+    /// have passed [`Self::validated_observation`].
+    pub(crate) async fn observe_in(
+        transaction: &mut Transaction<'_, Sqlite>,
+        seen: &PullRequestSeen,
+        now_ms: i64,
+    ) -> Result<PullRequestChange, StoreError> {
+        let number = valid_number(seen.number)?;
+        let project = sqlx::query_scalar::<_, String>("SELECT project_id FROM tasks WHERE id = ?")
+            .bind(&seen.task_id)
+            .fetch_optional(&mut **transaction)
+            .await?
+            .ok_or_else(|| StoreError::RecordNotFound {
+                entity: "task",
+                id: seen.task_id.clone(),
+            })?;
+        if project != seen.project_id {
+            return Err(StoreError::from(PullRequestError::ProjectMismatch));
+        }
+        let existing = read_pull_request(transaction, &seen.task_id).await?;
+        if let Some(existing) = &existing {
+            if existing.state != PrState::Open {
+                return Ok(PullRequestChange::Settled);
             }
-            let existing = read_pull_request(&mut transaction, &seen.task_id).await?;
-            if let Some(existing) = &existing {
-                if existing.state != PrState::Open {
-                    return Ok(PullRequestChange::Settled);
-                }
-                if existing.number != seen.number {
-                    return Err(StoreError::from(PullRequestError::Retargeted));
-                }
+            if existing.number != seen.number {
+                return Err(StoreError::from(PullRequestError::Retargeted));
             }
-            let checks_text = serde_json::to_string(&checks_json(&seen.checks))?;
-            let changed = match &existing {
-                None => true,
-                Some(row) => {
-                    row.state != seen.state
-                        || row.head_sha != seen.head_sha
-                        || row.base_branch != seen.base_branch
-                        || row.mergeable != seen.mergeable
-                        || row.checks != seen.checks
-                }
-            };
-            let total = i64::try_from(seen.checks.len()).unwrap_or(i64::MAX);
-            let (passed, failed, unknown) = (
-                count(&seen.checks, CheckState::Passed),
-                count(&seen.checks, CheckState::Failed),
-                count(&seen.checks, CheckState::Unknown),
-            );
-            if existing.is_none() {
-                let added = sqlx::query(
-                    "INSERT INTO pull_requests \
+        }
+        let checks_text = serde_json::to_string(&checks_json(&seen.checks))?;
+        let changed = match &existing {
+            None => true,
+            Some(row) => {
+                row.state != seen.state
+                    || row.head_sha != seen.head_sha
+                    || row.base_branch != seen.base_branch
+                    || row.mergeable != seen.mergeable
+                    || row.checks != seen.checks
+            }
+        };
+        let total = i64::try_from(seen.checks.len()).unwrap_or(i64::MAX);
+        let (passed, failed, unknown) = (
+            count(&seen.checks, CheckState::Passed),
+            count(&seen.checks, CheckState::Failed),
+            count(&seen.checks, CheckState::Unknown),
+        );
+        if existing.is_none() {
+            let added = sqlx::query(
+                "INSERT INTO pull_requests \
                      (task_id, project_id, number, branch, base_branch, state, head_sha, \
                       mergeable, required_total, required_passed, required_failed, \
                       required_unknown, checks_json, title, merged_at, closed_at, observed_ms, \
                       changed_ms) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                      ON CONFLICT DO NOTHING",
-                )
-                .bind(&seen.task_id)
-                .bind(&seen.project_id)
-                .bind(number)
-                .bind(&seen.branch)
-                .bind(&seen.base_branch)
-                .bind(seen.state.as_str())
-                .bind(&seen.head_sha)
-                .bind(mergeable_text(seen.mergeable))
-                .bind(total)
-                .bind(passed)
-                .bind(failed)
-                .bind(unknown)
-                .bind(&checks_text)
-                .bind(&seen.title)
-                .bind(seen.merged_at.as_deref())
-                .bind(seen.closed_at.as_deref())
-                .bind(now_ms)
-                .bind(now_ms)
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected();
-                if added == 0 {
-                    return Err(StoreError::from(PullRequestError::NumberTaken));
-                }
-            } else {
-                sqlx::query(
-                    "UPDATE pull_requests SET base_branch = ?, state = ?, head_sha = ?, \
+            )
+            .bind(&seen.task_id)
+            .bind(&seen.project_id)
+            .bind(number)
+            .bind(&seen.branch)
+            .bind(&seen.base_branch)
+            .bind(seen.state.as_str())
+            .bind(&seen.head_sha)
+            .bind(mergeable_text(seen.mergeable))
+            .bind(total)
+            .bind(passed)
+            .bind(failed)
+            .bind(unknown)
+            .bind(&checks_text)
+            .bind(&seen.title)
+            .bind(seen.merged_at.as_deref())
+            .bind(seen.closed_at.as_deref())
+            .bind(now_ms)
+            .bind(now_ms)
+            .execute(&mut **transaction)
+            .await?
+            .rows_affected();
+            if added == 0 {
+                return Err(StoreError::from(PullRequestError::NumberTaken));
+            }
+        } else {
+            sqlx::query(
+                "UPDATE pull_requests SET base_branch = ?, state = ?, head_sha = ?, \
                      mergeable = ?, required_total = ?, required_passed = ?, \
                      required_failed = ?, required_unknown = ?, checks_json = ?, title = ?, \
                      merged_at = ?, closed_at = ?, \
                      observed_ms = ?, changed_ms = CASE WHEN ? THEN ? ELSE changed_ms END, \
                      poll_failures = 0 WHERE task_id = ?",
-                )
-                .bind(&seen.base_branch)
-                .bind(seen.state.as_str())
-                .bind(&seen.head_sha)
-                .bind(mergeable_text(seen.mergeable))
-                .bind(total)
-                .bind(passed)
-                .bind(failed)
-                .bind(unknown)
-                .bind(&checks_text)
-                .bind(&seen.title)
-                .bind(seen.merged_at.as_deref())
-                .bind(seen.closed_at.as_deref())
-                .bind(now_ms)
-                .bind(changed)
-                .bind(now_ms)
-                .bind(&seen.task_id)
-                .execute(&mut *transaction)
-                .await?;
-            }
-            if changed {
-                append_durable_event(
-                    &mut transaction,
-                    &seen.task_id,
-                    None,
-                    "pr.changed",
-                    &json!({ "task_id": seen.task_id }),
-                )
-                .await?;
-            }
-            transaction.commit().await?;
-            Ok(match (&existing, changed) {
-                (None, _) => PullRequestChange::Created,
-                (Some(_), true) => PullRequestChange::Changed,
-                (Some(_), false) => PullRequestChange::Unchanged,
-            })
+            )
+            .bind(&seen.base_branch)
+            .bind(seen.state.as_str())
+            .bind(&seen.head_sha)
+            .bind(mergeable_text(seen.mergeable))
+            .bind(total)
+            .bind(passed)
+            .bind(failed)
+            .bind(unknown)
+            .bind(&checks_text)
+            .bind(&seen.title)
+            .bind(seen.merged_at.as_deref())
+            .bind(seen.closed_at.as_deref())
+            .bind(now_ms)
+            .bind(changed)
+            .bind(now_ms)
+            .bind(&seen.task_id)
+            .execute(&mut **transaction)
+            .await?;
+        }
+        if changed {
+            append_durable_event(
+                transaction,
+                &seen.task_id,
+                None,
+                "pr.changed",
+                &json!({ "task_id": seen.task_id }),
+            )
+            .await?;
+        }
+        Ok(match (&existing, changed) {
+            (None, _) => PullRequestChange::Created,
+            (Some(_), true) => PullRequestChange::Changed,
+            (Some(_), false) => PullRequestChange::Unchanged,
         })
     }
 
@@ -947,7 +971,7 @@ pub(crate) fn small(row: &SqliteRow, column: &str) -> Result<u32, StoreError> {
     u32::try_from(value).map_err(|_| corrupt(format!("{column} is out of range")))
 }
 
-fn pull_request_from_row(row: &SqliteRow) -> Result<PullRequestRow, StoreError> {
+pub(crate) fn pull_request_from_row(row: &SqliteRow) -> Result<PullRequestRow, StoreError> {
     let state: String = row.try_get("state")?;
     let state = PrState::parse(&state)
         .ok_or_else(|| corrupt("a stored pull request state is unknown".to_owned()))?;
@@ -980,6 +1004,7 @@ fn pull_request_from_row(row: &SqliteRow) -> Result<PullRequestRow, StoreError> 
         observed_ms: row.try_get("observed_ms")?,
         changed_ms: row.try_get("changed_ms")?,
         poll_failures: small(row, "poll_failures")?,
+        adopted: row.try_get::<i64, _>("adopted")? == 1,
     })
 }
 

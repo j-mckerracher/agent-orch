@@ -49,6 +49,10 @@ const MAX_STDOUT_BYTES: usize = 1024 * 1024;
 
 /// Most required checks one view carries. More is refused: dropping some could hide a red one.
 pub const MAX_CHECKS: usize = 100;
+/// Most checks, required or not, one `checks` read carries. More is refused for the same reason.
+pub const MAX_CHECK_DETAILS: usize = 500;
+/// Longest check link kept, in characters. A longer link is dropped, never cut.
+pub const MAX_LINK_CHARS: usize = 512;
 /// Longest pull request title kept, in characters.
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest check name kept, in characters.
@@ -64,6 +68,9 @@ mod wire {
          isCrossRepository,headRepositoryOwner,url,mergedAt,closedAt";
     /// `gh pr checks --required --json` fields. `bucket` is pass, fail, pending, skipping or cancel.
     pub const CHECK_FIELDS: &str = "name,bucket";
+    /// `gh pr checks --json` fields for every check, required or not. `link` and `workflow` tell
+    /// the worker where a failed check ran.
+    pub const ALL_CHECK_FIELDS: &str = "name,bucket,link,workflow";
     /// `gh pr list --json` fields.
     pub const LIST_FIELDS: &str = "number,state,isCrossRepository,headRepositoryOwner";
 
@@ -81,6 +88,8 @@ mod wire {
 
     /// `gh pr checks --required` says this on stderr, with a non-zero exit, when none exist.
     pub const NO_REQUIRED_CHECKS: &str = "no required checks";
+    /// `gh pr checks` says this on stderr, with a non-zero exit, when a pull request has no checks.
+    pub const NO_CHECKS: &str = "no checks reported";
 
     /// Fixed child environment, added after the allowlist. None of it is a credential.
     pub const CHILD_ENV: [(&str, &str); 4] = [
@@ -208,6 +217,18 @@ pub struct CheckRun {
     pub state: CheckState,
 }
 
+/// One check of a pull request's head, required or not, as `gh pr checks` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckDetail {
+    /// Remote text: controls stripped, at most 80 characters.
+    pub name: String,
+    pub state: CheckState,
+    /// The check's own page, when GitHub gives an `https` one of at most [`MAX_LINK_CHARS`].
+    pub link: Option<String>,
+    /// The workflow that ran the check, when it has one. Remote text, at most 80 characters.
+    pub workflow: Option<String>,
+}
+
 /// What the daemon reads of one pull request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequestView {
@@ -324,6 +345,17 @@ pub trait GitHub: Send + Sync {
     /// threads, minus the author's own items. A failed read is a typed fault, never host output.
     fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault>;
 
+    /// The feedback of `number` as [`GitHub::feedback`] reads it, but with the pull request
+    /// author's own items kept. The watch of a worker's pull request needs them: the worker posts
+    /// as the author, and MCAO must tell its own posts from the reviewers'.
+    fn feedback_all(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault>;
+
+    /// Every check of `number`'s head, required or not. Empty when the pull request has none.
+    fn checks(&self, repo: &RepoRef, number: u64) -> Result<Vec<CheckDetail>, GitHubError>;
+
+    /// The login of the account `gh` signs in as.
+    fn viewer_login(&self) -> Result<String, GitHubError>;
+
     /// Merges `number` ONLY if its head is still `head_sha`; the host enforces it. A
     /// `Timeout` or `Failed` error may follow a merge that landed (see
     /// [`GitHubError::may_have_reached_host`]): read the pull request back, never call
@@ -413,6 +445,29 @@ pub fn head_commit_args(
         "--json".into(),
         "number,headRefOid,baseRefName,isCrossRepository".into(),
     ])
+}
+
+/// `gh pr checks`, every check whether it is required or not.
+pub fn all_checks_args(repo: &RepoRef, number: u64) -> Vec<String> {
+    vec![
+        "pr".into(),
+        "checks".into(),
+        number.to_string(),
+        "--repo".into(),
+        repo_arg(repo),
+        "--json".into(),
+        wire::ALL_CHECK_FIELDS.into(),
+    ]
+}
+
+/// `gh api graphql` for the login of the account `gh` signs in as. The query is fixed text.
+pub fn viewer_args() -> Vec<String> {
+    vec![
+        "api".into(),
+        "graphql".into(),
+        "-f".into(),
+        "query={ viewer { login } }".into(),
+    ]
 }
 
 /// `gh pr list` for one head branch. A branch that is not a safe branch name is refused.
@@ -666,18 +721,81 @@ pub fn parse_checks(stdout: &[u8]) -> Result<Vec<CheckRun>, GitHubError> {
     items
         .iter()
         .map(|item| {
-            let state = match text_field(item, "bucket")? {
-                wire::BUCKET_PASS => CheckState::Passed,
-                wire::BUCKET_FAIL | wire::BUCKET_CANCEL => CheckState::Failed,
-                wire::BUCKET_PENDING => CheckState::Pending,
-                _ => CheckState::Unknown,
-            };
             Ok(CheckRun {
                 name: plain(text_field(item, "name")?, MAX_CHECK_NAME_CHARS),
-                state,
+                state: check_state(text_field(item, "bucket")?),
             })
         })
         .collect()
+}
+
+/// Reads `gh pr checks --json` output for every check. More than [`MAX_CHECK_DETAILS`] is an error
+/// rather than a cut, because a cut could drop a red check. A link that is not `https` is dropped.
+pub fn parse_check_details(stdout: &[u8]) -> Result<Vec<CheckDetail>, GitHubError> {
+    let value = parse_json(stdout)?;
+    let items = value.as_array().ok_or(GitHubError::Failed("bad_json"))?;
+    if items.len() > MAX_CHECK_DETAILS {
+        return Err(GitHubError::Failed("too_many_checks"));
+    }
+    items
+        .iter()
+        .map(|item| {
+            Ok(CheckDetail {
+                name: plain(text_field(item, "name")?, MAX_CHECK_NAME_CHARS),
+                state: check_state(text_field(item, "bucket")?),
+                link: link_of(item),
+                workflow: optional_plain(item, "workflow", MAX_CHECK_NAME_CHARS),
+            })
+        })
+        .collect()
+}
+
+/// The state a `gh` check bucket means. An unknown bucket, and a skipped check, are `Unknown`, so
+/// neither counts as passed.
+fn check_state(bucket: &str) -> CheckState {
+    match bucket {
+        wire::BUCKET_PASS => CheckState::Passed,
+        wire::BUCKET_FAIL | wire::BUCKET_CANCEL => CheckState::Failed,
+        wire::BUCKET_PENDING => CheckState::Pending,
+        _ => CheckState::Unknown,
+    }
+}
+
+fn link_of(item: &Value) -> Option<String> {
+    item.get("link")
+        .and_then(Value::as_str)
+        .filter(|link| {
+            link.starts_with("https://")
+                && link.chars().count() <= MAX_LINK_CHARS
+                && !link.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+        .map(str::to_owned)
+}
+
+fn optional_plain(item: &Value, key: &str, max: usize) -> Option<String> {
+    item.get(key)
+        .and_then(Value::as_str)
+        .map(|text| plain(text, max))
+        .filter(|text| !text.is_empty())
+}
+
+/// The login in `gh api graphql` output for `viewer { login }`. GitHub logins are at most 39
+/// ASCII letters, digits, hyphens, and underscores (Enterprise Managed Users use underscores);
+/// anything else is refused.
+pub fn parse_viewer(stdout: &[u8]) -> Result<String, GitHubError> {
+    let value = parse_json(stdout)?;
+    let login = value["data"]["viewer"]["login"]
+        .as_str()
+        .ok_or(GitHubError::Failed("bad_json"))?;
+    let shaped = !login.is_empty()
+        && login.len() <= 39
+        && login
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if !shaped {
+        return Err(GitHubError::Failed("bad_json"));
+    }
+    Ok(login.to_owned())
 }
 
 /// Picks the open pull request with the highest number, else the highest number of any state.
@@ -853,12 +971,26 @@ impl GhCli {
     /// The required checks. `gh pr checks` exits non-zero for pending or failing checks
     /// while still printing JSON, so parseable output wins over the exit status.
     fn required_checks(&self, repo: &RepoRef, number: u64) -> Result<Vec<CheckRun>, GitHubError> {
-        let done = self.run_gh(&checks_args(repo, number), self.view_timeout)?;
-        if !done.stdout.is_empty() {
-            return parse_checks(&done.stdout);
+        match self.check_listing(&checks_args(repo, number), wire::NO_REQUIRED_CHECKS)? {
+            Some(stdout) => parse_checks(&stdout),
+            None => Ok(Vec::new()),
         }
-        if done.stderr.contains(wire::NO_REQUIRED_CHECKS) {
-            return Ok(Vec::new());
+    }
+
+    /// The stdout of a `gh pr checks` read, or `None` when `none_text` says there are no checks.
+    /// Parseable output wins over the exit status, because `gh` exits non-zero for pending or
+    /// failing checks while it still prints them.
+    fn check_listing(
+        &self,
+        args: &[String],
+        none_text: &str,
+    ) -> Result<Option<Vec<u8>>, GitHubError> {
+        let done = self.run_gh(args, self.view_timeout)?;
+        if !done.stdout.is_empty() {
+            return Ok(Some(done.stdout));
+        }
+        if done.stderr.contains(none_text) {
+            return Ok(None);
         }
         if done.success {
             return Err(GitHubError::Failed("bad_json"));
@@ -920,6 +1052,25 @@ impl GitHub for GhCli {
 
     fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
         feedback::read(self, repo, number)
+    }
+
+    fn feedback_all(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        feedback::read_all(self, repo, number)
+    }
+
+    fn checks(&self, repo: &RepoRef, number: u64) -> Result<Vec<CheckDetail>, GitHubError> {
+        match self.check_listing(&all_checks_args(repo, number), wire::NO_CHECKS)? {
+            Some(stdout) => parse_check_details(&stdout),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn viewer_login(&self) -> Result<String, GitHubError> {
+        let done = self.run_gh(&viewer_args(), self.view_timeout)?;
+        if !done.success {
+            return Err(wire::classify(&done.stderr));
+        }
+        parse_viewer(&done.stdout)
     }
 
     fn merge(
@@ -1404,6 +1555,98 @@ mod tests {
         let checks = parse_checks(json.as_bytes()).unwrap();
         assert_eq!(checks[0].name.chars().count(), MAX_CHECK_NAME_CHARS);
         assert!(!checks[0].name.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn github_all_checks_argv_read_every_check_with_its_link_and_workflow() {
+        let args = all_checks_args(&repo(), 7);
+        assert_eq!(
+            args[..5],
+            ["pr", "checks", "7", "--repo", "github.com/octo/demo"]
+        );
+        assert!(!args.contains(&"--required".to_owned()));
+        assert_eq!(args.last().unwrap(), "name,bucket,link,workflow");
+    }
+
+    #[test]
+    fn github_parse_check_details_keeps_each_check_link_and_workflow() {
+        let json = r#"[{"name":"ci / test","bucket":"fail","link":"https://github.com/o/r/actions/runs/1/job/2","workflow":"CI"},
+            {"name":"lint","bucket":"pending","link":"","workflow":""},
+            {"name":"legacy","bucket":"pass","link":"http://example.test/x"}]"#;
+        let checks = parse_check_details(json.as_bytes()).unwrap();
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0].state, CheckState::Failed);
+        assert_eq!(
+            checks[0].link.as_deref(),
+            Some("https://github.com/o/r/actions/runs/1/job/2")
+        );
+        assert_eq!(checks[0].workflow.as_deref(), Some("CI"));
+        assert_eq!(checks[1].link, None, "an empty link is no link");
+        assert_eq!(checks[1].workflow, None, "an empty workflow is no workflow");
+        assert_eq!(checks[2].link, None, "a link that is not https is dropped");
+    }
+
+    #[test]
+    fn github_parse_check_details_maps_buckets_like_the_required_checks() {
+        let json = r#"[{"name":"a","bucket":"pass"},{"name":"b","bucket":"fail"},
+            {"name":"c","bucket":"cancel"},{"name":"d","bucket":"pending"},
+            {"name":"e","bucket":"skipping"},{"name":"f","bucket":"novel"}]"#;
+        let states: Vec<_> = parse_check_details(json.as_bytes())
+            .unwrap()
+            .into_iter()
+            .map(|check| check.state)
+            .collect();
+        assert_eq!(
+            states,
+            [
+                CheckState::Passed,
+                CheckState::Failed,
+                CheckState::Failed,
+                CheckState::Pending,
+                CheckState::Unknown,
+                CheckState::Unknown
+            ]
+        );
+    }
+
+    #[test]
+    fn github_parse_check_details_refuses_too_many_checks_rather_than_cutting_them() {
+        let one = r#"{"name":"a","bucket":"pass"}"#;
+        let over = format!("[{}]", vec![one; MAX_CHECK_DETAILS + 1].join(","));
+        assert_eq!(
+            parse_check_details(over.as_bytes()),
+            Err(GitHubError::Failed("too_many_checks"))
+        );
+        assert_eq!(parse_check_details(b"[]").unwrap(), Vec::new());
+        assert!(parse_check_details(br#"[{"bucket":"pass"}]"#).is_err());
+    }
+
+    #[test]
+    fn github_viewer_argv_asks_only_for_the_login() {
+        let args = viewer_args();
+        assert_eq!(args[..2], ["api", "graphql"]);
+        assert_eq!(args.last().unwrap(), "query={ viewer { login } }");
+    }
+
+    #[test]
+    fn github_parse_viewer_reads_the_login_and_refuses_anything_else() {
+        assert_eq!(
+            parse_viewer(br#"{"data":{"viewer":{"login":"octo-cat"}}}"#).unwrap(),
+            "octo-cat"
+        );
+        assert_eq!(
+            parse_viewer(br#"{"data":{"viewer":{"login":"j_doe_corp"}}}"#).unwrap(),
+            "j_doe_corp"
+        );
+        for junk in [
+            r#"{"data":{"viewer":{"login":""}}}"#,
+            r#"{"data":{"viewer":{"login":"bad login"}}}"#,
+            r#"{"data":{"viewer":{"login":"x\u0007"}}}"#,
+            r#"{"data":{"viewer":null}}"#,
+            r#"{"errors":[{"message":"nope"}]}"#,
+        ] {
+            assert!(parse_viewer(junk.as_bytes()).is_err(), "{junk}");
+        }
     }
 
     fn list_item(number: u64, state: &str) -> String {

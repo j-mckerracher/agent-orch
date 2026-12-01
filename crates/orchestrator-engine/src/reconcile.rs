@@ -135,7 +135,11 @@ pub fn reconcile_before_scheduling_with(
             == Some(&AuditEvent::VerificationCancelled)
             || matches!(
                 task.events.iter().rev().nth(1),
-                Some(AuditEvent::WorkerNeedsDecision | AuditEvent::WorkerBlocked)
+                Some(
+                    AuditEvent::WorkerNeedsDecision
+                        | AuditEvent::WorkerBlocked
+                        | AuditEvent::WorkerAwaitingPullRequest
+                )
             );
         if task.state == TaskState::Cancelled
             && unfinished.is_empty()

@@ -171,6 +171,22 @@ impl GitHub for QueueingHost {
         self.inner.feedback(repo, number)
     }
 
+    fn feedback_all(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        self.inner.feedback_all(repo, number)
+    }
+
+    fn checks(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+    ) -> Result<Vec<orchestrator_git::github::CheckDetail>, GitHubError> {
+        self.inner.checks(repo, number)
+    }
+
+    fn viewer_login(&self) -> Result<String, GitHubError> {
+        self.inner.viewer_login()
+    }
+
     fn merge(
         &self,
         _repo: &RepoRef,
@@ -227,6 +243,22 @@ impl GitHub for RevokingHost {
 
     fn feedback(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
         self.inner.feedback(repo, number)
+    }
+
+    fn feedback_all(&self, repo: &RepoRef, number: u64) -> Result<Feedback, FeedbackFault> {
+        self.inner.feedback_all(repo, number)
+    }
+
+    fn checks(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+    ) -> Result<Vec<orchestrator_git::github::CheckDetail>, GitHubError> {
+        self.inner.checks(repo, number)
+    }
+
+    fn viewer_login(&self) -> Result<String, GitHubError> {
+        self.inner.viewer_login()
     }
 
     fn create_pull_request(

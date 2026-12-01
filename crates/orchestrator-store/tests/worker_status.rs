@@ -10,14 +10,16 @@ use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
+use orchestrator_core::landing::PrState;
 use orchestrator_core::task::{
-    Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState, WaitReason,
+    Attempt, AttemptState, AuditEvent, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
-use orchestrator_core::worker_status::{StatusLine, StatusVerb};
+use orchestrator_core::worker_status::{PullRequestReport, StatusLine, StatusVerb};
 use orchestrator_core::Project;
 use orchestrator_store::{
-    MessageAuthor, QuestionError, QuestionRaiser, ReplyKind, SqliteStore, Store, StoreError,
-    WaitError, WorkerQuestion, MAX_QUEUED_MESSAGES,
+    MessageAuthor, PullRequestChange, PullRequestClaim, PullRequestSeen, QuestionError,
+    QuestionRaiser, ReplyKind, SqliteStore, Store, StoreError, WaitError, WorkerQuestion,
+    MAX_QUEUED_MESSAGES,
 };
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -1034,4 +1036,341 @@ fn migration_0075_applies_to_a_0074_database_and_keeps_every_message() {
     )
     .is_err());
     assert!(try_sql(&path, "DELETE FROM task_messages").is_err());
+}
+
+#[test]
+fn a_pull_request_wait_parks_the_task_without_a_question_or_a_running_attempt() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let task = store.get("t1").unwrap();
+    assert_eq!(task.state, TaskState::Waiting);
+    assert_eq!(task.attempts[0].state, AttemptState::Waiting);
+    assert_eq!(
+        task.events.last(),
+        Some(&AuditEvent::WorkerAwaitingPullRequest)
+    );
+    assert!(store.open_questions().unwrap().is_empty());
+    assert!(store.tasks_ready_to_resume().unwrap().is_empty());
+    assert!(store
+        .running_attempts()
+        .unwrap()
+        .iter()
+        .all(|attempt| attempt.attempt_id != "t1-a1"));
+}
+
+#[test]
+fn a_reported_pull_request_marks_its_attempt_and_repeats_add_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    let report = PullRequestReport {
+        url: "https://github.com/acme/widgets/pull/7".into(),
+        head_branch: "feat/DPES-1108_pr-wait".into(),
+    };
+    assert!(!store.attempt_reported_pull_request("t1-a1").unwrap());
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[report.clone(), report.clone()], 1_000)
+        .unwrap();
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[report], 2_000)
+        .unwrap();
+    assert!(store.attempt_reported_pull_request("t1-a1").unwrap());
+    assert!(!store.attempt_reported_pull_request("t1-a2").unwrap());
+}
+
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn reported(number: u64, branch: &str) -> PullRequestReport {
+    PullRequestReport {
+        url: format!("https://github.com/acme/widgets/pull/{number}"),
+        head_branch: branch.into(),
+    }
+}
+
+fn observed(number: u64, branch: &str, state: PrState) -> PullRequestSeen {
+    PullRequestSeen {
+        task_id: "t1".into(),
+        project_id: "p".into(),
+        number,
+        branch: branch.into(),
+        base_branch: "main".into(),
+        state,
+        head_sha: HEAD.into(),
+        mergeable: Some(true),
+        checks: Vec::new(),
+        title: "Add tests".into(),
+        merged_at: None,
+        closed_at: None,
+    }
+}
+
+#[test]
+fn a_claim_is_adopted_once_and_its_row_takes_the_reported_branch() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/DPES-1108_x")], 1_000)
+        .unwrap();
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let claims = store.claims_to_check(10).unwrap();
+    assert_eq!(claims.len(), 1);
+    let seen = observed(7, "feat/DPES-1108_x", PrState::Open);
+    assert_eq!(
+        store
+            .adopt_pull_request_claim(&claims[0], &seen, 2_000)
+            .unwrap(),
+        Some(PullRequestChange::Created)
+    );
+    let row = store.pull_request("t1").unwrap().unwrap();
+    assert!(row.adopted);
+    assert_eq!(row.branch, "feat/DPES-1108_x");
+    assert!(store.claims_to_check(10).unwrap().is_empty());
+    assert_eq!(
+        store
+            .adopt_pull_request_claim(&claims[0], &seen, 3_000)
+            .unwrap(),
+        None,
+        "an adopted claim moves once"
+    );
+}
+
+#[test]
+fn a_claim_is_not_adopted_while_its_task_waits_for_a_question() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 1_000)
+        .unwrap();
+    wait_for_decision(&store, "t1");
+    assert!(store.claims_to_check(10).unwrap().is_empty());
+    let stale = PullRequestClaim {
+        task_id: "t1".into(),
+        attempt_id: "t1-a1".into(),
+        url: "https://github.com/acme/widgets/pull/7".into(),
+        head_branch: "feat/x".into(),
+        created_ms: 1_000,
+    };
+    assert_eq!(
+        store
+            .adopt_pull_request_claim(&stale, &observed(7, "feat/x", PrState::Open), 2_000)
+            .unwrap(),
+        None
+    );
+    assert!(store.pull_request("t1").unwrap().is_none());
+}
+
+#[test]
+fn a_closed_pull_request_is_replaced_by_an_adopted_one_and_a_merged_one_blocks_adoption() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims(
+            "t1",
+            "t1-a1",
+            &[reported(7, "feat/x"), reported(8, "feat/y")],
+            1_000,
+        )
+        .unwrap();
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let claims = store.claims_to_check(10).unwrap();
+    let first = claims
+        .iter()
+        .find(|claim| claim.url.ends_with("/7"))
+        .unwrap();
+    store
+        .adopt_pull_request_claim(first, &observed(7, "feat/x", PrState::Open), 2_000)
+        .unwrap();
+    store
+        .observe_pull_request(&observed(7, "feat/x", PrState::Closed), 3_000)
+        .unwrap();
+
+    let second = claims
+        .iter()
+        .find(|claim| claim.url.ends_with("/8"))
+        .unwrap();
+    assert_eq!(
+        store
+            .adopt_pull_request_claim(second, &observed(8, "feat/y", PrState::Open), 4_000)
+            .unwrap(),
+        Some(PullRequestChange::Created)
+    );
+    let row = store.pull_request("t1").unwrap().unwrap();
+    assert_eq!((row.number, row.adopted), (8, true));
+
+    store
+        .observe_pull_request(&observed(8, "feat/y", PrState::Merged), 5_000)
+        .unwrap();
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(9, "feat/z")], 6_000)
+        .unwrap();
+    let third = store.claims_to_check(10).unwrap();
+    assert_eq!(third.len(), 1);
+    assert_eq!(
+        store
+            .adopt_pull_request_claim(&third[0], &observed(9, "feat/z", PrState::Open), 7_000)
+            .unwrap(),
+        None,
+        "a merged pull request is final"
+    );
+    assert_eq!(store.pull_request("t1").unwrap().unwrap().number, 8);
+}
+
+#[test]
+fn a_refused_claim_is_checked_again_only_when_its_worker_reports_it_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 1_000)
+        .unwrap();
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let url = reported(7, "feat/x").url;
+    assert!(store
+        .refuse_pull_request_claim("t1-a1", &url, "base_mismatch")
+        .unwrap());
+    assert!(!store
+        .refuse_pull_request_claim("t1-a1", &url, "base_mismatch")
+        .unwrap());
+    assert!(store.claims_to_check(10).unwrap().is_empty());
+
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 2_000)
+        .unwrap();
+    let again = store.claims_to_check(10).unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(
+        again[0].created_ms, 2_000,
+        "a re-reported refused claim restarts its pending window"
+    );
+    assert_eq!(
+        store
+            .adopt_pull_request_claim(&again[0], &observed(7, "feat/x", PrState::Open), 3_000)
+            .unwrap(),
+        Some(PullRequestChange::Created)
+    );
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 4_000)
+        .unwrap();
+    assert!(store.claims_to_check(10).unwrap().is_empty());
+}
+
+fn adopted_pull_request(store: &SqliteStore, id: &str, number: u64) {
+    let claim = PullRequestClaim {
+        task_id: id.into(),
+        attempt_id: format!("{id}-a1"),
+        url: format!("https://github.com/acme/widgets/pull/{number}"),
+        head_branch: "feat/x".into(),
+        created_ms: 1_000,
+    };
+    store
+        .enter_waiting(
+            id,
+            &format!("{id}-a1"),
+            &format!("{id}-s1"),
+            WaitReason::PullRequest,
+            &[],
+        )
+        .unwrap();
+    store
+        .adopt_pull_request_claim(&claim, &observed(number, "feat/x", PrState::Open), 2_000)
+        .unwrap();
+}
+
+#[test]
+fn a_merged_pull_request_ends_a_pull_request_wait_and_only_that() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 1_000)
+        .unwrap();
+    adopted_pull_request(&store, "t1", 7);
+    assert!(store.pull_requests_awaiting_outcome(10).unwrap().is_empty());
+    store
+        .observe_pull_request(&observed(7, "feat/x", PrState::Merged), 3_000)
+        .unwrap();
+    assert_eq!(store.pull_requests_awaiting_outcome(10).unwrap().len(), 1);
+
+    assert!(store.merge_pull_request_wait("t1").unwrap());
+    let task = store.get("t1").unwrap();
+    assert_eq!(task.state, TaskState::Succeeded);
+    assert_eq!(task.attempts[0].state, AttemptState::Succeeded);
+    assert_eq!(task.events.last(), Some(&AuditEvent::PullRequestMerged));
+    assert!(store.pull_requests_awaiting_outcome(10).unwrap().is_empty());
+    assert!(!store.merge_pull_request_wait("t1").unwrap());
+
+    run_task(&store, "t2");
+    wait_for_decision(&store, "t2");
+    assert!(!store.merge_pull_request_wait("t2").unwrap());
+    assert_eq!(store.get("t2").unwrap().state, TaskState::Waiting);
+}
+
+#[test]
+fn a_closed_pull_request_fails_a_pull_request_wait_with_its_reason_and_only_that() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims("t1", "t1-a1", &[reported(7, "feat/x")], 1_000)
+        .unwrap();
+    adopted_pull_request(&store, "t1", 7);
+    store
+        .observe_pull_request(&observed(7, "feat/x", PrState::Closed), 3_000)
+        .unwrap();
+
+    let options = vec![
+        orchestrator_core::question::QuestionOption::from("Keep".to_owned()),
+        orchestrator_core::question::QuestionOption::from("Discard".to_owned()),
+    ];
+    assert!(store
+        .close_pull_request_wait(
+            "t1",
+            "PR #7 was closed without merging",
+            "q-t1-7",
+            "PR #7 was closed without merging. Keep or discard?",
+            &options,
+        )
+        .unwrap());
+    let task = store.get("t1").unwrap();
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(
+        task.attempts[0].failure_reason.as_deref(),
+        Some("PR #7 was closed without merging")
+    );
+    assert_eq!(store.open_questions().unwrap().len(), 1);
+    assert!(!store
+        .close_pull_request_wait(
+            "t1",
+            "PR #7 was closed without merging",
+            "q-t1-7",
+            "PR #7 was closed without merging. Keep or discard?",
+            &options,
+        )
+        .unwrap());
+
+    run_task(&store, "t2");
+    wait_for_decision(&store, "t2");
+    assert!(!store
+        .close_pull_request_wait(
+            "t2",
+            "PR #8 was closed without merging",
+            "q-t2-8",
+            "PR #8 was closed without merging. Keep or discard?",
+            &options,
+        )
+        .unwrap());
+    assert_eq!(store.get("t2").unwrap().state, TaskState::Waiting);
 }
