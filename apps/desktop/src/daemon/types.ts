@@ -247,6 +247,8 @@ export interface ProjectRow {
   in_place?: true;
   /** True only for an archived project. The daemon already hides those from the list. */
   archived?: true;
+  /** Why the project's folder cannot run tasks; omitted when the folder is fine. Absent from older daemons. */
+  root_state?: "missing" | "not_git" | "linked_worktree";
 }
 
 /** `projects.remove` result (user-only). `removed` is false when already archived. */
@@ -1148,6 +1150,8 @@ export interface ActionProposalWire {
   error_code: string | null;
   /** The envelope's reason when `error_code` is "action_denied"; null otherwise. Absent from older daemons. */
   denial?: string | null;
+  /** Bounded, redacted text that explains a failure. Absent from older daemons, and null when the daemon has none. */
+  error_detail?: string | null;
   /** Null for kinds that need no display facts. Absent from older daemons. */
   target?: ProposalTargetWire | null;
   /**

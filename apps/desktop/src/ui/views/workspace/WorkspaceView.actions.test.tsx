@@ -325,6 +325,27 @@ describe("orchestrator action cards over the daemon stub", () => {
     expect(within(card).getByText("A newer change to this workstream exists. Ask the orchestrator to propose again.")).toBeInTheDocument();
   });
 
+  it("shows the daemon's failure detail under a failed card, and no detail line when the daemon sent none", async () => {
+    const fake = liveDaemon();
+    const state = stubConversation(fake, "completed");
+    state.proposals = [
+      taskProposal({
+        state: "failed",
+        error_code: "invalid",
+        error_detail: "The base cannot be selected. Re-register the repository at its real checkout.",
+      }),
+      taskProposal({ id: "proposal-2", index: 1, digest: "digest-2", state: "failed", error_code: "invalid" }),
+    ];
+    const services = track(build({ fake }));
+    const user = await mountLive(services);
+    await pickGlobal(user);
+    await sendAndReply(user);
+
+    const [withDetail, withoutDetail] = await screen.findAllByRole("article", { name: "Proposed: Create task" });
+    expect(within(withDetail!).getByText("The base cannot be selected. Re-register the repository at its real checkout.")).toBeInTheDocument();
+    expect(withoutDetail!.querySelector(".ws-action-detail")).toBeNull();
+  });
+
   it("keeps a dependent objective's Approve disabled until its workstream is created", async () => {
     const fake = liveDaemon();
     const state = stubConversation(fake, "completed");

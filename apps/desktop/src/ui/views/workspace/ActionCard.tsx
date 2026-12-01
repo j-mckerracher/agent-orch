@@ -128,6 +128,7 @@ export function ActionCard({
         ))}
       </dl>
       {!restingMessage && messageNotice}
+      {view.detail !== null && <p className="ws-action-detail">{view.detail}</p>}
       {notice !== null && <Notice tone="info">{notice}</Notice>}
       {error !== null && (
         <Notice tone="bad" role="alert">

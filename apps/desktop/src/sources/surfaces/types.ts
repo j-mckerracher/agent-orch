@@ -287,6 +287,8 @@ export interface ActionProposal {
   errorCode: string | null;
   /** The envelope's reason when `errorCode` is "action_denied"; null otherwise. */
   denial: string | null;
+  /** Bounded text explaining a failure, shown under the card's failure message. Absent from older daemons and null when there is none. */
+  errorDetail?: string | null;
   /** Who approved it: a user, or a standing approval by id. Absent from older daemons and null until approved. */
   approvedBy?: { kind: "user" } | { kind: "grant"; grantId: string } | null;
   /** Set only when the orchestrator approved and ran it itself after the user's message. Absent reads as false. */

@@ -55,6 +55,7 @@ describe("action proposals (DPES-1105)", () => {
         resultRef: null,
         errorCode: null,
         denial: null,
+        errorDetail: null,
         target: null,
         updatedAt: at,
       },
@@ -279,6 +280,13 @@ describe("mapProposal", () => {
       target: null,
       updatedAt: at,
     });
+  });
+
+  it("reads the failure detail a daemon sends, and null from a daemon that sends none", () => {
+    expect(mapProposal(proposal({ state: "failed", error_code: "invalid", error_detail: "The base cannot be selected." })).errorDetail).toBe(
+      "The base cannot be selected.",
+    );
+    expect(mapProposal(proposal({ state: "failed", error_code: "invalid" })).errorDetail).toBeNull();
   });
 
   it("reads a denial and the display facts a daemon sends with a task proposal", () => {

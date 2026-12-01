@@ -198,6 +198,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
           {view.message.text}
         </Notice>
       )}
+      {view.detail !== null && <p className="rq-detail">{view.detail}</p>}
       {approvedBy !== null && <p className="rq-note">{approvedBy}</p>}
       {overrideLines(proposal).map((line) => (
         <p key={line} className="rq-note">

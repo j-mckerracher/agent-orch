@@ -154,7 +154,8 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     invalid: "The request is outside this conversation, or the note is not valid. Nothing was reported.",
   },
   "project.register": {
-    invalid: "The folder is not a git repository, or it is already a project. Nothing was added.",
+    invalid:
+      "The folder is not a Git repository with a working tree (a bare repository cannot be a project), or it is already a project. Nothing was added.",
     conflict: "A project with this folder is registered already. Nothing was added.",
   },
   "task.archive": {
@@ -188,6 +189,8 @@ const DENIAL_TEXT: Readonly<Record<string, string>> = {
   shared_preferences_read_only:
     "Shared preferences are read-only here. Report it to the global conversation, or set it in Settings.",
   no_local_preferences_here: "The global conversation has no local preferences. Use a shared preference instead.",
+  project_unavailable:
+    "The project's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
 };
 
 const DENIAL_FALLBACK = "The app refused this task. Nothing was created.";
@@ -261,6 +264,8 @@ export interface CardView {
   state: CardState;
   pill: { tone: Tone; text: string };
   message: { tone: Tone; text: string };
+  /** The daemon's reason for a failure, shown apart from the summary. Null when the card did not fail or the daemon sent none. */
+  detail: string | null;
   approve: Control;
   reject: Control;
 }
@@ -823,6 +828,7 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
     state: "pending",
     pill: { tone: "info", text: "Pending approval" },
     message: { tone: approveBlock === null ? "info" : "warn", text: (approveBlock ?? "Nothing runs until you approve.") + webNote },
+    detail: null,
     approve: { enabled: approveBlock === null, reason: approveBlock },
     reject: { enabled: rejectEnabled, reason: rejectEnabled ? null : approveBlock },
   };
@@ -830,7 +836,7 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
 
 function closedView(state: CardState, pill: CardView["pill"], message: CardView["message"]): CardView {
   const off: Control = { enabled: false, reason: null };
-  return { state, pill, message, approve: off, reject: off };
+  return { state, pill, message, detail: null, approve: off, reject: off };
 }
 
 /** What the card shows for a proposal: the pill, the message, and whether each decision is on. */
@@ -859,11 +865,13 @@ export function viewOf(p: ActionProposal, parent: ActionProposal | null, ctx: Vi
       );
     case "rejected":
       return closedView(state, { tone: "neutral", text: "Rejected" }, { tone: "neutral", text: "You rejected this. Nothing was changed." });
-    case "failed":
+    case "failed": {
       // A denial is the app's refusal, not a fault: a warning, and nothing for the user to retry or approve.
-      return isDenied(p)
+      const view = isDenied(p)
         ? closedView(state, { tone: "warn", text: "Denied" }, { tone: "warn", text: failureText(p) })
         : closedView(state, { tone: "bad", text: "Failed" }, { tone: "bad", text: failureText(p) });
+      return { ...view, detail: p.errorDetail ?? null };
+    }
     case "superseded":
       return closedView(
         state,
