@@ -342,6 +342,13 @@ describe("IdempotencyTracker", () => {
     expect(tracker.keyFor("submit", "b")).toBe("key-4");
   });
 
+  it("keeps the key after a committed result, so a repeat replays it instead of applying again", () => {
+    const tracker = make();
+    tracker.keyFor("submit", "a");
+    tracker.settle("submit", new DaemonError("committed-result-too-large", "c", -32030));
+    expect(tracker.keyFor("submit", "a")).toBe("key-1");
+  });
+
   it("keeps scopes independent", () => {
     const tracker = make();
     expect(tracker.keyFor("cancel:1", "x")).not.toBe(tracker.keyFor("cancel:2", "x"));

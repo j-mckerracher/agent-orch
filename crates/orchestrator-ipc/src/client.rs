@@ -95,7 +95,7 @@ impl Client {
             })
             .map_err(|_| IpcError::Operation)?,
         };
-        protocol::write(&mut stream, &handshake)?;
+        protocol::write_request(&mut stream, &handshake)?;
         let response = protocol::read::<RpcResponse>(&mut stream)?;
         if response.jsonrpc != "2.0" || response.id != RpcId::Number(1u64.into()) {
             return Err(IpcError::Operation);
@@ -891,7 +891,7 @@ impl Client {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or(IpcError::Operation)?;
         let rpc_id = RpcId::Number(id.into());
-        protocol::write(
+        protocol::write_request(
             &mut self.stream,
             &RpcRequest {
                 jsonrpc: "2.0".into(),
@@ -1072,6 +1072,7 @@ pub(crate) fn map_remote(code: i32) -> IpcError {
         -32023 => IpcError::ProposalInvalid,
         -32024 => IpcError::GrantNotFound,
         -32025 => IpcError::GrantInvalid,
+        -32030 => IpcError::CommittedResultTooLarge,
         _ => IpcError::Operation,
     }
 }

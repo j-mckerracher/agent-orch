@@ -17,11 +17,11 @@
 use crate::approver::ApproverSecret;
 use crate::client::read_token;
 use crate::protocol::{
-    self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, MAX_BODY, VERSION,
+    self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, MAX_RESPONSE_BODY, VERSION,
 };
 use crate::transport::{connect_fail_fast as connect_local, IpcStream, TransportError};
-use crate::Capability;
-use serde_json::Value;
+use crate::{Capability, RpcError};
+use serde_json::{json, Value};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -164,7 +164,7 @@ impl Relay {
             })
             .map_err(|_| RelayError::Protocol)?,
         };
-        protocol::write(&mut stream, &request).map_err(|_| RelayError::Io)?;
+        protocol::write_request(&mut stream, &request).map_err(|_| RelayError::Io)?;
         let response = protocol::read::<RpcResponse>(&mut stream).map_err(|error| match error {
             protocol::FrameError::Io(_) | protocol::FrameError::Truncated { .. } => RelayError::Io,
             _ => RelayError::Protocol,
@@ -309,15 +309,21 @@ fn run(
         loop {
             while !closing {
                 match queue.try_recv() {
-                    Ok(Command::Send(message)) => {
-                        let Ok(frame) = protocol::encode(&message) else {
-                            break 'serve CloseReason::Io;
-                        };
-                        if outgoing.is_empty() {
-                            progress = Instant::now();
+                    Ok(Command::Send(message)) => match protocol::encode_request(&message) {
+                        Ok(frame) => {
+                            if outgoing.is_empty() {
+                                progress = Instant::now();
+                            }
+                            outgoing.push(frame);
                         }
-                        outgoing.push(frame);
-                    }
+                        // Nothing was written, so only this request's caller fails and the
+                        // connection keeps serving every other call.
+                        Err(_) => {
+                            if let Some(reply) = oversized_request_reply(&message) {
+                                on_event(RelayEvent::Message(reply));
+                            }
+                        }
+                    },
                     Ok(Command::Close) | Err(TryRecvError::Disconnected) => closing = true,
                     Err(TryRecvError::Empty) => break,
                 }
@@ -376,6 +382,20 @@ fn run(
     on_event(RelayEvent::Closed(reason));
 }
 
+/// The error reply for a request the relay refused to send. A notification has no id, so no
+/// caller waits on it and it gets no reply.
+fn oversized_request_reply(message: &Value) -> Option<Value> {
+    let id = message.get("id")?;
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": RpcError::InvalidParams.code(),
+            "message": "request exceeds size limit",
+        },
+    }))
+}
+
 enum Poll {
     Frame(Value),
     /// No complete frame yet. `received` is true when bytes arrived before the poll timed out.
@@ -431,7 +451,7 @@ impl Reassembler {
             self.buffer[4],
             self.buffer[5],
         ]) as usize;
-        if version != VERSION || length > MAX_BODY {
+        if version != VERSION || length > MAX_RESPONSE_BODY {
             return Err(CloseReason::Protocol);
         }
         let end = HEADER_LEN + length;

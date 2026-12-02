@@ -217,7 +217,10 @@ export function createDaemonSources(connection: ConnectionManager, now: () => nu
         keys.settle(scope, null);
         return { state: record.state, attempts: record.attempts.length };
       } catch (error) {
-        keys.settle(scope, asDaemonError(error));
+        const failure = asDaemonError(error);
+        // The daemon retries only a Failed or VerificationFailed task, so a committed retry cannot apply
+        // twice, and the next retry of this task is a new one that needs its own key.
+        keys.settle(scope, failure.committed ? null : failure);
         throw error;
       }
     },

@@ -217,7 +217,7 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
     if stream.set_timeouts(state.stream_timeout).is_err() {
         return;
     }
-    let request = match protocol::read::<RpcRequest>(&mut stream) {
+    let request = match protocol::read_request::<RpcRequest>(&mut stream) {
         Ok(request) if request.jsonrpc == "2.0" && request.method == "handshake" => request,
         _ => return,
     };
@@ -280,7 +280,7 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
     let mut subscription = None;
     let mut live = None;
     while !state.stopping.load(Ordering::Acquire) {
-        let request = match protocol::read_optional::<RpcRequest>(&mut stream) {
+        let request = match protocol::read_request_optional::<RpcRequest>(&mut stream) {
             Ok(Some(request)) if request.jsonrpc == "2.0" => Some(request),
             Ok(Some(_)) => break,
             Err(error) => {
@@ -480,6 +480,8 @@ fn handle_request(
         trace(format_args!("request start id={id} method={method}"));
     }
     let context = CallContext::new(capabilities).with_connection(connection);
+    // Read before the params move into the handler.
+    let keyed = carries_idempotency_key(&request.params);
     let outcome = handler.dispatch_in(method, request.params, &context);
     if let Some((id, started)) = &traced {
         let status = match &outcome {
@@ -492,9 +494,16 @@ fn handle_request(
         ));
     }
     match outcome {
+        Ok(result) if keyed => write_committed_result(stream, request.id, result).is_ok(),
         Ok(result) => write_result(stream, request.id, result).is_ok(),
         Err(error) => write_rpc_error(stream, request.id, error),
     }
+}
+
+/// A keyed request names its `idempotency_key` in its params. The daemon records a keyed mutation
+/// under that key before it replies, so its reply is committed even when it cannot be framed.
+fn carries_idempotency_key(params: &Value) -> bool {
+    params.get("idempotency_key").is_some_and(Value::is_string)
 }
 
 fn empty_control_params(params: &Value) -> bool {
@@ -741,6 +750,26 @@ fn write_rpc_error(stream: &mut Box<dyn IpcStream>, id: RpcId, error: RpcError) 
 }
 
 fn write_result(stream: &mut Box<dyn IpcStream>, id: RpcId, result: Value) -> Result<(), IpcError> {
+    write_reply(stream, id, result, RpcError::ResultTooLarge)
+}
+
+/// `write_result` for a keyed mutation. Its handler has committed, so an unframeable reply is
+/// not a refusal: a client that read it as one would drop the key and apply the change again.
+fn write_committed_result(
+    stream: &mut Box<dyn IpcStream>,
+    id: RpcId,
+    result: Value,
+) -> Result<(), IpcError> {
+    write_reply(stream, id, result, RpcError::CommittedResultTooLarge)
+}
+
+/// Writes `result`. A reply too large to frame is refused as `oversized`, for this request alone.
+fn write_reply(
+    stream: &mut Box<dyn IpcStream>,
+    id: RpcId,
+    result: Value,
+    oversized: RpcError,
+) -> Result<(), IpcError> {
     let response = RpcResponse {
         jsonrpc: "2.0".into(),
         id,
@@ -752,12 +781,14 @@ fn write_result(stream: &mut Box<dyn IpcStream>, id: RpcId, result: Value) -> Re
         // Nothing reached the stream, so framing is intact: refuse this request, not the
         // connection. Closing it took every other read down and the client reconnected in a loop.
         Err(FrameError::Oversized { declared, maximum }) => {
-            eprintln!("orchestrator-ipc: response of {declared} bytes exceeds maximum {maximum}, answered result_too_large");
-            let error = RpcError::ResultTooLarge;
+            eprintln!(
+                "orchestrator-ipc: response of {declared} bytes exceeds maximum {maximum}, answered {}",
+                oversized.code()
+            );
             let failure = RpcFailure {
-                code: error.code(),
-                message: error.message().into(),
-                data: error.data(),
+                code: oversized.code(),
+                message: oversized.message().into(),
+                data: oversized.data(),
             };
             write_failure(stream, response.id, failure).map_err(FrameError::from)?;
             Ok(())
@@ -1097,7 +1128,7 @@ mod tests {
             method: "shutdown_if_idle".into(),
             params: Value::Null,
         };
-        crate::protocol::write(&mut stream, &request).unwrap();
+        crate::protocol::write_request(&mut stream, &request).unwrap();
         assert!(crate::protocol::read::<crate::protocol::RpcResponse>(&mut stream).is_err());
 
         let mut health = connect(dir.path(), &[Capability::Health]);
@@ -1115,7 +1146,8 @@ mod tests {
 
         fn dispatch(&self, method: &str, _: Value) -> Result<Value, RpcError> {
             match method {
-                "tasks.list" => Ok(json!("x".repeat(protocol::MAX_BODY))),
+                "tasks.list" => Ok(json!("x".repeat(protocol::MAX_RESPONSE_BODY))),
+                "tasks.cancel" => Ok(json!("x".repeat(protocol::MAX_RESPONSE_BODY))),
                 // Over the old 1 MiB cap, which `tasks.list` outgrew at 184 tasks.
                 _ => Ok(json!("y".repeat(2 * 1024 * 1024))),
             }
@@ -1130,26 +1162,50 @@ mod tests {
         }
     }
 
+    fn serve_oversized(dir: &std::path::Path) -> std::thread::JoinHandle<()> {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            Server::serve_with_handler(
+                ServerConfig::new(dir, "oversized-test")
+                    .with_idle_timeout(Duration::from_secs(30))
+                    .with_stream_timeout(Duration::from_secs(5)),
+                Arc::new(Oversized),
+            )
+            .unwrap();
+        })
+    }
+
     #[test]
     fn an_oversized_result_fails_only_its_request_and_the_connection_stays_usable() {
         let dir = tempfile::TempDir::new().unwrap();
-        let server = {
-            let dir = dir.path().to_path_buf();
-            std::thread::spawn(move || {
-                Server::serve_with_handler(
-                    ServerConfig::new(dir, "oversized-test")
-                        .with_idle_timeout(Duration::from_secs(30))
-                        .with_stream_timeout(Duration::from_secs(5)),
-                    Arc::new(Oversized),
-                )
-                .unwrap();
-            })
-        };
+        let server = serve_oversized(dir.path());
         let mut client = connect(dir.path(), &[Capability::Health, Capability::Tasks]);
 
         assert!(matches!(
             client.call("tasks.list", Value::Null),
             Err(IpcError::ResultTooLarge)
+        ));
+        assert_eq!(
+            client.call("tasks.get", Value::Null).unwrap(),
+            json!("y".repeat(2 * 1024 * 1024))
+        );
+
+        client.shutdown().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_keyed_mutation_whose_result_is_too_large_is_reported_as_committed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let server = serve_oversized(dir.path());
+        let mut client = connect(dir.path(), &[Capability::Health, Capability::Tasks]);
+
+        assert!(matches!(
+            client.call(
+                "tasks.cancel",
+                json!({"task_id": "task-1", "idempotency_key": "cancel-1"}),
+            ),
+            Err(IpcError::CommittedResultTooLarge)
         ));
         assert_eq!(
             client.call("tasks.get", Value::Null).unwrap(),
