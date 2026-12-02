@@ -247,6 +247,9 @@ pub enum RejectionReason {
     /// The task has a question open for the user. Only the user's answer or a reconcile
     /// closes it; nothing else, such as a dependency finishing, lets the task start.
     AwaitingDecision,
+    /// The task serves a suspended workstream. Only making the workstream active again lets
+    /// it start or resume.
+    WorkstreamSuspended,
     /// No authorization policy was supplied or the policy denied the task.
     Unauthorized,
     /// The global worker limit is full.
@@ -311,7 +314,9 @@ impl RejectionReason {
             Self::ProjectLimitReached => WaitingReason::ProjectCap,
             Self::Unauthorized => WaitingReason::Approval,
             Self::LoadGateClosed(_) => WaitingReason::Load,
-            Self::TaskNotQueued { .. } | Self::WorktreeOwned { .. } => WaitingReason::Other,
+            Self::TaskNotQueued { .. } | Self::WorktreeOwned { .. } | Self::WorkstreamSuspended => {
+                WaitingReason::Other
+            }
         }
     }
 }
@@ -381,6 +386,7 @@ pub struct Scheduler<'a> {
     by_id: BTreeMap<&'a str, usize>,
     gate: StartGate,
     open_questions: &'a BTreeSet<String>,
+    suspended: &'a BTreeSet<String>,
     resumable: &'a BTreeSet<String>,
     forced: &'a BTreeSet<String>,
 }
@@ -404,6 +410,7 @@ impl<'a> Scheduler<'a> {
             by_id,
             gate: StartGate::Open,
             open_questions: &NO_QUESTIONS,
+            suspended: &NO_QUESTIONS,
             resumable: &NO_QUESTIONS,
             forced: &NO_QUESTIONS,
         })
@@ -432,6 +439,14 @@ impl<'a> Scheduler<'a> {
     /// none. A task already running is not touched.
     pub fn with_open_questions(mut self, task_ids: &'a BTreeSet<String>) -> Self {
         self.open_questions = task_ids;
+        self
+    }
+
+    /// Names the tasks that serve a suspended workstream. Each one gets
+    /// [`RejectionReason::WorkstreamSuspended`] instead of starting or resuming, forced or not.
+    /// [`Scheduler::new`] starts with none. A task already running is not touched.
+    pub fn with_suspended(mut self, task_ids: &'a BTreeSet<String>) -> Self {
+        self.suspended = task_ids;
         self
     }
 
@@ -468,6 +483,10 @@ impl<'a> Scheduler<'a> {
                 task.state == TaskState::Waiting && self.resumable.contains(&task.contract.id);
             if task.state != TaskState::Queued && !resumes {
                 rejections[index] = Some(RejectionReason::TaskNotQueued { state: task.state });
+                continue;
+            }
+            if self.suspended.contains(&task.contract.id) {
+                rejections[index] = Some(RejectionReason::WorkstreamSuspended);
                 continue;
             }
             // A waiting task started once, so its dependencies had succeeded.
@@ -1185,6 +1204,55 @@ mod tests {
         assert_eq!(asked, &RejectionReason::AwaitingDecision);
         assert_eq!(asked.waiting_reason().as_str(), "decision");
         // A running task is left alone: the question only holds back a start.
+        assert_eq!(
+            reason(&plan, "running"),
+            &RejectionReason::TaskNotQueued {
+                state: TaskState::Running
+            }
+        );
+    }
+
+    #[test]
+    fn a_task_of_a_suspended_workstream_neither_starts_resumes_nor_is_forced() {
+        let tasks = [
+            (contract("held", "project-a", &[]), TaskState::Queued),
+            (contract("parked", "project-a", &[]), TaskState::Waiting),
+            (contract("free", "project-b", &[]), TaskState::Queued),
+            (contract("running", "project-c", &[]), TaskState::Running),
+        ];
+        let snapshots: Vec<_> = tasks
+            .iter()
+            .map(|(contract, state)| TaskSnapshot {
+                contract,
+                state: *state,
+                workspace: None,
+            })
+            .collect();
+        let snapshot = SchedulerSnapshot {
+            tasks: &snapshots,
+            last_started_project: None,
+        };
+        let suspended: BTreeSet<String> =
+            ["held".to_owned(), "parked".to_owned(), "running".to_owned()].into();
+        let resumable: BTreeSet<String> = ["parked".to_owned()].into();
+        let forced: BTreeSet<String> = ["held".to_owned()].into();
+        let plan = Scheduler::new(snapshot, SchedulerLimits::default())
+            .unwrap()
+            .with_suspended(&suspended)
+            .with_resumable(&resumable)
+            .with_forced(&forced)
+            .schedule(Some(&allow_all));
+        assert_eq!(plan.started, ["free"]);
+        assert_eq!(reason(&plan, "held"), &RejectionReason::WorkstreamSuspended);
+        assert_eq!(
+            reason(&plan, "parked"),
+            &RejectionReason::WorkstreamSuspended
+        );
+        assert_eq!(
+            RejectionReason::WorkstreamSuspended.waiting_reason(),
+            WaitingReason::Other
+        );
+        // Suspending holds back starts only: a running task is left alone.
         assert_eq!(
             reason(&plan, "running"),
             &RejectionReason::TaskNotQueued {

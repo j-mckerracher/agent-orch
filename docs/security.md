@@ -166,7 +166,7 @@ question, so changing the setting does not change an open question. With monitor
 orchestrator turn can run, so a question goes straight to the user. The user's own `decisions.answer` is unchanged and
 may still close a question held by an orchestrator.
 
-**What is explicitly not autonomous** (always a card, whatever the turn): `task.cancel`,
+**What is explicitly not autonomous** (always a card, whatever the turn):
 `task.revise`, `delivery.merge`, `project.remove`, `decision.hold` (it hides the user's
 pending cards), a `workstream.update` that archives, a `memory.set` of a preference (shared
 or a conversation's own: preferences are the user's standing instructions that later prompts

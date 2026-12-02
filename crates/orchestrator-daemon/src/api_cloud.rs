@@ -710,6 +710,10 @@ impl DaemonApi {
                 .orchestrator_settings()
                 .map_err(map_store_error)?
                 .work_paused
+                || self
+                    .store
+                    .task_in_suspended_workstream(task_id)
+                    .map_err(map_store_error)?
             {
                 return Err(RpcError::Conflict);
             }
@@ -893,9 +897,13 @@ pub(super) fn dispatch_cloud_queue(
     if budget == 0 {
         return;
     }
-    // Read once per pass, as the scheduler reads it: the store has no per-task question read to use per candidate.
-    let open_questions = match store.tasks_with_open_questions() {
-        Ok(open) => open,
+    // Read once per pass, as the scheduler reads them: the store has no per-task question or
+    // workstream read to use per candidate.
+    let held = match store.tasks_with_open_questions().and_then(|mut held| {
+        held.extend(store.tasks_in_suspended_workstreams()?);
+        Ok(held)
+    }) {
+        Ok(held) => held,
         Err(error) => {
             diag.error(
                 "cloud",
@@ -926,9 +934,9 @@ pub(super) fn dispatch_cloud_queue(
             if started == budget {
                 return;
             }
-            // A task the scheduler holds back (a dependency not succeeded, or an open question) stays queued,
-            // and the pass goes on past it.
-            let outcome = match held_back(store, &task_id, &open_questions) {
+            // A task the scheduler holds back (a dependency not succeeded, an open question or a
+            // suspended workstream) stays queued, and the pass goes on past it.
+            let outcome = match held_back(store, &task_id, &held) {
                 Ok(true) => continue,
                 Ok(false) => start_cloud_upload(store, config, &task_id, spawn),
                 Err(error) => Err(LaunchFailure::from(error)),
@@ -966,14 +974,15 @@ pub(super) fn dispatch_cloud_queue(
 }
 
 /// Whether the scheduler would hold the queued cloud task `task_id` back (DPES-882): a dependency has not succeeded,
-/// or the task has an open question. A dependency the store does not hold counts as not succeeded.
+/// or the task is in `held` (an open question or a suspended workstream). A dependency the store does not hold
+/// counts as not succeeded.
 fn held_back(
     store: &SqliteStore,
     task_id: &str,
-    open_questions: &BTreeSet<String>,
+    held: &BTreeSet<String>,
 ) -> Result<bool, RpcError> {
     let task = store.get(task_id).map_err(map_store_error)?;
-    if open_questions.contains(task_id) {
+    if held.contains(task_id) {
         return Ok(true);
     }
     for dependency in &task.contract.dependencies {
@@ -1005,6 +1014,13 @@ pub(super) fn start_cloud_upload(
         match store.orchestrator_settings() {
             Ok(settings) if settings.work_paused => return Ok(None),
             Ok(_) => {}
+            Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
+        }
+        // Read again under the gate: the workstream may have been suspended since the pass read
+        // its holds. Like a pause, this ends the tick; the next pass skips the task.
+        match store.task_in_suspended_workstream(task_id) {
+            Ok(true) => return Ok(None),
+            Ok(false) => {}
             Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
         }
         UploadClaim::take_upload(

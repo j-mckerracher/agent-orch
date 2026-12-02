@@ -23,6 +23,10 @@
 //!
 //! The store holds no token, URL, diff or command output. The branch is remote text: this layer caps
 //! it and refuses control characters. Times are written by SQLite.
+//!
+//! Each receipt carries a per-delivery correlation id. The store mints a UUIDv7 when it writes the
+//! receipt, and the column never changes (migration 0119). A receipt written before that migration
+//! has none.
 
 use std::fmt;
 use std::io;
@@ -47,7 +51,7 @@ const MAX_REPOSITORY_CHARS: usize = 201;
 
 const HANDOFF_COLUMNS: &str = "task_id, run_id, attempt, base_sha, candidate_sha, branch, state, \
      reason, pr_number, pr_url, repository, base_branch, pushed_sha, version, created_at, \
-     updated_at";
+     updated_at, correlation_id";
 
 /// State of one handoff receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +149,9 @@ pub struct HandoffReceipt {
     pub version: u32,
     pub created_at: String,
     pub updated_at: String,
+    /// The per-delivery UUIDv7 the store minted when it wrote the receipt. `None` for a receipt
+    /// written before migration 0119.
+    pub correlation_id: Option<String>,
 }
 
 /// Result of [`SqliteStore::claim_handoff_receipt`].
@@ -692,10 +699,11 @@ async fn claim_new(
     if open.is_some() {
         return Err(StoreError::from(HandoffError::TaskBusy));
     }
+    let correlation_id = uuid::Uuid::now_v7().hyphenated().to_string();
     sqlx::query(
         "INSERT INTO handoff_receipts \
-         (task_id, run_id, attempt, base_sha, candidate_sha, branch, state) \
-         VALUES (?, ?, ?, ?, ?, ?, 'pending')",
+         (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, correlation_id) \
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
     )
     .bind(&binding.task_id)
     .bind(&binding.run_id)
@@ -703,6 +711,7 @@ async fn claim_new(
     .bind(&binding.base_sha)
     .bind(&binding.candidate_sha)
     .bind(&binding.branch)
+    .bind(&correlation_id)
     .execute(&mut **transaction)
     .await?;
     let saved = read_receipt(
@@ -771,5 +780,6 @@ fn handoff_from_row(row: &SqliteRow) -> Result<HandoffReceipt, StoreError> {
         version: small(row, "version")?,
         created_at: crate::instant::instant(row, "created_at")?,
         updated_at: crate::instant::instant(row, "updated_at")?,
+        correlation_id: row.try_get("correlation_id")?,
     })
 }

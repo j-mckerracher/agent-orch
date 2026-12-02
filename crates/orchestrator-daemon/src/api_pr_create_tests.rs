@@ -19,6 +19,7 @@ use orchestrator_core::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
 use orchestrator_git::github::{GitHub, GitHubError, NewPullRequest, RepoRef};
 use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub, Method};
 use orchestrator_private_fs::create_private_file;
+use orchestrator_store::audit_identity::resolve_local_identity;
 use orchestrator_store::siem_export::{self, Exporter, CONFIG_FILE};
 use orchestrator_store::{
     HandoffBinding, HandoffReceipt, HandoffState, ProjectDefaultsRow, SettingsPatch, SqliteStore,
@@ -410,6 +411,140 @@ fn the_pull_request_body_names_the_task_and_the_approval() {
     assert!(body.contains(&format!("Task: `{TASK}`")), "{body}");
     assert!(body.contains(&format!("Approval: `{approval}`")), "{body}");
     assert!(body.contains(JIRA), "{body}");
+}
+
+#[test]
+fn the_pull_request_body_names_the_requester_as_its_accounts_pseudonym() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    // The pseudonym the audit envelope records for this account in this home. A reviewer can
+    // join the two with it.
+    let pseudonym = resolve_local_identity(pr._data.path(), pr.actor.id())
+        .unwrap()
+        .user_id;
+    let body = &pr.created()[0].body;
+    assert!(
+        body.contains(&format!("Requester: `{pseudonym}`")),
+        "{body}"
+    );
+    assert!(
+        !body.contains(pr.actor.id()),
+        "the account name is in the body: {body}"
+    );
+    assert!(!body.contains('@'), "{body}");
+}
+
+const STARTED_IDENTITY: &str =
+    "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+#[test]
+fn the_pull_request_body_names_the_identity_the_export_started_with() {
+    let mut pr = ready();
+    pr.api.config.export_user_id = Some(STARTED_IDENTITY.to_owned());
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    // The account's own pseudonym differs from the export's identity, so a body naming the account would fail.
+    let derived = resolve_local_identity(pr._data.path(), pr.actor.id())
+        .unwrap()
+        .user_id;
+    assert_ne!(derived, STARTED_IDENTITY);
+    let body = &pr.created()[0].body;
+    assert!(
+        body.contains(&format!("Requester: `{STARTED_IDENTITY}`")),
+        "{body}"
+    );
+}
+
+#[test]
+fn the_body_keeps_the_identity_the_export_started_with_after_the_export_is_disabled() {
+    let mut pr = ready();
+    pr.api.config.export_user_id = Some(STARTED_IDENTITY.to_owned());
+    // The export is switched off in the file while the daemon runs. Deliveries read no config, so the body
+    // still names the identity the running exporter emits.
+    write_sink_config(&pr, false, false);
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    let body = &pr.created()[0].body;
+    assert!(
+        body.contains(&format!("Requester: `{STARTED_IDENTITY}`")),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_requester_other_than_the_home_user_keeps_its_own_pseudonym() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = pr
+        .api
+        .store
+        .approval_records_for_task(TASK)
+        .unwrap()
+        .into_iter()
+        .find(|record| record.id == approval)
+        .expect("the granted approval")
+        .action;
+    let others = [
+        (
+            "approval-requested-by-another-user",
+            orchestrator_core::approval::Actor::User("other-user".to_owned()),
+        ),
+        (
+            "approval-requested-by-an-agent",
+            orchestrator_core::approval::Actor::Agent("agent-1".to_owned()),
+        ),
+    ];
+    for (id, requested_by) in others {
+        pr.api
+            .store
+            .request_approval(id, &action, &requested_by, &pr.allowlist)
+            .unwrap();
+        let named =
+            super::pr_create::requester(&pr.api.store, pr._data.path(), Some(STARTED_IDENTITY), id)
+                .unwrap();
+        let own = resolve_local_identity(pr._data.path(), requested_by.id())
+            .unwrap()
+            .user_id;
+        assert_eq!(named, own);
+        assert_ne!(named, STARTED_IDENTITY);
+    }
+}
+
+#[test]
+fn the_delivery_persists_a_uuid_v7_correlation_id_on_its_receipt() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let receipt = pr.store().handoff_receipt(TASK, RUN, 1).unwrap().unwrap();
+    let id = receipt
+        .correlation_id
+        .expect("a delivery carries a correlation id");
+    assert_eq!(
+        uuid::Uuid::parse_str(&id).unwrap().get_version_num(),
+        7,
+        "{id}"
+    );
+}
+
+#[test]
+fn a_requester_the_key_cannot_name_refuses_before_any_push_and_a_retry_opens_the_pull_request() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // A file that is not a key: the requester cannot be named, so the pass refuses before anything is pushed.
+    let key = pr._data.path().join("local-identity.key");
+    std::fs::write(&key, b"not a key").unwrap();
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("internal"));
+    assert!(pr.created().is_empty());
+    let receipt = pr.store().handoff_receipt(TASK, RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    // Repair the key. The next pass names the requester and opens the pull request.
+    std::fs::remove_file(&key).unwrap();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    assert_eq!(pr.created().len(), 1);
 }
 
 #[test]

@@ -17,12 +17,15 @@ const CANDIDATE: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const RUN: &str = "run_0123456789abcdef0123456789abcdef";
 const TASK: &str = "task-880";
 const APPROVAL: &str = "pr-approval-0123456789abcdef";
+const REQUESTER: &str =
+    "hmac-sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
     Evidence {
         jira: JiraKey::parse("DPES-880").unwrap(),
         task_id: TASK.to_owned(),
         approval_id: APPROVAL.to_owned(),
+        requester: REQUESTER.to_owned(),
         run: RunId::parse(RUN).unwrap(),
         attempt: NonZeroU32::new(2).unwrap(),
         base: CommitSha::parse(BASE).unwrap(),
@@ -594,4 +597,73 @@ fn verification_records_are_bound_and_shown_as_recorded() {
         build(other_commit).unwrap_err(),
         EvidenceError::RecordForOtherCommit
     );
+}
+
+#[test]
+fn pr_body_names_the_requester_inside_summary() {
+    let body = build(evidence(Vec::new())).unwrap();
+    let summary = &body[body.find("## Summary").unwrap()..body.find("## Ticket").unwrap()];
+    assert!(
+        summary.contains(&format!("\n\nRequester: `{REQUESTER}`\n\n")),
+        "{summary}"
+    );
+}
+
+#[test]
+fn requester_accepts_a_github_login_or_a_pseudonym_and_nothing_else() {
+    let longest_login = "a".repeat(39);
+    for requester in [
+        "octocat",
+        "a",
+        "Octo-Cat",
+        "j_doe_corp",
+        longest_login.as_str(),
+        REQUESTER,
+    ] {
+        let mut input = evidence(Vec::new());
+        input.requester = requester.to_owned();
+        assert!(build(input).is_ok(), "{requester:?}");
+    }
+    // An email address is the case the body must never show.
+    let too_long_login = "a".repeat(40);
+    let upper_hex = format!("hmac-sha256:{}", "A".repeat(64));
+    let short_hex = format!("hmac-sha256:{}", "0".repeat(63));
+    for requester in [
+        "",
+        "-octocat",
+        "octocat-",
+        "jane.doe@example.com",
+        "jane doe",
+        "octocat`\n## Ticket",
+        too_long_login.as_str(),
+        upper_hex.as_str(),
+        short_hex.as_str(),
+    ] {
+        let mut input = evidence(Vec::new());
+        input.requester = requester.to_owned();
+        assert_eq!(
+            build(input),
+            Err(EvidenceError::InvalidIdentifier { kind: "requester" }),
+            "{requester:?}"
+        );
+    }
+}
+
+#[test]
+fn a_credential_shaped_requester_login_refuses_the_body() {
+    // A token can fit the login form, which admits underscores and hyphens, so the prefix check still applies.
+    // The tokens are built from parts so that no secret-shaped literal sits in the source.
+    for token in [
+        concat!("glp", "at-", "abcdefghijklmnopqrst"),
+        concat!("gh", "p_", "0123456789abcdefghij0123456789abcde"),
+    ] {
+        let mut input = evidence(Vec::new());
+        input.requester = token.to_owned();
+        assert_eq!(
+            build(input),
+            Err(EvidenceError::CredentialLike {
+                field: "requester".to_owned()
+            })
+        );
+    }
 }

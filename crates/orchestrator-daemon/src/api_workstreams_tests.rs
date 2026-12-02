@@ -117,6 +117,54 @@ fn create_get_list_and_update_round_trip() {
 }
 
 #[test]
+fn a_queued_task_of_a_suspended_workstream_waits_until_the_workstream_is_active() {
+    use super::actions_task_tests::{submit_queued, ALPHA};
+    let (_dir, api) = new_api();
+    super::actions_task_tests::register_project(&api, ALPHA);
+    let task = submit_queued(&api, "s-1", "Held work.");
+    let id = create_workstream(&api, "k1")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &api,
+        "workstreams.link_task",
+        json!({"workstream_id": id, "task_id": task, "idempotency_key": "k2"}),
+    )
+    .unwrap();
+    let set_state = |state: &str, key: &str| {
+        let revision = call(&api, "workstreams.get", json!({"workstream_id": id})).unwrap()
+            ["workstream"]["revision"]
+            .clone();
+        call(
+            &api,
+            "workstreams.update",
+            json!({"workstream_id": id, "expected_revision": revision, "state": state, "idempotency_key": key}),
+        )
+        .unwrap();
+    };
+    let entry = || {
+        call(&api, "queue.snapshot", Value::Null).unwrap()["queued"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["task_id"] == task.as_str())
+            .cloned()
+            .unwrap()
+    };
+
+    set_state("suspended", "k3");
+    let held = entry();
+    assert_eq!(held["waiting_reason"], "other", "{held}");
+    assert_eq!(held["waiting_detail"], "workstream_suspended", "{held}");
+    assert_eq!(held["position"], Value::Null, "{held}");
+
+    set_state("active", "k4");
+    let free = entry();
+    assert_ne!(free["waiting_detail"], "workstream_suspended", "{free}");
+}
+
+#[test]
 fn prioritize_moves_a_workstream_to_the_top_of_the_list() {
     let (_dir, api) = new_api();
     let ids: Vec<String> = ["k1", "k2", "k3"]

@@ -39,6 +39,8 @@ Submit stays disabled until you confirm every acceptance criterion. A criterion 
 
 A task the global orchestrator proposes joins the "Global tasks" workstream, which is made the first time it is needed. It joins another workstream only when you name that workstream. If it is not clear which project a task belongs to, the task runs in the [home directory](settings.md#home-directory) when you have set one. A task in the home directory runs in that folder itself, not in a worktree, and only reports.
 
+A task in a suspended workstream does not start. A queued task stays queued and a waiting task does not resume until you make the workstream active again. Suspending a workstream does not stop a task that is already running; cancel it if it should stop.
+
 ## Task states
 
 A task moves through Created, Queued, Running, and Verifying. It ends as Succeeded, Failed, VerificationFailed, or Canceled. Verifying runs the checks on the candidate and settles to Succeeded or VerificationFailed. Canceling a Verifying task ends it as Canceled at once.

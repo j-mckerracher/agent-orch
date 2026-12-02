@@ -51,7 +51,7 @@ export const FULL_SAVE_TEXT = "Full lasts until you choose another level. It is 
 
 /** At Full the orchestrator also acts on its own, so the dialog says which actions still wait for the user. */
 export const FULL_AUTONOMY_TEXT =
-  "At Full, the orchestrator also runs its proposed actions without asking, except those that need your word (cancel, discard, merge, remove).";
+  "At Full, the orchestrator also runs its proposed actions without asking, except those that need your word (discard, merge, remove).";
 
 export type AgentId = "omp" | "codex" | "claude-code" | "github-copilot";
 const AGENT_IDS: readonly AgentId[] = ["omp", "codex", "claude-code", "github-copilot"];

@@ -130,7 +130,7 @@ describe("standing approvals section", () => {
     expect(labels).toEqual(POLICY.grantable_kinds);
     expect(within(form).getByRole("checkbox", { name: "Update a workstream (title and summary only)" })).toBeInTheDocument();
     expect(screen.getByText(NEVER_GRANTED_TEXT)).toBeInTheDocument();
-    expect(NEVER_GRANTED_TEXT).toBe("These always need your approval: cancel a task, revise a task, remove a project.");
+    expect(NEVER_GRANTED_TEXT).toBe("A standing approval never covers these: cancel a task, revise a task, remove a project.");
     for (const word of [/cancel/i, /remove/i, /merge/i, /revise a task/i]) {
       expect(within(form).queryByRole("checkbox", { name: word })).not.toBeInTheDocument();
       expect(within(form).queryByRole("radio", { name: word })).not.toBeInTheDocument();
@@ -332,7 +332,7 @@ describe("unattended merge grant form", () => {
     const values = within(form).getAllByRole("checkbox").map((box) => box.getAttribute("value"));
     expect(values).toEqual(POLICY.grantable_kinds);
     expect(values).not.toContain("delivery.merge");
-    expect(NEVER_GRANTED_TEXT).toBe("These always need your approval: cancel a task, revise a task, remove a project.");
+    expect(NEVER_GRANTED_TEXT).toBe("A standing approval never covers these: cancel a task, revise a task, remove a project.");
   });
 
   it("mergegrant_the_merge_form_appears_for_the_daemons_real_policy", async () => {
