@@ -655,7 +655,7 @@ fn a_credential_shaped_requester_login_refuses_the_body() {
     // The tokens are built from parts so that no secret-shaped literal sits in the source.
     for token in [
         concat!("glp", "at-", "abcdefghijklmnopqrst"),
-        concat!("gh", "p_", "0123456789abcdefghij0123456789abcdef"),
+        concat!("gh", "p_", "0123456789abcdefghij0123456789abcde"),
     ] {
         let mut input = evidence(Vec::new());
         input.requester = token.to_owned();
