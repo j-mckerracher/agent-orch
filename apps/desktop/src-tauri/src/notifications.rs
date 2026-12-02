@@ -278,6 +278,10 @@ fn current_generation(inner: &Inner) -> u64 {
         .refresh_generation
 }
 
+/// What a waiting OS prompt request ends with: the callback's result, or `Ok(())` when a Disable or a newer request
+/// ended the wait without one.
+type PromptAnswer = Result<(), &'static str>;
+
 struct Inner {
     app: AppHandle,
     path: PathBuf,
@@ -290,8 +294,9 @@ struct Inner {
     /// Bumped on each enable transition, under the state lock. A send clears the obligation it was made for
     /// only while no newer enable has been made.
     enable_epoch: AtomicU64,
-    /// The OS prompt request that is waiting for an answer, if any. A Disable or a newer request ends its wait.
-    prompt_waiter: Mutex<Option<mpsc::Sender<Result<(), &'static str>>>>,
+    /// The OS prompt request that is waiting for an answer, if any. It is locked across each settings save, so a
+    /// Disable always finds the waiter an Enable installed, and an Enable never opens a prompt after a Disable saved.
+    prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
 }
 
 #[derive(Clone)]
@@ -363,6 +368,33 @@ impl Service {
     /// Saves the settings. A rejected or unsaved change is an `Err` with a reason the person can act on, so the
     /// caller's button can say why (DPES-1170); the snapshot's `error` stays for background faults.
     pub async fn set(&self, input: Value) -> Result<Status, String> {
+        let answer = self.save_and_begin_prompt(input)?;
+        if answer.is_some() {
+            // The setting is saved, so it shows as on while the system answers.
+            publish(&self.0, &status(&self.0));
+        }
+        let requested = match answer {
+            Some(answer) => await_os_answer(answer).await,
+            None => Ok(()),
+        };
+        refresh_permission_async(&self.0).await;
+        let snapshot = status(&self.0);
+        let snapshot = publish(&self.0, &snapshot);
+        requested.map(|()| snapshot).map_err(str::to_owned)
+    }
+
+    /// Saves the settings and starts or ends the OS prompt they call for. The prompt slot is held across the save and
+    /// the prompt, so a Disable cannot fall between an Enable's save and its prompt: the cancel that a Disable makes
+    /// then always finds the waiter the Enable installed. Returns the answer to wait for, when a prompt was started.
+    fn save_and_begin_prompt(
+        &self,
+        input: Value,
+    ) -> Result<Option<mpsc::Receiver<PromptAnswer>>, String> {
+        let mut waiting = self
+            .0
+            .prompt_waiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let request = {
             let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
             let was_owed = durable.enable_notice_owed;
@@ -381,20 +413,13 @@ impl Service {
             applied
         };
         if !request.enabled {
-            // Turning notifications off ends a prompt still waiting for an answer, so its Enable returns.
-            cancel_prompt(&self.0.prompt_waiter);
+            cancel_waiting(&mut waiting);
         }
-        let requested = if request.request_permission {
-            // The setting is saved, so it shows as on while the system answers.
-            publish(&self.0, &status(&self.0));
-            request_os_permission(&self.0).await
+        Ok(if request.enabled && request.request_permission {
+            begin_os_permission(&self.0, &mut waiting)
         } else {
-            Ok(())
-        };
-        refresh_permission_async(&self.0).await;
-        let snapshot = status(&self.0);
-        let snapshot = publish(&self.0, &snapshot);
-        requested.map(|()| snapshot).map_err(str::to_owned)
+            None
+        })
     }
 }
 
@@ -649,27 +674,27 @@ fn bundled_app() -> bool {
 
 /// Ends a waiting prompt request without an answer, so its Enable returns. Returns whether one was waiting. A callback
 /// that arrives later still updates the permission, but it enables nothing, so a setting turned off stays off.
-fn cancel_prompt(slot: &Mutex<Option<mpsc::Sender<Result<(), &'static str>>>>) -> bool {
-    let waiter = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    waiter.is_some_and(|waiter| waiter.send(Ok(())).is_ok())
+fn cancel_waiting(waiting: &mut Option<mpsc::Sender<PromptAnswer>>) -> bool {
+    waiting
+        .take()
+        .is_some_and(|waiter| waiter.send(Ok(())).is_ok())
 }
 
-/// Asks macOS for notification permission and waits until the person answers, or until a Disable or a newer request
-/// ends the wait without an answer. Only the Enable or Retry button calls this, so the system prompt never appears
-/// on its own.
+/// Asks macOS for notification permission and returns the receiver of its answer, or `None` when nothing is asked.
+/// Only the Enable or Retry button starts this, so the system prompt never appears on its own.
 #[cfg(target_os = "macos")]
-async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
+fn begin_os_permission(
+    inner: &Arc<Inner>,
+    waiting: &mut Option<mpsc::Sender<PromptAnswer>>,
+) -> Option<mpsc::Receiver<PromptAnswer>> {
     const REQUEST_FAILED: &str = "Unable to request OS notification permission.";
     if !bundled_app() {
-        return Ok(());
+        return None;
     }
     let (answered, answer) = mpsc::channel();
     // A newer request supersedes a waiting one, so at most one request waits for an answer at a time.
-    cancel_prompt(&inner.prompt_waiter);
-    *inner
-        .prompt_waiter
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(answered.clone());
+    cancel_waiting(waiting);
+    *waiting = Some(answered.clone());
     let callback_inner = Arc::clone(inner);
     {
         let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
@@ -700,17 +725,25 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                 &handler,
             );
     }
+    Some(answer)
+}
+
+/// Windows and Linux have no desktop notification permission prompt, so nothing is asked and nothing waits.
+#[cfg(not(target_os = "macos"))]
+fn begin_os_permission(
+    _inner: &Arc<Inner>,
+    _waiting: &mut Option<mpsc::Sender<PromptAnswer>>,
+) -> Option<mpsc::Receiver<PromptAnswer>> {
+    None
+}
+
+/// Waits on a worker thread for the answer to an OS prompt request, so the Enable that started it settles with it.
+async fn await_os_answer(answer: mpsc::Receiver<PromptAnswer>) -> Result<(), &'static str> {
     match tauri::async_runtime::spawn_blocking(move || answer.recv()).await {
         Ok(Ok(outcome)) => outcome,
         // The request was released without an answer, so there is no answer to apply.
         _ => Ok(()),
     }
-}
-
-/// Windows and Linux have no desktop notification permission prompt, so there is nothing to wait for.
-#[cfg(not(target_os = "macos"))]
-async fn request_os_permission(_inner: &Arc<Inner>) -> Result<(), &'static str> {
-    Ok(())
 }
 
 fn refresh_permission(inner: &Inner) {
@@ -2328,11 +2361,11 @@ mod tests {
     #[test]
     fn a_cancelled_prompt_releases_its_waiter_once() {
         let (waiter, answer) = mpsc::channel();
-        let slot = Mutex::new(Some(waiter));
-        assert!(cancel_prompt(&slot));
+        let mut waiting = Some(waiter);
+        assert!(cancel_waiting(&mut waiting));
         assert_eq!(answer.recv(), Ok(Ok(())));
         // Nothing waits any more, so a second cancel finds no prompt.
-        assert!(!cancel_prompt(&slot));
+        assert!(!cancel_waiting(&mut waiting));
     }
 
     #[test]
