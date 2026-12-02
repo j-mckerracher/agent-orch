@@ -2909,10 +2909,11 @@ fn a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending() {
     stop(&layout, daemon, chat);
 }
 
-/// A Full user turn runs its autonomous cards on its own (DPES-1108 Section G), while UserWord
-/// cards (`task.cancel`) stay pending for the user.
+/// A Full user turn runs its autonomous cards on its own, as a turn at any level does (DPES-1108
+/// Section G). Cancelling work needs the user's word, so that card stays pending however long the
+/// polls run.
 #[test]
-fn a_full_user_turns_autonomous_cards_wait_for_the_user() {
+fn a_full_user_turn_runs_its_autonomous_cards_and_leaves_a_user_word_card_pending() {
     let layout = Layout::new();
     let block = block_titled("Full work").replace(
         "]}\n```",
@@ -2934,29 +2935,35 @@ fn a_full_user_turns_autonomous_cards_wait_for_the_user() {
     let ids = proposals_of(&page, &turn_id);
     assert_eq!(ids.len(), 3, "{page}");
 
-    // Autonomous cards (workstream.create, objective.add) run on their own; task.cancel stays pending.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let page = chat.get(&global(), 0);
-        if state_in(&page, &ids[0]) == "executed" && state_in(&page, &ids[1]) == "executed" {
-            assert_eq!(state_in(&page, &ids[2]), "pending", "{page}");
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for Full autonomous execution: {page}"
-        );
+    // The matcher runs after completion, so poll until the last autonomous card has run.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut page = chat.get(&global(), 0);
+    while state_in(&page, &ids[1]) != "executed" && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
+        page = chat.get(&global(), 0);
     }
+    assert_eq!(state_in(&page, &ids[0]), "executed", "{page}");
+    assert_eq!(state_in(&page, &ids[1]), "executed", "{page}");
+    assert_eq!(state_in(&page, &ids[2]), "pending", "{page}");
     let listed = chat.call("workstreams.list", json!({}));
     assert_eq!(listed["result"].as_array().unwrap().len(), 1, "{listed}");
+
+    // A window of polls after the run shows the user-word card never runs on its own.
+    for _ in 0..10 {
+        let page = chat.get(&global(), 0);
+        assert_eq!(state_in(&page, &ids[2]), "pending", "{page}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     stop(&layout, daemon, chat);
 
     let store = store_after_stop(&layout);
-    assert_eq!(
-        store.proposal_approver(&ids[0]).unwrap().as_deref(),
-        Some("agent")
-    );
+    for id in &ids[..2] {
+        assert_eq!(
+            store.proposal_approver(id).unwrap().as_deref(),
+            Some("agent"),
+            "{id}"
+        );
+    }
     assert_eq!(store.proposal_approver(&ids[2]).unwrap(), None);
 }
 
@@ -3499,6 +3506,8 @@ fn the_approver_secret_is_not_in_the_log_a_snapshot_or_any_error() {
 // envelope when its turn completes, and nothing is created until the user approves.
 
 const PROPOSAL_NOT_PENDING: i64 = -32022;
+/// The code for a proposal the daemon will not approve at all, such as a failed merge card.
+const PROPOSAL_REFUSED: i64 = -32023;
 /// A well-formed project code. A proposal is stored whether or not a project has it.
 const PROJECT_CODE: &str = "p-3fa9c1d2";
 const TASK_OBJECTIVE: &str = "Add unit tests for the retry module.";

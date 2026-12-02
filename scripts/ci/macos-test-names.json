@@ -1101,7 +1101,7 @@
    "a_full_turn_can_propose_a_revise_hold_or_remove",
    "a_full_turn_can_propose_a_task",
    "a_merge_card_from_a_full_turn_is_stored_failed_and_never_approvable",
-   "a_full_user_turns_autonomous_cards_wait_for_the_user",
+   "a_full_user_turn_runs_its_autonomous_cards_and_leaves_a_user_word_card_pending",
    "auto_and_full_turns_get_the_mcp_server_too_with_the_setting_on",
    "every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused",
    "api::actions_task_tests::a_proposed_copilot_task_carries_the_model_and_effort_it_names",

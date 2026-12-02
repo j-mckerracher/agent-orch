@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { approval } from "../../../review/testing";
 import { heldSets } from "../../../sources/surfaces/holds";
 import type { HoldItem, PullItem, QuestionItem } from "../../../sources/surfaces/types";
-import { TABS, buildQueue, filterQueue, projectsOf, type QueueInput } from "./queue";
+import { TABS, buildQueue, filterQueue, projectsOf, questionTarget, type QueueInput } from "./queue";
 
 const question = (id: string, over: Partial<QuestionItem> = {}): QuestionItem => ({
   id,
@@ -98,5 +98,34 @@ describe("review queue model", () => {
     const items = buildQueue(input({ candidates: [pending], resolved: [pending, unsettled] }));
     expect(items.filter((item) => item.key === "approval:p1")).toHaveLength(1);
     expect(items.find((item) => item.key === "approval:u1")?.tab).toBe("resolved");
+  });
+});
+
+describe("question chat target", () => {
+  it("maps_the_global_scope_to_the_global_chat", () => {
+    expect(questionTarget("conversation:global")).toEqual({ kind: "global" });
+  });
+
+  it("maps_a_project_scope_to_its_project_chat_and_keeps_the_path_whole", () => {
+    expect(questionTarget("conversation:project:/repos/alpha")).toEqual({ kind: "project", projectId: "/repos/alpha" });
+  });
+
+  it("maps_a_workstream_scope_to_its_workstream_chat", () => {
+    expect(questionTarget("conversation:workstream:ws-1")).toEqual({ kind: "workstream", workstreamId: "ws-1" });
+  });
+
+  it("has_no_chat_for_a_missing_scope", () => {
+    expect(questionTarget(null)).toBeNull();
+  });
+
+  it("has_no_chat_for_a_scope_it_does_not_name", () => {
+    for (const scope of ["", "conversation:", "conversation:elsewhere:x", "conversation:global:extra", "project:/repos/alpha"]) {
+      expect(questionTarget(scope)).toBeNull();
+    }
+  });
+
+  it("has_no_chat_for_a_project_or_workstream_scope_without_an_id", () => {
+    expect(questionTarget("conversation:project:")).toBeNull();
+    expect(questionTarget("conversation:workstream:")).toBeNull();
   });
 });

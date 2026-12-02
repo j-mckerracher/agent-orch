@@ -846,7 +846,7 @@ jobs:
     needs: changes
     if: needs.changes.result == 'success' && needs.changes.outputs.macos != '[]'
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
