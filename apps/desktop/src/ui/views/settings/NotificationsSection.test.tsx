@@ -559,7 +559,7 @@ describe("notifications settings section", () => {
     act(() => emit?.(snapshot({ enabled: true, permission: "granted", pending_count: 4 })));
     await screen.findByText(/Decisions needing attention: 4/);
     // The host's own read carries the event's state, so the stale answer below cannot replace it.
-    vi.mocked(client.get).mockResolvedValueOnce(snapshot({ enabled: true, permission: "granted", pending_count: 4 }));
+    vi.mocked(client.get).mockResolvedValue(snapshot({ enabled: true, permission: "granted", pending_count: 4 }));
     await act(async () => resolveSet?.(snapshot({ enabled: true, permission: "prompt", pending_count: 1 })));
     expect(screen.getByText(/Permission: granted/)).toHaveTextContent("Decisions needing attention: 4");
 
