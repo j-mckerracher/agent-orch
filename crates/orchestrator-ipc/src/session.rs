@@ -405,7 +405,8 @@ fn handle_request(
     let connection = session.connection;
     let max_body = session.max_body;
     let method = request.method.as_str();
-    if !id_fits_error_budget(&request.id, max_body) {
+    let keyed = carries_idempotency_key(&request.params);
+    if !id_fits_error_budget(&request.id, keyed, max_body) {
         return false;
     }
     if matches!(
@@ -555,8 +556,6 @@ fn handle_request(
         trace(format_args!("request start id={id} method={method}"));
     }
     let context = CallContext::new(capabilities).with_connection(connection);
-    // Read before the params move into the handler.
-    let keyed = carries_idempotency_key(&request.params);
     let outcome = handler.dispatch_in(method, request.params, &context);
     if let Some((id, started)) = &traced {
         let status = match &outcome {
@@ -575,16 +574,22 @@ fn handle_request(
     }
 }
 
-/// Checks that an error response echoing `id` can fit within `max_body` before dispatch runs.
+/// Checks that the oversize refusal this request would get (`CommittedResultTooLarge` for a keyed
+/// request, `ResultTooLarge` otherwise) can echo `id` within `max_body` before dispatch runs.
 /// Prevents a client from sending a request whose ID leaves no room for a typed error reply.
-fn id_fits_error_budget(id: &RpcId, max_body: usize) -> bool {
+fn id_fits_error_budget(id: &RpcId, keyed: bool, max_body: usize) -> bool {
+    let oversized = if keyed {
+        RpcError::CommittedResultTooLarge
+    } else {
+        RpcError::ResultTooLarge
+    };
     let probe = RpcResponse {
         jsonrpc: "2.0".into(),
         id: id.clone(),
         result: None,
         error: Some(RpcFailure {
-            code: RpcError::CommittedResultTooLarge.code(),
-            message: RpcError::CommittedResultTooLarge.message().into(),
+            code: oversized.code(),
+            message: oversized.message().into(),
             data: None,
         }),
     };
