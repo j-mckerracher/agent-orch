@@ -76,6 +76,7 @@ describe("notifications settings section", () => {
     await user.click(screen.getByRole("button", { name: "Disable notifications" }));
 
     await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, reminder_interval_minutes: 240, request_permission: false }]));
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Disable notifications" })).not.toBeInTheDocument();
   });
 
