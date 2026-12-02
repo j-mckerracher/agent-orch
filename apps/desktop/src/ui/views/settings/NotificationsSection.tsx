@@ -212,6 +212,10 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     </Button>
   );
 
+  // Both toggles sit in one container, so a running toggle keeps its element while permission changes mid-request.
+  const enableShown = (permission.pending && switching === "enable") || (!unavailable && (!snapshot?.enabled || !permitted));
+  const disableShown = (permission.pending && switching === "disable") || snapshot?.enabled === true;
+
   return (
     <section className="settings-section settings-notifications" aria-label="Decision notifications">
       <h3>Decision notifications</h3>
@@ -231,8 +235,9 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
           {snapshot.error &&<p role={unavailable ? undefined : "alert"}>{snapshot.error}</p>}
           {unavailable && <p>Reminders cannot be changed while notifications are unavailable. Reopen Settings to check again.</p>}
           {retryPermission && !permission.pending && <p>Notifications are blocked for MCAO. Allow them in System Settings → Notifications, then choose Retry permission.</p>}
-          {!unavailable && (
-            <div className="settings-notification-controls">
+          <div className="settings-notification-controls">
+            {!unavailable && (
+              <>
               <label>
                 Reminder interval
                 <select
@@ -281,13 +286,11 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
               <Button onClick={saveInterval} pending={interval.pending} disabled={locked(interval)}>
                 Save reminder interval
               </Button>
-              {(!snapshot.enabled || !permitted || (permission.pending && switching === "enable")) && enableButton}
-              {(snapshot.enabled || (permission.pending && switching === "disable")) && disableButton}
-            </div>
-          )}
-          {unavailable && (snapshot.enabled || (permission.pending && switching === "disable")) && (
-            <div className="settings-notification-controls">{disableButton}</div>
-          )}
+              </>
+            )}
+            {enableShown && enableButton}
+            {disableShown && disableButton}
+          </div>
           {!unavailable && (
             <p className="settings-hint">{invalid || draft !== saved ? `Not saved yet. Saved: ${describe(saved)}.` : `Saved: ${describe(saved)}.`}</p>
           )}

@@ -133,6 +133,54 @@ describe("notifications settings section", () => {
     expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
   });
 
+  it("keeps the running Enable mounted and focused when permission becomes unavailable mid-request", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    let answer: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    render(<NotificationsSection client={fake.client} />);
+
+    const enable = await screen.findByRole("button", { name: "Enable notifications" });
+    await user.click(enable);
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+
+    act(() => fake.emit(snapshot({ permission: "unavailable", pending_count: 1 })));
+    expect(screen.getByRole("button", { name: "Enable notifications" })).toBe(enable);
+    expect(enable).toHaveFocus();
+
+    await act(async () => answer?.(snapshot({ enabled: true, permission: "granted", pending_count: 1 })));
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+  });
+
+  it("keeps the running Disable mounted and focused when permission becomes unavailable mid-request", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "granted", pending_count: 1 }));
+    let answer: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    render(<NotificationsSection client={fake.client} />);
+
+    const disable = await screen.findByRole("button", { name: "Disable notifications" });
+    await user.click(disable);
+    expect(await screen.findByText("Disabling…")).toBeInTheDocument();
+
+    act(() => fake.emit(snapshot({ enabled: true, permission: "unavailable", pending_count: 1 })));
+    expect(screen.getByRole("button", { name: "Disable notifications" })).toBe(disable);
+    expect(disable).toHaveFocus();
+
+    await act(async () => answer?.(snapshot({ enabled: false, permission: "unavailable", pending_count: 1 })));
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));
