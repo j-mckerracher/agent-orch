@@ -40,6 +40,7 @@ describe("daemon error mapping", () => {
     [-32012, "forbidden"],
     [-32013, "idempotency-conflict"],
     [-32016, "result-too-large"],
+    [-32030, "committed-result-too-large"],
     [-32017, "replay-gap"],
     [-32004, "capability-not-negotiated"],
     [-12345, "protocol"],
@@ -49,6 +50,10 @@ describe("daemon error mapping", () => {
     expect(new DaemonError("timeout", "m").indeterminate).toBe(true);
     expect(new DaemonError("internal", "m").indeterminate).toBe(true);
     expect(new DaemonError("conflict", "m").indeterminate).toBe(false);
+  });
+
+  it("treats a committed result as indeterminate, so its key is kept", () => {
+    expect(new DaemonError("committed-result-too-large", "m").indeterminate).toBe(true);
   });
 });
 

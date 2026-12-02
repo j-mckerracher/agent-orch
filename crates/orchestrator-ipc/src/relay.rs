@@ -17,7 +17,7 @@
 use crate::approver::ApproverSecret;
 use crate::client::read_token;
 use crate::protocol::{
-    self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, MAX_BODY, VERSION,
+    self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, MAX_RESPONSE_BODY, VERSION,
 };
 use crate::transport::{connect_fail_fast as connect_local, IpcStream, TransportError};
 use crate::Capability;
@@ -164,7 +164,7 @@ impl Relay {
             })
             .map_err(|_| RelayError::Protocol)?,
         };
-        protocol::write(&mut stream, &request).map_err(|_| RelayError::Io)?;
+        protocol::write_request(&mut stream, &request).map_err(|_| RelayError::Io)?;
         let response = protocol::read::<RpcResponse>(&mut stream).map_err(|error| match error {
             protocol::FrameError::Io(_) | protocol::FrameError::Truncated { .. } => RelayError::Io,
             _ => RelayError::Protocol,
@@ -310,7 +310,7 @@ fn run(
             while !closing {
                 match queue.try_recv() {
                     Ok(Command::Send(message)) => {
-                        let Ok(frame) = protocol::encode(&message) else {
+                        let Ok(frame) = protocol::encode_request(&message) else {
                             break 'serve CloseReason::Io;
                         };
                         if outgoing.is_empty() {
@@ -431,7 +431,7 @@ impl Reassembler {
             self.buffer[4],
             self.buffer[5],
         ]) as usize;
-        if version != VERSION || length > MAX_BODY {
+        if version != VERSION || length > MAX_RESPONSE_BODY {
             return Err(CloseReason::Protocol);
         }
         let end = HEADER_LEN + length;
