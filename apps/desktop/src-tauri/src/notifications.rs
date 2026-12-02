@@ -317,15 +317,15 @@ impl Service {
         }
     }
 
-    pub fn get(&self) -> Status {
-        refresh_permission(&self.0);
+    pub async fn get(&self) -> Status {
+        refresh_permission_async(&self.0).await;
         let snapshot = status(&self.0);
         publish(&self.0, &snapshot)
     }
 
     /// Saves the settings. A rejected or unsaved change is an `Err` with a reason the person can act on, so the
     /// caller's button can say why (DPES-1170); the snapshot's `error` stays for background faults.
-    pub fn set(&self, input: Value) -> Result<Status, String> {
+    pub async fn set(&self, input: Value) -> Result<Status, String> {
         let pending = self
             .0
             .runtime
@@ -340,7 +340,7 @@ impl Service {
         if request.request_permission {
             request_os_permission(&self.0);
         }
-        refresh_permission(&self.0);
+        refresh_permission_async(&self.0).await;
         let snapshot = status(&self.0);
         Ok(publish(&self.0, &snapshot))
     }
@@ -382,20 +382,22 @@ fn unavailable_status(error: &str) -> Status {
 }
 
 #[tauri::command]
-pub fn decision_notifications_get(service: tauri::State<'_, Result<Service, String>>) -> Status {
+pub async fn decision_notifications_get(
+    service: tauri::State<'_, Result<Service, String>>,
+) -> Result<Status, String> {
     match service.inner() {
-        Ok(service) => service.get(),
-        Err(error) => unavailable_status(error),
+        Ok(service) => Ok(service.get().await),
+        Err(error) => Ok(unavailable_status(error)),
     }
 }
 
 #[tauri::command]
-pub fn decision_notifications_set(
+pub async fn decision_notifications_set(
     service: tauri::State<'_, Result<Service, String>>,
     settings: Value,
 ) -> Result<Status, String> {
     match service.inner() {
-        Ok(service) => service.set(settings),
+        Ok(service) => service.set(settings).await,
         Err(error) => Ok(unavailable_status(error)),
     }
 }
@@ -641,6 +643,13 @@ fn refresh_permission(inner: &Inner) {
         None if runtime.error.as_deref() == Some(OS_UNAVAILABLE) => runtime.error = None,
         None => {}
     }
+}
+
+/// Refreshes the permission on a worker thread. The synchronous commands run on the UI thread, and the
+/// macOS query can wait for the system, so it must not run there.
+async fn refresh_permission_async(inner: &Arc<Inner>) {
+    let inner = Arc::clone(inner);
+    let _ = tauri::async_runtime::spawn_blocking(move || refresh_permission(&inner)).await;
 }
 
 fn publish(inner: &Inner, snapshot: &Status) -> Status {
