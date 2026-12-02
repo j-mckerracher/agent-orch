@@ -82,6 +82,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   /** The toggle the person pressed, until its request completes and focus has settled. */
   const pressedToggle = useRef<"enable" | "disable" | null>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
+  /** Counts the toggle presses, so a toggle that a later press superseded can clear its own outcome. */
+  const pressCount = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -157,6 +159,15 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     if (lifecycle.current === operationLifecycle && revision.current === requestRevision) {
       setSnapshot(next);
       setLoadError(null);
+    } else if (lifecycle.current === operationLifecycle) {
+      // A newer answer has come since, so this one is not shown. The host's state is read instead, so a change this
+      // answer carried is not lost when live updates are unavailable. Nothing newer may have arrived meanwhile.
+      const seen = revision.current;
+      const current = await client.get().catch(() => null);
+      if (current && lifecycle.current === operationLifecycle && revision.current === seen) {
+        setSnapshot(current);
+        setLoadError(null);
+      }
     }
     return next;
   }
@@ -194,8 +205,12 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
 
   function toggle(enable: boolean) {
     if (!snapshot || busy) return;
-    if (enable) void permission.run("Enabling…", () => runToggle(true));
-    else void disabling.run("Disabling…", () => runToggle(false));
+    const press = ++pressCount.current;
+    const action = enable ? permission : disabling;
+    void action.run(enable ? "Enabling…" : "Disabling…", () => runToggle(enable)).then(() => {
+      // A toggle that a later press superseded must not leave its outcome or its Retry beside the newer result.
+      if (press !== pressCount.current) action.clear();
+    });
   }
 
   // A toggle that completes can unmount the button that was pressed, since the other toggle takes its place. Focus
