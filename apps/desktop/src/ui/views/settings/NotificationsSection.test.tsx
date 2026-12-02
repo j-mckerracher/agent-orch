@@ -207,6 +207,72 @@ describe("notifications settings section", () => {
     expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
   });
 
+  it("keeps Disable and the interval controls usable while an Enable waits for the system prompt", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    vi.mocked(fake.client.set).mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+
+    // The backend publishes the saved setting before it waits for the system, so Disable is offered at once.
+    act(() => fake.emit(snapshot({ enabled: true, permission: "prompt", pending_count: 1 })));
+    expect(screen.getByRole("button", { name: "Disable notifications" })).toBeEnabled();
+    expect(screen.getByLabelText("Reminder interval")).toBeEnabled();
+  });
+
+  it("lets Disable end a waiting Enable, and Enable can then be retried", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    let release: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(snapshot({ enabled: false, permission: "prompt", pending_count: 1 }))
+      .mockResolvedValueOnce(snapshot({ enabled: true, permission: "granted", pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    act(() => fake.emit(snapshot({ enabled: true, permission: "prompt", pending_count: 1 })));
+
+    await user.click(screen.getByRole("button", { name: "Disable notifications" }));
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
+
+    // The backend ends the waiting request with the setting off, so its Enable returns and enables nothing.
+    await act(async () => release?.(snapshot({ enabled: false, permission: "prompt", pending_count: 1 })));
+    expect(await screen.findByText("Turning on was cancelled. Notifications stay off.")).toBeInTheDocument();
+    expect(screen.queryByText("Notifications enabled.")).not.toBeInTheDocument();
+
+    const retry = screen.getByRole("button", { name: "Enable notifications" });
+    expect(retry).not.toHaveAttribute("aria-busy");
+    await user.click(retry);
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+    expect(vi.mocked(fake.client.set)).toHaveBeenCalledTimes(3);
+  });
+
+  it("saves the interval while an Enable waits for the system without sending the setting off", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    vi.mocked(fake.client.set)
+      .mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined))
+      .mockResolvedValueOnce(snapshot({ enabled: true, permission: "prompt", reminder_interval_minutes: 60, pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Reminder interval"), "60");
+    await user.click(screen.getByRole("button", { name: "Save reminder interval" }));
+    expect(await screen.findByText("Saved. Reminders repeat every hour.")).toBeInTheDocument();
+    expect(vi.mocked(fake.client.set).mock.calls[1][0]).toEqual({ enabled: true, reminder_interval_minutes: 60, request_permission: false });
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));

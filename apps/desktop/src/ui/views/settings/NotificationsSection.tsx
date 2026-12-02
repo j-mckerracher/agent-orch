@@ -43,6 +43,8 @@ function draftOf(choice: IntervalChoice, custom: string): number | null | undefi
 
 /** What a finished Enable says. The host answers with the permission it actually got. */
 function enableOutcome(next: DecisionNotificationSnapshot): Outcome {
+  // Turned off while the system was answering: the Enable that started it ends without enabling anything.
+  if (!next.enabled) return { kind: "saved", text: "Turning on was cancelled. Notifications stay off." };
   if (next.enabled && (next.permission === "granted" || next.permission === "unknown")) return { kind: "saved", text: "Notifications enabled." };
   if (next.permission === "denied") return { kind: "failed", text: BLOCKED_TEXT };
   if (next.permission === "unavailable") return { kind: "failed", text: "Notifications are not available on this computer." };
@@ -55,12 +57,14 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const [attempt, setAttempt] = useState(0);
   const [tried, setTried] = useState(false);
   const [reminder, setReminder] = useState<"acknowledge" | "defer">("acknowledge");
-  const [switching, setSwitching] = useState<"enable" | "disable">("enable");
   const [liveUpdatesUnavailable, setLiveUpdatesUnavailable] = useState(false);
   const interval = useAction();
   const permission = useAction();
+  const disabling = useAction();
   const reminders = useAction();
-  const busy = interval.pending || permission.pending || reminders.pending;
+  // An Enable waiting for the system prompt does not lock the rest of the section: the person may take as long as
+  // they like to answer, and Disable, the interval and the reminder actions stay usable meanwhile.
+  const busy = interval.pending || disabling.pending || reminders.pending;
   const customRef = useRef<HTMLInputElement>(null);
   const hintId = useId();
   const [choice, setChoice] = useState<IntervalChoice>(String(DEFAULT_INTERVAL) as IntervalChoice);
@@ -161,7 +165,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       customRef.current?.focus();
       return;
     }
-    const enabled = snapshot.enabled;
+    // While an Enable waits for the system the setting is on, so an interval save must not send it off.
+    const enabled = permission.pending || snapshot.enabled;
     void interval.run("Saving…", async () => {
       if (draft === saved) return { kind: "saved", text: `Already set to ${describe(draft)}.` };
       await send(() => client.set({ enabled, reminder_interval_minutes: draft, request_permission: false }));
@@ -173,25 +178,30 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     if (!snapshot || busy) return;
     pressedToggle.current = enable ? "enable" : "disable";
     const minutes = snapshot.reminder_interval_minutes;
-    setSwitching(enable ? "enable" : "disable");
-    void permission.run(enable ? "Enabling…" : "Disabling…", async () => {
-      const next = await send(() => client.set({ enabled: enable, reminder_interval_minutes: minutes, request_permission: enable }));
-      return enable ? enableOutcome(next) : { kind: "saved", text: "Notifications disabled. Your reminder interval is kept." };
-    });
+    if (enable) {
+      void permission.run("Enabling…", async () =>
+        enableOutcome(await send(() => client.set({ enabled: true, reminder_interval_minutes: minutes, request_permission: true }))),
+      );
+    } else {
+      void disabling.run("Disabling…", async () => {
+        await send(() => client.set({ enabled: false, reminder_interval_minutes: minutes, request_permission: false }));
+        return { kind: "saved", text: "Notifications disabled. Your reminder interval is kept." };
+      });
+    }
   }
 
   // A toggle that completes can unmount the button that was pressed, since the other toggle takes its place. Focus
   // then falls to the body, so it moves to the remaining toggle. Focus that moved elsewhere is left alone.
   useEffect(() => {
     const pressed = pressedToggle.current;
-    if (pressed === null || permission.pending) return;
+    if (pressed === null || (pressed === "enable" ? permission.pending : disabling.pending)) return;
     pressedToggle.current = null;
     const controls = controlsRef.current;
     const focus = document.activeElement;
     const focusLost = !focus || focus === document.body || !focus.isConnected;
     if (!controls || !focusLost || controls.querySelector(`[data-toggle="${pressed}"]`)) return;
     controls.querySelector<HTMLButtonElement>(`[data-toggle="${pressed === "enable" ? "disable" : "enable"}"]`)?.focus();
-  }, [permission.pending, snapshot]);
+  }, [permission.pending, disabling.pending, snapshot]);
 
   function notice(action: DecisionNoticeAction) {
     if (!snapshot || busy) return;
@@ -214,8 +224,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     <Button
       onClick={() => toggle(true)}
       data-toggle="enable"
-      pending={permission.pending && switching === "enable"}
-      disabled={locked(permission, switching === "enable")}
+      pending={permission.pending}
+      disabled={locked(permission)}
     >
       {retryPermission ? "Retry permission" : "Enable notifications"}
     </Button>
@@ -224,16 +234,16 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     <Button
       onClick={() => toggle(false)}
       data-toggle="disable"
-      pending={permission.pending && switching === "disable"}
-      disabled={locked(permission, switching === "disable")}
+      pending={disabling.pending}
+      disabled={locked(disabling)}
     >
       Disable notifications
     </Button>
   );
 
   // Both toggles sit in one container, so a running toggle keeps its element while permission changes mid-request.
-  const enableShown = (permission.pending && switching === "enable") || (!unavailable && (!snapshot?.enabled || !permitted));
-  const disableShown = (permission.pending && switching === "disable") || snapshot?.enabled === true;
+  const enableShown = permission.pending || (!unavailable && (!snapshot?.enabled || !permitted));
+  const disableShown = disabling.pending || snapshot?.enabled === true;
 
   return (
     <section className="settings-section settings-notifications" aria-label="Decision notifications">
@@ -316,6 +326,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
           {/* Outside the conditionals above: a live snapshot that hides a control must not take its result with it. */}
           <ActionStatus action={interval} />
           <ActionStatus action={permission} />
+          <ActionStatus action={disabling} />
           {!unavailable && snapshot.pending_count !== null && snapshot.pending_count > 0 && (
             <div className="settings-notification-controls" role="group" aria-label="Local reminder actions">
               <Button onClick={() => notice({ action: "acknowledge" })} pending={reminders.pending && reminder === "acknowledge"} disabled={locked(reminders, reminder === "acknowledge")}>
