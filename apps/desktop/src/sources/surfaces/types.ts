@@ -473,6 +473,13 @@ export interface SendImage {
   data: string;
 }
 
+/** A file a message carries. The agent reads it from its own folder, and the transcript keeps only the typed words. `data` is standard base64 without a `data:` prefix; `id` names it for the retry key. */
+export interface SendFile {
+  id: string;
+  name: string;
+  data: string;
+}
+
 export interface ConversationSource {
   readonly provenance: Provenance;
   /** Reads the target log. Project logs keep the oldest 50 pages and mark truncation. */
@@ -482,7 +489,7 @@ export interface ConversationSource {
    * Rejects for `fixture:` ids. Fixture: simulated. `selection` is the model choice for this message (DPES-1105).
    * `permission` is the level the message runs at. It is sent only when the daemon advertises `permission_levels`.
    * `mode` is the chat mode it runs in, sent only when the daemon advertises `chat_modes`. Never sent with `permission`.
-   * `images` are sent with the message. Pictures go only with a message that starts a turn: the daemon refuses them with `queue` or `steer`.
+   * `images` and `files` are sent with the message. Attachments go only with a message that starts a turn: the daemon refuses them with `queue` or `steer`.
    */
   send(
     target: ConversationTarget,
@@ -492,6 +499,7 @@ export interface ConversationSource {
     mode?: ModeSelection,
     delivery?: ConversationDelivery,
     images?: readonly SendImage[],
+    files?: readonly SendFile[],
   ): Promise<SendReceipt>;
   /**
    * Reads the bytes of one picture a message carries, as standard base64 (`conversations.attachment`). Rejects for

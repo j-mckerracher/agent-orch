@@ -42,11 +42,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
 use super::actions::decision_scope;
-use super::conversation_agent::session_argv;
 use super::conversation_agent::{
     fail_agent_turn, fail_turn, prompt_content, pump, sanitize, stage_omp_dir, with_denied_clis,
     Ended, Prompt, PumpState, Run, Slot, CLAUDE, CODEX, GITHUB_COPILOT, OMP,
 };
+use super::conversation_agent::{session_argv, TURN_DIR_PREFIX};
 use super::conversation_orphans::AgentRecord;
 use super::conversation_runtime::{
     HistoryTurn, ReplySink, RuntimeFailure, RuntimeIdentity, TurnControl, TurnRequest,
@@ -54,6 +54,7 @@ use super::conversation_runtime::{
 use super::wake::scope_of;
 use crate::executor::{log_safe, unix_now_ms};
 use crate::turn_command::TurnCommand;
+use orchestrator_agents::copilot_adapter::RUN_DIR_PREFIX;
 
 /// Starts the name of every session directory. The startup sweep removes directories with it.
 const SESSION_DIR_PREFIX: &str = "session-";
@@ -529,12 +530,15 @@ pub(super) struct RouteFacts {
     pub(super) reads_report: bool,
     /// The wake pipeline routed this wake turn into its session (`TurnRequest::wake_routed`).
     pub(super) wake_routed: bool,
+    /// The turn carries files (`TurnRequest::files`). A session has no directory for them, so the turn runs one-shot.
+    pub(super) files: bool,
 }
 
 /// Whether a turn may enter its agent's session. A chat message at Restricted or Auto qualifies,
 /// unless it reads a report, or it is a Restricted turn with the read-only tools view (those tools
 /// are wired per turn, so that turn runs one-shot), or it is a wake turn the wake pipeline did not
-/// route here. Copilot and Codex start a session only with a model to pin.
+/// route here, or it carries files, which a session does not take. Copilot and Codex start a session only with
+/// a model to pin.
 pub(super) fn session_route_allowed(
     enabled: &[&str],
     agent: &str,
@@ -548,6 +552,7 @@ pub(super) fn session_route_allowed(
         && !read_only_tools
         && !facts.reads_report
         && (!facts.wake || facts.wake_routed)
+        && !facts.files
 }
 
 /// Why a turn with images cannot run on `agent` on the route it takes, or `None` when that route
@@ -1227,11 +1232,13 @@ pub(super) fn sweep(scratch: &Path, claude_home: Option<&Path>, copilot_home: Op
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(SESSION_DIR_PREFIX)
-        {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Turn and Copilot run directories hold the files a turn was sent. No turn is live when the daemon starts.
+        if name.starts_with(TURN_DIR_PREFIX) || name.starts_with(RUN_DIR_PREFIX) {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        if !name.starts_with(SESSION_DIR_PREFIX) {
             continue;
         }
         if let (Some(home), Ok(session)) = (
@@ -1377,8 +1384,12 @@ mod tests {
         std::fs::create_dir_all(copilot.join("session-state").join(session)).unwrap();
         let folder = claude.join("projects").join(encode_project_dir(&left));
         std::fs::create_dir_all(&folder).unwrap();
-        let one_shot = scratch.join("turn-keep");
-        std::fs::create_dir_all(&one_shot).unwrap();
+        let turn = scratch.join("turn-left");
+        std::fs::create_dir_all(&turn).unwrap();
+        let run = scratch.join("run-left");
+        std::fs::create_dir_all(run.join("cwd")).unwrap();
+        let unrelated = scratch.join("notes");
+        std::fs::create_dir_all(&unrelated).unwrap();
 
         sweep(&scratch, Some(&claude), Some(&copilot));
 
@@ -1386,8 +1397,13 @@ mod tests {
         assert!(!folder.exists(), "Claude's folder for it is removed");
         assert!(!copilot.join("session-state").join(session).exists());
         assert!(
-            one_shot.is_dir(),
-            "a one-shot turn directory is not a session's"
+            !turn.exists(),
+            "a leftover turn directory, and the files it carried, is removed"
+        );
+        assert!(!run.exists(), "a leftover Copilot run directory is removed");
+        assert!(
+            unrelated.is_dir(),
+            "an entry the sweep does not own is kept"
         );
     }
 

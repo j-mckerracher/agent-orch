@@ -25,6 +25,9 @@ enum Mode {
     Fail(RuntimeFailure),
 }
 
+/// A file a turn was started with: its name and its decoded bytes.
+type NamedBytes = (String, Vec<u8>);
+
 struct TestRuntime {
     identity: RuntimeIdentity,
     mode: Mode,
@@ -38,6 +41,10 @@ struct TestRuntime {
     refuse_images: Option<&'static str>,
     /// The images each turn was started with, in turn order.
     received: Mutex<Vec<Vec<ImageInput>>>,
+    /// Whether the agent cannot read the files a turn writes, so it refuses them (Claude at Restricted).
+    refuse_files: bool,
+    /// The files each turn was started with, by name and bytes, in turn order.
+    received_files: Mutex<Vec<Vec<NamedBytes>>>,
     /// The choice each turn was started with, in turn order.
     choices: Mutex<Vec<Option<Choice>>>,
 }
@@ -48,15 +55,25 @@ impl TestRuntime {
     }
 
     fn versioned(version: &str, mode: Mode) -> Arc<Self> {
-        Self::with_refusal(version, mode, None)
+        Self::with_refusal(version, mode, None, false)
     }
 
     /// A runtime whose agent cannot take images, for `reason`. Its turns reply with text.
     fn refusing_images(reason: &'static str) -> Arc<Self> {
-        Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), Some(reason))
+        Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), Some(reason), false)
     }
 
-    fn with_refusal(version: &str, mode: Mode, refuse_images: Option<&'static str>) -> Arc<Self> {
+    /// A runtime whose agent cannot read the files a turn writes. Its turns reply with text.
+    fn refusing_files() -> Arc<Self> {
+        Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), None, true)
+    }
+
+    fn with_refusal(
+        version: &str,
+        mode: Mode,
+        refuse_images: Option<&'static str>,
+        refuse_files: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             identity: RuntimeIdentity {
                 name: "test-runtime".into(),
@@ -70,6 +87,8 @@ impl TestRuntime {
             requests: Mutex::new(Vec::new()),
             refuse_images,
             received: Mutex::new(Vec::new()),
+            refuse_files,
+            received_files: Mutex::new(Vec::new()),
             choices: Mutex::new(Vec::new()),
         })
     }
@@ -97,8 +116,13 @@ impl ConversationRuntime for TestRuntime {
         _choice: Option<&Choice>,
         _tier: PermissionLevel,
         _offers_tools: bool,
+        _files: bool,
     ) -> Option<&'static str> {
         self.refuse_images
+    }
+
+    fn files_readable(&self, _choice: Option<&Choice>, _tier: PermissionLevel) -> bool {
+        !self.refuse_files
     }
 
     /// Only the version the tests pin (`1.0.0`) is verified; any other is not.
@@ -114,6 +138,13 @@ impl ConversationRuntime for TestRuntime {
         self.started.fetch_add(1, Ordering::SeqCst);
         self.seen.lock().unwrap().push(request.text.clone());
         self.received.lock().unwrap().push(request.images.clone());
+        self.received_files.lock().unwrap().push(
+            request
+                .files
+                .iter()
+                .map(|file| (file.name.clone(), file.data.clone()))
+                .collect(),
+        );
         self.choices.lock().unwrap().push(request.choice.clone());
         self.requests.lock().unwrap().push((
             request
@@ -583,6 +614,7 @@ fn a_send_without_a_choice_serializes_as_it_did_before_selection_existed() {
         mode: None,
         delivery: None,
         images: None,
+        files: None,
     };
     // The idempotency fingerprint hashes this encoding, so an absent choice or level must add no key.
     assert_eq!(
@@ -602,6 +634,7 @@ fn a_chosen_permission_is_part_of_the_encoding_the_idempotency_fingerprint_hashe
         mode: None,
         delivery: None,
         images: None,
+        files: None,
     };
     // The same key with another level is a different request, so it conflicts.
     assert_eq!(
@@ -1671,6 +1704,119 @@ fn invalid_images_are_refused_as_invalid_params_and_nothing_runs() {
         )
         .unwrap_err();
     assert_eq!(empty_text, RpcError::InvalidParams);
+    assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
+}
+
+/// A file the desktop sends with a message: its declared name and its bytes as standard base64.
+fn file_param(name: &str, bytes: &[u8]) -> Value {
+    json!({"name": name, "data": STANDARD.encode(bytes)})
+}
+
+#[test]
+fn a_file_the_agent_cannot_read_is_refused_and_writes_nothing() {
+    let runtime = TestRuntime::refusing_files();
+    let (_directory, api) = pinned(runtime.clone());
+    let refused = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "read this", "idempotency_key": "file-refuse-1", "files": [file_param("board.json", b"{}")]}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        RpcError::InvalidParamsDetail(
+            "files_unsupported: test-runtime cannot read attached files at the Restricted permission level. Remove the files or raise the permission level.".to_owned()
+        )
+    );
+    // Nothing was written, and the agent never started.
+    assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
+    let page = api
+        .store
+        .conversation_page(&ConversationTarget::Global, 0, 10)
+        .unwrap();
+    assert!(page.entries.is_empty());
+    assert!(page.latest_turn.is_none());
+}
+
+#[test]
+fn files_sent_with_queue_or_steer_are_refused_before_anything_is_written() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, api) = pinned(runtime);
+    // The first turn is held running, so queue and steer would apply.
+    send(&api, global(), "first", "run-f").unwrap();
+    for delivery in ["queue", "steer"] {
+        let refused = api
+            .dispatch(
+                "conversations.send",
+                json!({"target": global(), "text": "second", "idempotency_key": format!("{delivery}-f"), "delivery": delivery, "files": [file_param("board.json", b"{}")]}),
+            )
+            .unwrap_err();
+        let RpcError::InvalidParamsDetail(message) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(
+            message
+                .starts_with("files_not_queueable: files can only be sent to an idle conversation"),
+            "{message}"
+        );
+    }
+    assert_eq!(kinds(&get(&api, global(), 0)), ["user_message"]);
+    assert!(api
+        .store
+        .list_queued_conversation_messages(&ConversationTarget::Global)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn a_file_reaches_its_turn_under_a_leaf_name_and_the_transcript_keeps_only_the_words() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    let sent = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "read it", "idempotency_key": "file-1", "files": [file_param("../../etc/passwd", b"hello")]}),
+        )
+        .unwrap();
+    assert_eq!(sent["turn"]["state"], "completed");
+    // The turn's content is untrusted, so it takes the web read's mark and may not act on its own.
+    let turn_id = sent["turn"]["id"].as_str().unwrap();
+    assert!(api.store.turn_read_web(turn_id).unwrap());
+    // The agent gets the leaf of the declared name, with the decoded bytes.
+    let received = runtime.received_files.lock().unwrap().clone();
+    assert_eq!(
+        received,
+        vec![vec![("passwd".to_owned(), b"hello".to_vec())]]
+    );
+    // The transcript keeps the typed words, and no attachment for the file.
+    assert_eq!(sent["entry"]["body"], "read it");
+    assert!(sent["entry"].get("attachments").is_none());
+}
+
+#[test]
+fn invalid_files_are_refused_as_invalid_params_and_nothing_runs() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    let empty_file = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "x", "idempotency_key": "bad-f1", "files": [file_param("empty.txt", b"")]}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        empty_file,
+        RpcError::InvalidParamsDetail("file 1 is empty".to_owned())
+    );
+    let empty_list = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "x", "idempotency_key": "bad-f2", "files": []}),
+        )
+        .unwrap_err();
+    let RpcError::InvalidParamsDetail(message) = &empty_list else {
+        panic!("{empty_list:?}");
+    };
+    assert!(message.starts_with("files: send 1 to 3 files"), "{message}");
     assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
 }
 

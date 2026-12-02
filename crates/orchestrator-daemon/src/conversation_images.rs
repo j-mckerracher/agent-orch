@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 pub(crate) const MAX_IMAGES_PER_MESSAGE: usize = 3;
 /// Most decoded bytes one image carries.
 pub(crate) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
-/// Most decoded bytes one message carries across its images. Their base64 text stays under the IPC frame.
-pub(crate) const MAX_IMAGE_BYTES_PER_MESSAGE: usize = 8 * 1024 * 1024;
+/// Most decoded bytes one message carries across its attachments, images and files together. Their base64
+/// text stays under the IPC frame.
+pub(crate) const MAX_ATTACHMENT_BYTES_PER_MESSAGE: usize = 8 * 1024 * 1024;
 /// The longest base64 text an image at `MAX_IMAGE_BYTES` can have: four characters per three bytes.
 const MAX_IMAGE_TEXT_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 const MIB: usize = 1024 * 1024;
@@ -48,10 +49,10 @@ pub(crate) fn validate_images(images: &[ImageParam]) -> Result<Vec<ImageInput>, 
     for (index, image) in images.iter().enumerate() {
         let image = decode(index + 1, image)?;
         total += image.data.len();
-        if total > MAX_IMAGE_BYTES_PER_MESSAGE {
+        if total > MAX_ATTACHMENT_BYTES_PER_MESSAGE {
             return Err(invalid(format!(
                 "images: together they are larger than {} MiB",
-                MAX_IMAGE_BYTES_PER_MESSAGE / MIB
+                MAX_ATTACHMENT_BYTES_PER_MESSAGE / MIB
             )));
         }
         decoded.push(image);
