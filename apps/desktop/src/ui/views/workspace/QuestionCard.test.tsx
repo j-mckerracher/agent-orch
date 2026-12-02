@@ -60,6 +60,12 @@ describe("QuestionCard", () => {
     expect(onAnswered).toHaveBeenCalledWith("q-1", "Send follow-up");
   });
 
+  it("carries_its_question_id_where_the_workspace_looks_for_the_card_ask_about_this_opened", () => {
+    render(<QuestionCard question={makeQuestion({ id: "q-ask" })} questions={makeModel()} />);
+
+    expect(screen.getByTestId("question-card-q-ask")).toHaveAttribute("data-proposal-id", "q-ask");
+  });
+
   it("submits_a_custom_answer_verbatim", async () => {
     const question = makeQuestion();
     const answer = vi.fn(async () => true);

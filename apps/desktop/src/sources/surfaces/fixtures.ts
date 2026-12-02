@@ -618,10 +618,10 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
   const envelope = settingsFixture as unknown as Envelope<Record<"open" | "closed", SettingsSnapshot>>;
   // Mutable in-memory pause flag for fixture sessions; nothing reaches a daemon.
   let fixtureWorkPaused = false;
-  // The Phase 3 groups are the daemon's defaults (10 minutes, 1 minute, 120 minutes; 6 and 40 replies, no budget).
+  // The Phase 3 groups are the daemon's defaults (10 minutes, 1 minute, 120 minutes, and 15 and 60 minutes for the global checks; 6 and 40 replies, no budget).
   const snapshotOf = (data: Record<"open" | "closed", SettingsSnapshot>): SettingsSnapshot => ({
     ...data[gate],
-    supervision: { baseIntervalSecs: 600, minIntervalSecs: 60, attemptWallMinutes: 120 },
+    supervision: { baseIntervalSecs: 600, minIntervalSecs: 60, attemptWallMinutes: 120, openWorkCheckMinutes: 15, idleCheckMinutes: 60 },
     wakeLimits: { hourlyCap: 20, dailyCap: 160, dailyTokenBudget: null },
     chatPrDelivery: false,
     autonomousActions: true,

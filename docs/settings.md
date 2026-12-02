@@ -207,27 +207,29 @@ A question is held by one level at a time: the orchestrator that dispatched the 
 
 A question follows the choice that was set when the worker raised it, so changing the setting later does not change the rules for a question that is already open. If monitoring is off, no orchestrator turn runs, so every question goes straight to you. If a question's coordinator is gone (its task was taken out of a workstream, or the project's coordinator was removed), the global orchestrator holds it.
 
-A task with no coordinator goes to the global orchestrator first. Orchestrators answer with `decision.answer` and pass a question up with `decision.escalate`; both are acts on existing work, so they run on their own when "Let the orchestrator act on its own" is on, and otherwise wait for your approval like any other action.
+A task with no coordinator goes to the global orchestrator first. Orchestrators answer with `decision.answer` and pass a question up with `decision.escalate`; both are acts on existing work, so they run on their own when "Let the orchestrator act on its own" is on, and otherwise wait for your approval like any other action. Under **Always decide and log**, the orchestrator decides its own ordinary choices and logs them too; `decision.ask` is refused unless it is for an action needing your word, a sign-in or credential, or spending or publication no setting covers, and open orchestrator-raised questions in Review are handed back to their orchestrator.
 
 ## Checks on running work
 
-The orchestrator wakes automatically to check progress while work is active. Each extra work unit halves the interval, down to the fastest interval. As work finishes, the interval grows again; with no work, no timer is armed. At the defaults, 1, 2, 3, 4 and 5 work units give intervals of 10 minutes, 5 minutes, 2 minutes 30 seconds, 75 seconds and 60 seconds. Global counts running tasks plus active workstreams; each workstream counts its own running tasks.
+The orchestrator wakes automatically to check progress while work is active. Each extra work unit halves the interval, down to the fastest interval. Global also runs a proactive heartbeat while any item is open (queued, waiting, failed, or verification-failed tasks, pending or recent failed proposals, open non-deferred questions, open routed requests, or pull requests with failing checks, conflicts, or unhandled review feedback) and a slower idle heartbeat when nothing is open.
 
-Checks join the 60-second wake debounce, wait for any user turn and the machine load gate, and obey the automatic-reply limits and monitoring mode. These model turns use tokens. The separate stuck-task notices use no tokens: a task is flagged after at least 5 minutes of silence or when it exceeds its wall-time limit. A flagged task keeps running.
+Checks join the 60-second wake debounce, wait for any user turn and the machine load gate, and obey the automatic-reply limits, pause switch, and monitoring mode. These model turns use tokens. The separate stuck-task notices use no tokens: a task is flagged after at least 5 minutes of silence or when it exceeds its wall-time limit. A flagged task keeps running.
 
 | Setting | Default | Range |
 | --- | --- | --- |
 | Check interval with one task running (minutes) | 10 | 1 to 240 |
 | Fastest check interval (seconds) | 60 | 10 up to the base interval |
 | Longest time a task may run before it is flagged (minutes) | 120 | 5 to 1440 |
+| Global check interval while work is open (minutes) | 15 | 1 to 1440 |
+| Global check interval while idle (minutes) | 60 | 1 to 1440 |
 
 ## Automatic replies
 
-Automatic replies are updates the orchestrator writes without being asked, and each uses tokens. You can cap replies per hour and per day for each conversation, and set a daily token budget. The defaults are 20 replies per hour and 160 per day, with no token budget. When a limit is reached, you still see a notice for each event, and the header shows "Monitoring paused: limit reached".
+Automatic replies are updates the orchestrator writes without being asked, and each uses tokens. They run at the conversation's stored composer selection and act with your standing authority, recording `wake` as the approver in the decision audit trail and `wake_turn` on created tasks. You can cap replies per hour and per day for each conversation, and set a daily token budget. The defaults are 20 replies per hour and 160 per day, with no token budget. When a limit is reached, you still see a notice for each event, and the header shows "Monitoring paused: limit reached".
 
-Checks on running work may use only half of each limit. Once they have, the next check is not made, and no notice is shown for it; events such as a failed task, finished work or a worker that waits for help still get a reply from the other half. Stuck-task notices are not affected.
+Checks on running work and global heartbeats may use only half of each limit. Once they have, the next check is not made, and no notice is shown for it; events such as a failed task, finished work or a worker that waits for help still get a reply from the other half. Stuck-task notices are not affected.
 
-Ready scout reports trigger a Global update without waiting for a periodic check or a user message. The update reads one bounded, redacted report as untrusted data at Restricted permission. A report is marked relayed only after a successful, non-quiet reply; failed or skipped updates leave the manual relay available. Monitoring Off prevents automatic turns; Quiet stores replies without notifying.
+Ready scout reports trigger a Global update without waiting for a periodic check or a user message. The update reads one bounded, redacted report as findings rather than instructions. Reading a report stays recorded in the audit trail without revoking authority; the web-content guard still blocks autonomous execution. A report is marked relayed only after a successful, non-quiet reply; failed or skipped updates leave the manual relay available. Monitoring Off prevents automatic turns; Quiet stores replies without notifying.
 
 ## Monitoring and pausing dispatch
 

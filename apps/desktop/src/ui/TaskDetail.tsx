@@ -122,7 +122,7 @@ const DELIVERY_PHRASE = {
   PullRequest: "ends in a pull request",
 } as const;
 
-export function TaskDetail({ projectId, taskId }: { projectId: string; taskId: string }) {
+export function TaskDetail({ projectId, taskId, questionId }: { projectId: string; taskId: string; questionId?: string }) {
   const { data, router } = useServices();
   const { taskDetails } = useStore(data);
   const gate = useGate();
@@ -149,13 +149,13 @@ export function TaskDetail({ projectId, taskId }: { projectId: string; taskId: s
         emptyText=""
         onRetry={() => void data.watchTask(taskId)}
       >
-        {(record) => <TaskView projectId={projectId} taskId={taskId} record={record} />}
+        {(record) => <TaskView projectId={projectId} taskId={taskId} questionId={questionId} record={record} />}
       </LoadableRegion>
     </main>
   );
 }
 
-function TaskView({ projectId, taskId, record }: { projectId: string; taskId: string; record: TaskRecord }) {
+function TaskView({ projectId, taskId, questionId, record }: { projectId: string; taskId: string; questionId?: string; record: TaskRecord }) {
   const { data, router, sources } = useServices();
   const { taskSessions, sessionDetails, timelines, tasks, approvals, archiveUnsupported } = useStore(data);
   const gate = useGate();
@@ -352,6 +352,7 @@ function TaskView({ projectId, taskId, record }: { projectId: string; taskId: st
                 )}
                 <TaskConversation
                   taskId={taskId}
+                  questionId={questionId}
                   projectId={projectId}
                   state={record.state}
                   sessionId={sessionId}

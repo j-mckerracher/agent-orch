@@ -56,6 +56,12 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
             baseIntervalSecs: wire.supervision.base_interval_secs,
             minIntervalSecs: wire.supervision.min_interval_secs,
             attemptWallMinutes: wire.supervision.attempt_wall_minutes,
+            ...(wire.supervision.open_work_check_minutes === undefined
+              ? {}
+              : { openWorkCheckMinutes: wire.supervision.open_work_check_minutes }),
+            ...(wire.supervision.idle_check_minutes === undefined
+              ? {}
+              : { idleCheckMinutes: wire.supervision.idle_check_minutes }),
           },
         }
       : {}),
@@ -111,6 +117,8 @@ export function groupsPatchOf(
     ...(s?.baseIntervalSecs === undefined ? {} : { base_interval_secs: s.baseIntervalSecs }),
     ...(s?.minIntervalSecs === undefined ? {} : { min_interval_secs: s.minIntervalSecs }),
     ...(s?.attemptWallMinutes === undefined ? {} : { attempt_wall_minutes: s.attemptWallMinutes }),
+    ...(s?.openWorkCheckMinutes === undefined ? {} : { open_work_check_minutes: s.openWorkCheckMinutes }),
+    ...(s?.idleCheckMinutes === undefined ? {} : { idle_check_minutes: s.idleCheckMinutes }),
   };
   // `null` is kept: it clears a cap. `undefined` is dropped: it leaves the cap alone.
   const wake_limits = {

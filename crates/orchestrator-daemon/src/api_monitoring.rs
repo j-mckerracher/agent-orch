@@ -153,6 +153,35 @@ impl DaemonApi {
             .map(|(scope, count)| json!({"target": target_wire(&scope), "count": count}))
             .collect();
         let away = self.store.away_windows().map_err(map_store_error)?;
+        let next_check_at = self.wake.as_ref().and_then(|wake| {
+            let has_open = self
+                .store
+                .global_open_items(now, 1)
+                .map(|items| !items.is_empty())
+                .unwrap_or(false);
+            wake.next_global_check_ms(&settings, has_open).map(rfc3339)
+        });
+        let composers: Vec<Value> = scopes
+            .iter()
+            .filter_map(|scope| {
+                let target = target_of(scope)?;
+                let (choice, mode) = self.conversations.wake_composer_selection(&target).ok()?;
+                let runtime_agent = self.conversations.runtime_name(choice.as_ref());
+                let agent_for_modes = choice
+                    .as_ref()
+                    .map(|c| c.agent.as_str())
+                    .unwrap_or(runtime_agent.as_str());
+                let (level, mode_label) = composer_mode_summary(agent_for_modes, &mode);
+                Some(json!({
+                    "target": target_wire(scope),
+                    "agent": choice.as_ref().map(|c| c.agent.as_str()),
+                    "model": choice.as_ref().and_then(|c| c.model.as_deref()),
+                    "effort": choice.as_ref().and_then(|c| c.effort.as_deref()),
+                    "level": level,
+                    "mode_label": mode_label,
+                }))
+            })
+            .collect();
         Ok(json!({
             "authority": "none",
             "mode": settings.mode.as_str(),
@@ -161,6 +190,8 @@ impl DaemonApi {
             "paused": paused,
             "unseen": unseen,
             "epoch": self.store.store_epoch().map_err(map_store_error)?,
+            "next_check_at": next_check_at,
+            "composers": composers,
         }))
     }
 }
@@ -173,6 +204,60 @@ fn target_wire(scope: &str) -> Value {
             json!({"kind": "workstream", "workstream_id": id})
         }
         _ => json!({"kind": "global"}),
+    }
+}
+
+/// Resolves a conversation's stored `ModeRequest` against `agent`'s mode table into
+/// `(level, mode_label)` for the monitoring chip's authority summary (e.g. `("full", "Full access · Standard")`).
+/// Falls back to `"unknown"` rather than guessing `"auto"` when the mode cannot be resolved.
+fn composer_mode_summary(
+    agent: &str,
+    mode: &orchestrator_agents::modes::ModeRequest,
+) -> (String, String) {
+    use orchestrator_agents::modes::{groups, resolve, ModeRequest};
+    use orchestrator_core::permission::PermissionLevel;
+
+    fn level_label(level: PermissionLevel) -> &'static str {
+        match level {
+            PermissionLevel::Restricted => "Restricted",
+            PermissionLevel::Extended => "Extended",
+            PermissionLevel::Auto => "Auto",
+            PermissionLevel::Full => "Full",
+        }
+    }
+
+    let resolved = resolve(agent, mode);
+    let agent_groups = groups(agent);
+    match mode {
+        ModeRequest::Legacy(level) => (
+            resolved
+                .map(|r| r.tier.as_str())
+                .unwrap_or_else(|| level.as_str())
+                .to_owned(),
+            level_label(*level).to_owned(),
+        ),
+        ModeRequest::Chosen(map) => {
+            let Some(resolved) = resolved else {
+                return ("unknown".to_owned(), "Unknown".to_owned());
+            };
+            let labels: Vec<&str> = agent_groups
+                .iter()
+                .filter_map(|group| {
+                    let picked = map.get(group.id).map(String::as_str);
+                    let option = match picked {
+                        Some(id) => group.options.iter().find(|opt| opt.id == id),
+                        None => group.options.iter().find(|opt| opt.default),
+                    };
+                    option.map(|opt| opt.label)
+                })
+                .collect();
+            let mode_label = if !labels.is_empty() {
+                labels.join(" · ")
+            } else {
+                level_label(resolved.tier).to_owned()
+            };
+            (resolved.tier.as_str().to_owned(), mode_label)
+        }
     }
 }
 

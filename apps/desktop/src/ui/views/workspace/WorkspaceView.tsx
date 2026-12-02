@@ -285,7 +285,8 @@ export function WorkspaceView() {
   );
 }
 
-function buildOptions(
+/** The chats the Workspace offers. Review reads it too, so Ask about this only opens a chat the Workspace would show. */
+export function buildOptions(
   workstreams: SurfaceState<Workstream[]>,
   live: boolean,
   liveProjects: readonly ProjectRow[] | null,

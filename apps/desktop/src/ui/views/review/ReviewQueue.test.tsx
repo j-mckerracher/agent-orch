@@ -512,4 +512,154 @@ describe("Review queue against a daemon", () => {
     expect(screen.queryByText(/^Pull request/)).toBeNull();
     expect(fake.callsTo("pulls.list")).toEqual([]);
   });
+
+  const createProposal = (over: Record<string, unknown> = {}) => ({
+    id: "p-ask",
+    turn_id: "turn-1",
+    index: 0,
+    kind: "workstream.create",
+    params: { title: "Post-MVP work" },
+    digest: "d".repeat(64),
+    subject: "workstream.create:p-ask",
+    depends_on: null,
+    state: "pending",
+    result_ref: null,
+    error_code: null,
+    created_at: "2026-11-30T02:24:00Z",
+    updated_at: "2026-11-30T02:24:00Z",
+    target: { project_name: "motif-mcao-cloud", coordinator_active: true },
+    scope: { kind: "global" },
+    ...over,
+  });
+  const pendingIn = (...proposals: Array<Record<string, unknown>>) => ({ proposals, more: false });
+  const ASK_CREATE = "Ask about this: create workstream Post-MVP work";
+
+  it("asks_about_a_global_proposal_in_the_global_chat_and_opens_its_card", async () => {
+    const { services } = await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal())));
+    await userEvent.click(await screen.findByRole("button", { name: ASK_CREATE }));
+    expect(services.drafts.workspace().target).toBe("global");
+    expect(services.drafts.workspaceDraft("global")).toBe('About your pending card "Create workstream: Post-MVP work" (proposal p-ask): ');
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "p-ask" });
+  });
+
+  it("appends_the_ask_to_a_draft_already_written_for_that_chat", async () => {
+    const { services } = await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal())));
+    services.drafts.setWorkspaceDraft("global", "Why is this held?");
+    await userEvent.click(await screen.findByRole("button", { name: ASK_CREATE }));
+    expect(services.drafts.workspaceDraft("global")).toBe(
+      'Why is this held?\n\nAbout your pending card "Create workstream: Post-MVP work" (proposal p-ask): ',
+    );
+  });
+
+  it("asks_about_a_project_proposal_in_that_projects_coordinator_chat", async () => {
+    const project = { kind: "project", project_id: ALPHA };
+    const { services } = await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal({ id: "p-proj", scope: project }))), populate);
+    await userEvent.click(await screen.findByRole("button", { name: ASK_CREATE }));
+    expect(services.drafts.workspace().target).toBe(`project:${ALPHA}`);
+    expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe(
+      'About your pending card "Create workstream: Post-MVP work" (proposal p-proj): ',
+    );
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "p-proj" });
+  });
+
+  it("asks_about_a_decided_proposal_from_resolved_and_names_its_decided_state", async () => {
+    const executed = createProposal({ state: "executed", updated_at: "2026-11-30T03:00:00Z" });
+    const { services } = await connected((fake) => {
+      fake.stub("actions.pending", pendingIn(createProposal()));
+      fake.stub("actions.resolve", { proposal: executed });
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Approve: create workstream Post-MVP work" }));
+    await userEvent.click(screen.getByRole("tab", { name: /^Resolved/ }));
+    await userEvent.click(await screen.findByRole("button", { name: ASK_CREATE }));
+    expect(services.drafts.workspaceDraft("global")).toBe('About your executed card "Create workstream: Post-MVP work" (proposal p-ask): ');
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "p-ask" });
+  });
+
+  it("asks_about_a_task_question_on_its_task_page_and_fills_that_questions_task_draft", async () => {
+    const { services } = await connected(
+      (f) => {
+        f.stub("decisions.list", { questions: [Q("q1", { task_id: "t-run", task_title: "Run the sync", question: "Which database?" })] });
+      },
+      populate,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Ask about this: Run the sync" }));
+    expect(services.drafts.taskDraft("q1")).toBe('About your question "Which database?" (question q1): ');
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "task", projectId: ALPHA, taskId: "t-run", questionId: "q1" });
+  });
+
+  it("asks_about_the_second_open_question_of_a_task_by_naming_that_question_in_the_route", async () => {
+    const { services } = await connected(
+      (f) => {
+        f.stub("decisions.list", {
+          questions: [
+            Q("q-a", { task_id: "t-run", task_title: "Run the sync", question: "Which database?" }),
+            Q("q-b", { task_id: "t-run", task_title: "Run the sync", question: "Which schema?" }),
+          ],
+        });
+      },
+      populate,
+    );
+    const second = await waitFor(() => within(rowOf("question", "Which schema?")).getByRole("button", { name: /^Ask about this:/ }));
+    await userEvent.click(second);
+    expect(services.drafts.taskDraft("q-b")).toBe('About your question "Which schema?" (question q-b): ');
+    expect(services.drafts.taskDraft("q-a")).toBe("");
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "task", projectId: ALPHA, taskId: "t-run", questionId: "q-b" });
+  });
+
+  it("asks_about_a_conversation_question_in_its_project_chat_and_names_the_question_card_to_focus", async () => {
+    const { services } = await connected(
+      (f) => {
+        f.stub("decisions.list", { questions: [Q("q2", { task_id: null, task_title: "", scope: `conversation:project:${ALPHA}`, question: "Which branch?" })] });
+      },
+      populate,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Ask about this: Conversation decision" }));
+    expect(services.drafts.workspace().target).toBe(`project:${ALPHA}`);
+    expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe('About your question "Which branch?" (question q2): ');
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "q2" });
+  });
+
+  it("offers_no_ask_about_for_a_question_raised_in_a_suspended_workstream_but_does_for_an_active_one", async () => {
+    await connected(
+      (f) => {
+        f.stub("decisions.list", {
+          questions: [
+            Q("q-active", { task_id: null, task_title: "", scope: "conversation:workstream:ws-1", question: "Active chat?" }),
+            Q("q-suspended", { task_id: null, task_title: "", scope: "conversation:workstream:ws-2", question: "Suspended chat?" }),
+          ],
+        });
+      },
+      populate,
+    );
+    await waitFor(() => within(rowOf("question", "Active chat?")).getByRole("button", { name: /^Ask about this:/ }));
+    expect(within(rowOf("question", "Suspended chat?")).queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
+  });
+
+  it("offers_no_ask_about_for_a_question_raised_in_a_project_whose_coordinator_was_removed", async () => {
+    await connected(
+      (f) => {
+        f.projects = [{ id: ALPHA, coordinator_active: false }, { id: BETA }];
+        f.stub("decisions.list", {
+          questions: [
+            Q("q-removed", { task_id: null, task_title: "", scope: `conversation:project:${ALPHA}`, question: "Removed chat?" }),
+            Q("q-kept", { task_id: null, task_title: "", scope: `conversation:project:${BETA}`, question: "Kept chat?" }),
+          ],
+        });
+      },
+      populate,
+    );
+    await waitFor(() => within(rowOf("question", "Kept chat?")).getByRole("button", { name: /^Ask about this:/ }));
+    expect(within(rowOf("question", "Removed chat?")).queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
+  });
+
+  it("offers_no_ask_about_for_a_question_with_no_task_and_no_chat_scope", async () => {
+    await connected(
+      (f) => {
+        f.stub("decisions.list", { questions: [Q("q3", { task_id: null, task_title: "", scope: null, question: "Orphan?" })] });
+      },
+      populate,
+    );
+    expect(await screen.findByText("Orphan?")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
+  });
 });

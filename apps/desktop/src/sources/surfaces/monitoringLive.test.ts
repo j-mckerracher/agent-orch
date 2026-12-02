@@ -58,6 +58,28 @@ describe("live monitoring source", () => {
     expect(state.paused[0]).toMatchObject({ reason: "weekly", until: null });
   });
 
+  it("monitoring_live_maps_the_next_check_and_each_targets_stored_composer", async () => {
+    const fake = populate(new FakeDaemon());
+    fake.stub("monitoring.get", {
+      ...WIRE,
+      next_check_at: "2026-11-16T10:20:00Z",
+      composers: [
+        { target: { kind: "global" }, agent: "codex", model: null, effort: "high", level: "auto", mode_label: "Build" },
+        { target: { kind: "workstream", workstream_id: "ws-1" }, agent: null, model: null, effort: null, level: "restricted", mode_label: "Plan" },
+      ],
+    });
+    const surfaces = await live(fake);
+    const result = await surfaces.monitoring.get();
+    expect(result.status === "ok" && result.data).toMatchObject({
+      nextCheckAt: "2026-11-16T10:20:00Z",
+      composers: [
+        { target: { kind: "global" }, agent: "codex", model: null, effort: "high", level: "auto", modeLabel: "Build" },
+        { target: { kind: "workstream", workstreamId: "ws-1" }, agent: null, model: null, effort: null, level: "restricted", modeLabel: "Plan" },
+      ],
+    });
+    expect(mapMonitoring({ ...WIRE, next_check_at: null }).nextCheckAt).toBeNull();
+  });
+
   it("monitoring_live_ack_sends_the_target", async () => {
     const fake = populate(new FakeDaemon());
     fake.stub("monitoring.ack", { authority: "none", acked: 2 });

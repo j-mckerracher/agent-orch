@@ -152,6 +152,24 @@ describe("workspace proposal route", () => {
   });
 });
 
+describe("task route question", () => {
+  it("round-trips the question a task page answers through the hash", () => {
+    const route: Route = { name: "task", projectId: "/work/a", taskId: "t-1", questionId: "q 1/a" };
+    expect(formatRoute(route)).toBe("#/project/%2Fwork%2Fa/task/t-1?question=q%201%2Fa");
+    expect(parseRoute(formatRoute(route))).toEqual(route);
+  });
+
+  it("leaves a task route without a question exactly as it was", () => {
+    const route: Route = { name: "task", projectId: "/work/a", taskId: "t-1" };
+    expect(formatRoute(route)).toBe("#/project/%2Fwork%2Fa/task/t-1");
+    expect(parseRoute(formatRoute(route))).toStrictEqual(route);
+  });
+
+  it("opens the plain task page for an empty question parameter", () => {
+    expect(parseRoute("#/project/%2Fwork%2Fa/task/t-1?question=")).toStrictEqual({ name: "task", projectId: "/work/a", taskId: "t-1" });
+  });
+});
+
 describe("non-canonical browser history", () => {
   it.each([
     ["#/project/fixture:project-alpha", "#/project/fixture%3Aproject-alpha"],
