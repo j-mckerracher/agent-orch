@@ -21,14 +21,20 @@ This is a modified copy, not a verbatim one.
 - **Platform-neutral wording:** Cursor-specific text was replaced, and model configuration moved to a plain `.pstack/models.md` file.
 - **New file:** `workflow-router/references/decision-trail.md` replaces the format that `show-me-your-work` defined.
 
-## Where things live
+## Vendored in motif-mcao
 
-Everything sits in this pack folder, `skills/engineering/pstack/`: the skills, the agent, `LICENSE`, this file, the plugin manifest at `.claude-plugin/plugin.json`, and `README.md`. See `README.md` for install steps and the skill index.
+- **Source repo:** `mc-innersource/mayo-skills` (`skills/engineering/pstack/`)
+- **Vendored commit:** `d1fba1cbd805fea03eda5fdb86145e7382ee58ca` (2026-12-01)
+- **Bundle path:** `apps/desktop/src-tauri/resources/pstack/` (staged to `pstack/` via `apps/desktop/src-tauri/tauri.bundle.conf.json`)
+- **MCAO-local patches (preserve on re-sync):**
+  1. `workflow-router/SKILL.md`: intake trigger to freeze a verbatim numbered requirements list from the user's request and clarifications.
+  2. `workflow-router/playbooks/opening-a-pr.md`: pre-PR **Delivery audit** mapping `git diff <base>...HEAD` back to every requested item, plus MCAO worker brief precedence.
+  3. `adversarial-review/SKILL.md`: derive Step 2 Intent from the user's original request and clarifications rather than solely from the diff.
+  4. `agents/workflow-agent.md`, `workflow-router/playbooks/shipping.md`, `workflow-router/playbooks/worktree-cleanup.md`: MCAO worker brief precedence (respect allocated checkout, no merges, require explicit human approval for destructive deletions).
 
-## Re-syncing from upstream
+## Re-syncing from mayo-skills
 
-Re-syncing needs a rename map from the upstream skill names to the names used here, plus a repeat of the removals above. Compare against upstream before copying anything over, and re-run the skill evaluator on every changed skill.
-
+Copy `skills/engineering/pstack/` from `mc-innersource/mayo-skills` into `apps/desktop/src-tauri/resources/pstack/`, update the vendored commit SHA above, and re-apply or verify any MCAO-local patches listed above that have not yet been upstreamed.
 ## Attribution
 
 pstack is authored by Lauren Tan and licensed under the MIT License. See LICENSE for the full text.

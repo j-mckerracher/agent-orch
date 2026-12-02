@@ -2,6 +2,8 @@
 
 Invoked at the end of every other playbook.
 
+**MCAO worker context.** When launched with an `# MCAO worker brief`, stay inside the allocated checkout (do not create, switch, or reset worktrees) and follow the brief's delivery authority: only push or open a pull request when the brief grants PR ownership; otherwise leave verified commits in the allocated checkout and hand back to MCAO.
+
 **Delivery audit.** Before pushing or opening the PR, check `git diff <base>...HEAD` against every item in the user's original request and follow-up clarifications. Map each item to its changed file/symbol and verification evidence. Any missing or narrowed item blocks PR creation unless the user explicitly deferred it. If an item is split into a stacked follow-up PR, name that follow-up PR or branch explicitly.
 
 **Worktree.** Work from a git worktree off main. Subagents inherit it. Multiple subagent delegations on the same branch each get their own worktree, or a hard reset to `origin/<branch>` (after a fetch) between them. Dirty branch with unrelated work: patch out, fresh worktree, apply. Snarled worktree: reset from main, redo minimally.

@@ -1,6 +1,6 @@
 ### Shipping
 
-**Managed context.** If the launch carries a `managed-context` block, do not run this playbook. Motif owns the selected delivery path. Hand the finished change to that path, using its existing pipeline and authority, and stop there. Do not land, merge, or verify other PRs, and do not add an HVE review gate. A request to merge records `merge authority missing`. See [`../references/managed-execution.md`](../references/managed-execution.md) (Delivery) and [`../references/managed-context-examples.md`](../references/managed-context-examples.md) (case 6).
+**Managed / MCAO worker context.** If the launch carries a `managed-context` block or an `# MCAO worker brief`, do not run this playbook. MCAO owns delivery and the person owns merges to protected branches. Hand the finished change back to MCAO and stop there. Do not land, merge, or verify other PRs, and do not add an HVE review gate. A request to merge records `merge authority missing`. See [`../references/managed-execution.md`](../references/managed-execution.md) (Delivery) and [`../references/managed-context-examples.md`](../references/managed-context-examples.md) (case 6).
 
 **You own what lands. Verify each PR independently, land only the verified run from the root, then keep your hands off the queue.**
 
