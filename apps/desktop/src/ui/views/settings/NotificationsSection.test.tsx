@@ -67,6 +67,18 @@ describe("notifications settings section", () => {
     expect(await screen.findByText(/Notifications: enabled · Permission: granted/)).toBeInTheDocument();
   });
 
+  it("keeps Disable available after permission is denied while notifications are on", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "denied", pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    expect(await screen.findByRole("button", { name: "Retry permission" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Disable notifications" }));
+
+    await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, reminder_interval_minutes: 240, request_permission: false }]));
+    expect(screen.queryByRole("button", { name: "Disable notifications" })).not.toBeInTheDocument();
+  });
+
   it("renders no disabled owner, response-time, silence or audit controls", async () => {
     render(<NotificationsSection client={clientFor(snapshot()).client} />);
     await screen.findByText(/Permission: prompt/);

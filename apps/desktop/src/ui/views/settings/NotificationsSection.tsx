@@ -260,11 +260,12 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
               <Button onClick={saveInterval} pending={interval.pending} disabled={locked(interval)}>
                 Save reminder interval
               </Button>
-              {!snapshot.enabled || !permitted ? (
+              {(!snapshot.enabled || !permitted) && (
                 <Button onClick={() => toggle(true)} pending={permission.pending} disabled={locked(permission)}>
                   {retryPermission ? "Retry permission" : "Enable notifications"}
                 </Button>
-              ) : (
+              )}
+              {snapshot.enabled && (
                 <Button onClick={() => toggle(false)} pending={permission.pending} disabled={locked(permission)}>
                   Disable notifications
                 </Button>
