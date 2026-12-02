@@ -541,6 +541,44 @@ describe("notifications settings section", () => {
     expect(await screen.findByText(/Notifications: enabled · Permission: granted/)).toBeInTheDocument();
   });
 
+  it("keeps a pending save's answer when a fallback read lands first", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    let answerEnable: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    let answerSave: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            answerEnable = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            answerSave = resolve;
+          }),
+      );
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    await user.selectOptions(screen.getByLabelText("Reminder interval"), "60");
+    await user.click(screen.getByRole("button", { name: "Save reminder interval" }));
+    vi.mocked(fake.client.get).mockResolvedValueOnce(
+      snapshot({ enabled: false, permission: "prompt", reminder_interval_minutes: 240, pending_count: 1 }),
+    );
+
+    // The Enable answer is superseded by the save, so the host is read, and that read lands before the save answers.
+    await act(async () =>
+      answerEnable?.(snapshot({ enabled: false, permission: "prompt", reminder_interval_minutes: 240, pending_count: 1 })),
+    );
+    await act(async () =>
+      answerSave?.(snapshot({ enabled: false, permission: "prompt", reminder_interval_minutes: 60, pending_count: 1 })),
+    );
+    expect(await screen.findByText("Saved. Reminders repeat every hour.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Reminder interval")).toHaveValue("60");
+  });
+
   it("renders no disabled owner, response-time, silence or audit controls", async () => {
     render(<NotificationsSection client={clientFor(snapshot()).client} />);
     await screen.findByText(/Permission: prompt/);
