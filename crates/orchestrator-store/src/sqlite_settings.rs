@@ -108,34 +108,112 @@ impl WorkerLimits {
     }
 }
 
-/// Defaults for new tasks only. Provider keys are canonical agent adapter ids.
+/// Defaults for new tasks and conversations. Provider keys are canonical agent adapter ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DispatchDefaults {
+    /// The implementation primary: its provider, with the model and effort saved in `providers`.
     pub default_agent: Option<String>,
     pub providers: BTreeMap<String, ModelSelection>,
+    /// Runs implementation tasks while the primary provider is out of usage (DPES-1106).
+    #[serde(default)]
+    pub implementation_backup: Option<AgentChoice>,
+    /// Scout tasks. A missing primary means the implementation primary.
+    #[serde(default)]
+    pub scout: RoleChoices,
+    /// Workstream and project conversations. A missing primary means the Global default.
+    #[serde(default)]
+    pub sub_orchestrator: RoleChoices,
+}
+
+/// A provider with the model and effort a role runs it with. An empty selection is the
+/// provider's own default.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentChoice {
+    pub agent: String,
+    #[serde(default)]
+    pub selection: ModelSelection,
+}
+
+/// The primary provider of a role and its backup. The backup runs while the primary's provider
+/// reports that it is out of usage.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleChoices {
+    pub primary: Option<AgentChoice>,
+    pub backup: Option<AgentChoice>,
+}
+
+const INVALID_DEFAULTS: &str = "dispatch defaults contain an invalid agent or selection";
+const BACKUP_IS_PRIMARY: &str = "a backup must differ from its primary in agent, model or effort";
+
+fn valid_agent_id(agent: &str) -> bool {
+    !agent.is_empty()
+        && agent.len() <= 64
+        && agent.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
+}
+
+impl AgentChoice {
+    fn is_valid(&self) -> bool {
+        let unset = self.selection.model.is_none() && self.selection.effort.is_none();
+        valid_agent_id(&self.agent) && (unset || self.selection.validate().is_ok())
+    }
 }
 
 impl DispatchDefaults {
+    /// `default_agent` with the selection saved for it.
+    fn implementation_primary(&self) -> Option<AgentChoice> {
+        self.default_agent.as_ref().map(|agent| AgentChoice {
+            agent: agent.clone(),
+            selection: self.providers.get(agent).cloned().unwrap_or_default(),
+        })
+    }
+
     pub fn validate(&self) -> Result<(), StoreError> {
-        let valid_agent = |agent: &str| {
-            !agent.is_empty()
-                && agent.len() <= 64
-                && agent.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
-        };
         if self
             .default_agent
             .as_deref()
-            .is_some_and(|agent| !valid_agent(agent))
+            .is_some_and(|agent| !valid_agent_id(agent))
             || self.providers.len() > 16
             || self
                 .providers
                 .iter()
-                .any(|(agent, selection)| !valid_agent(agent) || selection.validate().is_err())
+                .any(|(agent, selection)| !valid_agent_id(agent) || selection.validate().is_err())
         {
-            return Err(invalid_input(
-                "dispatch defaults contain an invalid agent or selection",
-            ));
+            return Err(invalid_input(INVALID_DEFAULTS));
+        }
+        let choices = [
+            self.implementation_backup.as_ref(),
+            self.scout.primary.as_ref(),
+            self.scout.backup.as_ref(),
+            self.sub_orchestrator.primary.as_ref(),
+            self.sub_orchestrator.backup.as_ref(),
+        ];
+        if choices
+            .into_iter()
+            .flatten()
+            .any(|choice| !choice.is_valid())
+        {
+            return Err(invalid_input(INVALID_DEFAULTS));
+        }
+        let implementation = self.implementation_primary();
+        let scout = self.scout.primary.as_ref().or(implementation.as_ref());
+        let sub_orchestrator = self
+            .sub_orchestrator
+            .primary
+            .as_ref()
+            .or(implementation.as_ref());
+        let pairs = [
+            (self.implementation_backup.as_ref(), implementation.as_ref()),
+            (self.scout.backup.as_ref(), scout),
+            (self.sub_orchestrator.backup.as_ref(), sub_orchestrator),
+        ];
+        if pairs
+            .into_iter()
+            .any(|(backup, primary)| backup.is_some() && backup == primary)
+        {
+            return Err(invalid_input(BACKUP_IS_PRIMARY));
         }
         Ok(())
     }
@@ -169,6 +247,7 @@ impl DispatchDefaults {
             Self {
                 default_agent,
                 providers,
+                ..self.clone()
             },
             needs_reselect,
         )
@@ -345,6 +424,7 @@ impl SqliteStore {
                         effort: None,
                     },
                 )]),
+                ..Default::default()
             };
             store.update_orchestrator_settings(&SettingsPatch {
                 dispatch_defaults: Some(defaults),
@@ -1109,5 +1189,124 @@ mod tests {
             (after.open_work_check_minutes, after.idle_check_minutes),
             (5, 1440)
         );
+    }
+
+    fn choice(agent: &str, model: Option<&str>) -> AgentChoice {
+        AgentChoice {
+            agent: agent.to_owned(),
+            selection: ModelSelection {
+                model: model.map(str::to_owned),
+                effort: None,
+            },
+        }
+    }
+
+    fn implementation_default() -> DispatchDefaults {
+        DispatchDefaults {
+            default_agent: Some("codex".to_owned()),
+            providers: BTreeMap::from([(
+                "codex".to_owned(),
+                ModelSelection {
+                    model: Some("gpt-5".to_owned()),
+                    effort: None,
+                },
+            )]),
+            ..DispatchDefaults::default()
+        }
+    }
+
+    #[test]
+    fn a_document_saved_before_role_choices_reads_with_none_and_stays_valid() {
+        let legacy = r#"{"default_agent":"codex","providers":{"codex":{"model":"gpt-5"}}}"#;
+        let defaults: DispatchDefaults = serde_json::from_str(legacy).unwrap();
+        assert_eq!(defaults.implementation_backup, None);
+        assert_eq!(defaults.scout, RoleChoices::default());
+        assert_eq!(defaults.sub_orchestrator, RoleChoices::default());
+        assert!(defaults.validate().is_ok());
+    }
+
+    #[test]
+    fn a_backup_must_differ_from_its_primary_in_provider_model_or_effort() {
+        let base = implementation_default();
+        let with_backup = |backup: AgentChoice| DispatchDefaults {
+            implementation_backup: Some(backup),
+            ..base.clone()
+        };
+        assert!(with_backup(choice("claude-code", None)).validate().is_ok());
+        assert!(with_backup(choice("codex", Some("gpt-4")))
+            .validate()
+            .is_ok());
+        assert!(with_backup(choice("codex", Some("gpt-5")))
+            .validate()
+            .is_err());
+        let scout_matches_implementation = DispatchDefaults {
+            scout: RoleChoices {
+                primary: None,
+                backup: Some(choice("codex", Some("gpt-5"))),
+            },
+            ..base.clone()
+        };
+        assert!(scout_matches_implementation.validate().is_err());
+        let sub_orchestrator_same = DispatchDefaults {
+            sub_orchestrator: RoleChoices {
+                primary: Some(choice("claude-code", Some("haiku"))),
+                backup: Some(choice("claude-code", Some("haiku"))),
+            },
+            ..base
+        };
+        assert!(sub_orchestrator_same.validate().is_err());
+    }
+
+    #[test]
+    fn a_role_choice_names_a_canonical_agent_and_a_valid_selection_or_none() {
+        let scout = |agent: &str, model: Option<&str>| DispatchDefaults {
+            scout: RoleChoices {
+                primary: Some(choice(agent, model)),
+                backup: None,
+            },
+            ..DispatchDefaults::default()
+        };
+        assert!(scout("Codex", None).validate().is_err());
+        assert!(scout("claude code", None).validate().is_err());
+        assert!(scout("codex", Some("--flag")).validate().is_err());
+        assert!(scout("claude-code", None).validate().is_ok());
+        let provider_default = DispatchDefaults {
+            scout: RoleChoices {
+                primary: Some(AgentChoice {
+                    agent: "codex".to_owned(),
+                    selection: ModelSelection::default(),
+                }),
+                backup: None,
+            },
+            ..DispatchDefaults::default()
+        };
+        assert!(provider_default.validate().is_ok());
+    }
+
+    #[test]
+    fn role_choices_are_saved_and_read_back_unchanged_and_survive_normalization() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let defaults = DispatchDefaults {
+            implementation_backup: Some(choice("claude-code", Some("haiku"))),
+            scout: RoleChoices {
+                primary: Some(choice("claude-code", None)),
+                backup: Some(choice("codex", None)),
+            },
+            sub_orchestrator: RoleChoices {
+                primary: None,
+                backup: Some(choice("github-copilot", None)),
+            },
+            ..implementation_default()
+        };
+        store
+            .update_orchestrator_settings(&SettingsPatch {
+                dispatch_defaults: Some(defaults.clone()),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        let stored = store.orchestrator_settings().unwrap().dispatch_defaults;
+        assert_eq!(stored, defaults);
+        assert_eq!(stored.normalized_for_omp().0, defaults);
     }
 }
