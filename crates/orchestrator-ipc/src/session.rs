@@ -1273,7 +1273,7 @@ mod tests {
 
     impl RpcHandler for Oversized {
         fn capabilities(&self) -> Vec<Capability> {
-            vec![Capability::Health, Capability::Tasks]
+            vec![Capability::Health, Capability::Tasks, Capability::Events]
         }
 
         fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -1288,6 +1288,10 @@ mod tests {
 
         fn events_after(&self, _: i64, _: usize) -> Result<Vec<IpcEvent>, RpcError> {
             Ok(Vec::new())
+        }
+
+        fn latest_event_sequence(&self) -> Result<i64, RpcError> {
+            Ok(0)
         }
 
         fn journal_epoch(&self) -> Result<Option<String>, RpcError> {
