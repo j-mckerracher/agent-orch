@@ -5,6 +5,16 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.82](https://github.com/mc-innersource/motif-mcao/compare/v0.1.81...v0.1.82) (2026-12-02)
+
+
+### Documentation
+
+* Document monitoring chip's next-check and composer summary ([8c4e46a](https://github.com/mc-innersource/motif-mcao/commit/8c4e46aff46828a671cc2d50e8c51f7ea80e4512))
+* **settings:** Document monitoring chip's next-check and composer summary ([badc6f4](https://github.com/mc-innersource/motif-mcao/commit/badc6f48de3cd5241606568969293d8046bdb9dc))
+* Sync conversation service doc with catalog stale reuse ([58aab3d](https://github.com/mc-innersource/motif-mcao/commit/58aab3d3fb45f5acfd12d60e6cf4e4b67002a3f1))
+* Sync conversation service doc with stale catalog behavior ([38bd29d](https://github.com/mc-innersource/motif-mcao/commit/38bd29d1561fb6149d719930e48b881f88085d3f))
+
 ## [0.1.81](https://github.com/mc-innersource/motif-mcao/compare/v0.1.80...v0.1.81) (2026-12-02)
 
 
