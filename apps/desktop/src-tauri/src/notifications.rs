@@ -130,13 +130,22 @@ struct ToggleOrder {
     sequence: u64,
 }
 
+/// Reads a field that may be absent, `null` or a number. Serde reads `null` as absent for a nested `Option`, so an
+/// explicit `null` (reminders off) would keep the saved interval; this keeps `null` distinct from absent.
+fn present_interval<'de, D>(deserializer: D) -> Result<Option<Option<u16>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u16>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetRequest {
     /// `None` keeps the saved state, so an interval save cannot switch notifications on or off.
     enabled: Option<bool>,
     /// Absent keeps the saved interval, so a turn-on or turn-off cannot overwrite one saved meanwhile. `null` is off.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_interval")]
     reminder_interval_minutes: Option<Option<u16>>,
     request_permission: bool,
     /// Places a turn-on or turn-off in its page's order. Interval saves carry none.
@@ -1906,6 +1915,18 @@ mod tests {
         let request = parse_set_request(input)?;
         apply_settings(path, state, &request)?;
         Ok(request)
+    }
+
+    #[test]
+    fn an_explicit_null_interval_turns_reminders_off_and_an_absent_one_keeps_it() {
+        let absent =
+            parse_set_request(serde_json::json!({"enabled": true, "request_permission": false}))
+                .unwrap();
+        assert_eq!(absent.reminder_interval_minutes, None);
+        let off = parse_set_request(serde_json::json!({"enabled": true, "reminder_interval_minutes": null, "request_permission": false})).unwrap();
+        assert_eq!(off.reminder_interval_minutes, Some(None));
+        let sixty = parse_set_request(serde_json::json!({"enabled": true, "reminder_interval_minutes": 60, "request_permission": false})).unwrap();
+        assert_eq!(sixty.reminder_interval_minutes, Some(Some(60)));
     }
 
     #[test]
