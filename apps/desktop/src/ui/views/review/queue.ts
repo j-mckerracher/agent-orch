@@ -2,7 +2,7 @@
 // sits in one of three tabs. Nothing here reads the daemon; the view passes in what each source returned.
 import type { Approval } from "../../../daemon/types";
 import type { HeldSets } from "../../../sources/surfaces/holds";
-import type { HoldItem, ProposalItem, PullItem, QuestionItem } from "../../../sources/surfaces/types";
+import type { ConversationTarget, HoldItem, ProposalItem, PullItem, QuestionItem } from "../../../sources/surfaces/types";
 
 export type ItemType = "approval" | "question" | "candidate" | "pr";
 export type QueueTab = "needs" | "held" | "resolved";
@@ -175,6 +175,19 @@ export function filterQueue(items: readonly QueueItem[], filter: QueueFilter): Q
 /** The projects that have an item, for the project filter. */
 export function projectsOf(items: readonly QueueItem[]): string[] {
   return [...new Set(items.flatMap((item) => (item.projectId === null ? [] : [item.projectId])))].sort();
+}
+
+/**
+ * The chat a question was raised in, from its scope. Null when the scope names no chat this app can open, so the row
+ * offers no Ask about this for it.
+ */
+export function questionTarget(scope: string | null): ConversationTarget | null {
+  if (scope === "conversation:global") return { kind: "global" };
+  const projectId = scope?.match(/^conversation:project:(.+)$/)?.[1];
+  if (projectId !== undefined) return { kind: "project", projectId };
+  const workstreamId = scope?.match(/^conversation:workstream:(.+)$/)?.[1];
+  if (workstreamId !== undefined) return { kind: "workstream", workstreamId };
+  return null;
 }
 
 export function approvalKind(approval: Approval): string {
