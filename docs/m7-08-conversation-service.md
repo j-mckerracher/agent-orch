@@ -215,12 +215,16 @@ no flag.
   present but cannot be started, exits non-zero, prints something that is not a
   version or prints too much is not launchable: the turn fails
   `runtime_unavailable` at once and nothing is launched. A probe that does not
-  answer in 500 ms (a hung program, or a cold start of a real CLI) and a
-  catalog that has not been read yet are retryable `Conflict`s, but only for
-  15 s (`conversations.send` calls `prepare()` before the idempotency gate);
-  after that the turn fails `runtime_unavailable` too. The selection and
-  version are cached for 30 s, per choice. A report relay runs the default
-  agent, not the user's last choice, so it settles the default first:
+  answer in 500 ms (a hung program, or a cold start of a real CLI) is a
+  retryable `Conflict`, but only for 15 s (`conversations.send` calls
+  `prepare()` before the idempotency gate); after that the turn fails
+  `runtime_unavailable` too. Selection reads the catalog with
+  `CatalogCache::read_or_stale` (DPES-1106), so a persisted or expired
+  definitive catalog is reused at once while a refresh runs in the background;
+  only a catalog that has never been read (no persisted or in-memory entry) is
+  `Conflict`. The selection and version are cached for 30 s, per choice. A
+  report relay runs the default agent, not the user's last choice, so it
+  settles the default first:
   `reports.relay` calls `prepare()` before its idempotency gate. A wake turn
   (DPES-1108 phase 8) runs the conversation's stored composer selection
   (`conversations.set_composer`), falling back to the newest user turn's level,
@@ -243,7 +247,10 @@ no flag.
   `<Agent> <version> has not been verified with MCAO. Replies may fail.` The
   warning is informational and never blocks a send, and needs no action. The
   turn records the version it ran on, and `conversations.get` reports
-  `verified: false` for it.
+  `verified: false` for it. The synthetic `unavailable`/`none` identity a
+  failed-closed turn records is exempt: both `ConversationRuntime::verified`
+  and the desktop's `unverifiedWarning` treat it as verified, so a turn that
+  never launched a runtime never shows the warning.
 - **Help probe.** Before launch, the daemon checks the CLI's help
   (`codex exec --help`; `--help` for Claude Code and Copilot). The metadata
   probe is bounded by the probe timeout and 256 KiB of output; it sends no
