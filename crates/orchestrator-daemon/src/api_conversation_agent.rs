@@ -2610,10 +2610,24 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
             }
         }
     } else {
-        ClaudeCodeAdapter::new()
-            .spawn_turn(turn.launch, turn.stdin.as_deref())
-            .await
-            .map(OneShot::Agent)
+        // An image turn's stdin frame is megabytes, and a Claude that stops reading it would hold the
+        // write forever. The write runs within the turn's deadline and stops when the turn is
+        // cancelled. The spawn's handle is dropped on either, which kills the process.
+        let adapter = ClaudeCodeAdapter::new();
+        let started = tokio::select! {
+            started = tokio::time::timeout(
+                turn.timeout,
+                adapter.spawn_turn(turn.launch, turn.stdin.as_deref()),
+            ) => started,
+            () = wait_for_cancel(&turn.cancelled) => return,
+        };
+        match started {
+            Ok(spawned) => spawned.map(OneShot::Agent),
+            Err(_) => {
+                sink.fail(RuntimeFailure::Timeout);
+                return;
+            }
+        }
     };
     // Declared before `handle` so the record is removed only after the handle
     // has dropped and the agent's process group is gone.
