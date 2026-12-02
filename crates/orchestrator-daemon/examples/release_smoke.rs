@@ -553,6 +553,7 @@ fn scenario(options: &Options) -> Value {
     if upgrade {
         seed_legacy_pstack_registry(&env.home);
     }
+    let repo = work.join("repo");
     git_init(&repo);
 
     step(
