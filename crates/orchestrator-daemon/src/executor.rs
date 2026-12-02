@@ -192,8 +192,7 @@ pub(crate) struct ExecutorConfig {
     /// daemon starts with `AGENT_ORCH_LOAD_GATE=off`, so a spawned test daemon
     /// does not read the real machine's load.
     pub(crate) load_feed: bool,
-    /// Finds the pstack workflow agent each attempt runs as. Called per launch, so a
-    /// plugin installed after the daemon starts is picked up. Tests inject a fixture.
+    /// Finds the bundled pstack workflow agent each attempt runs as. Tests inject a fixture.
     pub(crate) locate_workflow_agent: fn() -> Option<WorkflowAgent>,
     /// Steer routes of the running sessions. The API takes their writer claims and sends steers;
     /// each session's monitor answers them (DPES-1095).
@@ -3079,7 +3078,7 @@ async fn spawn_omp(
             },
         }),
         auto_config_path,
-        append_system_prompt: workflow_agent.map(|w| w.plugin_dir.join("agent.md")),
+        append_system_prompt: workflow_agent.map(|w| w.agent_file()),
     };
     let args = orchestrator_agents::omp::build_argv(&launch);
     let adapter = orchestrator_agents::OmpAdapter::with_program(resolved.program.clone());

@@ -750,7 +750,6 @@ impl RunningAgentFixture {
     }
 
     fn start_daemon_with(&self, passthrough: Option<&str>) -> Daemon {
-        seed::install_pstack_plugin(&self.data.join("no-home"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
         command
             .arg("--data-dir")

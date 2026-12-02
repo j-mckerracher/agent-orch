@@ -185,8 +185,6 @@ const NO_ID_METHODS = new Set<string>([
   "agentsCopilotSignInCheck",
   "agentsCheckSignIn",
   "agentsLogin",
-  "agentsPstackStatus",
-  "agentsPstackInstall",
   "actionsPending",
   "settingsGet",
   "settingsSet",

@@ -16,7 +16,8 @@ Follow these steps in order the first time. Each step links to the full page.
 
 - macOS on Apple Silicon, or Windows x64.
 - To run tasks: at least one of `codex`, `claude`, or `copilot` installed, on `PATH`, and signed in. The bundled OMP harness can chat, but it cannot run tasks yet.
-- The GitHub CLI (`gh`), signed in with an account that can read `mc-innersource` repositories. MCAO uses it for app updates, for pull requests, and to install pstack.
+- Nothing to install for the pstack workflow agent that runs each task: MCAO bundles it.
+- The GitHub CLI (`gh`), signed in with an account that can read `mc-innersource` repositories. MCAO uses it for app updates and for pull requests.
 
 ### 2. Install the app
 
@@ -35,15 +36,11 @@ In the Workspace, open the **Model settings** chip above the message box and cho
 
 See [Chat](docs/chat.md).
 
-### 5. Install the pstack plugin
-
-Every task attempt runs as the pstack workflow agent, and an attempt does not start without it. Open **Settings > Agents** and click **Install pstack plugin**. The button installs through `claude`, `copilot`, or `codex`, so one of them must be installed. To install it by hand, see [Install the pstack plugin](docs/install.md#install-the-pstack-plugin).
-
-### 6. Register a repository
+### 5. Register a repository
 
 Open **Projects** in the sidebar, or **Settings > Repositories**, and add the full path of a Git repository on this machine. Registering a project lets the orchestrators act inside it. Your primary checkout is never changed while a task runs. See [Getting started](docs/getting-started.md#2-register-a-repository).
 
-### 7. Set limits on running agents
+### 6. Set limits on running agents
 
 The scheduler decides when queued work starts. These settings bound how much runs at once and how much the orchestrators spend.
 

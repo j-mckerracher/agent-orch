@@ -655,7 +655,6 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "cli_permissions.grant",
             "cli_permissions.revoke",
             "storage.cleanup",
-            "agents.pstack_install",
             "agents.login",
             "conversations.set_composer",
         ]

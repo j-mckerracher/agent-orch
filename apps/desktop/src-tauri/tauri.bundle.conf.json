@@ -7,7 +7,8 @@
     ],
     "resources": {
       "resources/codeburn/": "codeburn/",
-      "resources/omp/": "omp/"
+      "resources/omp/": "omp/",
+      "resources/pstack/": "pstack/"
     }
   }
 }

@@ -89,8 +89,7 @@ pub struct Layout {
     pub repo: PathBuf,
     pub worktrees: PathBuf,
     pub log: PathBuf,
-    /// The daemon's home: it holds no pstack plugin, so the daemon runs without the workflow
-    /// agent on every machine, as CI does. Never created.
+    /// The daemon's home. The daemon reads no pstack install from it. Never created.
     pub home: PathBuf,
     approver: Arc<ApproverSecret>,
 }

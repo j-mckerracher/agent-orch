@@ -75,7 +75,6 @@ fn a_failed_launch_is_explained_in_the_log_without_the_credential() {
         .unwrap()
         .join(format!("token={SECRET}"));
     let token_file = layout.data.join("daemon.token");
-    support::seed::install_pstack_plugin(&layout.home);
 
     let daemon = Daemon::start_with_env(&layout, &[("AGENT_ORCH_CODEX_PROGRAM", &missing)]);
     let token = fs::read_to_string(&token_file).unwrap().trim().to_owned();

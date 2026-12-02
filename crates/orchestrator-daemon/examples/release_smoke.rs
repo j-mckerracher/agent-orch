@@ -414,7 +414,9 @@ struct Env {
     log: PathBuf,
     pid_file: PathBuf,
     agent: PathBuf,
-    /// A home that holds the pstack plugin, without which the daemon refuses every launch (DPES-1126).
+    /// Isolated HOME for the smoke daemons. When `--old-daemon` tests an upgrade from a
+    /// pre-bundling release, phase A seeds a host pstack registry here; the new bundled daemon
+    /// ignores host registries and reads only its bundled resource.
     home: PathBuf,
 }
 
@@ -541,7 +543,6 @@ fn scenario(options: &Options) -> Value {
         home: work.join("home"),
         work: work.clone(),
     };
-    seed::install_pstack_plugin(&env.home);
     let _stop_agents = StopAgents(env.pid_file.with_extension(AGENT_STOP_EXTENSION));
     LOG.set(env.log.clone()).ok();
     fs::create_dir_all(&env.data).unwrap();
@@ -549,6 +550,9 @@ fn scenario(options: &Options) -> Value {
 
     let old = options.old_daemon.as_deref().unwrap_or(&options.new_daemon);
     let upgrade = options.old_daemon.is_some();
+    if upgrade {
+        seed_legacy_pstack_registry(&env.home);
+    }
     let repo = work.join("repo");
     git_init(&repo);
 
@@ -852,4 +856,25 @@ fn scenario(options: &Options) -> Value {
         let _ = fs::remove_dir_all(&work);
     }
     result
+}
+
+/// Pre-bundling releases require a host pstack registry in `HOME` before launching any task.
+/// The new bundled daemon ignores this directory and loads its own bundled resource.
+fn seed_legacy_pstack_registry(home: &Path) {
+    let plugin = home.join("pstack");
+    fs::create_dir_all(plugin.join("agents")).expect("legacy plugin agents dir");
+    fs::create_dir_all(plugin.join("workflow-router")).expect("legacy plugin router dir");
+    fs::write(
+        plugin.join("agents/workflow-agent.md"),
+        "---\nname: workflow-agent\n---\n\nRead the workflow-router skill first.\n",
+    )
+    .expect("write legacy workflow-agent");
+    fs::write(plugin.join("workflow-router/SKILL.md"), "# Router\n")
+        .expect("write legacy workflow-router");
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    fs::create_dir_all(registry.parent().unwrap()).expect("legacy registry dir");
+    let installed = json!({
+        "plugins": { "pstack@mayo-skills": [{ "installPath": plugin.display().to_string() }] }
+    });
+    fs::write(registry, installed.to_string()).expect("write legacy registry");
 }

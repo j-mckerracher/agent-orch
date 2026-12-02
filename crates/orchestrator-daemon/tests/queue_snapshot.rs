@@ -264,7 +264,6 @@ fn scenario(base: &Path) {
         data: data.clone(),
         daemon_log: daemon_log.clone(),
     });
-    seed::install_pstack_plugin(&base.join("no-home"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
     command
         .arg("--data-dir")

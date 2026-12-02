@@ -115,10 +115,6 @@ impl ApproverSecret {
 /// under the retention settings, so only the user's app may start it. The other storage methods
 /// only read or preview, and stay open to a token-only session.
 ///
-/// `agents.pstack_install` (DPES-1126) installs the `pstack@mayo-skills` plugin on the user's
-/// machine through a local agent CLI, so only the user's app may start it. `agents.pstack_status`
-/// is read-only and stays open to a token-only session.
-///
 /// `agents.login` (DPES-1234) starts a provider's sign-in, which writes credentials into the
 /// user's OMP store, so only the user's app may start it. `agents.check_sign_in` only reads.
 #[rustfmt::skip]
@@ -166,7 +162,6 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "cli_permissions.grant",
     "cli_permissions.revoke",
     "storage.cleanup",
-    "agents.pstack_install",
     "agents.login",
     "conversations.set_composer",
 ];
