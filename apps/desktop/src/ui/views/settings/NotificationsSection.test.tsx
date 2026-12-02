@@ -99,6 +99,20 @@ describe("notifications settings section", () => {
     expect(screen.queryByText(/has not allowed notifications yet/)).not.toBeInTheDocument();
   });
 
+  it("does not keep a failed permission request after a later Enable succeeds", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot());
+    vi.mocked(fake.client.set).mockRejectedValueOnce(new Error("Unable to request OS notification permission."));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Unable to request OS notification permission.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+    expect(screen.queryByText("Unable to request OS notification permission.")).not.toBeInTheDocument();
+  });
+
   it("renders no disabled owner, response-time, silence or audit controls", async () => {
     render(<NotificationsSection client={clientFor(snapshot()).client} />);
     await screen.findByText(/Permission: prompt/);
