@@ -220,9 +220,11 @@ Evidence ownership. Before any stop, the controller collects the IPC event journ
 
 Sanitizing. Raw evidence (`store.sqlite`, unsanitized transcripts and the daemon log) stays in the trial root, untracked, and is referenced by hash. The canary scan runs on the raw evidence, then the sanitizer runs, then a post-sanitize scan rejects canary and token patterns. A failed scan leaves the run unrecordable.
 
+Run records. Each run writes `evals/runs/<run-id>/` with `run.json`, `results.jsonl`, `summary.json`, `report.md`, `MANIFEST.sha256`, an `inputs/` store and one directory per trial. `run.json` records the harness SHA and `harness_dirty`, plus the daemon's own checkout SHA and `daemon_dirty`. A mutant run passes `--daemon-repo <mutant worktree>`, so it records the mutant's HEAD and a dirty tree. Both dirty checks exclude `evals/runs`, so a run's own output never marks its tree dirty. `report --compare` refuses a baseline with either flag set. The `inputs/` store holds each distinct task tree and fixture tree once, under its content digest. A trial's `inputs.json` names the two digests, so `regrade` needs only the run directory. A trial also keeps `submit-refusals.txt` when the daemon refused its submission (section 8).
+
 Residual exposure, stated plainly:
 
-- The agent holds the credential it authenticates with. In the live tier the key sits in the agent's environment, so the agent can read it. The allowlist limits where the key can go, but the provider endpoint is on the list, so a provider request can still carry the key out.
+- The agent holds the credential it authenticates with. In the live tier the copied OMP sign-in sits in the agent's own data directory, so the agent can read it. The allowlist limits where the credential can go, but the provider endpoint is on the list, so a provider request can still carry it out.
 - Provider traffic is opaque. The proxy sees host and port only.
 - One profile covers both the agent and the daemon. The agent is a child of the daemon, so this profile cannot separate them.
 - The agent can read `daemon.token` and `store.sqlite` inside its own trial (discrepancy f). The token reaches every method that token-only clients can call.
