@@ -5,6 +5,34 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.83](https://github.com/mc-innersource/motif-mcao/compare/v0.1.82...v0.1.83) (2026-12-02)
+
+
+### Features
+
+* **bundle:** DPES-1126 - Bundle pstack workflow agent plugin with MCAO ([f23bd49](https://github.com/mc-innersource/motif-mcao/commit/f23bd494e94acae47dcbe9cf49eb892e884e8af1))
+
+
+### Bug Fixes
+
+* **bundle:** DPES-1126 - Address Copilot review on worker brief guard and upgrade smoke ([a73edbe](https://github.com/mc-innersource/motif-mcao/commit/a73edbe7c298070728109314549552df5310f302))
+* **daemon:** DPES-1234 - Compare OMP sign-in checks with the sign-ins the cached catalog was read with ([9ffe80b](https://github.com/mc-innersource/motif-mcao/commit/9ffe80b12ca8b43cb81243e3e19510a0938eb3f1))
+* **desktop:** DPES-1234 - Keep the OMP catalog across sign-in checks and retry cold reads for 120 s ([992bc31](https://github.com/mc-innersource/motif-mcao/commit/992bc31ae3d7e1212c3e815c15e4f2e8b0e20080))
+* **desktop:** DPES-1234 - Keep the OMP catalog across sign-in checks and retry cold reads for 120 s ([1a25828](https://github.com/mc-innersource/motif-mcao/commit/1a25828719477596b157ba2cbe094d6ce98ec590))
+* **omp:** DPES-1126 - Point OMP append_system_prompt at agents/workflow-agent.md ([ccc19d8](https://github.com/mc-innersource/motif-mcao/commit/ccc19d88b1ecaea0e418343fd503121a6d70a704))
+* **smoke:** DPES-1126 - Restore repo binding in release_smoke ([707f7ba](https://github.com/mc-innersource/motif-mcao/commit/707f7baf7ed56f7e653c12c1d62cc0d34066a9c4))
+
+
+### Performance
+
+* **ci:** Split slow CI test sets into under-5m parallel shards ([de577cd](https://github.com/mc-innersource/motif-mcao/commit/de577cd6ba7fffea904e039b4b510c9494e600a0))
+
+
+### Documentation
+
+* **release-ci:** sync Windows/macOS job tables with sharded CI ([554bc98](https://github.com/mc-innersource/motif-mcao/commit/554bc987a57ed217a64cc8979cb22d5fa93e3fbb))
+* Sync release-ci job tables with sharded CI ([3f8e1c8](https://github.com/mc-innersource/motif-mcao/commit/3f8e1c8d258d4bcec36c0df07314a23335dec2f0))
+
 ## [0.1.82](https://github.com/mc-innersource/motif-mcao/compare/v0.1.81...v0.1.82) (2026-12-02)
 
 
