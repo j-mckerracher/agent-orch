@@ -376,6 +376,25 @@ fn check_sign_in_lists_only_the_requested_providers_failed_sign_ins() {
     assert_eq!(all["logins"].as_array().unwrap().len(), 2);
 }
 
+/// Opening the model picker runs a sign-in check. One that finds the same sign-ins must keep the catalog,
+/// or the picker reads OMP from scratch on every open and can show it as still being read.
+#[cfg(unix)]
+#[test]
+fn a_sign_in_check_that_finds_the_same_sign_ins_keeps_the_omp_catalog() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
+    api.dispatch("agents.check_sign_in", json!({})).unwrap();
+    api.dispatch("agents.catalog", Value::Null).unwrap();
+    assert!(api.catalog_cache.last_known(OMP_AGENT).is_some());
+
+    api.dispatch("agents.check_sign_in", json!({})).unwrap();
+
+    assert!(
+        api.catalog_cache.last_known(OMP_AGENT).is_some(),
+        "an unchanged sign-in check dropped the OMP catalog"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn an_omp_missing_a_required_flag_stays_installed_and_reports_the_failed_modes() {
