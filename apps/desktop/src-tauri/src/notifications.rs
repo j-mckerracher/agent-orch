@@ -1,3 +1,13 @@
+#[cfg(target_os = "macos")]
+use block2::RcBlock;
+#[cfg(target_os = "macos")]
+use objc2::runtime::Bool;
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSBundle, NSError};
+#[cfg(target_os = "macos")]
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNNotificationSettings, UNUserNotificationCenter,
+};
 use orchestrator_ipc::{Capability, Relay, RelayError, RelayEvent};
 use orchestrator_private_fs::{create_private_dir, create_private_file, is_owner_only};
 use serde::{Deserialize, Serialize};
@@ -6,12 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::{NotificationExt, PermissionState};
+use tauri_plugin_notification::NotificationExt;
 
 const SETTINGS_FILE: &str = "decision-notifications.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
@@ -26,6 +38,7 @@ const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(15);
 const AGGREGATE_WINDOW: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 const EVENT_CAPACITY: usize = 2048;
+const OS_UNAVAILABLE: &str = "OS notifications are unavailable.";
 /// The notifier only reads. Every request it sends must be on this list, so no code path here
 /// can grant, decide, approve or reject an approval (`approvals.resolve`, `review.*`).
 const READ_ONLY_METHODS: [&str; 3] = ["events.subscribe", "approvals.list", "queue.snapshot"];
@@ -66,12 +79,6 @@ struct Marker {
     deferred_until: Option<u64>,
 }
 
-impl Default for Permission {
-    fn default() -> Self {
-        Self::Unavailable
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DurableState {
     version: u8,
@@ -89,12 +96,15 @@ impl Default for DurableState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Permission {
     Granted,
     Denied,
     Prompt,
+    /// Windows and Linux do not report this app's permission, so none is claimed. Delivery is still attempted.
+    Unknown,
+    #[default]
     Unavailable,
 }
 
@@ -130,6 +140,7 @@ fn apply_settings(
     path: &Path,
     state: &mut DurableState,
     request: &SetRequest,
+    pending: &BTreeSet<String>,
 ) -> Result<bool, &'static str> {
     let updated = Settings {
         enabled: request.enabled,
@@ -139,6 +150,9 @@ fn apply_settings(
         return Ok(false);
     }
     let mut next = state.clone();
+    if updated.enabled && !state.settings.enabled {
+        announce_again(&mut next.markers, pending);
+    }
     next.settings = updated;
     save_state(path, &next).map_err(|_| "Unable to save notification settings.")?;
     *state = next;
@@ -148,10 +162,21 @@ fn update_settings(
     path: &Path,
     state: &mut DurableState,
     input: Value,
+    pending: &BTreeSet<String>,
 ) -> Result<SetRequest, &'static str> {
     let request = parse_set_request(input)?;
-    apply_settings(path, state, &request)?;
+    apply_settings(path, state, &request, pending)?;
     Ok(request)
+}
+
+/// Enabling notifications makes the decisions pending now announceable again. Their announcement is
+/// one count (`notify_new`), so enabling never replays an alert for each decision.
+fn announce_again(markers: &mut BTreeMap<String, Marker>, pending: &BTreeSet<String>) {
+    for id in pending {
+        if let Some(marker) = markers.get_mut(id).filter(|marker| !marker.acknowledged) {
+            marker.new_notification_attempted = false;
+        }
+    }
 }
 
 /// A local action on the current notice. It changes only this app's reminder state; the decisions
@@ -301,27 +326,23 @@ impl Service {
     /// Saves the settings. A rejected or unsaved change is an `Err` with a reason the person can act on, so the
     /// caller's button can say why (DPES-1170); the snapshot's `error` stays for background faults.
     pub fn set(&self, input: Value) -> Result<Status, String> {
+        let pending = self
+            .0
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending_ids
+            .clone();
         let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
-        let request = update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?;
+        let request =
+            update_settings(&self.0.path, &mut durable, input, &pending).map_err(str::to_owned)?;
         drop(durable);
-        let mut failed = None;
         if request.request_permission {
-            match self.0.app.notification().request_permission() {
-                Ok(state) => {
-                    self.0
-                        .runtime
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .permission = permission(state);
-                }
-                // The settings are saved; only the OS prompt failed. Publish them, then report the failure.
-                Err(_) => failed = Some("Unable to request OS notification permission.".to_owned()),
-            }
+            request_os_permission(&self.0);
         }
         refresh_permission(&self.0);
         let snapshot = status(&self.0);
-        let snapshot = publish(&self.0, &snapshot);
-        failed.map_or(Ok(snapshot), Err)
+        Ok(publish(&self.0, &snapshot))
     }
 }
 
@@ -530,26 +551,95 @@ fn set_error(inner: &Inner, message: Option<&str>) {
         .error = message.map(str::to_owned);
 }
 
-fn permission(state: PermissionState) -> Permission {
-    match state {
-        PermissionState::Granted => Permission::Granted,
-        PermissionState::Denied => Permission::Denied,
-        PermissionState::Prompt | PermissionState::PromptWithRationale => Permission::Prompt,
+/// The notification permission the OS holds for this app, or `None` when the OS does not answer in time.
+#[cfg(target_os = "macos")]
+fn os_permission() -> Option<Permission> {
+    if !bundled_app() {
+        // An unbundled binary has no notification identity to ask about, so nothing is claimed.
+        return Some(Permission::Unknown);
+    }
+    const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+    let (sender, receiver) = mpsc::channel();
+    let handler = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: the notification center passes a settings object that is valid for this call.
+        let authorization = unsafe { settings.as_ref() }.authorizationStatus();
+        let _ = sender.send(authorization.0);
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&handler);
+    permission_from_authorization(receiver.recv_timeout(QUERY_TIMEOUT).ok()?)
+}
+
+/// Windows and Linux do not report an app's notification permission, so none is claimed.
+#[cfg(not(target_os = "macos"))]
+fn os_permission() -> Option<Permission> {
+    Some(Permission::Unknown)
+}
+
+/// Maps `UNAuthorizationStatus`: 0 not determined, 1 denied, 2 authorized, 3 provisional, 4 ephemeral.
+#[cfg(any(target_os = "macos", test))]
+fn permission_from_authorization(authorization: isize) -> Option<Permission> {
+    match authorization {
+        0 => Some(Permission::Prompt),
+        1 => Some(Permission::Denied),
+        2..=4 => Some(Permission::Granted),
+        _ => None,
     }
 }
 
+/// UserNotifications needs an app bundle with an identifier; an unbundled binary would raise an exception.
+#[cfg(target_os = "macos")]
+fn bundled_app() -> bool {
+    NSBundle::mainBundle().bundleIdentifier().is_some()
+}
+
+/// Asks macOS for notification permission. Only the Enable or Retry button calls this, so the system
+/// prompt never appears on its own; the answer is published when it arrives.
+#[cfg(target_os = "macos")]
+fn request_os_permission(inner: &Arc<Inner>) {
+    if !bundled_app() {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+        if error.is_null() {
+            let state = if granted.as_bool() {
+                Permission::Granted
+            } else {
+                Permission::Denied
+            };
+            inner
+                .runtime
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .permission = state;
+        } else {
+            set_error(
+                &inner,
+                Some("Unable to request OS notification permission."),
+            );
+        }
+        publish(&inner, &status(&inner));
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &handler);
+}
+
+/// Windows and Linux have no desktop notification permission prompt, so there is nothing to request.
+#[cfg(not(target_os = "macos"))]
+fn request_os_permission(_inner: &Arc<Inner>) {}
+
 fn refresh_permission(inner: &Inner) {
-    let (state, error) = match inner.app.notification().permission_state() {
-        Ok(state) => (permission(state), None),
-        Err(_) => (
-            Permission::Unavailable,
-            Some("OS notifications are unavailable."),
-        ),
+    let (state, error) = match os_permission() {
+        Some(state) => (state, None),
+        None => (Permission::Unavailable, Some(OS_UNAVAILABLE)),
     };
     let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
     runtime.permission = state;
-    if let Some(error) = error {
-        runtime.error = Some(error.into());
+    match error {
+        Some(error) => runtime.error = Some(error.into()),
+        None if runtime.error.as_deref() == Some(OS_UNAVAILABLE) => runtime.error = None,
+        None => {}
     }
 }
 
@@ -831,6 +921,7 @@ fn run(inner: Arc<Inner>) {
             }
             if now >= reminder_deadline && initial {
                 refresh_permission(&inner);
+                publish(&inner, &status(&inner));
                 send_due_reminder(&inner);
                 reminder_deadline = now + Duration::from_secs(30);
             }
@@ -1362,7 +1453,7 @@ fn reminders_due(
 }
 
 fn notification_allowed(enabled: bool, permission: Permission) -> bool {
-    enabled && permission == Permission::Granted
+    enabled && matches!(permission, Permission::Granted | Permission::Unknown)
 }
 fn delivery_allowed(known: bool, enabled: bool, permission: Permission) -> bool {
     known && notification_allowed(enabled, permission)
@@ -1380,7 +1471,16 @@ fn send_due_reminder(inner: &Inner) {
             runtime.held_ids.as_ref(),
             now,
             interval,
-        );
+        )
+        .into_iter()
+        // Announced first (see `notify_new`), so an enable notice is never doubled by a reminder.
+        .filter(|id| {
+            durable
+                .markers
+                .get(id)
+                .is_some_and(|marker| marker.new_notification_attempted)
+        })
+        .collect::<Vec<_>>();
         (
             durable.settings.enabled,
             interval,
@@ -1431,7 +1531,7 @@ fn notification_body(count: usize) -> String {
 
 fn notify_new(inner: &Inner) {
     let now = unix_now();
-    let (enabled, permission, known, eligible) = {
+    let (enabled, permission, known, eligible, interval) = {
         let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
         let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         let eligible = runtime
@@ -1445,18 +1545,23 @@ fn notify_new(inner: &Inner) {
             runtime.permission,
             runtime.pending_count.is_some(),
             eligible,
+            durable.settings.reminder_interval_minutes,
         )
     };
-    if !known || eligible.is_empty() {
+    // A decision that cannot be delivered now stays unannounced, so enabling notifications or
+    // granting permission announces it once.
+    if eligible.is_empty() || !delivery_allowed(known, enabled, permission) {
         return;
     }
-    let should_send = delivery_allowed(known, enabled, permission);
     let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
     for id in &eligible {
         if let Some(marker) = durable.markers.get_mut(id) {
             marker.new_notification_attempted = true;
-            if should_send {
-                marker.last_notified_at = Some(now);
+            marker.last_notified_at = Some(now);
+            // A decision already due for a reminder is reminded by this notice, so its next
+            // reminder comes a full interval later.
+            if reminder_due(marker, now, interval) {
+                marker.last_reminded_at = Some(now);
             }
         }
     }
@@ -1467,15 +1572,14 @@ fn notify_new(inner: &Inner) {
         publish(inner, &status(inner));
         return;
     }
-    let delivered = !should_send
-        || inner
-            .app
-            .notification()
-            .builder()
-            .title("Decision needed")
-            .body(notification_body(eligible.len()))
-            .show()
-            .is_ok();
+    let delivered = inner
+        .app
+        .notification()
+        .builder()
+        .title("Decision needed")
+        .body(notification_body(eligible.len()))
+        .show()
+        .is_ok();
     set_error(
         inner,
         (!delivered).then_some("Unable to deliver OS notification."),
@@ -1542,6 +1646,7 @@ mod tests {
                 "reminder_interval_minutes": 4,
                 "request_permission": false
             }),
+            &BTreeSet::new(),
         );
 
         assert!(result.is_err());
@@ -1550,8 +1655,9 @@ mod tests {
     }
 
     #[test]
-    fn delivery_requires_known_state_enabled_setting_and_granted_permission() {
+    fn delivery_requires_known_state_enabled_setting_and_a_granted_or_unreported_permission() {
         assert!(delivery_allowed(true, true, Permission::Granted));
+        assert!(delivery_allowed(true, true, Permission::Unknown));
         assert!(!delivery_allowed(false, true, Permission::Granted));
         assert!(!delivery_allowed(true, false, Permission::Granted));
         for permission in [
@@ -2058,5 +2164,60 @@ mod tests {
         assert_ne!(pending.rgba(), clear.rgba());
         assert_ne!(unknown.rgba(), clear.rgba());
         assert_ne!(pending.rgba(), unknown.rgba());
+    }
+
+    #[test]
+    fn permission_from_authorization_maps_every_system_state() {
+        assert_eq!(permission_from_authorization(0), Some(Permission::Prompt));
+        assert_eq!(permission_from_authorization(1), Some(Permission::Denied));
+        for authorized in [2, 3, 4] {
+            assert_eq!(
+                permission_from_authorization(authorized),
+                Some(Permission::Granted)
+            );
+        }
+        assert_eq!(permission_from_authorization(5), None);
+        assert_eq!(permission_from_authorization(-1), None);
+    }
+
+    #[test]
+    fn enabling_notifications_announces_pending_decisions_once_and_never_answered_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut state = DurableState::default();
+        let announced = Marker {
+            new_notification_attempted: true,
+            ..marker()
+        };
+        let answered = Marker {
+            acknowledged: true,
+            ..announced.clone()
+        };
+        state.markers.insert("pending".into(), announced);
+        state.markers.insert("answered".into(), answered);
+        let pending = BTreeSet::from(["pending".to_owned(), "answered".to_owned()]);
+
+        let enable = serde_json::json!({
+            "enabled": true,
+            "reminder_interval_minutes": 240,
+            "request_permission": true
+        });
+        update_settings(&path, &mut state, enable, &pending).unwrap();
+        assert!(should_notify_new(&state.markers["pending"]));
+        assert!(!should_notify_new(&state.markers["answered"]));
+
+        // Already enabled: a new interval is not a new enablement, so nothing is announced again.
+        state
+            .markers
+            .get_mut("pending")
+            .unwrap()
+            .new_notification_attempted = true;
+        let interval = serde_json::json!({
+            "enabled": true,
+            "reminder_interval_minutes": 120,
+            "request_permission": false
+        });
+        update_settings(&path, &mut state, interval, &pending).unwrap();
+        assert!(!should_notify_new(&state.markers["pending"]));
     }
 }

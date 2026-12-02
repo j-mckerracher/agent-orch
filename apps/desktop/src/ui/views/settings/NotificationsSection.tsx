@@ -43,7 +43,7 @@ function draftOf(choice: IntervalChoice, custom: string): number | null | undefi
 
 /** What a finished Enable says. The host answers with the permission it actually got. */
 function enableOutcome(next: DecisionNotificationSnapshot): Outcome {
-  if (next.enabled && next.permission === "granted") return { kind: "saved", text: "Notifications enabled." };
+  if (next.enabled && (next.permission === "granted" || next.permission === "unknown")) return { kind: "saved", text: "Notifications enabled." };
   if (next.permission === "denied") return { kind: "failed", text: BLOCKED_TEXT };
   if (next.permission === "unavailable") return { kind: "failed", text: "Notifications are not available on this computer." };
   return { kind: "failed", text: "The system has not allowed notifications yet. Answer its prompt, then try again." };
@@ -189,6 +189,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
 
   const unavailable = snapshot?.permission === "unavailable";
   const retryPermission = snapshot?.permission === "denied";
+  const permitted = snapshot?.permission === "granted" || snapshot?.permission === "unknown";
 
   return (
     <section className="settings-section settings-notifications" aria-label="Decision notifications">
@@ -203,7 +204,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       {snapshot && (
         <>
           <p role="status">
-            Notifications: {unavailable ? "unavailable" : snapshot.enabled ? "enabled" : "disabled"} · Permission: {snapshot.permission} · Decisions needing attention: {snapshot.pending_count ?? "unknown"}
+            Notifications: {unavailable ? "unavailable" : snapshot.enabled ? "enabled" : "disabled"} · Permission: {snapshot.permission === "unknown" ? "not reported by this computer" : snapshot.permission} · Decisions needing attention: {snapshot.pending_count ?? "unknown"}
           </p>
           {liveUpdatesUnavailable && <p>Live status updates are unavailable; reopen Settings to refresh.</p>}
           {snapshot.error &&<p role={unavailable ? undefined : "alert"}>{snapshot.error}</p>}
@@ -259,7 +260,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
               <Button onClick={saveInterval} pending={interval.pending} disabled={locked(interval)}>
                 Save reminder interval
               </Button>
-              {!snapshot.enabled || snapshot.permission !== "granted" ? (
+              {!snapshot.enabled || !permitted ? (
                 <Button onClick={() => toggle(true)} pending={permission.pending} disabled={locked(permission)}>
                   {retryPermission ? "Retry permission" : "Enable notifications"}
                 </Button>

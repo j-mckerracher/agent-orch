@@ -460,4 +460,24 @@ describe("native decision notification client", () => {
       Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
     }
   });
+
+  it("does not claim a permission the system does not report", async () => {
+    const fake = clientFor(snapshot({ enabled: true, permission: "unknown", pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    expect(await screen.findByText(/Permission: not reported by this computer/)).toHaveTextContent("Decisions needing attention: 1");
+    expect(screen.queryByText(/Permission: granted/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Disable notifications" })).toBeEnabled();
+  });
+
+  it("reports enabled, not granted, when the system does not report permission", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ permission: "unknown" }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+    expect(screen.queryByText(/Permission: granted/)).not.toBeInTheDocument();
+  });
 });

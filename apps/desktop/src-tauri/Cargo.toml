@@ -47,6 +47,8 @@ tauri-plugin-single-instance = "=2.5.5"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# block2: the completion-handler block type that objc2-user-notifications takes (DPES-856).
+block2 = "=0.6.2"
 # Effective-permission write check and atomic Contents swap when the bundle is
 # writable inside a read-only parent directory (e.g. `/Applications`).
 flate2 = "=1.1.11"
@@ -54,7 +56,9 @@ flate2 = "=1.1.11"
 libc = "=0.2.191"
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", features = ["NSApplication", "NSDockTile", "NSResponder"] }
-objc2-foundation = { version = "=0.3.2", features = ["NSString"] }
+objc2-foundation = { version = "=0.3.2", features = ["NSBundle", "NSError", "NSString"] }
+# macOS notification authorization: the permission the system holds for this app (DPES-856).
+objc2-user-notifications = { version = "=0.3.2", features = ["UNNotificationSettings", "UNUserNotificationCenter", "block2"] }
 tar = "=0.4.46"
 tempfile = "=3.27.0"
 

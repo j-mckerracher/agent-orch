@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { insideTauri } from "./tauriConnector";
 
-export type NotificationPermission = "granted" | "denied" | "prompt" | "unavailable";
+/** `unknown`: the system does not report this app's notification permission here, so none is claimed. */
+export type NotificationPermission = "granted" | "denied" | "prompt" | "unavailable" | "unknown";
 
 export interface DecisionNotificationSnapshot {
   enabled: boolean;
@@ -81,7 +82,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     !("reminder_interval_minutes" in value) ||
     !validInterval(value.reminder_interval_minutes) ||
     !("permission" in value) ||
-    !["granted", "denied", "prompt", "unavailable"].includes(String(value.permission)) ||
+    !["granted", "denied", "prompt", "unavailable", "unknown"].includes(String(value.permission)) ||
     !("pending_count" in value) ||
     !(value.pending_count === null || (typeof value.pending_count === "number" && Number.isInteger(value.pending_count) && value.pending_count >= 0)) ||
     !("error" in value) ||
@@ -90,7 +91,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     throw new Error("Native notifications returned invalid status.");
   }
   const permission = value.permission;
-  if (permission !== "granted" && permission !== "denied" && permission !== "prompt" && permission !== "unavailable") {
+  if (permission !== "granted" && permission !== "denied" && permission !== "prompt" && permission !== "unavailable" && permission !== "unknown") {
     throw new Error("Native notifications returned invalid status.");
   }
   return {
