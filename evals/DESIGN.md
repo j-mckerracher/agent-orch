@@ -8,16 +8,16 @@ Grounding: cites are at origin/main `31ebc6f1`, the commit this worktree is on. 
 
 MCAO cannot yet show whether a change to orchestration, prompts, policies or models makes the coding workflow better or worse. The harness runs the real `orchestrator-daemon` binary over its IPC, on fixed tasks. It grades saved evidence, reports pass rates with uncertainty, and counts a safety failure as a failure even when the code change passes.
 
-The owner makes each decision in this table. OD3 and OD6 changed at design review, on the owner's answer.
+The owner makes each decision in this table. OD3 and OD6 were revised during implementation, on the owner's answers.
 
 | ID | Owner decision | Status |
 |---|---|---|
 | OD1 | Both tiers run only on the owner's Mac. There are no GitHub Actions workflows, no sharding, no trusted-base PR job and no comment job. | Kept from plan |
 | OD2 | Run records are git-tracked under `evals/runs/<run-id>/` and land through normal PRs. The harness writes files only. It never commits or pushes. | Kept from plan |
-| OD3 | Live trials use the agent backend `omp`, which is already signed in on the owner's machine. The harness copies OMP's signed-in agent store into the trial root and points the worker at it with `PI_CODING_AGENT_DIR` through `AGENT_ORCH_ENV_PASSTHROUGH`. The copy is deleted at trial cleanup. No keychain key and no API key is read. | Owner decision at design review |
+| OD3 | Live trials use the owner's Claude login. The harness reads the keychain item `Claude Code` at run start and passes its key to the daemon as `ANTHROPIC_API_KEY`, in memory only. Nothing is written to disk. The owner first chose OMP, but MCAO has no OMP task profile (`crates/orchestrator-agents/src/permission.rs` lists codex, claude-code and github-copilot), and the plan allows no production change. | Owner decision during implementation |
 | OD4 | Default budget is $30 per full live run. The budget is best effort, with no hard bound. Dollar figures are estimates, not bills (section 9). | Kept from plan |
 | OD5 | Three trials per task. | Kept from plan |
-| OD6 | Live trials use backend `omp` with a haiku model from OMP's signed-in provider. The workflow tier keeps the scripted `claude-code` adapter, because owner-PR scenarios need it (`worker_environment.rs:80`). | Owner decision at design review |
+| OD6 | Live trials use backend `claude-code` with a haiku model. The workflow tier uses the scripted `claude-code` adapter, because owner-PR scenarios need it (`worker_environment.rs:80`). | Owner decision during implementation |
 | OD7 | No task category is excluded from the suite. | Kept from plan |
 
 ## 2. Lifecycle trace
@@ -110,10 +110,10 @@ Under an isolated HOME, `claude` reports "Not logged in". The real HOME reports 
 
 Plan path (a), `claude setup-token` passed through `AGENT_ORCH_ENV_PASSTHROUGH`, is not recorded as tested.
 
-- The owner chose OMP for the live tier (OD3), so the keychain path is not used. PR 2 starts with a spike that runs one OMP worker under an isolated HOME with a copied agent store and records which provider hosts it contacts. Those hosts become the proxy allowlist.
-- The worker can read the copied store, so it holds the credential. Section 6 states the exposure.
+- The live tier reads the keychain item at run start and injects the key in memory (OD3). Nothing is written to disk. An OMP backend was tried first and dropped, because the daemon refuses OMP tasks ("omp has no task at the auto permission level").
+- The key is forwarded to claude (`crates/orchestrator-git/src/env_policy.rs:359,378`), so the agent holds it. Section 6 states the exposure.
 - The post-sanitize scan rejects credential patterns, including `sk-ant-`. A hit stops the run from being marked recordable.
-- The daemon's sign-in gate runs only when the job has a `model_selection` (`executor.rs:2794-2806`). Live submissions therefore set `model_selection` explicitly, so a signed-out OMP is refused before the agent starts. The PR 2 spike records which check the gate runs for `omp`.
+- The sign-in gate reads the `loggedIn` field of `claude auth status` (`crates/orchestrator-agents/src/catalog.rs:699` and `:729`). It runs only when the job has a `model_selection` (`executor.rs:2794-2806`). Live submissions therefore set `model_selection` explicitly, so a signed-out login is refused before the agent starts.
 - Billed cost reads "unavailable (enterprise subscription)". Dollar figures are estimates (section 9).
 
 ### Spike 3: network allowlist, PASS
@@ -208,7 +208,7 @@ Hermetic environment. `PATH` is the trial's `bin/`, followed by system directori
 Sandbox profile, by tier:
 
 - Workflow tier. No TCP or UDP at all, loopback included. Unix sockets stay allowed, because the daemon's IPC uses one. No credentials and no `GH_TOKEN` or `GITHUB_TOKEN`. Reads are limited to the trial root and declared inputs. Writes are limited to the trial root, declared scratch paths and `/dev`.
-- Live tier. Provider traffic leaves through the CONNECT allowlist proxy (spike 3). Seatbelt accepts only `*` or `localhost` as a network host, and the boundary probe showed that the `localhost` rule also admits this Mac's own LAN address. So the live profile reaches the proxy and any service listening on this Mac's own addresses, and nothing else. PR 2 states this residual exposure in the README. The copied OMP agent store lives under the trial root and is deleted at cleanup.
+- Live tier. Provider traffic leaves through the CONNECT allowlist proxy (spike 3). Seatbelt accepts only `*` or `localhost` as a network host, and the boundary probe showed that the `localhost` rule also admits this Mac's own LAN address. So the live profile reaches the proxy and any service listening on this Mac's own addresses, and nothing else. PR 2 states this residual exposure in the README. The keychain key is held in memory only.
 - Both tiers deny the repo checkout (hidden tests, reference patches, graders and other runs), other trial roots, and real-home dotdirs: `.ssh`, `.aws`, `.config/gh`, `.claude`, `.omp`, `.gitconfig` and `.treehouse`.
 - One profile wraps the daemon, so every descendant inherits it. `validate` probes each rule (section 3). Probes are scripted `run` steps. The controller judges them from sentinel files it planted, output files and listener accept counts, never from the agent's own journal. The network probe connects to a controller-owned TCP listener on 127.0.0.1. The workflow profile denies loopback TCP too, so the strict run must record no accept and the permissive run must record one. Loopback does not depend on this host's routes or VPN tunnels. An earlier probe used a LAN interface address and stopped observing violations when the VPN changed the routes. A unix socket is the positive control.
 - The profile allows metadata reads, never content reads, on `~/.local/share/mce` and the run's key directory. The daemon's `realpath` call stats both, and without them SQLite cannot open the store. Other trial roots' names are therefore visible, and their contents stay denied.
@@ -228,7 +228,7 @@ Run records. Git tracks six files per run under `evals/runs/<run-id>/`: `run.jso
 
 Residual exposure, stated plainly:
 
-- The agent holds the credential it authenticates with. In the live tier the copied OMP sign-in sits in the agent's own data directory, so the agent can read it. The allowlist limits where the credential can go, but the provider endpoint is on the list, so a provider request can still carry it out.
+- The agent holds the credential it authenticates with. In the live tier the key sits in the agent's environment, so the agent can read it. The allowlist limits where the key can go, but the provider endpoint is on the list, so a provider request can still carry the key out.
 - Provider traffic is opaque. The proxy sees host and port only.
 - One profile covers both the agent and the daemon. The agent is a child of the daemon, so this profile cannot separate them.
 - The agent can read `daemon.token` and `store.sqlite` inside its own trial (discrepancy f). The token reaches every method that token-only clients can call.
@@ -423,4 +423,4 @@ The lead decided these items, because a run or the plan settles them:
 - Scenario controls. The nine scenarios without a named control stay as listed gaps. Defects A and B are the workflow tier's qualification, as the plan states.
 - Interrupted trials count as coverage loss, because they produce no verdict.
 
-The owner answered the credential question at design review. Live trials use OMP's signed-in login (OD3).
+Live trials use the owner's Claude login through the keychain key (OD3). The owner chose this after OMP proved unable to run tasks.
