@@ -275,6 +275,9 @@ struct Inner {
     /// Bumped whenever a fresh snapshot is wanted. A snapshot decides an enable notice only when it was
     /// requested after the latest bump.
     refresh_generation: AtomicU64,
+    /// Bumped on each enable transition, under the state lock. A send clears the obligation it was made for
+    /// only while no newer enable has been made.
+    enable_epoch: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -307,6 +310,7 @@ impl Service {
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
             refresh_generation: AtomicU64::new(0),
+            enable_epoch: AtomicU64::new(0),
         })))
     }
 
@@ -344,11 +348,17 @@ impl Service {
     pub async fn set(&self, input: Value) -> Result<Status, String> {
         let request = {
             let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
-            update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?
+            let was_owed = durable.enable_notice_owed;
+            let applied =
+                update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?;
+            if durable.enable_notice_owed && !was_owed {
+                // An enable transition, recorded under the state lock. A snapshot or send that began before it
+                // predates it, so it decides or settles nothing for the new obligation.
+                self.0.enable_epoch.fetch_add(1, Ordering::AcqRel);
+                self.0.refresh_generation.fetch_add(1, Ordering::AcqRel);
+            }
+            applied
         };
-        if request.enabled {
-            self.0.refresh_generation.fetch_add(1, Ordering::AcqRel);
-        }
         let requested = if request.request_permission {
             request_os_permission(&self.0).await
         } else {
@@ -1033,12 +1043,9 @@ fn run(inner: Arc<Inner>) {
                             refresh_known_count(&inner);
                             initial = true;
                             baseline_done = true;
-                            // A snapshot requested before the latest refresh may predate an enable, so it must
-                            // not decide the owed notice. The snapshot requested after that refresh does.
-                            let current = inner.refresh_generation.load(Ordering::Acquire);
-                            if outstanding_generation == current {
-                                notify_new(&inner);
-                            }
+                            // Decided under the state lock, which an enable also takes, so a snapshot that
+                            // predates the latest refresh or enable decides nothing.
+                            notify_new(&inner, outstanding_generation);
                             pending_ack.clear();
                             snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
                             publish(&inner, &status(&inner));
@@ -1628,10 +1635,18 @@ fn notice_decisions(
         .collect()
 }
 
-/// Marks the decisions a notice has announced, and clears the owed enable notice it delivers.
-fn mark_announced(durable: &mut DurableState, decisions: &[String], now: u64) {
+/// Records that a notice announced these decisions. `owed_delivered` says the notice settled the enable
+/// obligation it was made for, which is cleared only if no newer enable has been made since.
+fn record_announced(
+    durable: &mut DurableState,
+    decisions: &[String],
+    now: u64,
+    owed_delivered: bool,
+) {
     let interval = durable.settings.reminder_interval_minutes;
-    durable.enable_notice_owed = false;
+    if owed_delivered {
+        durable.enable_notice_owed = false;
+    }
     for id in decisions {
         if let Some(marker) = durable.markers.get_mut(id) {
             marker.new_notification_attempted = true;
@@ -1645,17 +1660,23 @@ fn mark_announced(durable: &mut DurableState, decisions: &[String], now: u64) {
     }
 }
 
-fn notify_new(inner: &Inner) {
+fn notify_new(inner: &Inner, generation: u64) {
     let now = unix_now();
-    let decisions = {
+    let (decisions, epoch) = {
         let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
         let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        notice_decisions(
+        // Checked under the state lock, which an enable also takes, so a snapshot that predates an enable
+        // cannot send a partial count.
+        if inner.refresh_generation.load(Ordering::Acquire) != generation {
+            return;
+        }
+        let decisions = notice_decisions(
             &durable,
             &runtime.pending_ids,
             runtime.pending_count.is_some(),
             runtime.permission,
-        )
+        );
+        (decisions, inner.enable_epoch.load(Ordering::Acquire))
     };
     if decisions.is_empty() {
         return;
@@ -1675,7 +1696,9 @@ fn notify_new(inner: &Inner) {
         return;
     }
     let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-    mark_announced(&mut durable, &decisions, now);
+    // Clears the obligation only if no enable has been made while this send was in flight.
+    let owed_delivered = inner.enable_epoch.load(Ordering::Acquire) == epoch;
+    record_announced(&mut durable, &decisions, now, owed_delivered);
     let saved = save_state(&inner.path, &durable).is_ok();
     drop(durable);
     set_error(
@@ -2314,7 +2337,7 @@ mod tests {
 
         let decisions = notice_decisions(&state, &pending, true, Permission::Granted);
         assert_eq!(decisions, ["announced".to_owned(), "unseen".to_owned()]);
-        mark_announced(&mut state, &decisions, 1_000);
+        record_announced(&mut state, &decisions, 1_000, true);
         assert!(!state.enable_notice_owed);
         assert_eq!(state.markers["unseen"].last_notified_at, Some(1_000));
         assert!(notice_decisions(&state, &pending, true, Permission::Granted).is_empty());
@@ -2370,7 +2393,7 @@ mod tests {
 
         // The enable notice counts both decisions and restarts their intervals, so nothing is due right after it.
         let counted = notice_decisions(&durable, &pending, true, Permission::Granted);
-        mark_announced(&mut durable, &counted, overdue);
+        record_announced(&mut durable, &counted, overdue, true);
         assert!(due_reminders(&durable, &pending, Some(&held), overdue).is_empty());
         assert_eq!(
             due_reminders(&durable, &pending, Some(&held), overdue + FOUR_HOURS),
@@ -2393,7 +2416,7 @@ mod tests {
             owed
         );
         // The send succeeded on a later attempt, and only then is the notice settled.
-        mark_announced(&mut durable, &owed, 1_000);
+        record_announced(&mut durable, &owed, 1_000, true);
         assert!(!durable.enable_notice_owed);
         assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
     }
@@ -2406,5 +2429,20 @@ mod tests {
         assert!(apply_permission(&mut runtime, answer, Permission::Granted));
         assert!(!apply_permission(&mut runtime, read, Permission::Prompt));
         assert_eq!(runtime.permission, Permission::Granted);
+    }
+
+    #[test]
+    fn a_send_made_for_an_earlier_enable_does_not_settle_a_newer_one() {
+        let pending = BTreeSet::from(["decision".to_owned()]);
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("decision".into(), marker());
+        let sent = notice_decisions(&durable, &pending, true, Permission::Granted);
+        // A newer enable was made while the send was in flight, so it owes its own notice. The
+        // obligation this send was made for is not cleared.
+        record_announced(&mut durable, &sent, 1_000, false);
+        assert!(durable.enable_notice_owed);
+        assert_eq!(durable.markers["decision"].last_notified_at, Some(1_000));
     }
 }
