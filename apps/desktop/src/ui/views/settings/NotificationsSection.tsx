@@ -151,11 +151,28 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     if (snapshot.reminder_interval_minutes !== null) setCustomInterval(String(snapshot.reminder_interval_minutes));
   }, [snapshot]);
 
+  /** Shows the host's state, unless an answer or a read has landed or begun since `seen`. */
+  async function readBack(seen: number, operationLifecycle: number) {
+    const current = await client.get().catch(() => null);
+    if (current && lifecycle.current === operationLifecycle && revision.current === seen) {
+      revision.current += 1;
+      setSnapshot(current);
+      setLoadError(null);
+    }
+  }
+
   /** Sends one command and keeps its snapshot unless a newer one arrived or the section was reset meanwhile. */
   async function send(command: () => Promise<DecisionNotificationSnapshot>) {
     const requestRevision = ++revision.current;
     const operationLifecycle = lifecycle.current;
-    const next = await command();
+    let next: DecisionNotificationSnapshot;
+    try {
+      next = await command();
+    } catch (error) {
+      // A failed command can still have saved its change, as an Enable does before its OS prompt fails.
+      if (lifecycle.current === operationLifecycle) await readBack(revision.current, operationLifecycle);
+      throw error;
+    }
     if (lifecycle.current === operationLifecycle && revision.current === requestRevision) {
       // Reads that began before this answer must not replace it.
       revision.current += 1;
@@ -164,13 +181,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     } else if (lifecycle.current === operationLifecycle) {
       // A newer answer has come since, so this one is not shown. The host's state is read instead, so a change this
       // answer carried is not lost when live updates are unavailable. Nothing newer may have arrived meanwhile.
-      const seen = revision.current;
-      const current = await client.get().catch(() => null);
-      if (current && lifecycle.current === operationLifecycle && revision.current === seen) {
-        revision.current += 1;
-        setSnapshot(current);
-        setLoadError(null);
-      }
+      await readBack(revision.current, operationLifecycle);
     }
     return next;
   }
