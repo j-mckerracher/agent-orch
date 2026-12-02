@@ -89,6 +89,49 @@ describe("notifications settings section", () => {
     await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, reminder_interval_minutes: 240, request_permission: false }]));
   });
 
+  it("marks only the toggle that is running as busy", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "denied", pending_count: 1 }));
+    let answer: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Disable notifications" }));
+    expect(await screen.findByText("Disabling…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Disable notifications" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Retry permission" })).toBeDisabled();
+
+    await act(async () => answer?.(snapshot({ enabled: false, permission: "denied", pending_count: 1 })));
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
+  });
+
+  it("keeps the Enable button mounted while its request is pending, even after a live granted update", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    let answer: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+
+    act(() => fake.emit(snapshot({ enabled: true, permission: "granted", pending_count: 1 })));
+    expect(screen.getByRole("button", { name: "Enable notifications" })).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => answer?.(snapshot({ enabled: true, permission: "granted", pending_count: 1 })));
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));

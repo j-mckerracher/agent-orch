@@ -55,6 +55,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const [attempt, setAttempt] = useState(0);
   const [tried, setTried] = useState(false);
   const [reminder, setReminder] = useState<"acknowledge" | "defer">("acknowledge");
+  const [switching, setSwitching] = useState<"enable" | "disable">("enable");
   const [liveUpdatesUnavailable, setLiveUpdatesUnavailable] = useState(false);
   const interval = useAction();
   const permission = useAction();
@@ -168,6 +169,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   function toggle(enable: boolean) {
     if (!snapshot || busy) return;
     const minutes = snapshot.reminder_interval_minutes;
+    setSwitching(enable ? "enable" : "disable");
     void permission.run(enable ? "Enabling…" : "Disabling…", async () => {
       const next = await send(() => client.set({ enabled: enable, reminder_interval_minutes: minutes, request_permission: enable }));
       return enable ? enableOutcome(next) : { kind: "saved", text: "Notifications disabled. Your reminder interval is kept." };
@@ -192,12 +194,20 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const permitted = snapshot?.permission === "granted" || snapshot?.permission === "unknown";
 
   const enableButton = (
-    <Button onClick={() => toggle(true)} pending={permission.pending} disabled={locked(permission)}>
+    <Button
+      onClick={() => toggle(true)}
+      pending={permission.pending && switching === "enable"}
+      disabled={locked(permission, switching === "enable")}
+    >
       {retryPermission ? "Retry permission" : "Enable notifications"}
     </Button>
   );
   const disableButton = (
-    <Button onClick={() => toggle(false)} pending={permission.pending} disabled={locked(permission)}>
+    <Button
+      onClick={() => toggle(false)}
+      pending={permission.pending && switching === "disable"}
+      disabled={locked(permission, switching === "disable")}
+    >
       Disable notifications
     </Button>
   );
@@ -271,11 +281,13 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
               <Button onClick={saveInterval} pending={interval.pending} disabled={locked(interval)}>
                 Save reminder interval
               </Button>
-              {(!snapshot.enabled || !permitted) && enableButton}
-              {snapshot.enabled && disableButton}
+              {(!snapshot.enabled || !permitted || (permission.pending && switching === "enable")) && enableButton}
+              {(snapshot.enabled || (permission.pending && switching === "disable")) && disableButton}
             </div>
           )}
-          {unavailable && snapshot.enabled && <div className="settings-notification-controls">{disableButton}</div>}
+          {unavailable && (snapshot.enabled || (permission.pending && switching === "disable")) && (
+            <div className="settings-notification-controls">{disableButton}</div>
+          )}
           {!unavailable && (
             <p className="settings-hint">{invalid || draft !== saved ? `Not saved yet. Saved: ${describe(saved)}.` : `Saved: ${describe(saved)}.`}</p>
           )}
