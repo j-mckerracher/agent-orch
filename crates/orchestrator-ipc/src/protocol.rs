@@ -5,13 +5,9 @@ use thiserror::Error;
 
 pub(crate) const VERSION: u16 = 1;
 pub(crate) const HEADER_LEN: usize = 6;
-/// Largest request body. Version 1 read requests at this size, and a client refuses to send more,
-/// so an older daemon never receives a frame it would close the connection over.
-pub(crate) const MAX_REQUEST_BODY: usize = 1024 * 1024;
 // shortcut: `tasks.list` sends every full task record (~6 KB each at 184 tasks), so this holds
 // about 2,500 tasks; page or slim the list before a store gets near that.
-/// Largest response or event body. A larger result is refused as `result_too_large`.
-pub(crate) const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum FrameError {
@@ -240,19 +236,10 @@ pub(crate) struct Welcome {
 pub(crate) fn read<T: for<'de> Deserialize<'de>>(stream: &mut impl Read) -> Result<T, FrameError> {
     let mut header = [0u8; HEADER_LEN];
     read_part(stream, &mut header, "header")?;
-    read_body(stream, &header, MAX_RESPONSE_BODY)
+    read_body(stream, &header)
 }
 
-/// Reads a client-to-daemon frame, refusing an oversized body before it is allocated.
-pub(crate) fn read_request<T: for<'de> Deserialize<'de>>(
-    stream: &mut impl Read,
-) -> Result<T, FrameError> {
-    let mut header = [0u8; HEADER_LEN];
-    read_part(stream, &mut header, "header")?;
-    read_body(stream, &header, MAX_REQUEST_BODY)
-}
-
-pub(crate) fn read_request_optional<T: for<'de> Deserialize<'de>>(
+pub(crate) fn read_optional<T: for<'de> Deserialize<'de>>(
     stream: &mut impl Read,
 ) -> Result<Option<T>, FrameError> {
     let mut first = [0u8; 1];
@@ -275,13 +262,12 @@ pub(crate) fn read_request_optional<T: for<'de> Deserialize<'de>>(
     let mut header = [0u8; HEADER_LEN];
     header[0] = first[0];
     read_part(stream, &mut header[1..], "header")?;
-    read_body(stream, &header, MAX_REQUEST_BODY).map(Some)
+    read_body(stream, &header).map(Some)
 }
 
 fn read_body<T: for<'de> Deserialize<'de>>(
     stream: &mut impl Read,
     header: &[u8; HEADER_LEN],
-    maximum: usize,
 ) -> Result<T, FrameError> {
     let version = u16::from_be_bytes([header[0], header[1]]);
     if version != VERSION {
@@ -291,10 +277,10 @@ fn read_body<T: for<'de> Deserialize<'de>>(
         });
     }
     let length = u32::from_be_bytes([header[2], header[3], header[4], header[5]]);
-    if length as usize > maximum {
+    if length as usize > MAX_BODY {
         return Err(FrameError::Oversized {
             declared: length,
-            maximum,
+            maximum: MAX_BODY,
         });
     }
     let mut body = vec![0; length as usize];
@@ -321,31 +307,13 @@ pub(crate) fn write<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<
     Ok(())
 }
 
-/// Writes a client-to-daemon frame. An oversized body fails before any byte is sent.
-pub(crate) fn write_request<T: Serialize>(
-    stream: &mut impl Write,
-    value: &T,
-) -> Result<(), FrameError> {
-    stream.write_all(&encode_request(value)?)?;
-    Ok(())
-}
-
-/// The whole response or event frame as bytes, for a caller that writes it in slices.
+/// The whole frame as bytes, for a caller that writes it in slices.
 pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
-    encode_frame(value, MAX_RESPONSE_BODY)
-}
-
-/// The whole request frame as bytes. An oversized body fails here, before anything is sent.
-pub(crate) fn encode_request<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
-    encode_frame(value, MAX_REQUEST_BODY)
-}
-
-fn encode_frame<T: Serialize>(value: &T, maximum: usize) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(value).map_err(|_| FrameError::MalformedJson)?;
-    if body.len() > maximum {
+    if body.len() > MAX_BODY {
         return Err(FrameError::Oversized {
             declared: body.len().min(u32::MAX as usize) as u32,
-            maximum,
+            maximum: MAX_BODY,
         });
     }
     let mut frame = Vec::with_capacity(HEADER_LEN + body.len());

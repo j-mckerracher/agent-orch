@@ -3,11 +3,9 @@
  *
  * A key is minted per logical request and bound to a fingerprint of its
  * parameters. It is reused only while the previous outcome is unknown
- * (timeout, disconnect, in-progress, internal, protocol) or committed without
- * a readable result, and the parameters are unchanged: a repeat then replays
- * the stored outcome instead of applying the change again. Any other outcome,
- * or a changed form, mints a new key. Task ids derive from the key, so reuse
- * cannot create a duplicate task.
+ * (timeout, disconnect, in-progress, internal, protocol) and the parameters
+ * are unchanged. Any definitive outcome, or a changed form, mints a new key.
+ * Task ids derive from the key, so reuse cannot create a duplicate task.
  */
 import type { DaemonError } from "./errors";
 
@@ -24,9 +22,9 @@ export class IdempotencyTracker {
     return key;
   }
 
-  /** Call with the outcome; the key survives only an indeterminate or committed failure. */
+  /** Call with the outcome; the key survives only an indeterminate failure. */
   settle(scope: string, error: DaemonError | null): void {
-    if (error === null || !(error.indeterminate || error.committed)) this.entries.delete(scope);
+    if (error === null || !error.indeterminate) this.entries.delete(scope);
   }
 
   /** Clears the scope only while it still holds `key`, so an older call's success cannot clear a newer key. */
