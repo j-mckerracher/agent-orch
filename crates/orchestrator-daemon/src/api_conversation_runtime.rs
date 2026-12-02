@@ -59,7 +59,7 @@ pub(crate) const QUIET_TOKEN: &str = "MCAO_QUIET";
 /// Marks a wake exchange in the history the next turn is shown.
 const WAKE_HISTORY_PREFIX: &str = "[automatic update] ";
 /// Most event lines, and bytes per line, in the opening text of a wake turn. The line cap is the
-/// store's 512-byte notice limit: a worker-wait notice (64-byte id, 80-byte objective, 160-byte
+/// store's 512-byte notice limit: a worker-wait notice (69-byte task id, 80-byte objective, 160-byte
 /// note) runs to about 400 bytes, and a smaller cap cut the worker's note off.
 const WAKE_BRIEF_LINES: usize = 20;
 pub(crate) const WAKE_BRIEF_LINE_BYTES: usize = 512;
