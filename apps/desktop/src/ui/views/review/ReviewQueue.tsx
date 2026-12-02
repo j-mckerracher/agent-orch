@@ -17,6 +17,8 @@ import { projectFoldersOf } from "../workspace/actionCardModel";
 import { useActionDecisions } from "../workspace/useActionDecisions";
 import { useRetained } from "../workspace/useRetained";
 import { targetKey } from "../workspace/targets";
+import { buildOptions } from "../workspace/WorkspaceView";
+import { useWorkstreamsVersion } from "../workstreams/model";
 import { WsTabs } from "../workstreams/WsTabs";
 import { HOLD_REASON_ID } from "./HoldControl";
 import { PullRequestFeedback } from "./PullRequestFeedback";
@@ -77,6 +79,16 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   );
 
   const live = surfaces.conversation.provenance.kind === "daemon";
+  const workstreamsVersion = useWorkstreamsVersion();
+  const workstreams = useSurface(
+    () => surfaces.workstreams.workstreams(),
+    `review-chats#${workstreamsVersion}`,
+    surfaces.workstreams.provenance,
+  );
+  const chats = useMemo(() => {
+    const removed = new Set((registered.data ?? []).filter((project) => project.coordinator_active === false).map((project) => project.id));
+    return buildOptions(workstreams, live, live ? registered.data : null, removed);
+  }, [workstreams, live, registered.data]);
   const decided = useActionDecisions({
     scope: "review",
     resolve: surfaces.conversation.resolve,
@@ -150,17 +162,19 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
       const task = taskById.get(taskId);
       return task ? taskDisplayTitle(task.contract) : null;
     },
-    discuss: (target, text, proposalId) => {
+    discuss: (target, text, cardId) => {
       const key = targetKey(target);
       drafts.setWorkspaceTarget(key);
       drafts.setWorkspaceDraft(key, appendDraft(drafts.workspaceDraft(key), text));
-      router.navigate(proposalId === undefined ? { name: "global", view: "workspace" } : { name: "global", view: "workspace", proposalId });
+      router.navigate({ name: "global", view: "workspace", proposalId: cardId });
     },
     // Deliberate: the task window sends its draft as the answer, so this prefix goes out with it unless the person edits it.
     discussTask: (projectId, taskId, questionId, text) => {
       drafts.setTaskDraft(questionId, appendDraft(drafts.taskDraft(questionId), text));
-      router.navigate({ name: "task", projectId, taskId });
+      router.navigate({ name: "task", projectId, taskId, questionId });
     },
+    // Without a daemon the Workspace offers fixture chats, which this view cannot judge, so every chat is allowed.
+    canOpen: (target) => !live || chats.some((chat) => chat.key === targetKey(target)),
   };
 
   const tabs = TABS.filter((tab) => tab.id !== "held" || holds.supported);

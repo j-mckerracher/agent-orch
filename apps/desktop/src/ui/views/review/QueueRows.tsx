@@ -48,10 +48,12 @@ export interface RowEnv {
   open: (taskId: string) => void;
   /** A candidate's title and project, from the task list; null when the task is not known. */
   taskTitle: (taskId: string) => string | null;
-  /** Ask about this: opens a chat with a draft that names the item. A proposal's id brings its card into view there. */
-  discuss: (target: ConversationTarget, text: string, proposalId?: string) => void;
-  /** Ask about this on a task question: opens the task page with the question's draft. */
+  /** Ask about this: opens a chat with a draft that names the item. The id of its card (a proposal or a question) brings that card into view and focuses the box there. */
+  discuss: (target: ConversationTarget, text: string, cardId: string) => void;
+  /** Ask about this on a task question: opens the task page on that question, with its draft. */
   discussTask: (projectId: string, taskId: string, questionId: string, text: string) => void;
+  /** Whether the Workspace offers this chat. A chat it does not offer would open a different one, so its rows have no Ask about this. */
+  canOpen: (target: ConversationTarget) => boolean;
 }
 
 const projectName = (projectId: string | null) => (projectId === null ? null : basename(projectId));
@@ -159,15 +161,15 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
   const approvedBy = approvedByText(proposal);
   const pending = view.state === "pending";
   // Also on a decided row: the card is settled, but the conversation about it does not end.
-  const askAbout = (
+  const askAbout = env.canOpen(item.proposal.scope) ? (
     <Button
       variant="quiet"
-      aria-label={`Ask about: ${phrase}`}
+      aria-label={`Ask about this: ${phrase}`}
       onClick={() => env.discuss(item.proposal.scope, discussDraft(proposal, env.names), proposal.id)}
     >
       Ask about this
     </Button>
-  );
+  ) : null;
   // Approve and Reject are destructive: a refused decision stays here until the person decides again, and an accepted one
   // moves the row to Resolved, where it stays for the session.
   return (
@@ -243,7 +245,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
 
 /**
  * Where Ask about this sends a question. A task question goes to its task page, where it is answered, when the task's
- * project is known; otherwise to the chat it was raised in. Null when neither is known, so the row has no button.
+ * project is known; otherwise to the chat it was raised in. Null when neither is available, so the row has no button.
  */
 function askAboutQuestion(item: Extract<QueueItem, { type: "question" }>, env: RowEnv): (() => void) | null {
   const { question, projectId } = item;
@@ -251,7 +253,7 @@ function askAboutQuestion(item: Extract<QueueItem, { type: "question" }>, env: R
   const draft = questionDraft(question);
   if (taskId !== null && projectId !== null) return () => env.discussTask(projectId, taskId, question.id, draft);
   const target = questionTarget(question.scope);
-  return target === null ? null : () => env.discuss(target, draft);
+  return target === null || !env.canOpen(target) ? null : () => env.discuss(target, draft, question.id);
 }
 
 function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question" }>; env: RowEnv }) {
@@ -286,7 +288,7 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
       sub={sub}
       actions={
         ask && (
-          <Button variant="quiet" aria-label={`Ask about: ${label}`} onClick={ask}>
+          <Button variant="quiet" aria-label={`Ask about this: ${label}`} onClick={ask}>
             Ask about this
           </Button>
         )

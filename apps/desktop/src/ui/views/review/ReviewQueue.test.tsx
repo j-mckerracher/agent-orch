@@ -532,7 +532,7 @@ describe("Review queue against a daemon", () => {
     ...over,
   });
   const pendingIn = (...proposals: Array<Record<string, unknown>>) => ({ proposals, more: false });
-  const ASK_CREATE = "Ask about: create workstream Post-MVP work";
+  const ASK_CREATE = "Ask about this: create workstream Post-MVP work";
 
   it("asks_about_a_global_proposal_in_the_global_chat_and_opens_its_card", async () => {
     const { services } = await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal())));
@@ -582,22 +582,74 @@ describe("Review queue against a daemon", () => {
       },
       populate,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Ask about: Run the sync" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Ask about this: Run the sync" }));
     expect(services.drafts.taskDraft("q1")).toBe('About your question "Which database?" (question q1): ');
-    expect(services.router.getSnapshot()).toStrictEqual({ name: "task", projectId: ALPHA, taskId: "t-run" });
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "task", projectId: ALPHA, taskId: "t-run", questionId: "q1" });
   });
 
-  it("asks_about_a_conversation_question_in_its_project_chat_without_naming_a_proposal", async () => {
+  it("asks_about_the_second_open_question_of_a_task_by_naming_that_question_in_the_route", async () => {
+    const { services } = await connected(
+      (f) => {
+        f.stub("decisions.list", {
+          questions: [
+            Q("q-a", { task_id: "t-run", task_title: "Run the sync", question: "Which database?" }),
+            Q("q-b", { task_id: "t-run", task_title: "Run the sync", question: "Which schema?" }),
+          ],
+        });
+      },
+      populate,
+    );
+    const second = await waitFor(() => within(rowOf("question", "Which schema?")).getByRole("button", { name: /^Ask about this:/ }));
+    await userEvent.click(second);
+    expect(services.drafts.taskDraft("q-b")).toBe('About your question "Which schema?" (question q-b): ');
+    expect(services.drafts.taskDraft("q-a")).toBe("");
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "task", projectId: ALPHA, taskId: "t-run", questionId: "q-b" });
+  });
+
+  it("asks_about_a_conversation_question_in_its_project_chat_and_names_the_question_card_to_focus", async () => {
     const { services } = await connected(
       (f) => {
         f.stub("decisions.list", { questions: [Q("q2", { task_id: null, task_title: "", scope: `conversation:project:${ALPHA}`, question: "Which branch?" })] });
       },
       populate,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Ask about: Conversation decision" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Ask about this: Conversation decision" }));
     expect(services.drafts.workspace().target).toBe(`project:${ALPHA}`);
     expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe('About your question "Which branch?" (question q2): ');
-    expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace" });
+    expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "q2" });
+  });
+
+  it("offers_no_ask_about_for_a_question_raised_in_a_suspended_workstream_but_does_for_an_active_one", async () => {
+    await connected(
+      (f) => {
+        f.stub("decisions.list", {
+          questions: [
+            Q("q-active", { task_id: null, task_title: "", scope: "conversation:workstream:ws-1", question: "Active chat?" }),
+            Q("q-suspended", { task_id: null, task_title: "", scope: "conversation:workstream:ws-2", question: "Suspended chat?" }),
+          ],
+        });
+      },
+      populate,
+    );
+    await waitFor(() => within(rowOf("question", "Active chat?")).getByRole("button", { name: /^Ask about this:/ }));
+    expect(within(rowOf("question", "Suspended chat?")).queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
+  });
+
+  it("offers_no_ask_about_for_a_question_raised_in_a_project_whose_coordinator_was_removed", async () => {
+    await connected(
+      (f) => {
+        f.projects = [{ id: ALPHA, coordinator_active: false }, { id: BETA }];
+        f.stub("decisions.list", {
+          questions: [
+            Q("q-removed", { task_id: null, task_title: "", scope: `conversation:project:${ALPHA}`, question: "Removed chat?" }),
+            Q("q-kept", { task_id: null, task_title: "", scope: `conversation:project:${BETA}`, question: "Kept chat?" }),
+          ],
+        });
+      },
+      populate,
+    );
+    await waitFor(() => within(rowOf("question", "Kept chat?")).getByRole("button", { name: /^Ask about this:/ }));
+    expect(within(rowOf("question", "Removed chat?")).queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
   });
 
   it("offers_no_ask_about_for_a_question_with_no_task_and_no_chat_scope", async () => {
@@ -608,6 +660,6 @@ describe("Review queue against a daemon", () => {
       populate,
     );
     expect(await screen.findByText("Orphan?")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Ask about:/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
   });
 });

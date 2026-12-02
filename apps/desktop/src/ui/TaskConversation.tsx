@@ -27,6 +27,8 @@ import { ErrorNotice } from "./widgets";
 
 interface Props {
   taskId: string;
+  /** The open question the reply answers; the task's first open one when absent or no longer open. */
+  questionId?: string;
   projectId?: string;
   state: TaskState;
   /** The session shown; null when the task has none yet. */
@@ -37,8 +39,8 @@ interface Props {
   onRetry?: () => void;
 }
 
-export function TaskConversation({ taskId, projectId, state, sessionId, running, agent, onRetry }: Props) {
-  const reply = useTaskReply(taskId, state);
+export function TaskConversation({ taskId, questionId, projectId, state, sessionId, running, agent, onRetry }: Props) {
+  const reply = useTaskReply(taskId, state, questionId);
   const [turns, setTurns] = useState<Turn[]>([]);
   // An answered question stays in the thread as a turn, so the open copy of it is hidden once it is one.
   const open = reply.question && !turns.some((turn) => turn.key === reply.question?.id) ? reply.question : undefined;

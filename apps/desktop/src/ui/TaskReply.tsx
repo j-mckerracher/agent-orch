@@ -38,7 +38,7 @@ function blockedReason(gate: Gate, state: TaskState): string | null {
   return null;
 }
 
-export function useTaskReply(taskId: string, state: TaskState): TaskReplyModel {
+export function useTaskReply(taskId: string, state: TaskState, questionId?: string): TaskReplyModel {
   const base = blockedReason(useGate(), state);
   const questions = useQuestions(base === null);
   const [answerFailed, setAnswerFailed] = useState(false);
@@ -53,7 +53,8 @@ export function useTaskReply(taskId: string, state: TaskState): TaskReplyModel {
   const unknown = !questions.supported
     ? "This daemon does not report open questions, so the app cannot tell whether one is open."
     : (questions.unavailable ?? (questions.loading ? "Checking whether a question is open." : null));
-  const question = unknown === null ? questions.items.find((item) => item.taskId === taskId && item.state === "open") : undefined;
+  const open = questions.items.filter((item) => item.taskId === taskId && item.state === "open");
+  const question = unknown === null ? (open.find((item) => item.id === questionId) ?? open[0]) : undefined;
   return { reason: unknown, question, questions, answer, answerFailed, state };
 }
 

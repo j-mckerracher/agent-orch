@@ -60,6 +60,8 @@ export function QuestionCard({ question, questions, answeredText = null, onAnswe
       aria-live="off"
       aria-labelledby={headingId}
       data-testid={`question-card-${question.id}`}
+      // The id Ask about this carries in the route, so the Workspace can scroll to this card and flash it.
+      data-proposal-id={question.id}
     >
       <header className="ws-question-head">
         <h3 id={headingId}>{question.question}</h3>
