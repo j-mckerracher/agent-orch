@@ -1,6 +1,6 @@
 # Getting started
 
-This page takes you from a fresh install to a first chat and a first task. You need MCAO [installed](install.md). MCAO bundles the OMP agent harness, which can chat after you sign in to a model provider inside the app. Tasks cannot run on OMP yet: to run a task you also need `codex`, `claude`, or `copilot` installed and signed in, and the pstack plugin.
+This page takes you from a fresh install to a first chat and a first task. You need MCAO [installed](install.md). MCAO bundles the OMP agent harness, which can chat after you sign in to a model provider inside the app. Tasks cannot run on OMP yet: to run a task you also need `codex`, `claude`, or `copilot` installed and signed in.
 
 ## 1. Open the app
 
@@ -18,7 +18,7 @@ In the Orchestrator Workspace, pick a target (Global, or a project). Open the **
 
 ## 4. Submit a task
 
-Every task attempt runs as the pstack workflow agent and does not start without it. Open **Settings > Agents** and click **Install pstack plugin** once; it installs through `claude`, `copilot`, or `codex`. See [Install the pstack plugin](install.md#install-the-pstack-plugin).
+Every task attempt runs as the pstack workflow agent, which MCAO bundles, so there is nothing to install.
 
 Open the project, scroll to New task, write an objective, pick an Agent (`codex`, `claude-code`, or `github-copilot`, or leave the Settings default), and click Submit. You can also ask the orchestrator for the work in chat. The task is queued and starts when the scheduler has capacity. See [Tasks](tasks.md).
 

@@ -95,7 +95,7 @@ Limits. Thinking is capped at 8 MiB per task session. When the cap is reached, t
 
 ## Workflow agent
 
-Every task attempt runs as the pstack `workflow-agent` (Codex, Claude Code and GitHub Copilot, at every permission level). MCAO looks for the plugin in the Claude Code plugin list (`~/.claude/plugins/installed_plugins.json`), the Claude Code plugin cache, the Copilot plugin folder (`~/.copilot/installed-plugins`), and the Codex plugin cache. If it is missing, the attempt does not start and fails with `cannot_start`. Install it from **Settings > Agents**; see [Install the pstack plugin](install.md#install-the-pstack-plugin).
+Every task attempt runs as the pstack `workflow-agent` (Codex, Claude Code and GitHub Copilot, at every permission level). MCAO runs the copy of the plugin bundled in the app, not one installed on this machine. If the bundled copy is missing, the attempt does not start and fails with `cannot_start`. See [Troubleshooting](troubleshooting.md#a-task-fails-because-the-bundled-pstack-plugin-is-missing).
 
 ## Where the work lives
 

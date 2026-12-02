@@ -109,8 +109,6 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "agents.login": "agents",
   "agents.harness_check": "agents",
   "agents.harness_check_status": "agents",
-  "agents.pstack_status": "agents",
-  "agents.pstack_install": "agents",
   "conversations.send": "coordinator",
   "conversations.get": "coordinator",
   "conversations.cancel": "coordinator",
