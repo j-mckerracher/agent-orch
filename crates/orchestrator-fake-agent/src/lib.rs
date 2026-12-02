@@ -43,10 +43,11 @@
 //! `AGENT_ORCH_ENV_PASSTHROUGH`; a name with the `AGENT_ORCH_` prefix is
 //! never forwarded.
 //!
-//! Scripted mode: when `MCAO_EVAL_SCENARIO` is set, `run` hands the launch to
-//! `steps::run_scenario` and the legacy modes described above do not run. The scenario is a
-//! TOML file, and `MCAO_EVAL_STATE` names the attempt counter file that picks the attempt
-//! for this launch. The harness lists both names in `AGENT_ORCH_ENV_PASSTHROUGH`.
+//! Scripted mode: when `MCAO_EVAL_SCENARIO` is set, `run` hands every invocation to
+//! `steps::run_scenario`, which answers the Claude Code probes and runs the launch. The legacy
+//! modes described above do not run. The scenario is a TOML file, and `MCAO_EVAL_STATE` names the
+//! attempt counter file that picks the attempt for this launch. The harness lists both names in
+//! `AGENT_ORCH_ENV_PASSTHROUGH`.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -115,6 +116,14 @@ fn print_help(flags: &[&str]) {
         }
     }
 }
+
+/// Prints the Claude Code help: the effort and model lines the catalog reads, then `flags`.
+fn print_claude_help(flags: &[&str]) {
+    // The catalog reads the effort levels from this line (`parse_claude_efforts`).
+    println!("Usage: claude [options]\n  --effort <level>   Effort level (low, medium, high)\n  --model <model>    Model");
+    print_help(flags);
+}
+
 const MARKER: &str = "Current message:\n";
 
 /// A long-lived stream-json session (DPES-1220). It writes its init line, then answers each user
@@ -379,11 +388,7 @@ pub fn run() {
         ),
         ["auth", "status"] => println!(r#"{{"loggedIn":true}}"#),
         ["exec", "--help"] => print_help(CODEX_EXEC_FLAGS),
-        ["--help", ..] => {
-            // The catalog reads the effort levels from this line (`parse_claude_efforts`).
-            println!("Usage: claude [options]\n  --effort <level>   Effort level (low, medium, high)\n  --model <model>    Model");
-            print_help(CLAUDE_FLAGS);
-        }
+        ["--help", ..] => print_claude_help(CLAUDE_FLAGS),
         ["exec", ..] => {
             let prompt = args.last().cloned().unwrap_or_default();
             turn(&args, &prompt, Dialect::Codex);
