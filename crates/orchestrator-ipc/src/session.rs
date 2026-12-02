@@ -1,6 +1,8 @@
 use crate::approver::{require_approver, ApproverSecret};
 use crate::auth::{authenticate, AuthError, Secret};
-use crate::protocol::{self, Capability, Handshake, RpcFailure, RpcId, RpcRequest, RpcResponse};
+use crate::protocol::{
+    self, Capability, FrameError, Handshake, RpcFailure, RpcId, RpcRequest, RpcResponse,
+};
 use crate::transport::IpcStream;
 use crate::{CallContext, Health, IpcError, IpcEvent, RpcError, RpcHandler};
 use serde_json::{json, Value};
@@ -739,21 +741,33 @@ fn write_rpc_error(stream: &mut Box<dyn IpcStream>, id: RpcId, error: RpcError) 
 }
 
 fn write_result(stream: &mut Box<dyn IpcStream>, id: RpcId, result: Value) -> Result<(), IpcError> {
-    let written = protocol::write(
-        stream,
-        &RpcResponse {
-            jsonrpc: "2.0".into(),
-            id,
-            result: Some(result),
-            error: None,
-        },
-    );
-    if let Err(error) = &written {
-        // The caller closes the connection on this; say why (error kind only).
-        eprintln!("orchestrator-ipc: response write failed, closing connection: {error}");
+    let response = RpcResponse {
+        jsonrpc: "2.0".into(),
+        id,
+        result: Some(result),
+        error: None,
+    };
+    match protocol::write(stream, &response) {
+        Ok(()) => Ok(()),
+        // Nothing reached the stream, so framing is intact: refuse this request, not the
+        // connection. Closing it took every other read down and the client reconnected in a loop.
+        Err(FrameError::Oversized { declared, maximum }) => {
+            eprintln!("orchestrator-ipc: response of {declared} bytes exceeds maximum {maximum}, answered result_too_large");
+            let error = RpcError::ResultTooLarge;
+            let failure = RpcFailure {
+                code: error.code(),
+                message: error.message().into(),
+                data: error.data(),
+            };
+            write_failure(stream, response.id, failure).map_err(FrameError::from)?;
+            Ok(())
+        }
+        Err(error) => {
+            // The caller closes the connection on this; say why (error kind only).
+            eprintln!("orchestrator-ipc: response write failed, closing connection: {error}");
+            Err(error.into())
+        }
     }
-    written?;
-    Ok(())
 }
 
 fn write_error(
