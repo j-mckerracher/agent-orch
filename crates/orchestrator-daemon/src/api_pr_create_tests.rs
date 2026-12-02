@@ -531,6 +531,23 @@ fn the_delivery_persists_a_uuid_v7_correlation_id_on_its_receipt() {
 }
 
 #[test]
+fn a_requester_the_key_cannot_name_refuses_before_any_push_and_a_retry_opens_the_pull_request() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // A file that is not a key: the requester cannot be named, so the pass refuses before anything is pushed.
+    let key = pr._data.path().join("local-identity.key");
+    std::fs::write(&key, b"not a key").unwrap();
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("internal"));
+    assert!(pr.created().is_empty());
+    let receipt = pr.store().handoff_receipt(TASK, RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    // Repair the key. The next pass names the requester and opens the pull request.
+    std::fs::remove_file(&key).unwrap();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
 fn a_second_run_over_the_same_grant_opens_no_second_pull_request() {
     let pr = ready();
     let approval = pr.request_and_grant();
