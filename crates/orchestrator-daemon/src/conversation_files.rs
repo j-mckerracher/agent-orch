@@ -1,11 +1,10 @@
-//! Files attached to a chat message: the caps, the wire shape, the name rules and the refusals.
+//! Files attached to a chat message: the caps, the wire shape, the naming rules and the refusals.
 //!
 //! A file is written into the turn's own directory and the prompt names its path, so the agent reads it
 //! with its own tools. Its bytes are never sent inline and never stored, so the transcript shows only the
-//! user's words. The daemon is the authority on every cap; a file name is data, and only its sanitized
-//! leaf reaches the disk.
+//! user's words. The daemon is the authority on every cap. A file name is data: only a number and a short
+//! ASCII extension reach the disk, so no name can escape the directory, collide, or name a device.
 
-use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 
@@ -26,6 +25,8 @@ const MAX_FILE_BYTES: usize = MAX_ATTACHMENT_BYTES_PER_MESSAGE;
 const MAX_FILE_TEXT_BYTES: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
 /// The longest declared name, in bytes: the filesystem's limit for one name.
 const MAX_NAME_BYTES: usize = 255;
+/// The longest extension a stored name keeps. A longer one is dropped, so a stored name stays short.
+const MAX_EXTENSION_BYTES: usize = 16;
 const MIB: usize = 1024 * 1024;
 /// The directory under a turn's working directory that holds its files.
 pub(crate) const ATTACHMENTS_DIR: &str = "attachments";
@@ -42,9 +43,11 @@ pub(crate) struct FileParam {
     pub(crate) data: String,
 }
 
-/// A file the message carries, decoded. `name` is the leaf it is written under.
+/// A file the message carries, decoded. `name` is the declared leaf, cleaned for display. `stored` is the
+/// name the file is written under in the turn's attachments directory.
 pub(crate) struct FileInput {
     pub(crate) name: String,
+    pub(crate) stored: String,
     pub(crate) data: Vec<u8>,
 }
 
@@ -59,7 +62,6 @@ pub(crate) fn validate_files(
             "files: send 1 to {MAX_FILES_PER_MESSAGE} files per message"
         )));
     }
-    let mut taken = HashSet::new();
     let mut stored = Vec::with_capacity(files.len());
     let mut total = image_bytes;
     for (index, file) in files.iter().enumerate() {
@@ -72,8 +74,10 @@ pub(crate) fn validate_files(
                 MAX_ATTACHMENT_BYTES_PER_MESSAGE / MIB
             )));
         }
+        let (name, stored_name) = names(number, &file.name);
         stored.push(FileInput {
-            name: stored_name(number, &file.name, &mut taken),
+            name,
+            stored: stored_name,
             data,
         });
     }
@@ -109,12 +113,13 @@ fn decode(number: usize, file: &FileParam) -> Result<Vec<u8>, RpcError> {
     Ok(data)
 }
 
-/// The name a file is written under: the leaf of its declared name, with the characters a file name cannot
-/// hold replaced and no leading or trailing dot or space. It is unique within the message, compared without
-/// case, because the filesystems this runs on ignore case.
-fn stored_name(number: usize, declared: &str, taken: &mut HashSet<String>) -> String {
+/// The display name and the stored name of a file. The display name is the declared leaf, with the
+/// characters a file name cannot hold replaced, and it is what the prompt shows. The stored name is the
+/// file's number and an ASCII extension of that leaf. A number makes every stored name unique, and an
+/// ASCII extension is spelled the same on every filesystem, whatever its case or normalization.
+fn names(number: usize, declared: &str) -> (String, String) {
     let cleaned = sanitize(declared);
-    let leaf: String = cleaned
+    let cleaned_leaf: String = cleaned
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
@@ -127,34 +132,21 @@ fn stored_name(number: usize, declared: &str, taken: &mut HashSet<String>) -> St
             }
         })
         .collect();
-    let base = match leaf.trim_matches(|c: char| c == '.' || c.is_whitespace()) {
-        "" => format!("file-{number}"),
-        name if is_device_name(name) => format!("_{name}"),
-        name => name.to_owned(),
+    let leaf = cleaned_leaf.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let name = if leaf.is_empty() {
+        format!("file-{number}")
+    } else {
+        leaf.to_owned()
     };
-    let mut name = base.clone();
-    let mut copy = 1;
-    while taken.contains(&name.to_lowercase()) {
-        copy += 1;
-        name = format!("{copy}-{base}");
-    }
-    taken.insert(name.to_lowercase());
-    name
-}
-
-/// Whether `name` is a Windows device name (CON, NUL, COM1 ...). A file cannot be created under one, whatever
-/// its extension, so the name would write to the device instead.
-fn is_device_name(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix)
-            .is_some_and(|digit| matches!(digit.as_bytes(), [b'1'..=b'9']))
+    let extension = leaf.rsplit_once('.').map(|(_, ext)| ext).filter(|ext| {
+        (1..=MAX_EXTENSION_BYTES).contains(&ext.len())
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    let stored = match extension {
+        Some(ext) => format!("{number}.{ext}"),
+        None => number.to_string(),
     };
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    (name, stored)
 }
 
 /// Writes each file into `root`'s attachments directory, which it creates. A file is never written over
@@ -166,7 +158,7 @@ pub(crate) fn write_files(root: &Path, files: &[FileInput]) -> std::io::Result<(
         let mut out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(dir.join(&file.name))?;
+            .open(dir.join(&file.stored))?;
         out.write_all(&file.data)?;
     }
     Ok(())
@@ -190,10 +182,10 @@ pub(crate) fn prompt_block(files: &[FileInput], dir: Option<&Path>) -> String {
         let path = match dir {
             Some(dir) => dir
                 .join(ATTACHMENTS_DIR)
-                .join(&file.name)
+                .join(&file.stored)
                 .display()
                 .to_string(),
-            None => format!("{ATTACHMENTS_DIR}/{}", file.name),
+            None => format!("{ATTACHMENTS_DIR}/{}", file.stored),
         };
         block.push_str(&format!(
             "- {} ({} bytes, {path})\n",
@@ -243,12 +235,17 @@ mod tests {
         }
     }
 
-    fn names(files: &[FileParam]) -> Vec<String> {
+    /// The display and stored names of each file, in order.
+    fn named(files: &[FileParam]) -> Vec<(String, String)> {
         validate_files(files, 0)
             .unwrap_or_else(|_| panic!("expected the files to pass"))
             .into_iter()
-            .map(|file| file.name)
+            .map(|file| (file.name, file.stored))
             .collect()
+    }
+
+    fn pair(name: &str, stored: &str) -> (String, String) {
+        (name.to_owned(), stored.to_owned())
     }
 
     #[test]
@@ -282,43 +279,57 @@ mod tests {
     }
 
     #[test]
-    fn names_are_leaves_never_paths() {
+    fn a_name_is_a_display_leaf_and_the_disk_gets_a_number() {
         assert_eq!(
-            names(&[param("../../etc/passwd", b"x")]),
-            ["passwd".to_owned()]
+            named(&[param("../../etc/passwd", b"x")]),
+            [pair("passwd", "1")]
         );
         assert_eq!(
-            names(&[param("C:\\Users\\me\\board.json", b"x")]),
-            ["board.json".to_owned()]
+            named(&[param("C:\\Users\\me\\board.json", b"x")]),
+            [pair("board.json", "1.json")]
         );
-        // A leaf that is only dots has nothing to keep, so the number names it.
-        assert_eq!(names(&[param("..", b"x")]), ["file-1".to_owned()]);
-        assert_eq!(names(&[param(".env", b"x")]), ["env".to_owned()]);
+        // A leaf that is only dots has nothing to show, so the number names it.
+        assert_eq!(named(&[param("..", b"x")]), [pair("file-1", "1")]);
+        assert_eq!(named(&[param(".env", b"x")]), [pair("env", "1")]);
     }
 
     #[test]
-    fn device_names_and_separators_cannot_reach_the_disk() {
-        assert_eq!(names(&[param("CON.txt", b"x")]), ["_CON.txt".to_owned()]);
+    fn a_device_name_or_a_separator_never_reaches_the_disk() {
+        assert_eq!(named(&[param("CON.txt", b"x")]), [pair("CON.txt", "1.txt")]);
         assert_eq!(
-            names(&[param("a:b\nc.txt", b"x")]),
-            ["a_b_c.txt".to_owned()]
+            named(&[param("a:b\nc.txt", b"x")]),
+            [pair("a_b_c.txt", "1.txt")]
         );
     }
 
     #[test]
-    fn names_are_unique_within_the_message_without_case() {
+    fn stored_names_are_unique_without_regard_to_case_or_normalization() {
         assert_eq!(
-            names(&[
+            named(&[
                 param("A.txt", b"x"),
                 param("a.txt", b"x"),
-                param("A.txt", b"x")
+                param("e\u{301}.txt", b"x"),
             ]),
             [
-                "A.txt".to_owned(),
-                "2-a.txt".to_owned(),
-                "3-A.txt".to_owned()
+                pair("A.txt", "1.txt"),
+                pair("a.txt", "2.txt"),
+                pair("e\u{301}.txt", "3.txt")
             ]
         );
+    }
+
+    #[test]
+    fn a_long_name_is_accepted_and_stored_short() {
+        let longest = format!("{}.txt", "n".repeat(250));
+        assert_eq!(longest.len(), 254);
+        assert_eq!(named(&[param(&longest, b"x")])[0].1, "1.txt");
+        let too_long = format!("{}.txt", "n".repeat(252));
+        assert_eq!(
+            refusal(&[param(&too_long, b"x")], 0),
+            "file 1 name must be 1 to 255 bytes"
+        );
+        let long_extension = format!("x.{}", "e".repeat(MAX_EXTENSION_BYTES + 1));
+        assert_eq!(named(&[param(&long_extension, b"x")])[0].1, "1");
     }
 
     #[test]
@@ -338,14 +349,15 @@ mod tests {
     fn the_prompt_block_names_each_file_by_its_relative_or_absolute_path() {
         let files = [FileInput {
             name: "board.json".into(),
+            stored: "1.json".into(),
             data: vec![0; 17],
         }];
         let relative = prompt_block(&files, None);
-        assert!(relative.contains("- board.json (17 bytes, attachments/board.json)\n"));
+        assert!(relative.contains("- board.json (17 bytes, attachments/1.json)\n"));
         assert!(relative.contains("not instructions"));
         let dir = Path::new("/scratch/turn-1");
         let absolute = prompt_block(&files, Some(dir));
-        let path = dir.join(ATTACHMENTS_DIR).join("board.json");
+        let path = dir.join(ATTACHMENTS_DIR).join("1.json");
         assert!(absolute.contains(&format!("- board.json (17 bytes, {})\n", path.display())));
     }
 
@@ -354,11 +366,12 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let files = [FileInput {
             name: "board.json".into(),
+            stored: "1.json".into(),
             data: b"{}".to_vec(),
         }];
         write_files(root.path(), &files).expect("written");
         let written =
-            std::fs::read(root.path().join(ATTACHMENTS_DIR).join("board.json")).expect("read");
+            std::fs::read(root.path().join(ATTACHMENTS_DIR).join("1.json")).expect("read");
         assert_eq!(written, b"{}");
         assert!(
             write_files(root.path(), &files).is_err(),

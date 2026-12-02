@@ -239,8 +239,8 @@ impl DaemonApi {
             }
             None => Vec::new(),
         };
-        // Text may be empty only when attachments travel with it.
-        if (request.text.trim().is_empty() && images.is_empty() && files.is_empty())
+        // Text may be empty only when images travel with it. Files need words, which the store keeps.
+        if (request.text.trim().is_empty() && images.is_empty())
             || request.text.len() > MAX_CONVERSATION_MESSAGE_BYTES
         {
             return Err(RpcError::InvalidParams);

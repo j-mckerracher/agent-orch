@@ -1654,9 +1654,11 @@ impl ConversationService {
         }
         // The mark comes before the launch, so a proposal of this turn always says it read a
         // report. A turn that cannot be marked never launches. A candidate's summary is not a
-        // report, so its turn is not marked.
+        // report, so its turn is not marked. Attached files are third-party content, so their turn
+        // takes the web read's mark too: it may not act on its own.
         let reads_report = evidence.is_some_and(|evidence| evidence.is_report);
-        let unmarked = reads_report && store.mark_turn_read_report(turn_id).is_err();
+        let unmarked = (reads_report && store.mark_turn_read_report(turn_id).is_err())
+            || (!files.is_empty() && store.mark_turn_read_web(turn_id).is_err());
         let block = evidence.map(|evidence| evidence.block.as_str());
         let failure = match resolved {
             _ if unmarked => Some(RuntimeFailure::Failed),

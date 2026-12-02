@@ -67,7 +67,7 @@ use super::conversation_runtime::{
 };
 use super::models::{CatalogCache, SharedReads, Source};
 use crate::activity::{Coalescer, Phase, ToolEnd, ToolStart};
-use crate::executor::{log_safe, ExecutorConfig, COPILOT_RUNS_DIR};
+use crate::executor::{log_safe, ExecutorConfig};
 use crate::mcp_server::McpTurnServer;
 use crate::turn_command::TurnCommand;
 
@@ -1070,7 +1070,9 @@ impl ConversationRuntime for AgentRuntime {
             .filter(|dir| dir.is_dir());
         let files_turn = match &custom_dir {
             Some(_) if !request.files.is_empty() => {
-                Some(TurnDir::create(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?)
+                let scratch = std::path::absolute(&self.config.scratch)
+                    .map_err(|_| RuntimeFailure::Failed)?;
+                Some(TurnDir::create(&scratch).map_err(|_| RuntimeFailure::Failed)?)
             }
             _ => None,
         };
@@ -1094,8 +1096,8 @@ impl ConversationRuntime for AgentRuntime {
             // A private directory per turn holds the usage file (never in a repository).
             // Non-Full turns also run in that empty directory; a Full turn with a repo or home
             // working directory starts there instead.
-            let run = CopilotRun::create(&self.exec.data_dir.join(COPILOT_RUNS_DIR))
-                .map_err(|_| RuntimeFailure::Failed)?;
+            let run =
+                CopilotRun::create(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
             let working_dir = custom_dir.unwrap_or_else(|| run.cwd());
             let args = copilot_turn_args(
                 &selected,
@@ -2162,7 +2164,7 @@ struct TurnDir(PathBuf);
 
 impl TurnDir {
     fn create(scratch: &Path) -> std::io::Result<Self> {
-        let path = scratch.join(format!("turn-{}", Uuid::new_v4().simple()));
+        let path = scratch.join(format!("{TURN_DIR_PREFIX}{}", Uuid::new_v4().simple()));
         std::fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -2171,6 +2173,10 @@ impl TurnDir {
         &self.0
     }
 }
+
+/// The name prefix of a turn's directory under the scratch directory. A daemon that stopped mid-turn leaves
+/// one behind with the files it carried, so the sweep at start removes these.
+pub(super) const TURN_DIR_PREFIX: &str = "turn-";
 
 impl Drop for TurnDir {
     fn drop(&mut self) {
@@ -2955,11 +2961,12 @@ mod tests {
         let mut attached = request("read the board", Vec::new());
         attached.files = vec![conversation_files::FileInput {
             name: "board.json".into(),
+            stored: "1.json".into(),
             data: b"secret-bytes-42".to_vec(),
         }];
         let prompt = build_prompt(&attached).joined();
         let listed = prompt
-            .find("- board.json (15 bytes, attachments/board.json)")
+            .find("- board.json (15 bytes, attachments/1.json)")
             .expect("the file is named with its size and path");
         let message = prompt
             .find(CURRENT_MESSAGE_MARKER)

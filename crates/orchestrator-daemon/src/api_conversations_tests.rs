@@ -1773,6 +1773,9 @@ fn a_file_reaches_its_turn_under_a_leaf_name_and_the_transcript_keeps_only_the_w
         )
         .unwrap();
     assert_eq!(sent["turn"]["state"], "completed");
+    // The turn's content is untrusted, so it takes the web read's mark and may not act on its own.
+    let turn_id = sent["turn"]["id"].as_str().unwrap();
+    assert!(api.store.turn_read_web(turn_id).unwrap());
     // The agent gets the leaf of the declared name, with the decoded bytes.
     let received = runtime.received_files.lock().unwrap().clone();
     assert_eq!(

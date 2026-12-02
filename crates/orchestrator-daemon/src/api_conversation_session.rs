@@ -42,11 +42,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
 use super::actions::decision_scope;
-use super::conversation_agent::session_argv;
 use super::conversation_agent::{
     fail_agent_turn, fail_turn, prompt_content, pump, sanitize, stage_omp_dir, with_denied_clis,
     Ended, Prompt, PumpState, Run, Slot, CLAUDE, CODEX, GITHUB_COPILOT, OMP,
 };
+use super::conversation_agent::{session_argv, TURN_DIR_PREFIX};
 use super::conversation_orphans::AgentRecord;
 use super::conversation_runtime::{
     HistoryTurn, ReplySink, RuntimeFailure, RuntimeIdentity, TurnControl, TurnRequest,
@@ -54,6 +54,7 @@ use super::conversation_runtime::{
 use super::wake::scope_of;
 use crate::executor::{log_safe, unix_now_ms};
 use crate::turn_command::TurnCommand;
+use orchestrator_agents::copilot_adapter::RUN_DIR_PREFIX;
 
 /// Starts the name of every session directory. The startup sweep removes directories with it.
 const SESSION_DIR_PREFIX: &str = "session-";
@@ -1218,11 +1219,13 @@ pub(super) fn sweep(scratch: &Path, claude_home: Option<&Path>, copilot_home: Op
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(SESSION_DIR_PREFIX)
-        {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Turn and Copilot run directories hold the files a turn was sent. No turn is live when the daemon starts.
+        if name.starts_with(TURN_DIR_PREFIX) || name.starts_with(RUN_DIR_PREFIX) {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        if !name.starts_with(SESSION_DIR_PREFIX) {
             continue;
         }
         if let (Some(home), Ok(session)) = (

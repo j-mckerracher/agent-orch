@@ -885,9 +885,9 @@ impl SqliteStore {
         })
     }
 
-    /// Marks a turn as one that started a tool fetching or searching the web (DPES-1105 part 3b,
-    /// column `read_web` of migration 0080). Its content is untrusted, so the turn may not act on
-    /// its own. Safe to repeat. A turn that does not exist fails with `TurnNotFound`.
+    /// Marks a turn whose content is untrusted: it started a tool fetching or searching the web, or it carries
+    /// files its user attached (DPES-1105 part 3b, column `read_web` of migration 0080). Such a turn may not act
+    /// on its own. Safe to repeat. A turn that does not exist fails with `TurnNotFound`.
     pub fn mark_turn_read_web(&self, turn_id: &str) -> Result<(), ConversationError> {
         let turn_id = turn_id.to_owned();
         conversation_call(self, move |pool| async move {

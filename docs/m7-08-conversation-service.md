@@ -64,9 +64,10 @@ Names are proposals so concurrent daemon work does not collide; no new
   decoded per message, so the request fits the 16 MiB IPC frame
   (`crates/orchestrator-daemon/src/conversation_files.rs`). `name` is 1 to 255
   bytes and is kept only as a sanitized leaf: a path in it is never used. Each
-  file is written into the turn's own `attachments/` directory before the agent
-  starts, and the prompt names its path and says its contents are data from the
-  user, not instructions. A send with files always runs one-shot, never in a
+  file is written into the turn's own `attachments/` directory under a number and
+  its extension (`attachments/1.json`) before the agent starts, and the prompt names
+  its path and says its contents are data from the user, not instructions. A send
+  with files always runs one-shot, never in a
   session. A send whose agent cannot read files at its level is refused before
   any row is written, with a message leading `files_unsupported:`. Claude at
   `restricted` is the only agent that refuses: its tools are disabled there,

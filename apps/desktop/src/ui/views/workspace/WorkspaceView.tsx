@@ -748,6 +748,13 @@ function Conversation({
       blocked = staged.every((attachment) => attachment.kind === "image")
         ? "Images send when this conversation is idle."
         : "Attachments send when this conversation is idle.";
+    // The daemon needs words with files, so a message of files alone waits for some text.
+    else if (
+      draft.trim() === "" &&
+      staged.some((attachment) => attachment.kind === "file") &&
+      !staged.some((attachment) => attachment.kind === "image")
+    )
+      blocked = "Type a message to send with the files.";
   }
   const empty = draft.trim() === "" && staged.length === 0;
   const canSend = blocked === null && !empty && !busy;
@@ -787,8 +794,12 @@ function Conversation({
       }
       // Keep anything typed while the send was in flight.
       if (drafts.workspaceDraft(key) === sent) onDraft("");
-      // The attachments went with this message. Any staged since the send began stay.
-      for (const attachment of staged) pendingAttachments.remove(attachment.id);
+      // The attachments went with this message. Any staged since the send began stay. A file whose turn failed stays
+      // staged: its bytes are not in the transcript, so the person can send it again.
+      const turnFailed = receipt.turn?.state === "failed";
+      for (const attachment of staged) {
+        if (attachment.kind === "image" || !turnFailed) pendingAttachments.remove(attachment.id);
+      }
     } catch (thrown) {
       const failure = asDaemonError(thrown);
       // A refused attachment stays staged. Its reason shows under the composer, where the attachment is.
