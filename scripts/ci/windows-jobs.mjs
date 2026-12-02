@@ -84,11 +84,11 @@ export const MACOS_JOBS = [
     gates: ["daemon-tests", "daemon-lifecycle", "coordinator-review-tests"],
     env: { DAEMON_TEST_SHARD: "other" },
   },
-  ...Array.from({ length: 6 }, (_, i) => ({
+  ...Array.from({ length: 7 }, (_, i) => ({
     id: `store-${i + 1}`,
     groups: ["engine"],
     gates: ["store-tests"],
-    env: { STORE_TEST_SHARD: `${i + 1}/6` },
+    env: { STORE_TEST_SHARD: `${i + 1}/7` },
   })),
   {
     id: "crates",
@@ -98,7 +98,8 @@ export const MACOS_JOBS = [
       "lock-takeover-test", "diagnostics-tests", "runtime-command-line-tests", "cli-command-line-tests", "clippy-scoped",
     ],
   },
-  { id: "workspace", groups: ["engine"], gates: ["workspace-tests"] },
+  { id: "workspace-1", groups: ["engine"], gates: ["workspace-tests"], env: { WORKSPACE_TEST_SHARD: "1/2" } },
+  { id: "workspace-2", groups: ["engine"], gates: ["workspace-tests"], env: { WORKSPACE_TEST_SHARD: "2/2" } },
   {
     id: "desktop-ui",
     groups: ["desktop"],

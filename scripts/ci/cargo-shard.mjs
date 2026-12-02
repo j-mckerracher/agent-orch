@@ -185,6 +185,10 @@ function cli(argv) {
     const exclude = new Set((opt(argv, "--exclude") ?? "").split(",").filter(Boolean));
     const targets = integrationTargets(pkg).filter((t) => !exclude.has(t));
     if (targets.length === 0) throw new Error(`other-tests for ${pkg} has no integration targets`);
+    if (pkg === "orchestrator-daemon") {
+      const exCode = runCargo(["build", "--locked", "-p", pkg, "--examples"]);
+      if (exCode !== 0) return exCode;
+    }
     const testArgs = targets.flatMap((t) => ["--test", t]);
     return runCargo(["test", "--locked", "-p", pkg, ...testArgs]);
   }
@@ -193,6 +197,10 @@ function cli(argv) {
     const { index, total } = parseShardSpec(opt(argv, "--shard"));
     const target = opt(argv, "--target");
     if (!target) throw new Error(`--target is required for --kind ${kind}`);
+    if (pkg === "orchestrator-daemon") {
+      const exCode = runCargo(["build", "--locked", "-p", pkg, "--examples"]);
+      if (exCode !== 0) return exCode;
+    }
     const targetFlag = kind === "unit" ? ["--bin", target] : ["--test", target];
 
     const list = spawnSync("cargo", ["test", "--locked", "-p", pkg, ...targetFlag, "--", "--list", "--format", "terse"], {

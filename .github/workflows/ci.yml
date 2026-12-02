@@ -244,18 +244,22 @@ jobs:
       fail-fast: false
       matrix:
         shard:
-          - "unit:1/12"
-          - "unit:2/12"
-          - "unit:3/12"
-          - "unit:4/12"
-          - "unit:5/12"
-          - "unit:6/12"
-          - "unit:7/12"
-          - "unit:8/12"
-          - "unit:9/12"
-          - "unit:10/12"
-          - "unit:11/12"
-          - "unit:12/12"
+          - "unit:1/16"
+          - "unit:2/16"
+          - "unit:3/16"
+          - "unit:4/16"
+          - "unit:5/16"
+          - "unit:6/16"
+          - "unit:7/16"
+          - "unit:8/16"
+          - "unit:9/16"
+          - "unit:10/16"
+          - "unit:11/16"
+          - "unit:12/16"
+          - "unit:13/16"
+          - "unit:14/16"
+          - "unit:15/16"
+          - "unit:16/16"
           - "conv:1/2"
           - "conv:2/2"
           - "other"
@@ -345,7 +349,7 @@ jobs:
           retention-days: 30
 
   engine-store-tests:
-    name: "windows: store (${{ matrix.shard }}/6)"
+    name: "windows: store (${{ matrix.shard }}/7)"
     needs: changes
     if: needs.changes.outputs.engine == 'true'
     runs-on: windows-2025
@@ -353,7 +357,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     permissions:
       contents: read
     defaults:
@@ -365,7 +369,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      STORE_TEST_SHARD: ${{ matrix.shard }}/6
+      STORE_TEST_SHARD: ${{ matrix.shard }}/7
     steps:
       - name: Configure git
         run: |
@@ -1112,8 +1116,8 @@ jobs:
         env:
           LEG: ${{ matrix.job }}
         run: |
-          while IFS= read -r line; do
-            [ -n "$line" ] && export "$line"
+          while IFS='=' read -r key val; do
+            [ -n "$key" ] && export "$key=$val"
           done < <(node scripts/ci/windows-jobs.mjs macos-env "$LEG")
           node scripts/ci/run-gates.mjs \
             --only "$(node scripts/ci/windows-jobs.mjs macos-gates "$LEG")" \

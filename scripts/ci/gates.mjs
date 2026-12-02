@@ -196,13 +196,19 @@ export function gatesFor(platform) {
   );
 
   if (!win) {
+    const workspaceShard = process.env.WORKSPACE_TEST_SHARD;
+    const workspaceArgs = workspaceShard === "1/2"
+      ? ["test", "--locked", "-p", "orchestrator-core", "-p", "orchestrator-agents", "-p", "orchestrator-git", "-p", "orchestrator-private-fs", "-p", "orchestrator-runtime", "-p", "orchestrator-diagnostics"]
+      : workspaceShard === "2/2"
+        ? ["test", "--locked", "-p", "orchestrator-engine", "-p", "orchestrator-host-metrics", "-p", "orchestrator-local-usage", "-p", "orchestrator-cli", "-p", "orchestrator-cloud"]
+        : [
+            "test", "--locked", "--workspace",
+            "--exclude", "orchestrator-daemon", "--exclude", "orchestrator-store", "--exclude", "orchestrator-ipc",
+          ];
     gates.push({
       name: "workspace-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 3600,
       // The crates that daemon-tests, store-tests and ipc-tests run whole are excluded, so no test runs twice.
-      args: [
-        "test", "--locked", "--workspace",
-        "--exclude", "orchestrator-daemon", "--exclude", "orchestrator-store", "--exclude", "orchestrator-ipc",
-      ],
+      args: workspaceArgs,
     });
   }
 
