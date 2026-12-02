@@ -79,6 +79,26 @@ describe("notifications settings section", () => {
     expect(screen.queryByRole("button", { name: "Disable notifications" })).not.toBeInTheDocument();
   });
 
+  it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 2 }));
+    let answer: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+
+    await act(async () => answer?.(snapshot({ enabled: true, permission: "granted", pending_count: 2 })));
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+    expect(screen.queryByText(/has not allowed notifications yet/)).not.toBeInTheDocument();
+  });
+
   it("renders no disabled owner, response-time, silence or audit controls", async () => {
     render(<NotificationsSection client={clientFor(snapshot()).client} />);
     await screen.findByText(/Permission: prompt/);

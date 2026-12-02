@@ -338,7 +338,7 @@ impl Service {
             update_settings(&self.0.path, &mut durable, input, &pending).map_err(str::to_owned)?;
         drop(durable);
         if request.request_permission {
-            request_os_permission(&self.0);
+            request_os_permission(&self.0).await;
         }
         refresh_permission_async(&self.0).await;
         let snapshot = status(&self.0);
@@ -595,41 +595,48 @@ fn bundled_app() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-/// Asks macOS for notification permission. Only the Enable or Retry button calls this, so the system
-/// prompt never appears on its own; the answer is published when it arrives.
+/// Asks macOS for notification permission and waits for the answer, so Enable settles with what the person
+/// chose. Only the Enable or Retry button calls this, so the system prompt never appears on its own. An answer
+/// that arrives after the wait is still applied by the same completion handler.
 #[cfg(target_os = "macos")]
-fn request_os_permission(inner: &Arc<Inner>) {
+async fn request_os_permission(inner: &Arc<Inner>) {
     if !bundled_app() {
         return;
     }
-    let inner = Arc::clone(inner);
-    let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
-        if error.is_null() {
-            let state = if granted.as_bool() {
-                Permission::Granted
+    const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
+    let (answered, answer) = mpsc::channel();
+    let callback_inner = Arc::clone(inner);
+    {
+        let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+            if error.is_null() {
+                let state = if granted.as_bool() {
+                    Permission::Granted
+                } else {
+                    Permission::Denied
+                };
+                callback_inner
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .permission = state;
             } else {
-                Permission::Denied
-            };
-            inner
-                .runtime
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .permission = state;
-        } else {
-            set_error(
-                &inner,
-                Some("Unable to request OS notification permission."),
-            );
-        }
-        publish(&inner, &status(&inner));
-    });
-    UNUserNotificationCenter::currentNotificationCenter()
-        .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &handler);
+                set_error(
+                    &callback_inner,
+                    Some("Unable to request OS notification permission."),
+                );
+            }
+            publish(&callback_inner, &status(&callback_inner));
+            let _ = answered.send(());
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &handler);
+    }
+    let _ = tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(PROMPT_TIMEOUT)).await;
 }
 
-/// Windows and Linux have no desktop notification permission prompt, so there is nothing to request.
+/// Windows and Linux have no desktop notification permission prompt, so there is nothing to wait for.
 #[cfg(not(target_os = "macos"))]
-fn request_os_permission(_inner: &Arc<Inner>) {}
+async fn request_os_permission(_inner: &Arc<Inner>) {}
 
 fn refresh_permission(inner: &Inner) {
     let (state, error) = match os_permission() {
