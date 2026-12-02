@@ -299,6 +299,8 @@ impl Service {
             error: load_error,
             pending_ids: BTreeSet::new(),
             held_ids: None,
+            permission_issued: 0,
+            permission_applied: 0,
         };
         Ok(Self(Arc::new(Inner {
             app,
@@ -1695,7 +1697,11 @@ fn notify_new(inner: &Inner, generation: u64) {
             runtime.permission,
         );
         let settled = enable_notice_settled(&durable, runtime.pending_count, runtime.permission);
-        (decisions, inner.enable_epoch.load(Ordering::Acquire), settled)
+        (
+            decisions,
+            inner.enable_epoch.load(Ordering::Acquire),
+            settled,
+        )
     };
     if settled {
         let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
@@ -2505,8 +2511,16 @@ mod tests {
         durable.enable_notice_owed = true;
         // An unknown pending state, or a permission that does not allow a notice, never settles it.
         assert!(!enable_notice_settled(&durable, None, Permission::Granted));
-        assert!(!enable_notice_settled(&durable, Some(0), Permission::Prompt));
-        assert!(enable_notice_settled(&durable, Some(0), Permission::Granted));
+        assert!(!enable_notice_settled(
+            &durable,
+            Some(0),
+            Permission::Prompt
+        ));
+        assert!(enable_notice_settled(
+            &durable,
+            Some(0),
+            Permission::Granted
+        ));
         // A later launch loads the settled state, so decisions that arrive then are not an enable count.
         durable.enable_notice_owed = false;
         save_state(&path, &durable).unwrap();
