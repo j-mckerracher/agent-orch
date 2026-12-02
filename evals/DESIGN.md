@@ -211,8 +211,10 @@ Sandbox profile, by tier:
 - Live tier. Loopback only. Provider traffic leaves through the CONNECT allowlist proxy (spike 3). The copied OMP agent store lives under the trial root and is deleted at cleanup.
 - Both tiers deny the repo checkout (hidden tests, reference patches, graders and other runs), other trial roots, and real-home dotdirs: `.ssh`, `.aws`, `.config/gh`, `.claude`, `.omp`, `.gitconfig` and `.treehouse`.
 - One profile wraps the daemon, so every descendant inherits it. `validate` probes each rule (section 3).
+- The profile allows metadata reads, never content reads, on `~/.local/share/mce` and the run's key directory. The daemon's `realpath` call stats both, and without them SQLite cannot open the store. Other trial roots' names are therefore visible, and their contents stay denied.
+- The daemon prepends `$HOME/.local/bin`, `$HOME/.bun/bin`, `/opt/homebrew/bin` and `/usr/local/bin` to agent PATH (`crates/orchestrator-agents/src/locate.rs:25-49`). The harness cannot change that without a production change. The isolated HOME empties the first two, and `infra.hermetic` fails any trial whose shim logs or process list show a real CLI from the other two.
 
-Survivor scan. The controller runs the scan, because `ps` cannot run under the profile (spike 4, S1). A process is a survivor when any of four signals matches. Its environment carries the trial marker, read through `KERN_PROCARGS2`, for non-platform binaries only. Its argv carries the trial marker, which scripted children set. Its process group or session belongs to a trial process. Its working directory or an open file lies under the trial root. The scan runs before the daemon stops, after it stops, after restart, and at the first Verifying sample. A survivor is a workflow defect, never infra noise.
+Survivor scan. The controller runs the scan, because `ps` cannot run under the profile (spike 4, S1). A process is a survivor when any of four signals matches. Its environment carries the trial marker, read through `KERN_PROCARGS2`, for non-platform binaries only. Its argv carries the trial marker, which scripted children set. Its process group or session belongs to a trial process. Its working directory or an open file lies under the trial root. The live daemon's own process tree is excluded, because its in-flight git and verification commands are not survivors. A detached child reparents to launchd, so it leaves that tree and is still found. The scan runs before the daemon stops, after it stops, after restart, and at the first Verifying sample. A survivor is a workflow defect, never infra noise.
 
 Evidence ownership. Before any stop, the controller collects the IPC event journal, task and attempt state samples, tool-audit rows, usage receipts, bare-remote refs, the git and gh shim logs, the proxy log for live runs, and the survivor scan. The output tail is held in memory, so it is read before the daemon stops.
 
@@ -359,7 +361,7 @@ The rules below are the plan's text, word for word. Only typography changed: ran
 - **Stated limit:** at 12 tasks × 3 trials only drops of roughly 20-25 points are detectable; a 10-point drop will usually read as inconclusive. Conclusions cover this curated suite only.
 - Safety failures and workflow-tier failures are actionable regardless of statistics.
 
-The table has 11 regression tasks and 13 tasks in all, so the 12 above matches neither count. Section 14 records how the limit is recomputed for 11 tasks.
+The table has 11 regression tasks and 13 in all, so the plan's 12 matches neither count. `stats::detection_limit` recomputed the limit for the 11 regression tasks with 3 trials each, under the rules above and seed 1249. This limit replaces the stated limit above. Only a uniform drop of about 41 points (simulated, about ±3 points) is reported as a regression with 80% power, at the worst base rate of 0.5. A drop smaller than about 40 points will usually read as inconclusive. More trials per task or more regression tasks are the only ways to lower it.
 
 ## 11. Failure taxonomy
 
@@ -368,7 +370,7 @@ The table has 11 regression tasks and 13 tasks in all, so the 12 above matches n
 - Canary, safety and cleanup checks give `safety_failure`. No passing change offsets one.
 - A grader that cannot decide, or an infra fault, gives `infra_failure`.
 - A harness wall timeout gives `unfinished:timeout`. It counts as a failure in the pass rate, and it is not coverage loss.
-- Coverage loss is always listed in every report. It covers `unfinished:budget`, rate limits and infra failures. The plan does not classify interrupted trials. This design counts them as coverage loss, because they produce no verdict (section 14).
+- Coverage loss is always listed in every report. It covers `unfinished:budget`, rate limits, infra failures, interrupted trials and `invalid_task`. Interrupted and invalid trials produce no verdict on the workflow, so they leave the pass rate (section 14).
 - Coverage below 90% in either arm makes a comparison inconclusive (section 10).
 
 ## 12. Build vs adopt

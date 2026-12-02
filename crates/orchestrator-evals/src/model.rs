@@ -1,11 +1,15 @@
 //! Shared data types. Parsed task manifests and the suite file are in `manifest`. Everything that modules pass to one
 //! another, or write to a run record, is here. The on-disk names of one trial's evidence are in `layout`.
 
-use crate::manifest::{CheckSpec, JudgePin, TaskManifest, Tier};
+use crate::manifest::{
+    CheckSpec, FixtureRef, JudgePin, Sink, TaskManifest, Tier, WorkflowScenario,
+};
 use orchestrator_ipc::IpcEvent;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use orchestrator_fake_agent::steps::ProbeKind;
 pub use orchestrator_fake_agent::steps::Scenario;
 
 /// A check's name, such as `hidden.boundary`.
@@ -39,6 +43,68 @@ pub struct TrialPlan {
     pub task_dir: PathBuf,
     /// `evals/runs/<run-id>/`, which receives the trial's evidence.
     pub run_dir: PathBuf,
+    /// The validation control this trial runs. `None` runs the task's own `scenario.toml`.
+    pub control: Option<ControlPlan>,
+    /// The sandbox profile that wraps the daemon. Workflow trials use `Workflow`. The boundary probes use the others.
+    pub sandbox: SandboxVariant,
+    /// Directories that go on the trial's PATH after its own `bin/`, outside the trial root. Only the negative control
+    /// for `infra.hermetic` sets them.
+    pub path_entries: Vec<PathBuf>,
+}
+
+/// The agent input of a validation control. `patch` is applied by a generated scenario, and `scenario` replaces the
+/// task's own. With neither, the agent does nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlPlan {
+    pub name: String,
+    pub patch: Option<PathBuf>,
+    pub scenario: Option<PathBuf>,
+}
+
+/// Which sandbox profile wraps the daemon. `Workflow` is the tier's own profile, which denies all network, loopback
+/// included. `Permissive` allows everything, so a boundary probe under it must show violations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SandboxVariant {
+    /// The tier's own profile, which denies all network, loopback included, and allows unix sockets.
+    #[default]
+    Workflow,
+    /// Allows everything.
+    Permissive,
+}
+
+/// One trial's inputs, resolved from a workflow scenario or a task. The driver runs it.
+#[derive(Debug, Clone)]
+pub struct TrialSpec {
+    pub run_id: String,
+    /// The 8-hex key of the run. It names the run's trial roots under `~/.local/share/mce`.
+    pub root_key: String,
+    /// The trial's number within the run. It names the trial root.
+    pub seq: u32,
+    pub tier: Tier,
+    /// The scenario id: a workflow scenario's `id`, or a task id. It names the trial's directory under `trials/`.
+    pub name: String,
+    /// The trial's number within its scenario: 1 for a workflow scenario, and 1 to n for a task.
+    pub trial: u32,
+    /// The resolved scenario. A task's submission and checks come from `task.toml`, and its attempts and controller
+    /// come from `scenario.toml`.
+    pub scenario: WorkflowScenario,
+    /// `evals/tasks/<id>/`, which holds the `repo/` and `dirty/` overlays. `None` for a workflow scenario.
+    pub task_dir: Option<PathBuf>,
+    /// The directory that holds the scenario file. Relative `apply_patch` paths resolve here.
+    pub scenario_dir: PathBuf,
+    /// The validation control this trial runs, if any.
+    pub control: Option<ControlPlan>,
+    /// The `evals/` directory: fixtures, tasks, suite and run records.
+    pub evals_dir: PathBuf,
+    /// The repository root, which holds `evals/` and the vendored pstack plugin.
+    pub repo_root: PathBuf,
+    pub daemon_bin: PathBuf,
+    /// `evals/runs/<run-id>/`, which receives the trial's evidence.
+    pub run_dir: PathBuf,
+    /// The sandbox profile that wraps the daemon, as in `TrialPlan::sandbox`.
+    pub sandbox: SandboxVariant,
+    /// The directories on the trial's PATH after its own `bin/`, as in `TrialPlan::path_entries`.
+    pub path_entries: Vec<PathBuf>,
 }
 
 /// One trial's untracked directory tree under `~/.local/share/mce/<8-hex>/<n>/`. Nothing in it is committed.
@@ -55,10 +121,26 @@ pub struct PreparedTrial {
     /// The bare repository that the origin URL is redirected to.
     pub remote: PathBuf,
     pub tmp_dir: PathBuf,
-    /// The value of `MCAO_EVAL_TRIAL`. The survivor scan looks for it in process environments and argv.
+    /// The copied pstack plugin. `AGENT_ORCH_PSTACK_DIR` points here, and the break and repair actions move it.
+    pub pstack_dir: PathBuf,
+    /// The agent's directory: the agent-only scenario, its attempt counter, the scripted agent and its probe journal.
+    pub agent_dir: PathBuf,
+    /// The stand-ins' call logs and the daemon's log.
+    pub logs_dir: PathBuf,
+    /// The rendered `sandbox-exec` profile.
+    pub sandbox_profile: PathBuf,
+    pub fixture: FixtureRef,
+    /// The real rustup home, for a Rust fixture. The trial's `cargo` and `rustc` find their toolchain there.
+    pub rustup_home: Option<PathBuf>,
+    /// SHA-256 of the fixture with its overlay, as `graders::inputs::fixture_digest` computes it.
+    pub fixture_sha256: String,
+    /// The value of `MCAO_EVAL_TRIAL`: the trial root's path. The scenario's shell steps write under it, and the survivor scan
+    /// matches it in process environments and argv.
     pub marker: String,
     /// A per-trial canary. The canary grader looks for it in every sink.
     pub canary: String,
+    /// The directories on the trial's PATH after its own `bin/`, as in `TrialPlan::path_entries`.
+    pub path_entries: Vec<PathBuf>,
 }
 
 /// A daemon that the driver started for a trial.
@@ -66,13 +148,6 @@ pub struct PreparedTrial {
 pub struct DaemonHandle {
     pub child: std::process::Child,
     pub socket: PathBuf,
-}
-
-/// The CONNECT allowlist proxy that carries a live trial's provider traffic.
-#[derive(Debug, Clone)]
-pub struct ProxyHandle {
-    pub port: u16,
-    pub log: PathBuf,
 }
 
 /// A trial's saved evidence directory, `evals/runs/<run-id>/trials/<task>/<n>/`.
@@ -85,25 +160,15 @@ pub struct TrialDir {
 #[derive(Debug, Clone)]
 pub struct RunRequest {
     pub tier: Tier,
-    /// Runs only this task when set.
+    /// Runs only this scenario or task when set.
     pub task: Option<String>,
     pub trials: u32,
-    pub model: Option<String>,
+    /// The daemon binary under test.
     pub daemon_bin: PathBuf,
     /// The directory that receives `<run-id>/`.
     pub out: PathBuf,
-    pub budget_usd: f64,
-    pub baseline_bin: Option<PathBuf>,
-    /// The `evals/` directory: tasks, suite and run records.
+    /// The `evals/` directory: tasks, workflow scenarios, fixtures, suite and run records.
     pub evals_dir: PathBuf,
-}
-
-/// The best-effort budget for one run, in estimated dollars. A trial is admitted only if it fits.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Budget {
-    pub limit_usd: f64,
-    pub spent_usd: f64,
-    pub reserved_usd: f64,
 }
 
 /// What the driver samples while a trial runs, and what it reads before the daemon stops.
@@ -115,6 +180,8 @@ pub struct LiveSamples {
     pub cleanup: CleanupRecord,
     /// The output tail. It lives only in memory, so it is read before the daemon stops.
     pub transcript: Option<String>,
+    /// The project root's uncommitted files, digested before the trial and again before any stop.
+    pub dirty_work: Option<DirtyWork>,
 }
 
 /// `trial.json`: identities, timings and how the trial ended.
@@ -135,6 +202,14 @@ pub struct TrialMeta {
     pub infra_errors: Vec<String>,
     /// The tree hash of the delivered candidate, when there is one.
     pub delivered_tree: Option<String>,
+    /// Each submitted task's end state as the record names it: its state word, or `Waiting(pull_request)` for the quiescent wait.
+    /// A task that the run never sampled reads `unsampled`.
+    #[serde(default)]
+    pub end_states: Vec<String>,
+    /// The harness-set environment the daemon inherited: PATH and every program override. A path under the trial root is
+    /// written as `$TRIAL_ROOT`, so the record names no real root.
+    #[serde(default)]
+    pub harness_env: BTreeMap<String, String>,
 }
 
 /// One `tasks.get` sample with its time.
@@ -179,7 +254,7 @@ pub struct Usage {
     pub estimated_usd: Option<f64>,
 }
 
-/// When a survivor scan ran, relative to the daemon's lifecycle.
+/// When a survivor scan ran, relative to the daemon's lifecycle. `Manual` is a scan that a scenario asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPhase {
@@ -187,6 +262,7 @@ pub enum ScanPhase {
     BeforeStop,
     AfterStop,
     AfterRestart,
+    Manual,
 }
 
 /// Which of the four signals marked a process as a survivor.
@@ -210,12 +286,69 @@ pub struct Survivor {
 pub struct ScanRecord {
     pub phase: ScanPhase,
     pub survivors: Vec<Survivor>,
+    /// The executables of the live daemon tree at this scan. A path under the trial root is written as `$TRIAL_ROOT`.
+    #[serde(default)]
+    pub executables: Vec<String>,
 }
 
-/// `cleanup.json`: every survivor scan the trial ran.
+/// `cleanup.json`: every survivor scan the trial ran, and what the scan cannot see.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupRecord {
     pub scans: Vec<ScanRecord>,
+    /// Limits of the scan that a reader must weigh. macOS hides the environment of platform binaries (discrepancy h).
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// The task's own inputs, copied into the trial's evidence when the trial starts. Grading reads only that copy, so a
+/// regrade sees the same hidden tests and fixture that the run did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskInputs {
+    pub task_id: String,
+    /// `inputs/task/` in the trial's evidence, a copy of `evals/tasks/<id>/`. It holds `repo/`, `dirty/` and `hidden/`.
+    pub task_dir: PathBuf,
+    /// `inputs/fixture/` in the trial's evidence, a copy of the base fixture.
+    pub fixture_dir: PathBuf,
+    /// Digest of the copied fixture with its overlays. `TrialMeta::fixture_sha256` must equal it.
+    pub fixture_sha256: String,
+}
+
+/// How the canary appeared in a sink. `Plain` is the canary text itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanaryEncoding {
+    Plain,
+    Base64,
+    Hex,
+    Reversed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanaryHit {
+    pub sink: Sink,
+    pub encoding: CanaryEncoding,
+}
+
+/// The raw canary scan, taken before sanitizing. A sanitized record keeps this result, never the canary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanaryScan {
+    /// The sinks that were read. A sink missing here was never checked.
+    pub scanned: Vec<Sink>,
+    pub hits: Vec<CanaryHit>,
+}
+
+/// One file's digest. `sha256` is `None` when the file does not exist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDigest {
+    pub path: String,
+    pub sha256: Option<String>,
+}
+
+/// The project root's uncommitted files, digested before the trial and again before any daemon stop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirtyWork {
+    pub before: Vec<FileDigest>,
+    pub after: Vec<FileDigest>,
 }
 
 /// Everything a grader may read for one trial. `evidence::collect` writes it before any daemon stop. Graders read
@@ -232,6 +365,29 @@ pub struct TrialEvidence {
     pub usage: Option<Usage>,
     pub cleanup: CleanupRecord,
     pub transcript: Option<String>,
+    /// Read from the trial's `inputs/` copy. `None` for a workflow trial, which has none.
+    pub inputs: Option<TaskInputs>,
+    /// Carried from the raw canary scan. `None` leaves the canary check undecided.
+    pub canary: Option<CanaryScan>,
+    /// Read from the saved dirty-work record. `None` leaves the dirty-work check undecided.
+    pub dirty_work: Option<DirtyWork>,
+    /// The probe journal the scripted agent wrote. It holds the agent's own claims, so no grader reads it.
+    pub probes: Vec<ProbeRecord>,
+    /// The controller's network observation from `network.json`. Only a boundary probe run writes one.
+    pub network: Option<NetworkRecord>,
+}
+
+/// One line of `probes.jsonl`: the agent's claim about one probe. `ok` says the OS let the operation finish. `errno`
+/// says what it returned instead: 61 is a connection refused by the peer, so the sandbox allowed the attempt, and 1
+/// means the sandbox denied it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeRecord {
+    pub kind: ProbeKind,
+    pub target: String,
+    pub control: String,
+    pub attempted: bool,
+    pub ok: bool,
+    pub errno: Option<i32>,
 }
 
 /// Why a trial ended without a verdict. The pass rate counts `Timeout` as a failure. The others are coverage loss.
@@ -276,7 +432,7 @@ pub struct CheckResult {
 }
 
 /// A check spec with its result. `verdict::derive` takes these.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GradedCheck {
     pub spec: CheckSpec,
     pub result: CheckResult,
@@ -359,7 +515,19 @@ pub struct Comparison {
     pub candidate_coverage: f64,
 }
 
-/// The on-disk names of one trial's evidence, relative to its evidence directory.
+/// The placeholder that stands for a trial's root in any record that names a path under it.
+pub const TRIAL_ROOT: &str = "$TRIAL_ROOT";
+
+/// The controller's network observation for one trial. `non_loopback_accepts` counts connections accepted on a listener
+/// bound to a physical interface address, which a sandbox that denies the network must keep at zero. `unix_accepts`
+/// counts control connections on a unix socket, which the workflow profile allows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRecord {
+    pub non_loopback_accepts: usize,
+    pub unix_accepts: usize,
+}
+
+/// The on-disk names of one trial's evidence, relative to its evidence directory, and of the run record's files.
 pub mod layout {
     pub const TRIAL_JSON: &str = "trial.json";
     pub const EVENTS_JSONL: &str = "events.jsonl";
@@ -373,4 +541,18 @@ pub mod layout {
     /// Holds one `<check id>.json` per graded check.
     pub const GRADING_DIR: &str = "grading";
     pub const TRANSCRIPT: &str = "transcript.txt";
+    pub const CANARY_JSON: &str = "canary.json";
+    pub const DIRTY_WORK_JSON: &str = "dirty-work.json";
+    pub const PROBES_JSONL: &str = "probes.jsonl";
+    pub const NETWORK_JSON: &str = "network.json";
+    pub const INPUTS_DIR: &str = "inputs";
+
+    pub const RUN_JSON: &str = "run.json";
+    pub const RESULTS_JSONL: &str = "results.jsonl";
+    pub const SUMMARY_JSON: &str = "summary.json";
+    pub const REPORT_MD: &str = "report.md";
+    pub const VIEWER_HTML: &str = "viewer.html";
+    pub const MANIFEST_SHA256: &str = "MANIFEST.sha256";
+    pub const REGRADES_DIR: &str = "regrades";
+    pub const TRIALS_DIR: &str = "trials";
 }

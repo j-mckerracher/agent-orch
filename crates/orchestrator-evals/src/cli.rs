@@ -1,8 +1,10 @@
-//! Command-line interface. The subcommands and flags follow DESIGN.md section 8, plus the four extra flags
-//! `--daemon-bin`, `--out`, `--budget-usd` and `--baseline-bin`. Run it from the repository root, where `evals/` lives.
+//! Command-line interface. The subcommands and flags follow DESIGN.md section 8. The workflow tier is the only tier: it runs the
+//! scripted agent. Run it from the repository root, where `evals/` lives.
 
 use crate::manifest::Tier;
-use crate::model::{Result, RunRequest};
+use crate::model::Result;
+#[cfg(target_os = "macos")]
+use crate::model::RunRequest;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 
@@ -21,7 +23,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Runs one tier's tasks against the daemon and writes a run record under --out.
+    /// Runs the workflow tier's scenarios and tasks against the daemon and writes a run record under --out.
     Run(RunArgs),
     /// Checks every task manifest and runs its controls on the daemon.
     Validate(ValidateArgs),
@@ -42,30 +44,21 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// `workflow` runs the scripted agent. `live` runs the real agent through the allowlist proxy.
+    /// The tier to run. `workflow` is the only tier: the scripted agent.
     #[arg(long, value_enum)]
     pub tier: TierArg,
-    /// Runs only this task id.
+    /// Runs only this scenario or task id.
     #[arg(long)]
     pub task: Option<String>,
     /// Trials per task.
     #[arg(long, default_value_t = 3)]
     pub trials: u32,
-    /// Model id, for tasks that do not pin one.
+    /// The daemon binary under test. Defaults to `debug/orchestrator-daemon` under `CARGO_TARGET_DIR`, or under `target`.
     #[arg(long)]
-    pub model: Option<String>,
-    /// The daemon binary under test.
-    #[arg(long)]
-    pub daemon_bin: PathBuf,
+    pub daemon_bin: Option<PathBuf>,
     /// The directory that receives the run record.
     #[arg(long, default_value = "evals/runs")]
     pub out: PathBuf,
-    /// Best-effort budget for the run, in estimated dollars.
-    #[arg(long, default_value_t = 30.0)]
-    pub budget_usd: f64,
-    /// A baseline daemon binary. Its trials run interleaved with the candidate's, on the same budget.
-    #[arg(long)]
-    pub baseline_bin: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -79,30 +72,12 @@ pub struct ValidateArgs {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum TierArg {
     Workflow,
-    Live,
 }
 
 impl From<TierArg> for Tier {
     fn from(arg: TierArg) -> Self {
         match arg {
             TierArg::Workflow => Self::Workflow,
-            TierArg::Live => Self::Live,
-        }
-    }
-}
-
-impl From<RunArgs> for RunRequest {
-    fn from(args: RunArgs) -> Self {
-        Self {
-            tier: args.tier.into(),
-            task: args.task,
-            trials: args.trials,
-            model: args.model,
-            daemon_bin: args.daemon_bin,
-            out: args.out,
-            budget_usd: args.budget_usd,
-            baseline_bin: args.baseline_bin,
-            evals_dir: PathBuf::from(EVALS_DIR),
         }
     }
 }
@@ -110,9 +85,36 @@ impl From<RunArgs> for RunRequest {
 /// Runs one parsed command line.
 pub fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Run(args) => crate::driver::run_schedule(&RunRequest::from(args)),
+        Command::Run(args) => run(args),
         Command::Validate(args) => crate::validate::run(Path::new(EVALS_DIR), &args.daemon_bin),
         Command::Regrade { run_dir } => crate::regrade::run(&run_dir),
-        Command::Report { run_dir, compare } => crate::report::write(&run_dir, compare.as_deref()),
+        Command::Report { run_dir, compare } => {
+            crate::report::write(Path::new(EVALS_DIR), &run_dir, compare.as_deref())
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run(args: RunArgs) -> Result<()> {
+    let daemon_bin = args.daemon_bin.unwrap_or_else(|| {
+        std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| PathBuf::from("target"), PathBuf::from)
+            .join("debug/orchestrator-daemon")
+    });
+    let request = RunRequest {
+        tier: args.tier.into(),
+        task: args.task,
+        trials: args.trials,
+        daemon_bin,
+        out: args.out,
+        evals_dir: PathBuf::from(EVALS_DIR),
+    };
+    crate::driver::run_schedule(&request)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(_args: RunArgs) -> Result<()> {
+    Err(crate::model::Error::Message(
+        "the workflow tier needs macOS: it runs the daemon under sandbox-exec".into(),
+    ))
 }

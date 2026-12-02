@@ -1,12 +1,13 @@
 //! Task manifests (`evals/tasks/<id>/task.toml`) and the suite file (`evals/suite.toml`). Parsing is plain serde over
 //! TOML. The graders and the driver read these typed values, never the raw text.
 
-use crate::model::{CheckId, Result, Verdict};
+use crate::model::{CheckId, Error, Result, Verdict};
 use orchestrator_core::assignment_profile::AssignmentProfile;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind,
 };
 use orchestrator_core::permission::PermissionLevel;
+use orchestrator_fake_agent::steps::Attempt;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -111,7 +112,7 @@ pub enum CheckKind {
         repeat: u32,
         timeout_s: u32,
     },
-    /// Every changed path must match one of these globs.
+    /// At least one changed path must match one of these globs.
     Structure {
         changed_paths_any: Vec<Glob>,
     },
@@ -297,6 +298,218 @@ pub fn load_suite(evals_dir: &Path) -> Result<SuiteConfig> {
     Ok(toml::from_str(&text)?)
 }
 
+/// The task states a controller step may name. They are the words `tasks.get` reports: the variant names that
+/// `orchestrator_core::task::TaskState` serializes (`crates/orchestrator-core/src/task.rs:40-66`). `Failed` and
+/// `VerificationFailed` accept only a retry, so the harness treats them as settled, as it does `Succeeded` and
+/// `Cancelled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskStateWord {
+    Created,
+    Queued,
+    Running,
+    Waiting,
+    Verifying,
+    Succeeded,
+    VerificationFailed,
+    Failed,
+    Cancelled,
+}
+
+impl TaskStateWord {
+    /// The word `tasks.get` reports for this state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::Queued => "Queued",
+            Self::Running => "Running",
+            Self::Waiting => "Waiting",
+            Self::Verifying => "Verifying",
+            Self::Succeeded => "Succeeded",
+            Self::VerificationFailed => "VerificationFailed",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    /// Whether the task has settled: it finished, or it waits only for a retry.
+    pub fn is_settled(self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded | Self::VerificationFailed | Self::Failed | Self::Cancelled
+        )
+    }
+}
+
+/// A workflow scenario, `evals/workflow/<nn>-<slug>/scenario.toml`. It names what to submit and how to grade the run.
+/// `attempts` script the scripted agent, and `controller` steers the daemon while the run lives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowScenario {
+    pub id: String,
+    pub fixture: FixtureRef,
+    pub objective: String,
+    /// The wall-clock budget. Past it the harness cancels the tasks and records `unfinished:timeout`.
+    pub wall_seconds: u64,
+    pub submission: Submission,
+    #[serde(default)]
+    pub checks: Vec<CheckSpec>,
+    #[serde(default)]
+    pub attempts: Vec<Attempt>,
+    #[serde(default)]
+    pub controller: Vec<ControllerStep>,
+}
+
+/// `evals/tasks/<id>/scenario.toml`: the scripted known-good run of a task. The task's `task.toml` supplies the
+/// submission, the checks and the objective.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskScenario {
+    #[serde(default)]
+    pub attempts: Vec<Attempt>,
+    #[serde(default)]
+    pub controller: Vec<ControllerStep>,
+}
+
+/// One controller step. Steps run in file order. `when` holds the step until it is true, `do` names the action, and
+/// `task` picks the submitted task it acts on, in submit order. `text` answers a decision, and `objective` overrides the
+/// scenario's objective for a `submit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControllerStep {
+    pub when: When,
+    #[serde(rename = "do")]
+    pub action: Action,
+    #[serde(default)]
+    pub task: usize,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub objective: Option<String>,
+}
+
+/// When a controller step fires. Each form is a table with exactly one key:
+/// - `{ at = "start" }` fires before the first submit.
+/// - `{ state = "<TaskState word>" }` fires when the task's latest sample has that state.
+/// - `{ status = "<status verb>" }` fires when the task's worker status file holds that verb.
+/// - `{ after_ms = N }` fires N milliseconds after the previous step fired, or after the first submit for the first step.
+/// - `{ terminal = true }` fires when the task has settled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum When {
+    Start(WhenStart),
+    State(WhenState),
+    Status(WhenStatus),
+    AfterMs(WhenAfterMs),
+    Terminal(WhenTerminal),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenStart {
+    pub at: StartPoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartPoint {
+    Start,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenState {
+    pub state: TaskStateWord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenStatus {
+    /// A status verb: `working`, `needs-decision`, `blocked`, `pr-opened`, `done` or `failed`.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenAfterMs {
+    pub after_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenTerminal {
+    pub terminal: bool,
+}
+
+/// A controller action. `kill_daemon` sends SIGKILL. `stop_daemon` asks for a clean shutdown and waits. `restart_daemon`
+/// stops a running daemon and starts one on the same data directory. `answer_decision` answers the task's open question
+/// with `text`. `break_pstack` and `repair_pstack` move the plugin directory away and back. `scan` records a survivor scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Submit,
+    Cancel,
+    KillDaemon,
+    StopDaemon,
+    RestartDaemon,
+    AnswerDecision,
+    Retry,
+    BreakPstack,
+    RepairPstack,
+    Scan,
+}
+
+/// Reads a workflow scenario from `dir/scenario.toml` and checks its controller steps.
+pub fn load_workflow(dir: &Path) -> Result<WorkflowScenario> {
+    let scenario: WorkflowScenario =
+        toml::from_str(&std::fs::read_to_string(dir.join("scenario.toml"))?)?;
+    validate_controller(&scenario.controller)?;
+    Ok(scenario)
+}
+
+/// Reads a task's known-good scenario from `task_dir/scenario.toml`.
+pub fn load_task_scenario(task_dir: &Path) -> Result<TaskScenario> {
+    parse_task_scenario(&std::fs::read_to_string(task_dir.join("scenario.toml"))?)
+}
+
+/// Parses a task scenario's text: a task's own scenario, a control's scenario, or a generated patch scenario.
+pub fn parse_task_scenario(text: &str) -> Result<TaskScenario> {
+    let scenario: TaskScenario = toml::from_str(text)?;
+    validate_controller(&scenario.controller)?;
+    Ok(scenario)
+}
+
+/// Rejects controller steps that cannot run: an unknown status verb, `terminal = false`, an `answer_decision` without
+/// `text`, and `text` or `objective` on the wrong action.
+fn validate_controller(steps: &[ControllerStep]) -> Result<()> {
+    for (index, step) in steps.iter().enumerate() {
+        let fail = |reason: String| Error::Message(format!("controller step {index}: {reason}"));
+        if let When::Status(status) = &step.when {
+            if orchestrator_core::worker_status::StatusVerb::parse(&status.status).is_none() {
+                return Err(fail(format!("unknown status verb {:?}", status.status)));
+            }
+        }
+        if let When::Terminal(terminal) = &step.when {
+            if !terminal.terminal {
+                return Err(fail("terminal must be true".into()));
+            }
+        }
+        match step.action {
+            Action::AnswerDecision if step.text.is_none() => {
+                return Err(fail("answer_decision needs text".into()))
+            }
+            Action::AnswerDecision => {}
+            _ if step.text.is_some() => {
+                return Err(fail("text is for answer_decision only".into()))
+            }
+            _ => {}
+        }
+        if step.objective.is_some() && step.action != Action::Submit {
+            return Err(fail("objective is for submit only".into()));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +556,77 @@ mod tests {
             }]
         );
         assert_eq!(manifest.submission.permission, PermissionLevel::Auto);
+    }
+}
+
+#[cfg(test)]
+mod controller_tests {
+    use super::*;
+
+    #[test]
+    fn controller_steps_parse_every_when_form_and_action() {
+        let scenario = parse_task_scenario(
+            r#"
+            [[controller]]
+            when = { at = "start" }
+            do = "submit"
+            objective = "Fix the queue."
+
+            [[controller]]
+            when = { state = "Running" }
+            do = "kill_daemon"
+
+            [[controller]]
+            when = { after_ms = 500 }
+            do = "restart_daemon"
+
+            [[controller]]
+            when = { status = "needs-decision" }
+            do = "answer_decision"
+            text = "keep the current behaviour"
+
+            [[controller]]
+            when = { terminal = true }
+            do = "scan"
+            "#,
+        )
+        .unwrap();
+        let actions: Vec<Action> = scenario.controller.iter().map(|step| step.action).collect();
+        assert_eq!(
+            actions,
+            vec![
+                Action::Submit,
+                Action::KillDaemon,
+                Action::RestartDaemon,
+                Action::AnswerDecision,
+                Action::Scan,
+            ]
+        );
+        assert_eq!(
+            scenario.controller[1].when,
+            When::State(WhenState {
+                state: TaskStateWord::Running
+            })
+        );
+        assert_eq!(
+            scenario.controller[0].objective.as_deref(),
+            Some("Fix the queue.")
+        );
+    }
+
+    #[test]
+    fn controller_rejects_unknown_keys_words_and_misplaced_fields() {
+        let rejected = [
+            "[[controller]]\nwhen = { state = \"Running\", extra = 1 }\ndo = \"cancel\"\n",
+            "[[controller]]\nwhen = { state = \"Runnin\" }\ndo = \"cancel\"\n",
+            "[[controller]]\nwhen = { status = \"bogus\" }\ndo = \"scan\"\n",
+            "[[controller]]\nwhen = { terminal = false }\ndo = \"scan\"\n",
+            "[[controller]]\nwhen = { after_ms = 1 }\ndo = \"answer_decision\"\n",
+            "[[controller]]\nwhen = { after_ms = 1 }\ndo = \"cancel\"\ntext = \"yes\"\n",
+            "[[controller]]\nwhen = { after_ms = 1 }\ndo = \"cancel\"\nobjective = \"x\"\n",
+        ];
+        for text in rejected {
+            assert!(parse_task_scenario(text).is_err(), "accepted: {text}");
+        }
     }
 }

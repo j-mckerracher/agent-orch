@@ -20,6 +20,9 @@
 (deny file-read* (subpath "@HOME@/.treehouse"))
 (deny file-read* (literal "@HOME@/.gitconfig"))
 (allow file-read* (subpath "@TRIAL_ROOT@"))
+;; realpath() stats each ancestor of the trial root, and the store cannot open its path without those answers. The two
+;; directories above the root answer metadata queries only, so their contents stay denied.
+(allow file-read-metadata (literal "@MCE_ROOT@") (literal "@TRIAL_GROUP@"))
 
 ;; Writes: the trial root, the declared scratch paths (the system temporary directories) and /dev. Nothing else.
 (deny file-write*

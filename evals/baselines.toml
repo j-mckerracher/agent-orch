@@ -1,4 +1,4 @@
 # Baselines for `report --compare`. Each entry is a [[baselines]] table with name, run and content_sha256.
-# `run` names a directory under evals/runs/, and content_sha256 hashes that run's run.json.
+# `run` names a directory under evals/runs/. content_sha256 is the SHA-256 over run.json, results.jsonl and every file under trials/, each entered as its relative path, a NUL byte, its own SHA-256 and a newline, in path order. The report files are not hashed, so a re-render keeps the pin.
 # The list stays empty until a recordable run exists. Replace it with [[baselines]] tables then.
 baselines = []
