@@ -1371,8 +1371,12 @@ mod tests {
         std::fs::create_dir_all(copilot.join("session-state").join(session)).unwrap();
         let folder = claude.join("projects").join(encode_project_dir(&left));
         std::fs::create_dir_all(&folder).unwrap();
-        let one_shot = scratch.join("turn-keep");
-        std::fs::create_dir_all(&one_shot).unwrap();
+        let turn = scratch.join("turn-left");
+        std::fs::create_dir_all(&turn).unwrap();
+        let run = scratch.join("run-left");
+        std::fs::create_dir_all(run.join("cwd")).unwrap();
+        let unrelated = scratch.join("notes");
+        std::fs::create_dir_all(&unrelated).unwrap();
 
         sweep(&scratch, Some(&claude), Some(&copilot));
 
@@ -1380,8 +1384,13 @@ mod tests {
         assert!(!folder.exists(), "Claude's folder for it is removed");
         assert!(!copilot.join("session-state").join(session).exists());
         assert!(
-            one_shot.is_dir(),
-            "a one-shot turn directory is not a session's"
+            !turn.exists(),
+            "a leftover turn directory, and the files it carried, is removed"
+        );
+        assert!(!run.exists(), "a leftover Copilot run directory is removed");
+        assert!(
+            unrelated.is_dir(),
+            "an entry the sweep does not own is kept"
         );
     }
 
