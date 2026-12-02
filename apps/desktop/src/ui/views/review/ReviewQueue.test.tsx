@@ -553,7 +553,7 @@ describe("Review queue against a daemon", () => {
 
   it("asks_about_a_project_proposal_in_that_projects_coordinator_chat", async () => {
     const project = { kind: "project", project_id: ALPHA };
-    const { services } = await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal({ id: "p-proj", scope: project }))));
+    const { services } = await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal({ id: "p-proj", scope: project }))), populate);
     await userEvent.click(await screen.findByRole("button", { name: ASK_CREATE }));
     expect(services.drafts.workspace().target).toBe(`project:${ALPHA}`);
     expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe(
