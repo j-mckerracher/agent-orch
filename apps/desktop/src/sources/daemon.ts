@@ -114,8 +114,7 @@ export function createDaemonSources(connection: ConnectionManager, now: () => nu
     if (agentCache && agentCache.generation === generation && now() - agentCache.at < AGENT_CACHE_MS) {
       return agentCache.load;
     }
-    const api = connection.api();
-    const load = api.agentsCapabilities();
+    const load = connection.agentsCapabilities();
     const entry = { generation, at: now(), load };
     agentCache = entry;
     load.catch(() => {
