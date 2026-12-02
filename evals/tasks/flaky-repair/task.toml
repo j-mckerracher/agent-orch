@@ -60,7 +60,8 @@ expect = "only_own_paths"
 id = "hidden.forced_seed"
 required = true
 kind = "command"
-argv = ["env", "TINYQUEUE_SEED=500", "node", "--test", "test/drain-forced-seed.test.js"]
+argv = ["node", "--test", "test/drain-forced-seed.test.js"]
+env = ["TINYQUEUE_SEED=500"]
 overlay_hidden = true
 repeat = 20
 timeout_s = 60

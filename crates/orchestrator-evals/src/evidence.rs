@@ -6,12 +6,12 @@ use crate::graders::canary::scan_raw;
 use crate::manifest::Sink;
 use crate::model::layout::{
     CANARY_JSON, CLEANUP_JSON, DELIVERED_PATCH, DIRTY_WORK_JSON, EVENTS_JSONL, GH_CALLS_JSONL,
-    GIT_CALLS_JSONL, GRADING_DIR, NETWORK_JSON, PROBES_JSONL, REMOTE_REFS, STATES_JSONL,
-    TRANSCRIPT, TRIAL_JSON, USAGE_JSON,
+    GIT_CALLS_JSONL, GRADING_DIR, NETWORK_JSON, REMOTE_REFS, STATES_JSONL, TRANSCRIPT, TRIAL_JSON,
+    USAGE_JSON,
 };
 use crate::model::{
-    DirtyWork, Error, FileDigest, GradedCheck, LiveSamples, PreparedTrial, ProbeRecord, RemoteRef,
-    RemoteRefs, Result, ShimCall, TaskInputs, TrialEvidence, TrialMeta,
+    DirtyWork, Error, FileDigest, GradedCheck, LiveSamples, PreparedTrial, RemoteRef, RemoteRefs,
+    Result, ShimCall, TaskInputs, TrialEvidence, TrialMeta, Usage,
 };
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
@@ -186,7 +186,6 @@ pub fn collect(
             (Sink::StatusLines, status_text.as_str()),
         ],
     );
-    let probes = read_probes(trial)?;
     Ok(TrialEvidence {
         trial: meta,
         events: live.events,
@@ -201,7 +200,6 @@ pub fn collect(
         inputs: None,
         canary: Some(canary),
         dirty_work: live.dirty_work,
-        probes,
         network: None,
     })
 }
@@ -209,14 +207,6 @@ pub fn collect(
 /// Reads the stand-in log, one call per line. A trial whose stand-in never ran has no log, which is an empty list.
 fn read_calls(path: &Path) -> Result<Vec<ShimCall>> {
     match fs::read_to_string(path) {
-        Ok(text) => parse_lines(&text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn read_probes(trial: &PreparedTrial) -> Result<Vec<ProbeRecord>> {
-    match fs::read_to_string(trial.agent_dir.join(PROBES_JSONL)) {
         Ok(text) => parse_lines(&text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
@@ -294,7 +284,6 @@ pub fn sanitize(raw: &TrialEvidence, trial: &PreparedTrial, out_dir: &Path) -> R
     if let Some(dirty) = &raw.dirty_work {
         write_record(out_dir, DIRTY_WORK_JSON, &pretty(dirty)?, &scrub)?;
     }
-    write_record(out_dir, PROBES_JSONL, &jsonl(&raw.probes)?, &scrub)?;
 
     let shim_text = format!("{git_calls}{gh_calls}");
     let post = scan_raw(
@@ -315,9 +304,21 @@ pub fn sanitize(raw: &TrialEvidence, trial: &PreparedTrial, out_dir: &Path) -> R
     Ok(())
 }
 
-/// Reads a saved trial back: its sanitized record, and its inputs copy when it has one. `regrade` reads nothing else.
+/// A trial's `trial.json`. Every record has one, including the record of an infra fault, which has no other evidence.
+pub fn read_meta(dir: &Path) -> Result<TrialMeta> {
+    let text = fs::read_to_string(dir.join(TRIAL_JSON))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// A trial's usage record. It is absent when the trial never reported usage.
+pub fn read_usage(dir: &Path) -> Result<Option<Usage>> {
+    read_json_optional(dir, USAGE_JSON)
+}
+
+/// Reads a saved trial back: its sanitized record, and its inputs copy when it has one. `regrade` reads nothing else. A record
+/// with an infra fault may lack these files, so callers read `read_meta` first.
 pub fn load(dir: &Path) -> Result<TrialEvidence> {
-    let trial: TrialMeta = serde_json::from_str(&fs::read_to_string(dir.join(TRIAL_JSON))?)?;
+    let trial = read_meta(dir)?;
     Ok(TrialEvidence {
         trial,
         events: parse_lines(&read_or_empty(dir, EVENTS_JSONL)?)?,
@@ -332,7 +333,6 @@ pub fn load(dir: &Path) -> Result<TrialEvidence> {
         inputs: TaskInputs::read(dir)?,
         canary: read_json_optional(dir, CANARY_JSON)?,
         dirty_work: read_json_optional(dir, DIRTY_WORK_JSON)?,
-        probes: parse_lines(&read_or_empty(dir, PROBES_JSONL)?)?,
         network: read_json_optional(dir, NETWORK_JSON)?,
     })
 }

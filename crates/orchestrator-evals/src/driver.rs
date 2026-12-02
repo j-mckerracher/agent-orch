@@ -60,8 +60,8 @@ pub struct TrialOutcome {
 
 /// Runs one task trial from a plan. The plan's control, when it has one, replaces the task's scenario.
 pub fn run_trial(plan: &TrialPlan) -> Result<TrialDir> {
-    let spec = spec_for_plan(plan)?;
-    Ok(run_spec(&spec)?.dir)
+    let mut spec = spec_for_plan(plan)?;
+    Ok(run_spec(&mut spec)?.dir)
 }
 
 /// Runs every workflow scenario and task that the request names, then writes the run record: `run.json`, `results.jsonl`, the
@@ -107,7 +107,7 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
         }
         for trial in 1..=item.trials {
             seq += 1;
-            let spec = TrialSpec {
+            let mut spec = TrialSpec {
                 run_id: run_id.clone(),
                 root_key: root_key.clone(),
                 seq,
@@ -125,7 +125,7 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
                 sandbox: SandboxVariant::Workflow,
                 path_entries: Vec::new(),
             };
-            let outcome = run_spec(&spec)?;
+            let outcome = run_spec(&mut spec)?;
             println!(
                 "{:<30} trial {}  {:?}",
                 outcome.result.task_id, outcome.result.trial, outcome.result.verdict
@@ -282,9 +282,51 @@ fn scenario_for_task(task: &TaskManifest, script: TaskScenario) -> WorkflowScena
     }
 }
 
+/// The daemon turns away a submission whose verification probe gives no answer within two seconds, before any task starts.
+/// A refused trial starts again on a root of its own after a pause. Each refusal is written to the trial's refusals file.
+// shortcut: the probe deadline is the daemon's and the load is the machine's, so a refusal is retried on a fixed pause.
+const MAX_READINESS_REFUSALS: usize = 3;
+/// The pause before a refused trial starts again.
+const READINESS_PAUSE: Duration = Duration::from_secs(5);
+/// The daemon's readiness refusal. It is the only refusal that a trial retries.
+const READINESS_REFUSAL: &str = "not ready for an unattended run";
+
+/// Runs one trial, starting it again after each readiness refusal. The record that stays is the one of the attempt that ran,
+/// or of the last refused attempt.
+fn run_spec(spec: &mut TrialSpec) -> Result<TrialOutcome> {
+    let mut refusals = Vec::new();
+    loop {
+        let outcome = run_spec_once(spec)?;
+        let meta = evidence::read_meta(&outcome.dir.path)?;
+        let refused = meta.daemon_task_id.is_none()
+            && meta
+                .infra_errors
+                .iter()
+                .any(|error| error.contains(READINESS_REFUSAL));
+        if refused {
+            refusals.push(meta.infra_errors.join("; "));
+        }
+        if !refused || refusals.len() > MAX_READINESS_REFUSALS {
+            if !refusals.is_empty() {
+                fs::write(
+                    outcome
+                        .dir
+                        .path
+                        .join(crate::model::layout::SUBMIT_REFUSALS_TXT),
+                    refusals.join("\n"),
+                )?;
+            }
+            return Ok(outcome);
+        }
+        fs::remove_dir_all(&outcome.dir.path)?;
+        spec.root_key = new_root_key();
+        thread::sleep(READINESS_PAUSE);
+    }
+}
+
 /// Runs one trial end to end and returns its record. A trial that cannot start, or whose daemon or controller faults, records an
 /// infra failure with the reason. A record that fails the sanitize gate is an error instead.
-fn run_spec(spec: &TrialSpec) -> Result<TrialOutcome> {
+fn run_spec_once(spec: &TrialSpec) -> Result<TrialOutcome> {
     let started = unix_ms();
     let dir = spec
         .run_dir
@@ -351,6 +393,7 @@ fn infra_outcome(
         trial: spec.trial,
         tier: spec.tier,
         daemon_task_id: None,
+        submitted_task_ids: Vec::new(),
         fixture_sha256: String::new(),
         started_unix_ms: started,
         ended_unix_ms: ended,
@@ -394,16 +437,11 @@ fn resolve_scenario(
         controller: Vec::new(),
     };
     let (replacement, base) = match (&control.scenario, &control.patch) {
-        (Some(path), _) => {
-            let base = path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf();
-            (
-                manifest::parse_task_scenario(&fs::read_to_string(path)?)?,
-                base,
-            )
-        }
+        // A control scenario's files resolve from the task, which holds `reference.patch` and `repo/`.
+        (Some(path), _) => (
+            manifest::parse_task_scenario(&fs::read_to_string(path)?)?,
+            spec.scenario_dir.clone(),
+        ),
         (None, Some(patch)) => {
             if fs::metadata(patch)?.len() == 0 {
                 (idle(), spec.scenario_dir.clone())
@@ -851,7 +889,7 @@ impl<'a> Run<'a> {
             daemon::kill(handle)?;
         }
         self.subscription = None;
-        self.scan(ScanPhase::AfterStop)
+        self.scan(ScanPhase::AfterKill)
     }
 
     /// Stops a running daemon, then starts one on the same data directory and scans once it answers.
@@ -1082,6 +1120,7 @@ impl<'a> Run<'a> {
             trial: self.spec.trial,
             tier: self.spec.tier,
             daemon_task_id: self.submitted.first().cloned(),
+            submitted_task_ids: self.submitted.clone(),
             fixture_sha256: self.trial.fixture_sha256.clone(),
             started_unix_ms: self.started,
             ended_unix_ms: unix_ms(),

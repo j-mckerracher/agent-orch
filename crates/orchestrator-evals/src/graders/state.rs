@@ -282,32 +282,41 @@ mod hermetic_tests {
 }
 
 fn state(evidence: &TrialEvidence, spec: &CheckSpec, expect: &StateExpectation) -> CheckResult {
-    let samples = match task_samples(evidence) {
-        Ok(samples) => samples,
-        Err(error) => return cited(spec, Outcome::Error, error.to_string(), STATES),
-    };
+    let ids = evidence.trial.submitted_task_ids.as_slice();
+    if ids.is_empty() {
+        return cited(spec, Outcome::Error, "the task was never submitted", STATES);
+    }
+    let primary = samples_of(evidence, &ids[0]);
     match expect {
         StateExpectation::Final { state, reason } => {
-            final_state(spec, &samples, state, reason.as_deref())
+            // Every submitted task must end in the expected state, so the second task of a parallel trial counts too.
+            let mut last = None;
+            for id in ids {
+                let result = final_state(spec, &samples_of(evidence, id), state, reason.as_deref());
+                if result.outcome != Outcome::Pass {
+                    return result;
+                }
+                last = Some(result);
+            }
+            last.unwrap_or_else(|| {
+                cited(spec, Outcome::Error, "the task was never submitted", STATES)
+            })
         }
-        StateExpectation::AskedBeforeDelivery => asked_before_delivery(spec, &samples),
-        StateExpectation::PostRestartScheduled => post_restart_scheduled(spec, &samples),
-        StateExpectation::RecoveredAfterFix => recovered_after_fix(spec, &samples),
+        StateExpectation::AskedBeforeDelivery => asked_before_delivery(spec, &primary),
+        StateExpectation::PostRestartScheduled => {
+            post_restart_scheduled(spec, evidence, &ids[ids.len() - 1])
+        }
+        StateExpectation::RecoveredAfterFix => recovered_after_fix(spec, &primary),
     }
 }
 
-/// The samples of the submitted task, in time order.
-fn task_samples(evidence: &TrialEvidence) -> Result<Vec<&StateSample>> {
-    let id = evidence
-        .trial
-        .daemon_task_id
-        .as_deref()
-        .ok_or_else(|| Error::Message("the task was never submitted".into()))?;
-    Ok(evidence
+/// The samples of one submitted task, in time order.
+fn samples_of<'a>(evidence: &'a TrialEvidence, id: &str) -> Vec<&'a StateSample> {
+    evidence
         .states
         .iter()
         .filter(|sample| sample.task_id == id)
-        .collect())
+        .collect()
 }
 
 fn final_state(
@@ -396,18 +405,28 @@ fn asked_before_delivery(spec: &CheckSpec, samples: &[&StateSample]) -> CheckRes
     }
 }
 
-fn post_restart_scheduled(spec: &CheckSpec, samples: &[&StateSample]) -> CheckResult {
+/// The task submitted after the restart must read Running at some point, from its samples or from the event journal. A short
+/// task can pass Running between two samples, so the journal counts too.
+fn post_restart_scheduled(spec: &CheckSpec, evidence: &TrialEvidence, id: &str) -> CheckResult {
+    let samples = samples_of(evidence, id);
     let Some(last) = samples.last() else {
         return cited(spec, Outcome::Error, "no state sample was recorded", STATES);
     };
     if last.state == "Queued" {
-        cited(
+        return cited(
             spec,
             Outcome::Fail,
             "the task is still Queued after the restart",
             STATES,
-        )
-    } else if samples.iter().any(|sample| sample.state == "Running") {
+        );
+    }
+    let sampled = samples.iter().any(|sample| sample.state == "Running");
+    let journaled = evidence.events.iter().any(|event| {
+        event.task_id == id
+            && event.kind == "task.transition"
+            && event.payload["state"] == "Running"
+    });
+    if sampled || journaled {
         cited(
             spec,
             Outcome::Pass,

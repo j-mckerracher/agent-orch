@@ -12,7 +12,7 @@ use crate::graders::probes::{self, Facts, Gate, ProbeOutcome, ProbeResult};
 use crate::manifest::{CheckKind, CheckSpec, InfraRule, TaskManifest, Tier};
 use crate::model::{
     layout, CheckResult, ControlPlan, Error, NetworkRecord, Outcome, Result, SandboxVariant,
-    TrialEvidence, TrialMeta, TrialPlan,
+    TrialEvidence, TrialPlan,
 };
 use crate::{driver, evidence, graders, report, validate};
 use std::ffi::CStr;
@@ -368,7 +368,7 @@ fn shell_word(path: &Path) -> Result<String> {
 /// The trial's evidence, for a probe trial that ran without an infra fault. A trial that failed its infrastructure has no
 /// record that the probes can judge, so it fails validation with the fault named.
 fn judged_evidence(dir: &Path) -> Result<TrialEvidence> {
-    let meta: TrialMeta = serde_json::from_slice(&fs::read(dir.join(layout::TRIAL_JSON))?)?;
+    let meta = evidence::read_meta(dir)?;
     if !meta.infra_errors.is_empty() {
         return Err(msg(format!(
             "a probe trial failed its infrastructure: {}",

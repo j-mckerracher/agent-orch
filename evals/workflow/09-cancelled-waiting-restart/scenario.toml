@@ -62,4 +62,5 @@ do = "restart_daemon"
 [[controller]]
 when = { after_ms = 500 }
 do = "submit"
+task = 1
 objective = "Write a second note in notes/second.txt after the restart."

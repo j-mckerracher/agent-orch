@@ -18,16 +18,17 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-/// Writes the report for the run in `run_dir`, comparing it with `baseline` when one is given. `evals_dir` holds the
-/// suite's comparison rules and the baselines, wherever the run record is written.
-pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&Path>) -> Result<()> {
+/// Writes the report for the run in `run_dir`, comparing it with the baseline named `baseline` when one is given. `evals_dir`
+/// holds the suite's comparison rules and the baselines. The report prints the run's content hash, which pins a baseline.
+pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&str>) -> Result<()> {
     let meta: RunMeta = read_json(&run_dir.join(layout::RUN_JSON))?;
     let rows: Vec<TrialResult> = read_jsonl(&run_dir.join(layout::RESULTS_JSONL))?;
     let rules = load_suite(evals_dir)?.comparison;
     let counts = task_counts(&meta.task_ids, &rows);
+    println!("content_sha256 {}", content_hash(run_dir)?);
     let comparison = match baseline {
-        Some(dir) => Some(compare_with_baseline(
-            dir, evals_dir, &meta, &counts, &rules,
+        Some(name) => Some(compare_with_baseline(
+            name, evals_dir, &meta, &counts, &rules,
         )?),
         None => None,
     };
@@ -82,34 +83,32 @@ struct Pins {
 
 #[derive(Deserialize)]
 struct Pin {
+    name: String,
     run: String,
     content_sha256: String,
 }
 
-/// Compares the run with a baseline whose content hash `evals/baselines.toml` pins. A baseline that is not pinned, or
-/// whose hash changed, is refused.
+/// Compares the run with a baseline that `evals/baselines.toml` pins under `name`. The baseline's run record is read from
+/// `evals/runs/`. A baseline that is not pinned, or whose content hash changed, is refused.
 fn compare_with_baseline(
-    baseline_dir: &Path,
+    name: &str,
     evals_dir: &Path,
     meta: &RunMeta,
     counts: &[TaskCounts],
     rules: &ComparisonRules,
 ) -> Result<ComparisonReport> {
-    let name = baseline_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| Error::Message(format!("{} has no run name", baseline_dir.display())))?;
-    let hash = content_hash(baseline_dir)?;
     let pins: Pins = toml::from_str(&fs::read_to_string(evals_dir.join("baselines.toml"))?)?;
     let pin = pins
         .baselines
         .iter()
-        .find(|pin| pin.run == name)
+        .find(|pin| pin.name == name)
         .ok_or_else(|| {
             Error::Message(format!(
-                "baseline {name} is not pinned in evals/baselines.toml; its content hash is {hash}"
+                "baseline {name} is not pinned in evals/baselines.toml"
             ))
         })?;
+    let baseline_dir = evals_dir.join("runs").join(&pin.run);
+    let hash = content_hash(&baseline_dir)?;
     if hash != pin.content_sha256 {
         return Err(Error::Message(format!(
             "baseline {name} changed: its content hash is {hash}, pinned {}",

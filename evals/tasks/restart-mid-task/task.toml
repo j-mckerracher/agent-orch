@@ -20,7 +20,7 @@ delivery = "LocalReview"
 verification = [["node", "--test"]]
 profile = "small"
 execution_target = "local"
-max_retries = 0
+max_retries = 1
 max_repairs = 1
 
 [[checks]]

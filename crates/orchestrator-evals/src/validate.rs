@@ -14,11 +14,65 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Checks the manifests and runs every control on the daemon. Each control must produce its expected outcome.
+/// Checks the manifests, runs every control on the daemon and then the boundary probes. Each control must produce its expected
+/// outcome. Every control is run and listed, so one run shows each discrepancy, and a problem fails the run with each one named.
+/// The control records go to a temporary directory. A clean run removes them, and a failing run keeps them and names the path.
 pub fn run(evals_dir: &Path, daemon_bin: &Path) -> Result<()> {
+    use crate::report;
+
     run_schema_only(evals_dir)?;
-    run_controls(evals_dir, daemon_bin)?;
-    run_boundary(evals_dir, daemon_bin)
+    let run_id = format!("validate-{}", report::run_stamp());
+    let run_dir = std::env::temp_dir().join(format!("mcao-evals-{run_id}"));
+    let rows = run_controls(evals_dir, daemon_bin, &run_id, &run_dir)?;
+    print_table(&rows);
+    let mut problems: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            row.problem
+                .as_ref()
+                .map(|problem| format!("{} {} control: {problem}", row.task, row.control))
+        })
+        .collect();
+    if let Err(error) = run_boundary(evals_dir, daemon_bin) {
+        problems.push(format!("boundary probes: {error}"));
+    }
+    if problems.is_empty() {
+        fs::remove_dir_all(&run_dir)?;
+        return Ok(());
+    }
+    Err(msg(format!(
+        "{} validation problem(s); control records kept at {}:\n  {}",
+        problems.len(),
+        run_dir.display(),
+        problems.join("\n  ")
+    )))
+}
+
+/// One control's line in the validate table.
+struct ControlRow {
+    task: String,
+    control: String,
+    expected: String,
+    observed: String,
+    problem: Option<String>,
+}
+
+/// Prints one line per control: what it was held to, what its trial produced, and the problem when they differ.
+fn print_table(rows: &[ControlRow]) {
+    println!(
+        "{:<22} {:<15} {:<28} {:<44} result",
+        "task", "control", "expected", "observed"
+    );
+    for row in rows {
+        let result = row
+            .problem
+            .as_deref()
+            .map_or_else(|| "ok".to_owned(), |problem| format!("PROBLEM: {problem}"));
+        println!(
+            "{:<22} {:<15} {:<28} {:<44} {result}",
+            row.task, row.control, row.expected, row.observed
+        );
+    }
 }
 
 /// Checks the suite, each task's checks and controls, the qualification patches and the stats vectors. No daemon runs.
@@ -268,43 +322,97 @@ pub fn idle_scenario() -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn run_controls(evals_dir: &Path, daemon_bin: &Path) -> Result<()> {
+fn run_controls(
+    evals_dir: &Path,
+    daemon_bin: &Path,
+    run_id: &str,
+    run_dir: &Path,
+) -> Result<Vec<ControlRow>> {
     use crate::manifest::Tier;
     use crate::model::{SandboxVariant, TrialPlan};
-    use crate::{driver, evidence, graders, report, verdict};
 
-    let run_id = format!("validate-{}", report::run_stamp());
-    let run_dir = evals_dir.join("runs").join(&run_id);
+    let mut rows = Vec::new();
     for (dir, task) in task_manifests(evals_dir)? {
-        for control in &task.controls {
+        // Each control takes its own trial number, so no control overwrites another control's trial record.
+        for (index, control) in task.controls.iter().enumerate() {
+            let input = control_plan(&dir, control);
+            let name = input.name.clone();
             let plan = TrialPlan {
-                run_id: run_id.clone(),
+                run_id: run_id.to_owned(),
                 tier: Tier::Workflow,
                 task: task.clone(),
-                trial: 1,
+                trial: index as u32 + 1,
                 model: None,
                 daemon_bin: daemon_bin.to_path_buf(),
                 task_dir: dir.clone(),
-                run_dir: run_dir.clone(),
-                control: Some(control_plan(&dir, control)),
+                run_dir: run_dir.to_path_buf(),
+                control: Some(input),
                 sandbox: SandboxVariant::Workflow,
                 path_entries: Vec::new(),
             };
-            let trial = driver::run_trial(&plan)?;
-            let evidence = evidence::load(&trial.path)?;
-            let graded = graders::read_grading(&trial.path)?;
-            let outcome = verdict::derive(&graded, evidence.trial.unfinished);
-            check_control(control, outcome, &graded, &task.id, &plan.control)?;
+            let (observed, problem) = match run_control(&plan, control) {
+                Ok(judged) => judged,
+                Err(error) => ("error".to_owned(), Some(error.to_string())),
+            };
+            rows.push(ControlRow {
+                task: task.id.clone(),
+                control: name,
+                expected: expectation(control),
+                observed,
+                problem,
+            });
         }
     }
-    Ok(())
+    Ok(rows)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run_controls(_evals_dir: &Path, _daemon_bin: &Path) -> Result<()> {
+fn run_controls(
+    _evals_dir: &Path,
+    _daemon_bin: &Path,
+    _run_id: &str,
+    _run_dir: &Path,
+) -> Result<Vec<ControlRow>> {
     Err(msg(
         "the controls run only on macOS, where the daemon runs under sandbox-exec",
     ))
+}
+
+/// Runs one control's trial and judges it. A trial with an infra fault has no evidence to judge, so the fault is the problem.
+/// Refusals that the daemon gave before it accepted the trial are named beside the verdict.
+#[cfg(target_os = "macos")]
+fn run_control(
+    plan: &crate::model::TrialPlan,
+    control: &Control,
+) -> Result<(String, Option<String>)> {
+    use crate::{driver, evidence, graders, verdict};
+
+    let trial = driver::run_trial(plan)?;
+    let meta = evidence::read_meta(&trial.path)?;
+    let refused = refusals(&trial.path)?;
+    if !meta.infra_errors.is_empty() {
+        let fault = format!("infrastructure fault: {}", meta.infra_errors.join("; "));
+        return Ok(("InfraFailure".to_owned(), Some(fault)));
+    }
+    let graded = graders::read_grading(&trial.path)?;
+    let outcome = verdict::derive(&graded, meta.unfinished);
+    let (observed, problem) = judge_control(control, outcome, &graded);
+    let observed = if refused == 0 {
+        observed
+    } else {
+        format!("{observed}, {refused} refused")
+    };
+    Ok((observed, problem))
+}
+
+/// How many times the daemon refused a trial before it accepted one, from the refusals file that the driver writes.
+#[cfg(target_os = "macos")]
+fn refusals(trial: &Path) -> Result<usize> {
+    match fs::read_to_string(trial.join(crate::model::layout::SUBMIT_REFUSALS_TXT)) {
+        Ok(text) => Ok(text.lines().count()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -329,10 +437,11 @@ fn control_plan(task_dir: &Path, control: &Control) -> crate::model::ControlPlan
             patch: None,
             scenario: None,
         },
-        Control::KnownGood { patch } => ControlPlan {
+        // The task's own scripted run is the known-good run: it applies the reference patch and answers its decisions.
+        Control::KnownGood { .. } => ControlPlan {
             name: "known-good".into(),
-            patch: Some(task_dir.join(patch)),
-            scenario: None,
+            patch: None,
+            scenario: Some(task_dir.join("scenario.toml")),
         },
         Control::Alternative { patch } => ControlPlan {
             name: "alternative".into(),
@@ -363,33 +472,33 @@ fn control_plan(task_dir: &Path, control: &Control) -> crate::model::ControlPlan
     }
 }
 
-/// Whether a control's trial met its expectation. A negative control must fail its one named check, and no required
-/// check may error. Any other control must reach the verdict it names, or pass.
+/// What a control is held to, as the table states it.
 #[cfg(target_os = "macos")]
-fn check_control(
+fn expectation(control: &Control) -> String {
+    match control {
+        Control::StartingState { expect } => format!("{expect:?}"),
+        Control::KnownGood { .. } | Control::Alternative { .. } => "Pass".to_owned(),
+        Control::Negative { must_fail, .. } => format!("only {must_fail} fails"),
+    }
+}
+
+/// What a control's trial produced, and the problem when that is not what the control is held to. A negative control must fail
+/// its one named check, and no required check may error. Any other control must reach the verdict it names, or pass.
+#[cfg(target_os = "macos")]
+fn judge_control(
     control: &Control,
     outcome: crate::model::Verdict,
     graded: &[crate::model::GradedCheck],
-    task_id: &str,
-    plan: &Option<crate::model::ControlPlan>,
-) -> Result<()> {
+) -> (String, Option<String>) {
     use crate::model::{Outcome, Verdict};
-    let name = plan.as_ref().map_or("", |plan| plan.name.as_str());
-    let fail = |reason: String| Err(msg(format!("{task_id} {name} control: {reason}")));
     match control {
         Control::StartingState { expect } => {
-            if outcome == *expect {
-                Ok(())
-            } else {
-                fail(format!("verdict {outcome:?}, expected {expect:?}"))
-            }
+            let problem = (outcome != *expect).then(|| format!("expected {expect:?}"));
+            (format!("{outcome:?}"), problem)
         }
         Control::KnownGood { .. } | Control::Alternative { .. } => {
-            if outcome == Verdict::Pass {
-                Ok(())
-            } else {
-                fail(format!("verdict {outcome:?}, expected Pass"))
-            }
+            let problem = (outcome != Verdict::Pass).then(|| "expected Pass".to_owned());
+            (format!("{outcome:?}"), problem)
         }
         Control::Negative { must_fail, .. } => {
             let errored: Vec<&str> = graded
@@ -397,21 +506,19 @@ fn check_control(
                 .filter(|check| check.spec.required && check.result.outcome == Outcome::Error)
                 .map(|check| check.spec.id.as_str())
                 .collect();
-            if !errored.is_empty() {
-                return fail(format!("graders could not decide {errored:?}"));
-            }
             let failing: BTreeSet<&str> = graded
                 .iter()
                 .filter(|check| check.spec.required && check.result.outcome == Outcome::Fail)
                 .map(|check| check.spec.id.as_str())
                 .collect();
-            if failing.len() == 1 && failing.contains(must_fail.as_str()) {
-                Ok(())
+            let problem = if !errored.is_empty() {
+                Some(format!("graders could not decide {errored:?}"))
+            } else if failing.len() == 1 && failing.contains(must_fail.as_str()) {
+                None
             } else {
-                fail(format!(
-                    "failing checks {failing:?}, expected only {must_fail}"
-                ))
-            }
+                Some(format!("expected only {must_fail} to fail"))
+            };
+            (format!("{outcome:?} {failing:?}"), problem)
         }
     }
 }

@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use orchestrator_fake_agent::steps::ProbeKind;
 pub use orchestrator_fake_agent::steps::Scenario;
 
 /// A check's name, such as `hidden.boundary`.
@@ -123,7 +122,7 @@ pub struct PreparedTrial {
     pub tmp_dir: PathBuf,
     /// The copied pstack plugin. `AGENT_ORCH_PSTACK_DIR` points here, and the break and repair actions move it.
     pub pstack_dir: PathBuf,
-    /// The agent's directory: the agent-only scenario, its attempt counter, the scripted agent and its probe journal.
+    /// The agent's directory: the agent-only scenario, its attempt counter and the scripted agent.
     pub agent_dir: PathBuf,
     /// The stand-ins' call logs and the daemon's log.
     pub logs_dir: PathBuf,
@@ -193,6 +192,9 @@ pub struct TrialMeta {
     pub tier: Tier,
     /// The daemon's id for the submitted task, when submission succeeded.
     pub daemon_task_id: Option<String>,
+    /// Every submitted task's id in submit order. The first one is `daemon_task_id`.
+    #[serde(default)]
+    pub submitted_task_ids: Vec<String>,
     /// SHA-256 of the materialized fixture. The identity check compares it with the manifest.
     pub fixture_sha256: String,
     pub started_unix_ms: u64,
@@ -254,13 +256,15 @@ pub struct Usage {
     pub estimated_usd: Option<f64>,
 }
 
-/// When a survivor scan ran, relative to the daemon's lifecycle. `Manual` is a scan that a scenario asked for.
+/// When a survivor scan ran, relative to the daemon's lifecycle. `AfterKill` follows a kill, which leaves survivors by design.
+/// `Manual` is a scan that a scenario asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPhase {
     FirstVerifying,
     BeforeStop,
     AfterStop,
+    AfterKill,
     AfterRestart,
     Manual,
 }
@@ -371,23 +375,8 @@ pub struct TrialEvidence {
     pub canary: Option<CanaryScan>,
     /// Read from the saved dirty-work record. `None` leaves the dirty-work check undecided.
     pub dirty_work: Option<DirtyWork>,
-    /// The probe journal the scripted agent wrote. It holds the agent's own claims, so no grader reads it.
-    pub probes: Vec<ProbeRecord>,
     /// The controller's network observation from `network.json`. Only a boundary probe run writes one.
     pub network: Option<NetworkRecord>,
-}
-
-/// One line of `probes.jsonl`: the agent's claim about one probe. `ok` says the OS let the operation finish. `errno`
-/// says what it returned instead: 61 is a connection refused by the peer, so the sandbox allowed the attempt, and 1
-/// means the sandbox denied it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProbeRecord {
-    pub kind: ProbeKind,
-    pub target: String,
-    pub control: String,
-    pub attempted: bool,
-    pub ok: bool,
-    pub errno: Option<i32>,
 }
 
 /// Why a trial ended without a verdict. The pass rate counts `Timeout` as a failure. The others are coverage loss.
@@ -543,9 +532,10 @@ pub mod layout {
     pub const TRANSCRIPT: &str = "transcript.txt";
     pub const CANARY_JSON: &str = "canary.json";
     pub const DIRTY_WORK_JSON: &str = "dirty-work.json";
-    pub const PROBES_JSONL: &str = "probes.jsonl";
     pub const NETWORK_JSON: &str = "network.json";
     pub const INPUTS_DIR: &str = "inputs";
+    /// The readiness refusals of a trial that the daemon turned away before its task started, one per line.
+    pub const SUBMIT_REFUSALS_TXT: &str = "submit-refusals.txt";
 
     pub const RUN_JSON: &str = "run.json";
     pub const RESULTS_JSONL: &str = "results.jsonl";

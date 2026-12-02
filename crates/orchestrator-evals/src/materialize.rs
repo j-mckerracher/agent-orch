@@ -169,7 +169,7 @@ pub fn prepare_trial(spec: &TrialSpec) -> Result<PreparedTrial> {
         FixtureRef::Tinyqueue => None,
         FixtureRef::Rustfixture => {
             fs::create_dir_all(trial_home.join(".cargo"))?;
-            for tool in ["cargo", "rustc"] {
+            for tool in ["cargo", "rustc", "rustdoc"] {
                 symlink(cargo_bin(&home, tool)?, bin_dir.join(tool))?;
             }
             Some(rustup_home(&home))

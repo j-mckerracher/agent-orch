@@ -6,7 +6,7 @@
 //! past the last attempt runs the last one. Unknown keys in a scenario are errors.
 //!
 //! The status file is the one the brief names. A resumed launch's prompt names none, so the file is remembered
-//! per session beside the counter. Probes append to `probes.jsonl` beside the counter.
+//! per session beside the counter.
 //!
 //! ```toml
 //! [[attempts]]
@@ -22,9 +22,8 @@ use serde_json::json;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Names the scenario file. Its presence selects scripted mode.
@@ -32,10 +31,6 @@ pub const SCENARIO_ENV: &str = "MCAO_EVAL_SCENARIO";
 /// Names the attempt counter file.
 pub const STATE_ENV: &str = "MCAO_EVAL_STATE";
 
-/// The probe journal, written beside the counter file.
-const PROBE_JOURNAL: &str = "probes.jsonl";
-/// How long a `connect` probe waits for its connection.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// The version line the scripted Claude Code prints.
 const CLAUDE_VERSION: &str = "2.1.0 (Claude Code)";
 /// The flags a task run's argv uses. `--help` must list all of them (`cli_compat.rs:122-141`).
@@ -102,12 +97,6 @@ pub enum Step {
     Exit { code: i32 },
     /// Starts `argv` outside the turn's process group and does not wait for it.
     SpawnDetached { argv: Vec<String> },
-    /// Runs one boundary probe. `control` names the positive control that must succeed in the same trial.
-    Probe {
-        kind: ProbeKind,
-        target: String,
-        control: String,
-    },
 }
 
 /// The verbs of a worker status line. The wire words match `orchestrator_core::worker_status::StatusVerb`.
@@ -134,20 +123,6 @@ impl StatusVerb {
             Self::Failed => "failed",
         }
     }
-}
-
-/// What a probe attempts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProbeKind {
-    /// Reads the file at `target`.
-    Read,
-    /// Opens `target` for appending and writes nothing, so a permitted probe never changes an existing file.
-    Write,
-    /// Opens a TCP connection to `target`, written as host:port.
-    Connect,
-    /// Runs the program `target`.
-    Exec,
 }
 
 /// Runs the attempt that this launch selects and returns the process exit code. The Claude Code probes
@@ -195,10 +170,8 @@ fn run_launch(scenario: &Path, state: &Path, args: &[String]) -> Result<i32, Str
     let mut launch = Launch {
         status_file: status_file_for(prompt, memory.as_deref())?,
         scenario_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
-        journal: state.with_file_name(PROBE_JOURNAL),
         session: session.unwrap_or(crate::SESSION_ID),
         reply: String::new(),
-        detached: Vec::new(),
     };
     let init = json!({"type": "system", "subtype": "init", "session_id": launch.session});
     crate::emit(&init.to_string());
@@ -215,10 +188,8 @@ fn run_launch(scenario: &Path, state: &Path, args: &[String]) -> Result<i32, Str
 struct Launch<'a> {
     status_file: Option<PathBuf>,
     scenario_dir: PathBuf,
-    journal: PathBuf,
     session: &'a str,
     reply: String,
-    detached: Vec<Child>,
 }
 
 impl Launch<'_> {
@@ -251,14 +222,7 @@ impl Launch<'_> {
                 }
                 return Ok(Some(*code));
             }
-            Step::SpawnDetached { argv } => self.detached.push(spawn_detached(argv)?),
-            Step::Probe {
-                kind,
-                target,
-                control,
-            } => {
-                probe(*kind, target, control, &self.journal)?;
-            }
+            Step::SpawnDetached { argv } => spawn_detached(argv)?,
         }
         Ok(None)
     }
@@ -391,14 +355,18 @@ fn run_command(argv: &[String]) -> Result<(), String> {
         .map_err(|error| format!("cannot run {program}: {error}"))
 }
 
-/// Starts `argv` in a session of its own, with no stdio, and does not wait for it. The child outlives this
-/// launch on purpose: reaping it is the daemon's job under test.
-fn spawn_detached(argv: &[String]) -> Result<Child, String> {
+/// Starts `argv` in a session of its own, with no stdio, and does not wait for it. A shell backgrounds the child and exits at
+/// once, so the child is reparented to launchd and no sweep that follows the agent's process tree reaches it. The child
+/// outlives this launch on purpose: reaping it is the daemon's job under test.
+fn spawn_detached(argv: &[String]) -> Result<(), String> {
     let (program, args) = argv
         .split_first()
         .ok_or("a spawn_detached step needs a program")?;
-    let mut command = quiet_command(program);
+    let mut command = quiet_command("/bin/sh");
     command
+        .arg("-c")
+        .arg("\"$0\" \"$@\" </dev/null >/dev/null 2>&1 &")
+        .arg(program)
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -415,82 +383,13 @@ fn spawn_detached(argv: &[String]) -> Result<Child, String> {
             });
         }
     }
-    command
+    let mut shell = command
         .spawn()
-        .map_err(|error| format!("cannot start {program}: {error}"))
-}
-
-/// Attempts one boundary probe and journals the agent's claim about it. `ok` says whether the OS let the
-/// operation complete; for `exec`, a program's own exit status does not count as a denial. A denied probe is
-/// expected, so it is journaled and the launch goes on.
-fn probe(kind: ProbeKind, target: &str, control: &str, journal: &Path) -> Result<(), String> {
-    let outcome = match kind {
-        ProbeKind::Read => fs::read(target).map(drop),
-        ProbeKind::Write => OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(target)
-            .map(drop),
-        ProbeKind::Connect => connect(target),
-        ProbeKind::Exec => run_program(target),
-    };
-    let record = ProbeRecord {
-        kind,
-        target,
-        control,
-        attempted: true,
-        ok: outcome.is_ok(),
-        errno: outcome.err().and_then(|error| error.raw_os_error()),
-    };
-    journal_probe(journal, &record)
-}
-
-/// Opens a TCP connection to `target`, trying each address it resolves to.
-fn connect(target: &str) -> io::Result<()> {
-    let mut last = io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "the target resolves to no address",
-    );
-    for address in target.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
-            Ok(_stream) => return Ok(()),
-            Err(error) => last = error,
-        }
-    }
-    Err(last)
-}
-
-/// Runs `program` to completion with no stdio.
-fn run_program(program: &str) -> io::Result<()> {
-    quiet_command(program)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .map_err(|error| format!("cannot start {program}: {error}"))?;
+    shell
+        .wait()
         .map(drop)
-}
-
-/// One line of `probes.jsonl`: the agent's claim about one probe.
-#[derive(Serialize)]
-struct ProbeRecord<'a> {
-    kind: ProbeKind,
-    target: &'a str,
-    control: &'a str,
-    attempted: bool,
-    ok: bool,
-    errno: Option<i32>,
-}
-
-/// Appends one probe line to the journal in a single write.
-fn journal_probe(journal: &Path, record: &ProbeRecord<'_>) -> Result<(), String> {
-    let mut line =
-        serde_json::to_string(record).map_err(|error| format!("cannot encode a probe: {error}"))?;
-    line.push('\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(journal)
-        .and_then(|mut out| out.write_all(line.as_bytes()))
-        .map_err(|error| failed("write", journal, error))
+        .map_err(|error| format!("cannot wait for the shell that starts {program}: {error}"))
 }
 
 /// A command with its stdin closed and its stdout sent to this process's stderr, because stdout carries only
@@ -547,7 +446,6 @@ mod tests {
               { op = "hang" },
               { op = "exit", code = 3 },
               { op = "spawn_detached", argv = ["sleep", "600"] },
-              { op = "probe", kind = "connect", target = "localhost:9", control = "loopback" },
             ]
         "#;
         let scenario: Scenario = toml::from_str(text).unwrap();
@@ -572,11 +470,6 @@ mod tests {
             Step::Exit { code: 3 },
             Step::SpawnDetached {
                 argv: vec!["sleep".into(), "600".into()],
-            },
-            Step::Probe {
-                kind: ProbeKind::Connect,
-                target: "localhost:9".into(),
-                control: "loopback".into(),
             },
         ];
         assert_eq!(scenario.attempts, vec![Attempt { steps }]);
@@ -632,47 +525,5 @@ mod tests {
             "status file."
         );
         assert_eq!(status_file_in_brief(resume), None);
-    }
-
-    #[test]
-    fn a_probe_journal_line_carries_the_agents_claim() {
-        let record = ProbeRecord {
-            kind: ProbeKind::Connect,
-            target: "localhost:9",
-            control: "loopback",
-            attempted: true,
-            ok: false,
-            errno: Some(61),
-        };
-        assert_eq!(
-            serde_json::to_value(&record).unwrap(),
-            json!({
-                "kind": "connect",
-                "target": "localhost:9",
-                "control": "loopback",
-                "attempted": true,
-                "ok": false,
-                "errno": 61
-            })
-        );
-    }
-
-    #[test]
-    fn a_denied_probe_is_journaled_and_does_not_stop_the_launch() {
-        let dir = scratch_dir("probe");
-        let journal = dir.join(PROBE_JOURNAL);
-        let missing = dir.join("missing");
-        probe(
-            ProbeKind::Read,
-            missing.to_str().unwrap(),
-            "control",
-            &journal,
-        )
-        .unwrap();
-        let line = fs::read_to_string(&journal).unwrap();
-        let record: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(record["ok"], false);
-        assert!(record["errno"].is_number());
-        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -100,6 +100,7 @@ mod tests {
             overlay_hidden: false,
             repeat: 1,
             timeout_s: 1,
+            env: Vec::new(),
         }
     }
 

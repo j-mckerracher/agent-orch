@@ -24,6 +24,7 @@ pub fn grade(evidence: &TrialEvidence, spec: &CheckSpec) -> CheckResult {
         overlay_hidden,
         repeat,
         timeout_s,
+        env,
     } = &spec.kind
     else {
         return decided(spec, Outcome::Error, "not a command check");
@@ -31,7 +32,15 @@ pub fn grade(evidence: &TrialEvidence, spec: &CheckSpec) -> CheckResult {
     let Some(inputs) = evidence.inputs.as_ref() else {
         return decided(spec, Outcome::Error, "no task inputs in the evidence");
     };
-    match run_all(evidence, inputs, argv, *overlay_hidden, *repeat, *timeout_s) {
+    match run_all(
+        evidence,
+        inputs,
+        argv,
+        env,
+        *overlay_hidden,
+        *repeat,
+        *timeout_s,
+    ) {
         Ok(None) => decided(spec, Outcome::Pass, format!("{repeat} run(s) passed")),
         Ok(Some(reason)) => decided(spec, Outcome::Fail, reason),
         Err(error) => decided(spec, Outcome::Error, error.to_string()),
@@ -43,6 +52,7 @@ fn run_all(
     evidence: &TrialEvidence,
     inputs: &TaskInputs,
     argv: &[String],
+    env: &[String],
     overlay_hidden: bool,
     repeat: u32,
     timeout_s: u32,
@@ -64,10 +74,17 @@ fn run_all(
         }
         inputs::copy_tree(&hidden, &tree)?;
     }
+    let pairs = env
+        .iter()
+        .map(|pair| {
+            pair.split_once('=')
+                .ok_or_else(|| Error::Message(format!("{pair} is not NAME=value")))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let program = resolve(program, &tree)?;
     let timeout = Duration::from_secs(u64::from(timeout_s));
     for run in 1..=repeat {
-        let finished = run_once(&program, args, &tree, scratch.path(), timeout)?;
+        let finished = run_once(&program, args, &pairs, &tree, scratch.path(), timeout)?;
         if finished.timed_out {
             return Ok(Some(format!("run {run} timed out after {timeout_s}s")));
         }
@@ -108,6 +125,7 @@ struct Finished {
 fn run_once(
     program: &Path,
     args: &[String],
+    env: &[(&str, &str)],
     tree: &Path,
     scratch: &Path,
     timeout: Duration,
@@ -137,6 +155,7 @@ fn run_once(
         .env("CARGO_HOME", &cargo)
         .env("CARGO_TARGET_DIR", &target)
         .env("LANG", "en_US.UTF-8")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(File::create(&stdout_path)?)
         .stderr(File::create(&stderr_path)?);
@@ -260,6 +279,7 @@ mod tests {
         fs::create_dir_all(&tree).unwrap();
         let finished = run_once(
             Path::new("/usr/bin/false"),
+            &[],
             &[],
             &tree,
             scratch.path(),

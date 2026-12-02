@@ -118,6 +118,7 @@ pub(crate) mod test_support {
                 trial: 1,
                 tier: Tier::Workflow,
                 daemon_task_id: Some("daemon-1".into()),
+                submitted_task_ids: vec!["daemon-1".into()],
                 fixture_sha256: "fixture".into(),
                 started_unix_ms: 0,
                 ended_unix_ms: 0,
@@ -139,7 +140,6 @@ pub(crate) mod test_support {
             inputs: None,
             canary: None,
             dirty_work: None,
-            probes: Vec::new(),
             network: None,
         }
     }

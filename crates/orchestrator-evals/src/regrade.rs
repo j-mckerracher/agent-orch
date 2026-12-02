@@ -5,7 +5,7 @@
 use crate::evidence;
 use crate::graders;
 use crate::manifest::{CheckKind, CheckSpec};
-use crate::model::{layout, Result, TrialResult};
+use crate::model::{layout, Result, TrialResult, Verdict};
 use crate::report::run_stamp;
 use crate::verdict;
 use std::fs;
@@ -20,6 +20,23 @@ pub fn run(run_dir: &Path) -> Result<()> {
     fs::create_dir_all(&out_dir)?;
     let mut rows = Vec::new();
     for trial_dir in trial_dirs(run_dir)? {
+        let meta = evidence::read_meta(&trial_dir)?;
+        let evidence_dir = relative_dir(run_dir, &trial_dir);
+        // A trial with an infra fault was never graded. Its verdict is the fault, with no checks, as the original run recorded.
+        if !meta.infra_errors.is_empty() {
+            rows.push(TrialResult {
+                task_id: meta.task_id.clone(),
+                trial: meta.trial,
+                tier: meta.tier,
+                verdict: Verdict::InfraFailure,
+                checks: Vec::new(),
+                wall_ms: meta.ended_unix_ms.saturating_sub(meta.started_unix_ms),
+                estimated_usd: evidence::read_usage(&trial_dir)?
+                    .and_then(|usage| usage.estimated_usd),
+                evidence_dir,
+            });
+            continue;
+        }
         let evidence = evidence::load(&trial_dir)?;
         let specs: Vec<CheckSpec> = graders::read_grading(&trial_dir)?
             .into_iter()
@@ -43,7 +60,7 @@ pub fn run(run_dir: &Path) -> Result<()> {
                 .ended_unix_ms
                 .saturating_sub(evidence.trial.started_unix_ms),
             estimated_usd: evidence.usage.and_then(|usage| usage.estimated_usd),
-            evidence_dir: relative_dir(run_dir, &trial_dir),
+            evidence_dir,
         });
     }
     let mut text = String::new();

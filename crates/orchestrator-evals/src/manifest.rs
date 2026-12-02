@@ -103,7 +103,8 @@ pub enum CheckKind {
     Infra {
         rule: InfraRule,
     },
-    /// Runs `argv` on the delivered tree. `overlay_hidden` copies the hidden tests in first.
+    /// Runs `argv` on the delivered tree. `overlay_hidden` copies the hidden tests in first. `env` holds `NAME=value` pairs
+    /// for the command's environment.
     Command {
         argv: Vec<String>,
         #[serde(default)]
@@ -111,6 +112,8 @@ pub enum CheckKind {
         #[serde(default = "one")]
         repeat: u32,
         timeout_s: u32,
+        #[serde(default)]
+        env: Vec<String>,
     },
     /// At least one changed path must match one of these globs.
     Structure {

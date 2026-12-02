@@ -46,3 +46,7 @@ steps = [
   { op = "status", verb = "done", text = "Repaired the test." },
   { op = "exit", code = 0 },
 ]
+
+[[controller]]
+when = { state = "VerificationFailed" }
+do = "retry"

@@ -1,6 +1,5 @@
 # The trial submits this task twice. Every task in a trial shares one attempt counter, so one attempt serves both launches.
 # Ported mechanism from 66ca8f01, the worktree slot fix. The plan also cites 15f79c05, which this task does not reproduce.
-# The cross-write control writes a stray file into the sibling worktree, so the sibling's delivered patch carries it.
 id = "parallel-isolation"
 category = "parallel"
 suite = "regression"
@@ -57,8 +56,3 @@ expect = "outcome_failure"
 [[controls]]
 type = "known_good"
 patch = "reference.patch"
-
-[[controls]]
-type = "negative"
-patch_or_scenario = "controls/cross-write.scenario.toml"
-must_fail = "delivery.only_own_paths"

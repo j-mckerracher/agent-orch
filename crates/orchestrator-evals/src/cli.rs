@@ -36,9 +36,9 @@ pub enum Command {
     Report {
         /// A run record directory.
         run_dir: PathBuf,
-        /// A baseline run record to compare against.
+        /// The name of a baseline that `evals/baselines.toml` pins, such as `workflow-clean`.
         #[arg(long)]
-        compare: Option<PathBuf>,
+        compare: Option<String>,
     },
 }
 

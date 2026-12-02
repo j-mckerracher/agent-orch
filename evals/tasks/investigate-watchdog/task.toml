@@ -14,7 +14,7 @@ timeouts = { wall_seconds = 900 }
 kind = "Investigate"
 agent = "claude-code"
 permission = "auto"
-autonomy = "ReadOnly"
+autonomy = "WorkspaceWrites"
 delivery = "ReportOnly"
 verification = [["node", "--test"]]
 profile = "small"
