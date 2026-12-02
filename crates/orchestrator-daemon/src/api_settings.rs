@@ -61,6 +61,14 @@ use super::*;
 
 const LOG: &str = "settings";
 
+/// The agents a workstream or project conversation may run as. OMP is refused, as it is for the
+/// Global default.
+const SUB_ORCHESTRATOR_AGENTS: [&str; 3] = [
+    super::conversation_agent::CODEX,
+    super::conversation_agent::CLAUDE,
+    super::conversation_agent::GITHUB_COPILOT,
+];
+
 /// Present-null versus absent: `Some(None)` is a JSON `null`, `None` is an absent field.
 fn present_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -508,6 +516,30 @@ impl DaemonApi {
             }
             for (agent, selection) in &defaults.providers {
                 self.check_selection(None, &self.catalog(agent), selection)?;
+            }
+            let roles = [
+                &defaults.implementation_backup,
+                &defaults.scout.primary,
+                &defaults.scout.backup,
+                &defaults.sub_orchestrator.primary,
+                &defaults.sub_orchestrator.backup,
+            ];
+            for choice in roles.into_iter().flatten() {
+                if canonical_agent_id(&choice.agent) != Some(choice.agent.as_str()) {
+                    return Err(RpcError::InvalidParams);
+                }
+            }
+            let sub_orchestrator = [
+                &defaults.sub_orchestrator.primary,
+                &defaults.sub_orchestrator.backup,
+            ];
+            for choice in sub_orchestrator.into_iter().flatten() {
+                if !SUB_ORCHESTRATOR_AGENTS.contains(&choice.agent.as_str()) {
+                    return Err(RpcError::InvalidParams);
+                }
+            }
+            for choice in roles.into_iter().flatten() {
+                self.check_selection(None, &self.catalog(&choice.agent), &choice.selection)?;
             }
         }
         // Resolved before the key is claimed, so a path that does not exist yet does not

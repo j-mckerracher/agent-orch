@@ -237,6 +237,10 @@ impl DaemonApi {
             .as_ref()
             .map(SelectionParam::to_choice)
             .transpose()?;
+        let choice = self
+            .conversations
+            .turn_choice(&request.target.to_store(), choice)
+            .map_err(map_conversation_error)?;
         let mode = match (request.permission, request.mode.as_ref()) {
             (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
             (Some(level), None) => ModeRequest::Legacy(level),
@@ -687,6 +691,10 @@ impl DaemonApi {
             .as_ref()
             .map(SelectionParam::to_choice)
             .transpose()?;
+        let choice = self
+            .conversations
+            .turn_choice(&request.target.to_store(), choice)
+            .map_err(map_conversation_error)?;
         let mode = match (request.permission, request.mode.as_ref()) {
             (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
             (Some(level), None) => ModeRequest::Legacy(level),
