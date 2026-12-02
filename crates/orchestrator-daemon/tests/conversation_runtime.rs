@@ -3499,8 +3499,6 @@ fn the_approver_secret_is_not_in_the_log_a_snapshot_or_any_error() {
 // envelope when its turn completes, and nothing is created until the user approves.
 
 const PROPOSAL_NOT_PENDING: i64 = -32022;
-/// The code for a proposal the daemon will not approve at all, such as a failed merge card.
-const PROPOSAL_REFUSED: i64 = -32023;
 /// A well-formed project code. A proposal is stored whether or not a project has it.
 const PROJECT_CODE: &str = "p-3fa9c1d2";
 const TASK_OBJECTIVE: &str = "Add unit tests for the retry module.";
