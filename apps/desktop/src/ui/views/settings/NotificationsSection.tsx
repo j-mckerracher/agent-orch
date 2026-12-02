@@ -157,6 +157,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     const operationLifecycle = lifecycle.current;
     const next = await command();
     if (lifecycle.current === operationLifecycle && revision.current === requestRevision) {
+      // Reads that began before this answer must not replace it.
+      revision.current += 1;
       setSnapshot(next);
       setLoadError(null);
     } else if (lifecycle.current === operationLifecycle) {
@@ -165,6 +167,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       const seen = revision.current;
       const current = await client.get().catch(() => null);
       if (current && lifecycle.current === operationLifecycle && revision.current === seen) {
+        revision.current += 1;
         setSnapshot(current);
         setLoadError(null);
       }
