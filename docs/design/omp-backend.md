@@ -179,7 +179,7 @@ Request:
 { "provider": "anthropic" }
 ```
 
-When `provider` is omitted, returns all providers reported by `get_login_providers`. The daemon drops its cached OMP catalog only when the set of signed-in providers differs from the previous check, so the next `agents.catalog` reflects a new sign-in without re-reading OMP on every check.
+When `provider` is omitted, returns all providers reported by `get_login_providers`. The daemon drops its cached OMP catalog only when the signed-in providers differ from the ones that catalog was read with, so the next `agents.catalog` reflects a sign-in or sign-out without re-reading OMP on every check.
 
 Response:
 

@@ -383,7 +383,6 @@ fn check_sign_in_lists_only_the_requested_providers_failed_sign_ins() {
 fn a_sign_in_check_that_finds_the_same_sign_ins_keeps_the_omp_catalog() {
     let fixture = Fixture::new();
     let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
-    api.dispatch("agents.check_sign_in", json!({})).unwrap();
     api.dispatch("agents.catalog", Value::Null).unwrap();
     assert!(api.catalog_cache.last_known(OMP_AGENT).is_some());
 
@@ -393,6 +392,23 @@ fn a_sign_in_check_that_finds_the_same_sign_ins_keeps_the_omp_catalog() {
         api.catalog_cache.last_known(OMP_AGENT).is_some(),
         "an unchanged sign-in check dropped the OMP catalog"
     );
+}
+
+/// A sign-in or sign-out since the catalog was read, inside MCAO or outside it, drops the catalog so the
+/// next read lists the models of the providers signed in now.
+#[cfg(unix)]
+#[test]
+fn a_sign_in_check_that_finds_other_sign_ins_than_the_catalog_read_drops_it() {
+    let fixture = Fixture::new();
+    let api = api_with_omp(&fixture, fake_omp(&fixture, "19.4.0"));
+    api.dispatch("agents.catalog", Value::Null).unwrap();
+    assert!(api.catalog_cache.last_known(OMP_AGENT).is_some());
+    // The fake always reports Anthropic signed in, so the read is recorded as having seen other sign-ins.
+    *api.config.omp_signed_in.lock().unwrap() = Some(["openai-codex".to_owned()].into());
+
+    api.dispatch("agents.check_sign_in", json!({})).unwrap();
+
+    assert!(api.catalog_cache.last_known(OMP_AGENT).is_none());
 }
 
 #[cfg(unix)]

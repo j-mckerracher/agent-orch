@@ -154,6 +154,9 @@ pub(crate) struct ExecutorConfig {
     /// Copilot sign-in state for this daemon session. Shared by the catalog,
     /// the explicit check, and every Copilot run.
     pub(crate) copilot_sign_in: Arc<CopilotSignIn>,
+    /// The OMP providers signed in when the last definitive OMP catalog was read, so a sign-in check
+    /// that finds the same ones keeps that catalog. `None` until such a read.
+    pub(crate) omp_signed_in: Arc<Mutex<Option<BTreeSet<String>>>>,
     pub(crate) compatibility: Arc<CompatibilityCache>,
     pub(crate) limits: WorkerLimits,
     /// Serializes `work_paused` updates against local launches/resumes and cloud claims.
@@ -496,7 +499,16 @@ impl ExecutorConfig {
         };
         let (models, providers) =
             tokio::join!(probe_omp_models(&program, working_dir, limit), login);
-        build_omp_catalog(models, providers)
+        let signed_in = providers.as_deref().map(omp_signed_in_ids);
+        let catalog = build_omp_catalog(models, providers);
+        // Only a definitive catalog is cached, so only its sign-ins describe the cached one.
+        if catalog.is_definitive() {
+            *self
+                .omp_signed_in
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = signed_in;
+        }
+        catalog
     }
 
     /// Reads one agent's catalog from its installed CLI. An agent the daemon
@@ -556,6 +568,17 @@ pub(crate) fn resolve_omp_program(
             source: OmpSource::Override,
         }),
     }
+}
+
+/// The ids of the signed-in providers among `providers`.
+pub(crate) fn omp_signed_in_ids(
+    providers: &[orchestrator_agents::omp::LoginProviderStatus],
+) -> BTreeSet<String> {
+    providers
+        .iter()
+        .filter(|provider| provider.authenticated)
+        .map(|provider| provider.id.clone())
+        .collect()
 }
 
 /// Asks an OMP program for its login providers over RPC and returns the response data. The sign-in
@@ -622,6 +645,7 @@ impl ExecutorConfig {
             copilot_credit_cap: std::env::var("AGENT_ORCH_COPILOT_CREDIT_CAP").as_deref()
                 == Ok("1"),
             copilot_sign_in: Arc::default(),
+            omp_signed_in: Arc::default(),
             limits: WorkerLimits::default(),
             // The daemon sets this from the validated environment at startup (main.rs).
             admission: AdmissionConfig::default(),
