@@ -37,7 +37,8 @@ function clientFor(initial: DecisionNotificationSnapshot) {
       sets.push(settings);
       current = snapshot({
         ...current,
-        enabled: settings.enabled,
+        // An interval save sends no enable value (null) and keeps the saved state, as the host does.
+        enabled: settings.enabled ?? current.enabled,
         reminder_interval_minutes: settings.reminder_interval_minutes,
         permission: settings.request_permission && current.permission === "prompt" ? "granted" : current.permission,
         error: current.permission === "denied" ? current.error : null,
