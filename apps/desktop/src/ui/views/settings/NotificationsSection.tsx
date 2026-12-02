@@ -77,6 +77,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const [choice, setChoice] = useState<IntervalChoice>(String(DEFAULT_INTERVAL) as IntervalChoice);
   const [customInterval, setCustomInterval] = useState(String(DEFAULT_INTERVAL));
   const revision = useRef(0);
+  /** Orders the reads of the host's state, so a read that a newer read overtakes does not apply. */
+  const reads = useRef(0);
   const lifecycle = useRef(0);
   const draftInterval = useRef<number | null | undefined>(undefined);
   /** The toggle the person pressed, until its request completes and focus has settled. */
@@ -151,11 +153,12 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     if (snapshot.reminder_interval_minutes !== null) setCustomInterval(String(snapshot.reminder_interval_minutes));
   }, [snapshot]);
 
-  /** Shows the host's state, unless an answer or a read has landed or begun since `seen`. */
-  async function readBack(seen: number, operationLifecycle: number) {
+  /** Shows the host's state, unless an answer or an event has landed, or a newer read has begun, since this read began. */
+  async function readBack(operationLifecycle: number) {
+    const read = ++reads.current;
+    const seen = revision.current;
     const current = await client.get().catch(() => null);
-    if (current && lifecycle.current === operationLifecycle && revision.current === seen) {
-      revision.current += 1;
+    if (current && lifecycle.current === operationLifecycle && reads.current === read && revision.current === seen) {
       setSnapshot(current);
       setLoadError(null);
     }
@@ -170,7 +173,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       next = await command();
     } catch (error) {
       // A failed command can still have saved its change, as an Enable does before its OS prompt fails.
-      if (lifecycle.current === operationLifecycle) await readBack(revision.current, operationLifecycle);
+      if (lifecycle.current === operationLifecycle) await readBack(operationLifecycle);
       throw error;
     }
     if (lifecycle.current === operationLifecycle && revision.current === requestRevision) {
@@ -181,7 +184,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     } else if (lifecycle.current === operationLifecycle) {
       // A newer answer has come since, so this one is not shown. The host's state is read instead, so a change this
       // answer carried is not lost when live updates are unavailable. Nothing newer may have arrived meanwhile.
-      await readBack(revision.current, operationLifecycle);
+      await readBack(operationLifecycle);
     }
     return next;
   }
