@@ -48,7 +48,18 @@ fn main() {
         writeln!(log, "{line}").unwrap();
         log.flush().unwrap();
 
-        let msg_type = extract_str(&line, "type").unwrap_or("");
+        // A prompt's images carry `"type":"image"` too, so the frame's own type is matched by name,
+        // never by the first `type` key in the line.
+        let msg_type = [
+            "negotiate_protocol",
+            "get_state",
+            "prompt",
+            "login",
+            "extension_ui_response",
+        ]
+        .into_iter()
+        .find(|kind| line.contains(&format!("\"type\":\"{kind}\"")))
+        .unwrap_or("");
         let req_id = extract_str(&line, "id").unwrap_or("");
 
         match msg_type {
