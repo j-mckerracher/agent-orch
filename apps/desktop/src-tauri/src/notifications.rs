@@ -173,15 +173,15 @@ fn apply_settings(
     *state = next;
     Ok(true)
 }
-/// Accepts a turn-on or turn-off unless a newer one from the same page session has been accepted. Each page session
-/// numbers its clicks in the order it made them, so an older click that arrives late is refused. A new session starts
-/// over, and no clock is read.
+/// Accepts a turn-on or turn-off unless one from a newer page session, or a newer click of the same session, has been
+/// accepted. The service numbers page sessions as pages start, so a closed window's late click is refused once a newer
+/// window has clicked. No clock is read.
 fn accept_toggle(last: &mut ToggleOrder, order: ToggleOrder) -> bool {
-    if order.session != last.session {
+    if order.session > last.session {
         *last = order;
         return true;
     }
-    if order.sequence < last.sequence {
+    if order.session < last.session || order.sequence < last.sequence {
         return false;
     }
     last.sequence = order.sequence;
@@ -313,6 +313,8 @@ struct Inner {
     enable_epoch: AtomicU64,
     /// The newest turn-on or turn-off accepted, by page session and count. Read and written under the prompt lock.
     toggle_order: Mutex<ToggleOrder>,
+    /// The page sessions this service has issued. Each page that starts takes the next number.
+    page_sessions: AtomicU64,
     /// The OS prompt request that is waiting for an answer, if any. It is locked across each settings save, so a
     /// Disable always finds the waiter an Enable installed, and an Enable never opens a prompt after a Disable saved.
     prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
@@ -352,6 +354,7 @@ impl Service {
             last_published: Mutex::new(None),
             enable_epoch: AtomicU64::new(0),
             toggle_order: Mutex::new(ToggleOrder::default()),
+            page_sessions: AtomicU64::new(0),
             prompt_waiter: Mutex::new(None),
         })))
     }
@@ -477,6 +480,11 @@ impl Service {
         let snapshot = status(&self.0);
         Ok(publish(&self.0, &snapshot))
     }
+
+    /// The next page session. The service numbers each page as it starts, so a later page outranks an earlier one.
+    pub fn page_session(&self) -> u64 {
+        self.0.page_sessions.fetch_add(1, Ordering::AcqRel) + 1
+    }
 }
 
 fn unavailable_status(error: &str) -> Status {
@@ -496,6 +504,18 @@ pub async fn decision_notifications_get(
     match service.inner() {
         Ok(service) => Ok(service.get().await),
         Err(error) => Ok(unavailable_status(error)),
+    }
+}
+
+/// Issues this page its session number, which orders the page's turn-ons and turn-offs. Sessions are numbered by the
+/// service as pages start, so a later page outranks an earlier one, whichever window it is in.
+#[tauri::command]
+pub fn decision_notifications_session(
+    service: tauri::State<'_, Result<Service, String>>,
+) -> Result<u64, String> {
+    match service.inner() {
+        Ok(service) => Ok(service.page_session()),
+        Err(error) => Err(error.clone()),
     }
 }
 
@@ -1882,12 +1902,14 @@ mod tests {
     fn an_older_toggle_that_arrives_late_is_refused() {
         let mut last = ToggleOrder::default();
         let order = |session, sequence| ToggleOrder { session, sequence };
-        assert!(accept_toggle(&mut last, order(7, 1)));
-        assert!(accept_toggle(&mut last, order(7, 2)));
-        assert!(!accept_toggle(&mut last, order(7, 1)));
-        assert!(accept_toggle(&mut last, order(7, 2)));
-        // A reopened window is a new page session, so its clicks start over.
-        assert!(accept_toggle(&mut last, order(9, 1)));
+        assert!(accept_toggle(&mut last, order(1, 1)));
+        assert!(accept_toggle(&mut last, order(1, 2)));
+        assert!(!accept_toggle(&mut last, order(1, 1)));
+        assert!(accept_toggle(&mut last, order(1, 2)));
+        // A newer page session outranks every click of the older one.
+        assert!(accept_toggle(&mut last, order(2, 1)));
+        // A closed window's late click cannot undo a click from the newer window.
+        assert!(!accept_toggle(&mut last, order(1, 3)));
     }
 
     fn marker() -> Marker {

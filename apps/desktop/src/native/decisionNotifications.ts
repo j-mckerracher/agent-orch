@@ -113,19 +113,18 @@ function isNativeHost(): boolean {
   return typeof window !== "undefined" && insideTauri(window);
 }
 
-/**
- * Orders this page's turn-ons and turn-offs. The session number is unique to each page load and the count restarts with
- * it, so the host refuses an older count of the same session that arrives late, and a reopened window starts over. No
- * clock is read, so a clock that moves backward cannot make the host refuse new clicks.
- */
-const TOGGLE_SESSION = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER) + 1;
-let toggleCount = 0;
-function nextToggleOrder(): { session: number; sequence: number } {
-  toggleCount += 1;
-  return { session: TOGGLE_SESSION, sequence: toggleCount };
-}
-
 export function createDecisionNotificationsClient(): DecisionNotificationsClient {
+  // This page's turn-ons and turn-offs are ordered in one session that the host issues, and counted within it. The
+  // host refuses a click of an older session, or an older count of this one, so a closed window cannot undo a newer one.
+  let session: Promise<number | null> | undefined;
+  let toggles = 0;
+  const sessionOf = () => {
+    session ??= invoke<unknown>("decision_notifications_session").then(
+      (value) => (typeof value === "number" && Number.isSafeInteger(value) ? value : null),
+      () => null,
+    );
+    return session;
+  };
   return {
     async get() {
       if (!isNativeHost()) return PREVIEW_SNAPSHOT;
@@ -139,8 +138,11 @@ export function createDecisionNotificationsClient(): DecisionNotificationsClient
       if (!validSettings(settings)) throw new Error("Notification settings are invalid.");
       if (!isNativeHost()) return PREVIEW_SNAPSHOT;
       try {
-        // A turn-on or turn-off is ordered when it is sent. An interval save keeps the saved state and needs no order.
-        const ordered = settings.enabled === null ? settings : { ...settings, order: nextToggleOrder() };
+        // A turn-on or turn-off is ordered when it is sent: this page's session and its count. An interval save keeps
+        // the saved state and needs no order.
+        const order = settings.enabled === null ? null : await sessionOf();
+        const ordered =
+          order === null || settings.enabled === null ? settings : { ...settings, order: { session: order, sequence: ++toggles } };
         return parseSnapshot(await invoke<unknown>("decision_notifications_set", { settings: ordered }));
       } catch (error) {
         throw new Error(reasonOf(error, "Notification settings could not be saved."));

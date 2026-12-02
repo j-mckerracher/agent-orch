@@ -22,7 +22,8 @@ mod window_geometry;
 
 use bridge::{Bridge, HostError, Opened};
 use notifications::{
-    decision_notifications_get, decision_notifications_notice, decision_notifications_set, Service,
+    decision_notifications_get, decision_notifications_notice, decision_notifications_session,
+    decision_notifications_set, Service,
 };
 use orchestrator_ipc::Capability;
 use serde_json::Value;
@@ -164,6 +165,7 @@ pub fn run() {
             daemon_send,
             daemon_close,
             decision_notifications_get,
+            decision_notifications_session,
             decision_notifications_set,
             decision_notifications_notice,
             desktop_update_check,

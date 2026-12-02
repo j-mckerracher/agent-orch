@@ -779,6 +779,7 @@ describe("native decision notification client", () => {
     try {
       const client = createDecisionNotificationsClient();
       const settings = { enabled: true, reminder_interval_minutes: 240, request_permission: false };
+      invoke.mockResolvedValueOnce(1);
       invoke.mockRejectedValueOnce("Unable to save notification settings.");
       await expect(client.set(settings)).rejects.toThrow("Unable to save notification settings.");
       invoke.mockRejectedValueOnce("Unable to save notification history.");
@@ -787,6 +788,24 @@ describe("native decision notification client", () => {
       await expect(client.set(settings)).rejects.toThrow("Notification settings could not be saved.");
       invoke.mockResolvedValueOnce({ nonsense: true });
       await expect(client.notice({ action: "acknowledge" })).rejects.toThrow("Notification action could not be applied.");
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+  });
+
+  it("orders each turn-on or turn-off in the session the host issues to this page", async () => {
+    invoke.mockClear();
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    try {
+      const client = createDecisionNotificationsClient();
+      const settings = { enabled: true, reminder_interval_minutes: 240, request_permission: false };
+      const saved = { enabled: true, reminder_interval_minutes: 240, permission: "granted", pending_count: 0, error: null };
+      invoke.mockResolvedValueOnce(7).mockResolvedValueOnce(saved).mockResolvedValueOnce(saved);
+      await client.set(settings);
+      await client.set(settings);
+      expect(invoke).toHaveBeenNthCalledWith(1, "decision_notifications_session");
+      expect(invoke).toHaveBeenNthCalledWith(2, "decision_notifications_set", { settings: { ...settings, order: { session: 7, sequence: 1 } } });
+      expect(invoke).toHaveBeenNthCalledWith(3, "decision_notifications_set", { settings: { ...settings, order: { session: 7, sequence: 2 } } });
     } finally {
       Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
     }
