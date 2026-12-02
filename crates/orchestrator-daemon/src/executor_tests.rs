@@ -7,14 +7,15 @@ use crate::api::admission::AdmissionConfig;
 use crate::api::DaemonApi;
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
-    AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
+    AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
-use orchestrator_core::task::AuditEvent;
+use orchestrator_core::task::{AuditEvent, TaskState};
 use orchestrator_host_metrics::{
     Meter, MeterId, MeterKind, MeterState, Snapshot, Thresholds, Unit,
 };
 use orchestrator_ipc::{RpcError, RpcHandler};
+use orchestrator_store::{AgentChoice, DispatchDefaults, SettingsPatch};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -1027,6 +1028,150 @@ fn failed_agent_fails_the_task_and_retry_appends_a_second_attempt() {
         2
     );
     api.shutdown();
+}
+
+/// A scripted agent that reports a provider limit as its final message, then exits non-zero.
+fn usage_limited_agent(fixture: &Fixture, name: &str) -> PathBuf {
+    let message = r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"You have reached your usage limit."}}"#;
+    fixture.script(
+        name,
+        &format!("{THREAD_STARTED}printf '%s\\n' '{message}'\n{TURN_COMPLETED}exit 3\n"),
+    )
+}
+
+fn save_dispatch_defaults(fixture: &Fixture, defaults: DispatchDefaults) {
+    SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(defaults),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+fn backup_of(agent: &str) -> AgentChoice {
+    AgentChoice {
+        agent: agent.to_owned(),
+        selection: ModelSelection::default(),
+    }
+}
+
+#[test]
+fn a_provider_limit_requeues_the_task_once_on_its_role_backup_and_says_so() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let ran = fixture.marker("backup-ran");
+    let backup = fixture.script(
+        "backup-claude",
+        &format!(
+            "touch '{}'\n{THREAD_STARTED}{TURN_COMPLETED}",
+            ran.display()
+        ),
+    );
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        config.claude_program = Some(backup.clone());
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("codex".to_owned()),
+            implementation_backup: Some(backup_of("claude-code")),
+            ..DispatchDefaults::default()
+        },
+    );
+    let task_id = fixture.submit(&api, "limit-1", 1);
+
+    wait_until("the backup to run", || ran.exists());
+    wait_until("the backup attempt to end", || {
+        let record = task(&api, &task_id);
+        record["attempts"].as_array().unwrap().len() == 2
+            && record["state"] != "Queued"
+            && record["state"] != "Running"
+    });
+    let record = task(&api, &task_id);
+    assert_eq!(record["attempts"][0]["state"], "Failed");
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(
+        lines.contains("\"event\":\"provider_failover_queued\"")
+            && lines.contains("\"from_agent\":\"codex\"")
+            && lines.contains("\"to_agent\":\"claude-code\""),
+        "{lines}"
+    );
+    assert!(lines.contains("\"event\":\"provider_failover\""), "{lines}");
+    api.shutdown();
+}
+
+#[test]
+fn a_provider_limit_on_an_agent_that_is_not_the_role_primary_is_not_requeued() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    // codex is this role's backup here, so the attempt that hit the limit ran the backup.
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("claude-code".to_owned()),
+            implementation_backup: Some(backup_of("codex")),
+            ..DispatchDefaults::default()
+        },
+    );
+    let task_id = fixture.submit(&api, "explicit-limit-1", 1);
+    wait_state(&api, &task_id, "Failed");
+    // Shutdown waits for the attempt's supervisor, so a requeue would already be recorded.
+    api.shutdown();
+
+    let record = SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .get(&task_id)
+        .unwrap();
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(record.attempts.len(), 1);
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(!lines.contains("provider_failover"), "{lines}");
+}
+
+#[test]
+fn a_provider_limit_with_no_retries_left_fails_the_task_without_a_requeue() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("codex".to_owned()),
+            implementation_backup: Some(backup_of("claude-code")),
+            ..DispatchDefaults::default()
+        },
+    );
+    let task_id = fixture.submit(&api, "no-retries-1", 0);
+    wait_state(&api, &task_id, "Failed");
+    api.shutdown();
+
+    let record = SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .get(&task_id)
+        .unwrap();
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(record.attempts.len(), 1);
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(!lines.contains("provider_failover_queued"), "{lines}");
 }
 
 #[test]
