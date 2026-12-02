@@ -283,6 +283,43 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Skill suggestions for a draft that starts with `/`, above the text box. */
+.ws-skill-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12px;
+}
+
+.ws-skill-option {
+  display: flex;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.ws-skill-option[aria-selected="true"] {
+  background: var(--blue-bg);
+}
+
+.ws-skill-name {
+  flex: none;
+  font-weight: 600;
+}
+
+.ws-skill-description {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--subtle);
+}
 .ws-feedback p {
   margin: 4px 0 0;
   font-size: 12px;

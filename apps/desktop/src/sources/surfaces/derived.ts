@@ -194,6 +194,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
       liveConversation.steer(target, turnId, text, selection, permission, mode),
     resolve: (proposalId, decision, digest) => liveConversation.resolve(proposalId, decision, digest),
     setComposer: (target, selection, permission, mode) => liveConversation.setComposer(target, selection, permission, mode),
+    skills: (target) => liveConversation.skills(target),
     attachment: (id) => liveConversation.attachment(id),
     async clear(target: ConversationTarget): Promise<ClearReceipt> {
       if (target.kind !== "project") return liveConversation.clear(target);

@@ -38,7 +38,7 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, LoginResponse, QuestionStance, TaskKind, TaskState } from "../../daemon/types";
+import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, LoginResponse, QuestionStance, SkillSummary, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
@@ -524,6 +524,8 @@ export interface ConversationSource {
    * Rejects for `fixture:` ids. Fixture adapters omit it.
    */
   setComposer?(target: ConversationTarget, selection?: ModelChoice, permission?: PermissionLevel, mode?: ModeSelection): Promise<void>;
+  /** The skills a message can invoke by starting with `/name` (`conversations.skills`). Fixture adapters omit it. */
+  skills?(target: ConversationTarget): Promise<readonly SkillSummary[]>;
   /**
    * DPES-1105. Approves or rejects one proposed action through `actions.resolve`. `digest` is the proposal's
    * `digest` from the transcript. Fixture: simulated, nothing sent. The receipt's `proposal` is the state the

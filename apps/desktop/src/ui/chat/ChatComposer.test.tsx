@@ -324,4 +324,102 @@ describe("ChatComposer", () => {
 
     expect(screen.getByText(notice)).toHaveAttribute("aria-live", "polite");
   });
+
+  describe("skill completion", () => {
+    const skills = [
+      { name: "shell", description: "Run a shell step." },
+      { name: "ship", description: "Ship it." },
+      { name: "review", description: "" },
+    ];
+    const shown = () =>
+      screen.queryByRole("listbox", { name: "Skills" })
+        ? within(screen.getByRole("listbox", { name: "Skills" }))
+            .getAllByRole("option")
+            .map((option) => [option.querySelector(".ws-skill-name")?.textContent, option.getAttribute("aria-selected")])
+        : [];
+
+    it("offers matching skills for a leading slash word and completes the highlighted one with Tab", async () => {
+      const user = userEvent.setup();
+      render(<Harness skills={skills} history={["older message"]} />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+      await user.type(box, "/SH");
+      expect(shown()).toEqual([
+        ["/shell", "true"],
+        ["/ship", "false"],
+      ]);
+
+      await user.keyboard("{ArrowDown}");
+      expect(shown()).toEqual([
+        ["/shell", "false"],
+        ["/ship", "true"],
+      ]);
+      await user.keyboard("{ArrowDown}");
+      expect(shown()[0]).toEqual(["/shell", "true"]);
+      await user.keyboard("{ArrowUp}");
+      expect(shown()[1]).toEqual(["/ship", "true"]);
+
+      await user.keyboard("{Tab}");
+      expect(box.value).toBe("/ship ");
+      expect(box).toHaveFocus();
+      expect(shown()).toEqual([]);
+
+      await user.type(box, "the fix");
+      expect(box.value).toBe("/ship the fix");
+    });
+
+    it("completes a skill picked with the mouse", async () => {
+      const user = userEvent.setup();
+      render(<Harness skills={skills} />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+      await user.type(box, "/");
+      expect(shown().map(([name]) => name)).toEqual(["/shell", "/ship", "/review"]);
+      await user.click(screen.getByRole("option", { name: /\/review/ }));
+      expect(box.value).toBe("/review ");
+    });
+
+    it("offers nothing past the first word or mid-message, and Esc closes the list until the draft changes", async () => {
+      const user = userEvent.setup();
+      const onInterrupt = vi.fn();
+      render(<Harness skills={skills} running onInterrupt={onInterrupt} />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+      await user.type(box, "see /sh");
+      expect(shown()).toEqual([]);
+      await user.clear(box);
+      await user.type(box, "/zz");
+      expect(shown()).toEqual([]);
+
+      await user.clear(box);
+      await user.type(box, "/sh");
+      await user.keyboard("{Escape}");
+      expect(shown()).toEqual([]);
+      expect(onInterrupt).not.toHaveBeenCalled();
+      await user.keyboard("{Tab}");
+      expect(box.value).toBe("/sh");
+      expect(box).not.toHaveFocus();
+
+      box.focus();
+      await user.type(box, "i");
+      expect(shown()).toEqual([["/ship", "true"]]);
+    });
+
+    it("walks history through a recalled skill message without opening the list", async () => {
+      const user = userEvent.setup();
+      render(<Harness skills={skills} history={["first", "/ship"]} initial="draft" />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+      box.focus();
+      box.setSelectionRange(0, 0);
+
+      await user.keyboard("{ArrowUp}");
+      expect(box.value).toBe("/ship");
+      expect(shown()).toEqual([]);
+      await user.keyboard("{ArrowUp}");
+      expect(box.value).toBe("first");
+      box.setSelectionRange(box.value.length, box.value.length);
+      await user.keyboard("{ArrowDown}{ArrowDown}");
+      expect(box.value).toBe("draft");
+    });
+  });
 });

@@ -9,6 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import type { SkillSummary } from "../../daemon/types";
 import { Button } from "../theme";
 import { attachmentFilesFrom, formatBytes, type PendingAttachment } from "./pendingAttachments";
 import "./chat.css";
@@ -20,6 +21,15 @@ export const COMPOSER_RESIZE_STEP = 20;
 export const COMPOSER_RESIZE_STEP_LARGE = 60;
 
 type ComposerHeight = number | null;
+
+const MAX_SKILL_SUGGESTIONS = 8;
+
+/** The skills whose names start with what follows a leading `/`, while the draft is only that one word. */
+function skillSuggestions(draft: string, skills: readonly SkillSummary[] | undefined): readonly SkillSummary[] {
+  const typed = /^\/(\S*)$/.exec(draft)?.[1].toLowerCase();
+  if (typed === undefined || !skills) return [];
+  return skills.filter((skill) => skill.name.toLowerCase().startsWith(typed)).slice(0, MAX_SKILL_SUGGESTIONS);
+}
 
 export interface ChatComposerProps {
   /** Accessible name of the form and the text box. */
@@ -53,6 +63,8 @@ export interface ChatComposerProps {
   queued?: ReadonlyArray<{ id: string; text: string }>;
   /** A new non-null value moves focus into the box with the caret at the end. Ordinary renders never move focus. */
   focusToken?: string | null;
+  /** Skills a draft that starts with `/` is completed from: Tab takes the highlighted one, Up/Down move, Esc closes. */
+  skills?: readonly SkillSummary[];
   /** Attachments staged for the next message: image thumbnails, and a chip with the name and size for each file. Shown only when `onAddAttachments` is set. */
   attachments?: readonly PendingAttachment[];
   /** Gets files of any type from the attach button or a paste. Without it there is no attachment UI and paste is untouched. */
@@ -82,6 +94,7 @@ export function ChatComposer({
   interrupting = false,
   queued,
   focusToken,
+  skills,
   attachments,
   onAddAttachments,
   onRemoveAttachment,
@@ -96,6 +109,23 @@ export function ChatComposer({
   const cursorIndex = useRef<number | null>(null);
   const savedDraft = useRef("");
   const describedBy = blocked ? blockedId : undefined;
+  const skillListId = useId();
+  // The highlight belongs to the draft it was moved on, so any other draft starts at the first skill.
+  const [skillPick, setSkillPick] = useState({ draft: "", index: 0 });
+  // The draft Esc closed the suggestions at, or a recalled message. Typing opens them again.
+  const [skillsClosedAt, setSkillsClosedAt] = useState<string | null>(null);
+  const suggestions = skillsClosedAt === value ? [] : skillSuggestions(value, skills);
+  const pickedIndex = skillPick.draft === value ? Math.min(skillPick.index, suggestions.length - 1) : 0;
+  const picked = suggestions[pickedIndex];
+  const completeSkill = (name: string) => {
+    cursorIndex.current = null;
+    onChange(`/${name} `);
+  };
+  // A recalled message is not being typed, so Up and Down keep walking history through it.
+  const recall = (text: string) => {
+    setSkillsClosedAt(text);
+    onChange(text);
+  };
 
   // Keyed on the token alone, so a re-render with the same token keeps the caret where the person left it.
   useEffect(() => {
@@ -163,6 +193,24 @@ export function ChatComposer({
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
 
+    if (picked && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      switch (event.key) {
+        case "Tab":
+          event.preventDefault();
+          completeSkill(picked.name);
+          return;
+        case "ArrowDown":
+        case "ArrowUp":
+          event.preventDefault();
+          setSkillPick({ draft: value, index: (pickedIndex + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length });
+          return;
+        case "Escape":
+          event.preventDefault();
+          setSkillsClosedAt(value);
+          return;
+      }
+    }
+
     if (event.key === "Escape") {
       if (running && onInterrupt) {
         event.preventDefault();
@@ -182,7 +230,7 @@ export function ChatComposer({
       } else if (cursorIndex.current > 0) {
         cursorIndex.current -= 1;
       }
-      onChange(history[cursorIndex.current]);
+      recall(history[cursorIndex.current]);
       return;
     }
 
@@ -193,10 +241,10 @@ export function ChatComposer({
       event.preventDefault();
       if (cursorIndex.current < history.length - 1) {
         cursorIndex.current += 1;
-        onChange(history[cursorIndex.current]);
+        recall(history[cursorIndex.current]);
       } else {
         cursorIndex.current = null;
-        onChange(savedDraft.current);
+        recall(savedDraft.current);
       }
       return;
     }
@@ -307,6 +355,25 @@ export function ChatComposer({
           {attachmentNotice}
         </p>
       )}
+      {picked && (
+        <ul id={skillListId} className="ws-skill-list" role="listbox" aria-label="Skills">
+          {suggestions.map((skill, index) => (
+            <li
+              key={skill.name}
+              id={`${skillListId}-${index}`}
+              role="option"
+              aria-selected={index === pickedIndex}
+              className="ws-skill-option"
+              // The press is kept from taking focus off the text box; the click completes, so assistive tools can too.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => completeSkill(skill.name)}
+            >
+              <span className="ws-skill-name">/{skill.name}</span>
+              {skill.description && <span className="ws-skill-description">{skill.description}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       <textarea
         id={textareaId}
         ref={textareaRef}
@@ -317,8 +384,12 @@ export function ChatComposer({
         placeholder={placeholder}
         disabled={disabled}
         aria-describedby={describedBy}
+        aria-autocomplete={skills ? "list" : undefined}
+        aria-controls={picked ? skillListId : undefined}
+        aria-activedescendant={picked ? `${skillListId}-${pickedIndex}` : undefined}
         onChange={(event) => {
           cursorIndex.current = null;
+          setSkillsClosedAt(null);
           onChange(event.target.value);
         }}
         onKeyDown={onKeyDown}

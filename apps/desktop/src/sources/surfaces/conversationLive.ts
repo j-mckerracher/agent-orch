@@ -134,6 +134,7 @@ const FAILURE_TEXT: Record<string, string> = {
   runtime_timeout: "The orchestrator took too long to answer and was stopped. The reply is incomplete or missing.",
   runtime_busy: "The orchestrator is already answering other conversations. Try again in a moment.",
   reply_too_large: "The reply was larger than the daemon allows and was dropped.",
+  skill_too_large: "The invoked skill is too large to send to this agent. Use a smaller skill or choose OMP. No reply was produced.",
   interrupted_by_restart: "The daemon restarted before the reply finished. The reply is incomplete or missing.",
   // The daemon refused the model choice from the picker (DPES-1105). Each reason has its own code.
   selection_agent_unavailable: "The chosen agent cannot run: it is not installed, cannot be launched, or its account has no access to it. Choose another agent. No reply was produced.",
@@ -497,7 +498,7 @@ export function createLiveConversation(
   provenance: Provenance,
   keys: IdempotencyTracker,
   now: () => number,
-): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve" | "setComposer">> & {
+): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve" | "setComposer" | "skills">> & {
   transcript: ConversationSource["transcript"];
   send: (
     target: ConversationTarget,
@@ -748,6 +749,11 @@ export function createLiveConversation(
     async setComposer(target, selection, permission, mode) {
       refuseFixture(target);
       await connection.api().conversationsSetComposer(toWireTarget(target), selection, permission, mode);
+    },
+
+    async skills(target) {
+      refuseFixture(target);
+      return (await connection.api().conversationsSkills(toWireTarget(target))).skills;
     },
 
     async cancel(target, turnId) {

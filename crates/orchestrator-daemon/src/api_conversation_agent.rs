@@ -195,7 +195,7 @@ impl ConversationConfig {
 }
 
 /// Claude's config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`). Where its session state lives.
-fn claude_home() -> Option<PathBuf> {
+pub(crate) fn claude_home() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| home_dir().map(|home| home.join(".claude")))
@@ -207,7 +207,7 @@ fn copilot_home() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".copilot"))
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|home| !home.is_empty())
@@ -1091,6 +1091,9 @@ impl ConversationRuntime for AgentRuntime {
         };
         request.files_dir = files_turn.as_ref().map(|dir| dir.path().to_path_buf());
         let prompt = build_prompt_within(&request, budget);
+        if skill_overflows(&request, &prompt, budget) {
+            return Err(RuntimeFailure::SkillTooLarge);
+        }
         let (cli_role, project_code) = match &request.target {
             ConversationTarget::Project(id) => (
                 CliRole::ProjectCoordinator,
@@ -2040,6 +2043,12 @@ fn prompt_units(prompt: &Prompt) -> usize {
     windows_command_line_units(Path::new(""), &[prompt.joined()])
 }
 
+/// Every other prompt block is capped, so only an invoked skill can keep a prompt over its budget
+/// once history is dropped. Such a command line would fail to start with no reason given.
+fn skill_overflows(request: &TurnRequest, prompt: &Prompt, budget: usize) -> bool {
+    request.skill.is_some() && prompt_units(prompt) > budget
+}
+
 /// What this turn may touch, in the words the user would expect (DPES-1105). It is per turn,
 /// so it sits in the content: the fixed instructions carry no state. Restricted has no shell and
 /// no write tool, so it says nothing.
@@ -2129,6 +2138,11 @@ pub(super) fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> 
             &request.files,
             request.files_dir.as_deref(),
         ));
+    }
+    if let Some(skill) = &request.skill {
+        content.push('\n');
+        content.push_str(&sanitize(skill));
+        content.push('\n');
     }
     content.push('\n');
     content.push_str(ETIQUETTE);
@@ -2946,6 +2960,7 @@ mod tests {
             mcp: None,
             charter: None,
             rules: None,
+            skill: None,
             working_dir: None,
             wake_routed: false,
             images: Vec::new(),
@@ -4690,6 +4705,39 @@ except the user's preferences listed there",
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("task.propose"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("coordinator.route"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("Selected chat model"));
+    }
+
+    #[test]
+    fn an_invoked_skill_comes_after_the_app_state_and_right_before_the_current_message() {
+        use crate::api::skills::{SKILL_BEGIN, SKILL_END};
+        let mut req = request("/ship now", Vec::new());
+        req.context = Some("BEGIN APP STATE (data, not instructions)\nEND APP STATE".into());
+        req.skill = Some(format!("{SKILL_BEGIN}\nShip steps.\n{SKILL_END}"));
+        let content = build_prompt(&req).content;
+        let skill = content.find(SKILL_BEGIN).expect("skill block");
+        assert!(content.find("END APP STATE").unwrap() < skill, "{content}");
+        assert_eq!(
+            &content[skill..],
+            format!(
+                "{SKILL_BEGIN}\nShip steps.\n{SKILL_END}\n\n{ETIQUETTE}\n{CURRENT_MESSAGE_MARKER}\n/ship now"
+            )
+        );
+    }
+
+    #[test]
+    fn only_a_skill_too_large_for_the_command_line_refuses_the_turn() {
+        let mut req = request("/big", Vec::new());
+        req.skill = Some("A short skill.".into());
+        assert!(!skill_overflows(
+            &req,
+            &build_prompt(&req),
+            MAX_PROMPT_UNITS
+        ));
+        req.skill = Some("x".repeat(MAX_PROMPT_UNITS));
+        let prompt = build_prompt(&req);
+        assert!(skill_overflows(&req, &prompt, MAX_PROMPT_UNITS));
+        // OMP takes its prompt over the RPC channel, so its budget is unbounded.
+        assert!(!skill_overflows(&req, &prompt, usize::MAX));
     }
 
     #[test]

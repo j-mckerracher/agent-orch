@@ -121,6 +121,7 @@ import type {
   PullsListWire,
   PullsFeedbackWire,
   PullsRefreshWire,
+  SkillSummary,
 } from "./types";
 import type { HostMetricsWire } from "./hostMetrics";
 import type { LocalToolsSetEnabledRequest, LocalToolsWindowRequest, UsageSummaryRequest } from "./usageWire";
@@ -895,6 +896,11 @@ export class DaemonApi {
       ...(permission === undefined ? {} : { permission }),
       ...(mode === undefined ? {} : { mode }),
     });
+  }
+
+  /** The skills a message to this conversation can invoke with `/name`, sorted by name. */
+  async conversationsSkills(target: ConversationWireTarget): Promise<{ skills: SkillSummary[] }> {
+    return this.session.request("conversations.skills", { target: realTarget(target) });
   }
 
   /**
