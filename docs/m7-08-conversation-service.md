@@ -125,6 +125,13 @@ Names are proposals so concurrent daemon work does not collide; no new
   method, not user-only: any Coordinator session that knows an attachment id
   can read it, the same reach as `conversations.get`. An unknown id is
   `NotFound`.
+- `conversations.skills {target}` — lists the skills a message to `target` can
+  invoke by starting with `/name`: `{"skills": [{name, description}]}`, sorted by
+  name. Read from `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`) and
+  `~/.agents/skills`, then the conversation project's `.claude/skills` and
+  `.agents/skills`; the first skill of a name wins. A Coordinator method, not
+  user-only: it returns names and descriptions only. A user turn whose text starts
+  with `/name` for a listed skill carries that `SKILL.md` in its prompt.
 - `target` is `{"kind":"global"}`, `{"kind":"workstream","workstream_id":"…"}`,
   or `{"kind":"project","project_id":"…"}`.
   Unknown fields are rejected.
@@ -164,6 +171,7 @@ Error codes on `turn_failed`: `runtime_unavailable`, `credentials_missing`,
 `permission_denied`, `version_mismatch` (a required flag is absent from a
 readable help; the entry's body names the flag), `runtime_changed`, `runtime_unpinned`,
 `runtime_failed`, `runtime_timeout`, `runtime_busy`, `reply_too_large`,
+`skill_too_large` (the invoked skill does not fit the agent's command line),
 `interrupted_by_restart`, `runtime_provider_limit` (the agent's provider refused the turn for a
 spend cap, usage, rate or quota limit; the entry's body is `provider_limit`), and, for a choice the
 catalog refuses (DPES-1105), one code per refusal reason:

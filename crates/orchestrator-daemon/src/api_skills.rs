@@ -30,29 +30,55 @@ pub(crate) struct Skill {
     pub file: PathBuf,
 }
 
+/// A folder skills are read from.
+pub(crate) struct SkillRoot {
+    pub dir: PathBuf,
+    /// Set for a project's folders: a skill there must resolve inside the project, so a link in
+    /// a cloned repository cannot put another file into the prompt. The user's own folders are
+    /// often links, so they are not confined.
+    pub within: Option<PathBuf>,
+}
+
 /// The folders skills are read from for `target`, in precedence order.
-pub(crate) fn skill_roots(store: &SqliteStore, target: &ConversationTarget) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = claude_home()
-        .map(|home| home.join("skills"))
-        .into_iter()
-        .collect();
-    roots.extend(home_dir().map(|home| home.join(".agents").join("skills")));
+pub(crate) fn skill_roots(store: &SqliteStore, target: &ConversationTarget) -> Vec<SkillRoot> {
+    let mut roots: Vec<SkillRoot> = [
+        claude_home().map(|home| home.join("skills")),
+        home_dir().map(|home| home.join(".agents").join("skills")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|dir| SkillRoot { dir, within: None })
+    .collect();
     if let Some(project) = full_turn_working_dir(store, target) {
-        roots.push(project.join(".claude").join("skills"));
-        roots.push(project.join(".agents").join("skills"));
+        for dir in [project.join(".claude"), project.join(".agents")] {
+            roots.push(SkillRoot {
+                dir: dir.join("skills"),
+                within: Some(project.clone()),
+            });
+        }
     }
     roots
 }
 
 /// Every skill under `roots`, sorted by name. A name an earlier root already has is skipped.
-pub(crate) fn discover(roots: &[PathBuf]) -> Vec<Skill> {
+pub(crate) fn discover(roots: &[SkillRoot]) -> Vec<Skill> {
     let mut skills = BTreeMap::new();
     for root in roots {
-        let Ok(entries) = fs::read_dir(root) else {
+        let within = match &root.within {
+            Some(dir) => match fs::canonicalize(dir) {
+                Ok(dir) => Some(dir),
+                Err(_) => continue,
+            },
+            None => None,
+        };
+        let Ok(entries) = fs::read_dir(&root.dir) else {
             continue;
         };
-        for entry in entries.flatten() {
-            if let Some(skill) = read_skill(&entry.path()) {
+        // Sorted, so two folders that declare one name resolve the same way on every machine.
+        let mut folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        folders.sort();
+        for folder in folders {
+            if let Some(skill) = read_skill(&folder, within.as_deref()) {
                 skills.entry(skill.name.clone()).or_insert(skill);
             }
         }
@@ -62,7 +88,7 @@ pub(crate) fn discover(roots: &[PathBuf]) -> Vec<Skill> {
 
 /// The prompt block for a message that starts with `/name` naming a known skill, else `None`.
 /// Any other message that starts with `/`, such as a path, stays plain text.
-pub(crate) fn invocation(roots: &[PathBuf], text: &str) -> Option<String> {
+pub(crate) fn invocation(roots: &[SkillRoot], text: &str) -> Option<String> {
     let name = text
         .strip_prefix('/')?
         .split(char::is_whitespace)
@@ -82,9 +108,15 @@ pub(crate) fn invocation(roots: &[PathBuf], text: &str) -> Option<String> {
 }
 
 /// The skill in `folder`: its frontmatter `name` (else the folder name) and `description`.
-/// `None` when `SKILL.md` is missing or too large, or the name holds a space or a slash.
-fn read_skill(folder: &Path) -> Option<Skill> {
+/// `None` when `SKILL.md` is missing, too large or resolves outside `within`, or the name holds
+/// a space or a slash.
+fn read_skill(folder: &Path, within: Option<&Path>) -> Option<Skill> {
     let file = folder.join("SKILL.md");
+    if let Some(within) = within {
+        if !fs::canonicalize(&file).ok()?.starts_with(within) {
+            return None;
+        }
+    }
     let metadata = fs::metadata(&file).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_SKILL_BYTES {
         return None;
@@ -184,6 +216,13 @@ mod tests {
             .collect()
     }
 
+    fn user_root(dir: &Path) -> SkillRoot {
+        SkillRoot {
+            dir: dir.to_path_buf(),
+            within: None,
+        }
+    }
+
     #[test]
     fn discovery_reads_names_and_descriptions_and_the_first_root_wins() {
         let user = tempfile::tempdir().unwrap();
@@ -213,9 +252,12 @@ mod tests {
         );
 
         let roots = [
-            user.path().to_path_buf(),
-            project.path().to_path_buf(),
-            project.path().join("missing"),
+            user_root(user.path()),
+            SkillRoot {
+                dir: project.path().to_path_buf(),
+                within: Some(project.path().to_path_buf()),
+            },
+            user_root(&project.path().join("missing")),
         ];
         assert_eq!(
             summary(&discover(&roots)),
@@ -236,7 +278,38 @@ mod tests {
             "x".repeat(MAX_SKILL_BYTES as usize)
         );
         write_skill(root.path(), "big", &big);
-        assert_eq!(discover(&[root.path().to_path_buf()]), []);
+        assert_eq!(discover(&[user_root(root.path())]), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_skill_linking_outside_the_project_is_not_offered_but_a_user_link_is() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, "not a skill").unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let skills = project.path().join(".claude").join("skills");
+        for (folder, target) in [
+            ("leak", secret.clone()),
+            ("inner", project.path().join("notes.md")),
+        ] {
+            fs::create_dir_all(skills.join(folder)).unwrap();
+            symlink(target, skills.join(folder).join("SKILL.md")).unwrap();
+        }
+        fs::write(project.path().join("notes.md"), "Inner notes.").unwrap();
+        let user = tempfile::tempdir().unwrap();
+        fs::create_dir_all(user.path().join("linked")).unwrap();
+        symlink(&secret, user.path().join("linked").join("SKILL.md")).unwrap();
+
+        let roots = [
+            user_root(user.path()),
+            SkillRoot {
+                dir: skills,
+                within: Some(project.path().to_path_buf()),
+            },
+        ];
+        assert_eq!(summary(&discover(&roots)), [("inner", ""), ("linked", "")]);
     }
 
     #[test]
@@ -247,7 +320,7 @@ mod tests {
             "ship",
             "---\nname: ship\ndescription: Ship it.\n---\n\n# Ship\nRun scripts/go.sh.\n",
         );
-        let block = invocation(&[root.path().to_path_buf()], "/ship the login fix").unwrap();
+        let block = invocation(&[user_root(root.path())], "/ship the login fix").unwrap();
         assert_eq!(
             block,
             format!(
@@ -263,7 +336,7 @@ mod tests {
     fn only_a_leading_known_skill_name_invokes_a_skill() {
         let root = tempfile::tempdir().unwrap();
         write_skill(root.path(), "ship", "---\nname: ship\n---\nBody");
-        let roots = [root.path().to_path_buf()];
+        let roots = [user_root(root.path())];
         assert!(invocation(&roots, "/ship").is_some());
         assert!(invocation(&roots, "/ship\nwith detail").is_some());
         for text in [

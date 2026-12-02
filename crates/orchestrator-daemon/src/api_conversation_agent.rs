@@ -1051,6 +1051,9 @@ impl ConversationRuntime for AgentRuntime {
             MAX_PROMPT_UNITS.saturating_sub(reserve)
         };
         let prompt = build_prompt_within(&request, budget);
+        if skill_overflows(&request, &prompt, budget) {
+            return Err(RuntimeFailure::SkillTooLarge);
+        }
         let (cli_role, project_code) = match &request.target {
             ConversationTarget::Project(id) => (
                 CliRole::ProjectCoordinator,
@@ -1991,6 +1994,12 @@ fn mcp_argv_units(agent: &str, wiring: &McpWiring) -> usize {
 
 fn prompt_units(prompt: &Prompt) -> usize {
     windows_command_line_units(Path::new(""), &[prompt.joined()])
+}
+
+/// Every other prompt block is capped, so only an invoked skill can keep a prompt over its budget
+/// once history is dropped. Such a command line would fail to start with no reason given.
+fn skill_overflows(request: &TurnRequest, prompt: &Prompt, budget: usize) -> bool {
+    request.skill.is_some() && prompt_units(prompt) > budget
 }
 
 /// What this turn may touch, in the words the user would expect (DPES-1105). It is per turn,
@@ -4663,6 +4672,22 @@ except the user's preferences listed there",
                 "{SKILL_BEGIN}\nShip steps.\n{SKILL_END}\n\n{ETIQUETTE}\n{CURRENT_MESSAGE_MARKER}\n/ship now"
             )
         );
+    }
+
+    #[test]
+    fn only_a_skill_too_large_for_the_command_line_refuses_the_turn() {
+        let mut req = request("/big", Vec::new());
+        req.skill = Some("A short skill.".into());
+        assert!(!skill_overflows(
+            &req,
+            &build_prompt(&req),
+            MAX_PROMPT_UNITS
+        ));
+        req.skill = Some("x".repeat(MAX_PROMPT_UNITS));
+        let prompt = build_prompt(&req);
+        assert!(skill_overflows(&req, &prompt, MAX_PROMPT_UNITS));
+        // OMP takes its prompt over the RPC channel, so its budget is unbounded.
+        assert!(!skill_overflows(&req, &prompt, usize::MAX));
     }
 
     #[test]

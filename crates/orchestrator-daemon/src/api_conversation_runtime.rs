@@ -203,6 +203,8 @@ pub(crate) enum RuntimeFailure {
     ModeUnsupported,
     /// The agent cannot take the turn's images on the route it would run, so nothing launches.
     ImagesUnsupported,
+    /// The invoked skill does not fit the agent's command line, so nothing launches.
+    SkillTooLarge,
 }
 
 impl RuntimeFailure {
@@ -222,6 +224,7 @@ impl RuntimeFailure {
             Self::Refused(reason) => refusal_code(*reason),
             Self::ModeUnsupported => PERMISSION_LEVEL_UNSUPPORTED,
             Self::ImagesUnsupported => IMAGES_UNSUPPORTED,
+            Self::SkillTooLarge => "skill_too_large",
         }
     }
 

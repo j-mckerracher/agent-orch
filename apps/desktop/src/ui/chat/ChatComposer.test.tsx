@@ -390,5 +390,22 @@ describe("ChatComposer", () => {
       await user.type(box, "i");
       expect(shown()).toEqual([["/ship", "true"]]);
     });
+
+    it("walks history through a recalled skill message without opening the list", async () => {
+      const user = userEvent.setup();
+      render(<Harness skills={skills} history={["first", "/ship"]} initial="draft" />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+      box.focus();
+      box.setSelectionRange(0, 0);
+
+      await user.keyboard("{ArrowUp}");
+      expect(box.value).toBe("/ship");
+      expect(shown()).toEqual([]);
+      await user.keyboard("{ArrowUp}");
+      expect(box.value).toBe("first");
+      box.setSelectionRange(box.value.length, box.value.length);
+      await user.keyboard("{ArrowDown}{ArrowDown}");
+      expect(box.value).toBe("draft");
+    });
   });
 });

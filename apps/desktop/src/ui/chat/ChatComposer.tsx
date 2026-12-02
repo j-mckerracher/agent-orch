@@ -110,16 +110,21 @@ export function ChatComposer({
   const savedDraft = useRef("");
   const describedBy = blocked ? blockedId : undefined;
   const skillListId = useId();
-  const [skillPick, setSkillPick] = useState(0);
-  // The draft Esc closed the suggestions at. Typing on opens them again.
+  // The highlight belongs to the draft it was moved on, so any other draft starts at the first skill.
+  const [skillPick, setSkillPick] = useState({ draft: "", index: 0 });
+  // The draft Esc closed the suggestions at, or a recalled message. Typing opens them again.
   const [skillsClosedAt, setSkillsClosedAt] = useState<string | null>(null);
   const suggestions = skillsClosedAt === value ? [] : skillSuggestions(value, skills);
-  const pickedIndex = Math.min(skillPick, suggestions.length - 1);
+  const pickedIndex = skillPick.draft === value ? Math.min(skillPick.index, suggestions.length - 1) : 0;
   const picked = suggestions[pickedIndex];
   const completeSkill = (name: string) => {
     cursorIndex.current = null;
-    setSkillPick(0);
     onChange(`/${name} `);
+  };
+  // A recalled message is not being typed, so Up and Down keep walking history through it.
+  const recall = (text: string) => {
+    setSkillsClosedAt(text);
+    onChange(text);
   };
 
   // Keyed on the token alone, so a re-render with the same token keeps the caret where the person left it.
@@ -197,7 +202,7 @@ export function ChatComposer({
         case "ArrowDown":
         case "ArrowUp":
           event.preventDefault();
-          setSkillPick((pickedIndex + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length);
+          setSkillPick({ draft: value, index: (pickedIndex + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length });
           return;
         case "Escape":
           event.preventDefault();
@@ -225,7 +230,7 @@ export function ChatComposer({
       } else if (cursorIndex.current > 0) {
         cursorIndex.current -= 1;
       }
-      onChange(history[cursorIndex.current]);
+      recall(history[cursorIndex.current]);
       return;
     }
 
@@ -236,10 +241,10 @@ export function ChatComposer({
       event.preventDefault();
       if (cursorIndex.current < history.length - 1) {
         cursorIndex.current += 1;
-        onChange(history[cursorIndex.current]);
+        recall(history[cursorIndex.current]);
       } else {
         cursorIndex.current = null;
-        onChange(savedDraft.current);
+        recall(savedDraft.current);
       }
       return;
     }
@@ -346,6 +351,7 @@ export function ChatComposer({
               className="ws-skill-option"
               // Mouse down, not click, so the text box keeps focus.
               onMouseDown={(event) => {
+                if (event.button !== 0) return;
                 event.preventDefault();
                 completeSkill(skill.name);
               }}
@@ -371,7 +377,7 @@ export function ChatComposer({
         aria-activedescendant={picked ? `${skillListId}-${pickedIndex}` : undefined}
         onChange={(event) => {
           cursorIndex.current = null;
-          setSkillPick(0);
+          setSkillsClosedAt(null);
           onChange(event.target.value);
         }}
         onKeyDown={onKeyDown}
