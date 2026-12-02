@@ -2,7 +2,7 @@
  * Daemon and transport failures as one typed error.
  *
  * Codes come from `crates/orchestrator-ipc` (handshake -32001..-32004,
- * -32601, -32600) and `RpcError` (-32602, -32010..-32030, -32603). Messages
+ * -32601, -32600) and `RpcError` (-32602, -32010..-32029, -32603). Messages
  * from the daemon are sanitized and path-free; the UI still never renders a
  * token, which the webview does not hold.
  */
@@ -23,7 +23,6 @@ export type DaemonErrorKind =
   | "idempotency-in-progress"
   | "slow-consumer"
   | "result-too-large"
-  | "committed-result-too-large"
   | "replay-gap"
   | "epoch-mismatch"
   | "conversation-busy"
@@ -72,7 +71,6 @@ const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
   [-32027]: "steer-unconfirmed",
   [-32028]: "steer-not-writer",
   [-32029]: "capacity-exhausted",
-  [-32030]: "committed-result-too-large",
   [-32603]: "internal",
 };
 
@@ -103,15 +101,6 @@ export class DaemonError extends Error {
       this.kind === "internal" ||
       this.kind === "protocol"
     );
-  }
-
-  /**
-   * True when the daemon applied the mutation but could not return its result. The outcome is known:
-   * the change is saved, and the same key and params replay this answer rather than apply it again.
-   * The result and the record's current state are not known from this reply.
-   */
-  get committed(): boolean {
-    return this.kind === "committed-result-too-large";
   }
 
   /** Connection-level failures that make cached data stale. */
@@ -227,10 +216,6 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   "result-too-large": {
     reason: "The result is too large to return.",
     nextStep: "Narrow the request.",
-  },
-  "committed-result-too-large": {
-    reason: "The daemon applied this change, but its result is too large to return.",
-    nextStep: "Do not repeat it; the change is already saved.",
   },
   "replay-gap": {
     reason: "The saved event position is no longer valid.",

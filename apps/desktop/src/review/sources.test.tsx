@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../App";
 import { DaemonError } from "../daemon/errors";
-import { failureText } from "../ui/widgets";
 import { createServices } from "../ui/createServices";
 import { reviewGlobalViews } from "../ui/views/review/register";
 import { createFixtureChangeRequestSource, createFixtureReviewEvidenceSource } from "./sources";
@@ -41,7 +40,6 @@ describe("daemon error mapping", () => {
     [-32012, "forbidden"],
     [-32013, "idempotency-conflict"],
     [-32016, "result-too-large"],
-    [-32030, "committed-result-too-large"],
     [-32017, "replay-gap"],
     [-32004, "capability-not-negotiated"],
     [-12345, "protocol"],
@@ -51,15 +49,6 @@ describe("daemon error mapping", () => {
     expect(new DaemonError("timeout", "m").indeterminate).toBe(true);
     expect(new DaemonError("internal", "m").indeterminate).toBe(true);
     expect(new DaemonError("conflict", "m").indeterminate).toBe(false);
-  });
-
-  it("treats a committed result as known and applied, not as a failure with an unknown outcome", () => {
-    const committed = new DaemonError("committed-result-too-large", "m", -32030);
-    expect(committed.indeterminate).toBe(false);
-    expect(committed.committed).toBe(true);
-    const text = failureText("Retrying the task", committed);
-    expect(text).toMatch(/applied this change/);
-    expect(text).not.toMatch(/failed|unknown/i);
   });
 });
 

@@ -161,7 +161,6 @@ export function SimulatedReceipts({
 /** The reason and next step ErrorNotice shows, as plain text for an action's Outcome or thrown Error (DPES-1170). */
 export function failureText(action: string, error: DaemonError): string {
   const { reason, nextStep } = presentError(error);
-  if (error.committed) return `${action}: ${reason} ${nextStep}`;
   const unknown = error.indeterminate ? " The outcome is unknown; trying again reuses the same request key." : "";
   return `${action} failed. ${reason} ${nextStep}${unknown}`;
 }
@@ -170,8 +169,8 @@ export function failureText(action: string, error: DaemonError): string {
 export function ErrorNotice({ error, action }: { error: DaemonError; action: string }) {
   const { reason, nextStep } = presentError(error);
   return (
-    <Notice tone={error.committed ? "warn" : "bad"} role="alert">
-      <strong>{error.committed ? `${action}:` : `${action} failed.`}</strong> {reason} <span>{nextStep}</span>
+    <Notice tone="bad" role="alert">
+      <strong>{action} failed.</strong> {reason} <span>{nextStep}</span>
       <span className="ps-error-detail"> ({error.kind}{error.code !== null ? ` ${error.code}` : ""}: {error.message})</span>
     </Notice>
   );

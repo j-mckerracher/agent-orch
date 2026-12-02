@@ -1,6 +1,5 @@
 use super::{
-    encode, read, read_request, write, write_request, FrameError, Handshake, RpcId, RpcRequest,
-    Welcome, HEADER_LEN, MAX_REQUEST_BODY, MAX_RESPONSE_BODY, VERSION,
+    read, write, FrameError, Handshake, RpcId, RpcRequest, Welcome, HEADER_LEN, MAX_BODY, VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Cursor, Read};
@@ -19,51 +18,21 @@ fn frame_round_trip_uses_versioned_big_endian_header() {
     assert_eq!(decoded, value);
 }
 
-/// Offers one header declaring the length in `.0`, and fails the test if the body is requested.
-/// `.1` records that the header was offered.
-struct HeaderOnly(u32, bool);
-
-impl Read for HeaderOnly {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        assert!(!self.1, "oversized frame must not request body bytes");
-        self.1 = true;
-        let length = self.0.to_be_bytes();
-        output.copy_from_slice(&[0, VERSION as u8, length[0], length[1], length[2], length[3]]);
-        Ok(HEADER_LEN)
+#[test]
+fn oversized_length_is_rejected_before_body_read() {
+    struct HeaderOnly(bool);
+    impl Read for HeaderOnly {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.0, "oversized frame must not request body bytes");
+            self.0 = true;
+            let length = (MAX_BODY as u32 + 1).to_be_bytes();
+            let header = [0, VERSION as u8, length[0], length[1], length[2], length[3]];
+            output.copy_from_slice(&header);
+            Ok(HEADER_LEN)
+        }
     }
-}
-
-#[test]
-fn oversized_response_length_is_rejected_before_body_read() {
-    let length = MAX_RESPONSE_BODY as u32 + 1;
-    let error = read::<Value>(&mut HeaderOnly(length, false)).unwrap_err();
-    assert!(matches!(
-        error,
-        FrameError::Oversized { maximum, .. } if maximum == MAX_RESPONSE_BODY
-    ));
-}
-
-#[test]
-fn oversized_request_length_is_rejected_before_body_read() {
-    let length = MAX_REQUEST_BODY as u32 + 1;
-    let error = read_request::<Value>(&mut HeaderOnly(length, false)).unwrap_err();
-    assert!(matches!(
-        error,
-        FrameError::Oversized { maximum, .. } if maximum == MAX_REQUEST_BODY
-    ));
-}
-
-#[test]
-fn a_request_over_the_request_limit_is_refused_before_any_byte_is_written() {
-    let request = json!("x".repeat(MAX_REQUEST_BODY));
-    let mut bytes = Vec::new();
-    assert!(matches!(
-        write_request(&mut bytes, &request),
-        Err(FrameError::Oversized { maximum, .. }) if maximum == MAX_REQUEST_BODY
-    ));
-    assert!(bytes.is_empty());
-    // Responses keep the larger limit, so the same body is a valid response.
-    assert!(encode(&request).is_ok());
+    let error = read::<Value>(&mut HeaderOnly(false)).unwrap_err();
+    assert!(matches!(error, FrameError::Oversized { maximum, .. } if maximum == MAX_BODY));
 }
 
 #[test]
