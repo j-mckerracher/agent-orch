@@ -529,6 +529,8 @@ fn screen_id(value: &str, kind: &'static str) -> Result<(), EvidenceError> {
 /// Accepts the requester as a GitHub login (1 to `MAX_LOGIN_BYTES` ASCII letters, digits or hyphens,
 /// with no hyphen at either end) or as the `hmac-sha256:` pseudonym of a local account. An email
 /// address fits neither form, so the body never shows one.
+/// A token can fit the login form (`glpat-` followed by letters and digits), so the shared token-prefix
+/// rule applies to the accepted value too.
 fn screen_requester(value: &str) -> Result<(), EvidenceError> {
     let login = (1..=MAX_LOGIN_BYTES).contains(&value.len())
         && !value.starts_with('-')
@@ -542,11 +544,15 @@ fn screen_requester(value: &str) -> Result<(), EvidenceError> {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     });
-    if login || pseudonym {
-        Ok(())
-    } else {
-        Err(EvidenceError::InvalidIdentifier { kind: "requester" })
+    if !(login || pseudonym) {
+        return Err(EvidenceError::InvalidIdentifier { kind: "requester" });
     }
+    if starts_with_token_prefix(value) {
+        return Err(EvidenceError::CredentialLike {
+            field: "requester".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Returns `word` when it is a bare command word with no credential shape. The field name

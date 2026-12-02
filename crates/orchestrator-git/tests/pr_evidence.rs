@@ -648,3 +648,18 @@ fn requester_accepts_a_github_login_or_a_pseudonym_and_nothing_else() {
         );
     }
 }
+
+#[test]
+fn a_credential_shaped_requester_login_refuses_the_body() {
+    // The login form admits letters, digits and hyphens, so a token of that shape fits it. The token
+    // is built from parts so that no secret-shaped literal sits in the source.
+    let token = concat!("glp", "at-", "abcdefghijklmnopqrst");
+    let mut input = evidence(Vec::new());
+    input.requester = token.to_owned();
+    assert_eq!(
+        build(input),
+        Err(EvidenceError::CredentialLike {
+            field: "requester".to_owned()
+        })
+    );
+}
