@@ -31,7 +31,7 @@ use crate::{SqliteStore, StoreError};
 macro_rules! proposal_columns {
     () => {
         "id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, state, \
-         result_ref, error_code, denial, error_detail, created_at, updated_at"
+         result_ref, error_code, denial, error_detail, why, created_at, updated_at"
     };
 }
 
@@ -149,6 +149,10 @@ pub struct ActionProposal {
     /// redacted and bounded to 1024 characters. Null when the failure carried no detail, and
     /// for every proposal that failed before migration 0110.
     pub error_detail: Option<String>,
+    /// The orchestrator's one-line reason for the person, shown on the card. Never part of the
+    /// params or the digest. Null when the agent gave none, and for every proposal stored before
+    /// migration 0120.
+    pub why: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -986,8 +990,8 @@ pub(crate) async fn insert_block_proposals(
         sqlx::query(
             "INSERT INTO action_proposals \
              (id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, \
-              state, error_code, denial, error_detail) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              state, error_code, denial, error_detail, why) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(scope)
@@ -1002,6 +1006,7 @@ pub(crate) async fn insert_block_proposals(
         .bind(error_code)
         .bind(denial.map(Denial::as_str))
         .bind(error_detail)
+        .bind(block.why(index))
         .execute(&mut *connection)
         .await?;
         record_event(
@@ -1136,6 +1141,7 @@ pub(crate) fn decode_proposal(row: SqliteRow) -> Result<ActionProposal, StoreErr
         error_code: row.try_get("error_code")?,
         denial: row.try_get("denial")?,
         error_detail: row.try_get("error_detail")?,
+        why: row.try_get("why")?,
         created_at: crate::instant::instant(&row, "created_at")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
         id,

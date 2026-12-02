@@ -872,6 +872,9 @@ pub struct ActionBlock {
     /// Why each refused action was refused, in words for the orchestrator and the user. Set by
     /// the daemon, which knows the project; read only where `denials` is set.
     denial_details: Vec<Option<String>>,
+    /// The `why` each action gave, trimmed, parallel to `actions`. Display text only: it is not in
+    /// the action's canonical JSON, digest or subject.
+    whys: Vec<Option<String>>,
     /// The position each kept action had in the block as written.
     indices: Vec<usize>,
     rejections: Vec<Rejection>,
@@ -923,6 +926,7 @@ impl ActionBlock {
             parents: Vec::with_capacity(self.actions.len()),
             denials: Vec::with_capacity(self.actions.len()),
             denial_details: Vec::with_capacity(self.actions.len()),
+            whys: Vec::with_capacity(self.actions.len()),
             indices: Vec::with_capacity(self.actions.len()),
             rejections: self.rejections,
         };
@@ -933,8 +937,9 @@ impl ActionBlock {
             .zip(self.parents)
             .zip(self.denials)
             .zip(self.denial_details)
+            .zip(self.whys)
             .zip(self.indices);
-        for ((((action, parent), denial), detail), index) in entries {
+        for (((((action, parent), denial), detail), why), index) in entries {
             let parent_refused = parent.is_some_and(|parent| kept_position[parent].is_none());
             let error = if parent_refused {
                 Some(BlockError::BadReference)
@@ -957,6 +962,7 @@ impl ActionBlock {
                         .push(parent.and_then(|parent| kept_position[parent]));
                     screened.denials.push(denial);
                     screened.denial_details.push(detail);
+                    screened.whys.push(why);
                     screened.indices.push(index);
                     screened.actions.push(action);
                 }
@@ -1048,6 +1054,12 @@ impl ActionBlock {
             .get(index)
             .and_then(|detail| detail.as_deref())
     }
+
+    /// The `why` action `index` gave: the one-line reason the person reads on its card. It is
+    /// display text, never part of the action's parameters, digest or subject.
+    pub fn why(&self, index: usize) -> Option<&str> {
+        self.whys.get(index).and_then(|why| why.as_deref())
+    }
 }
 
 /// Where a block was written. A workstream conversation may change only its own workstream. A
@@ -1100,7 +1112,18 @@ impl BlockError {
 #[serde(deny_unknown_fields)]
 struct Envelope {
     mcao_actions: u32,
-    actions: Vec<Action>,
+    actions: Vec<Entry>,
+}
+
+/// One action as written. `why` is read here, outside the action, so it never reaches the
+/// action's canonical JSON, digest or subject. The action is flattened rather than read into a
+/// `Value`, which would keep the last of two duplicate keys instead of refusing the block.
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(default)]
+    why: Option<Value>,
+    #[serde(flatten)]
+    action: Action,
 }
 
 /// Parses held text, which starts at the fence line, into a validated block.
@@ -1130,14 +1153,27 @@ pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, Blo
     if actions.len() > MAX_ACTIONS_PER_BLOCK {
         return Err(BlockError::TooManyActions);
     }
+    let (actions, raw_whys): (Vec<Action>, Vec<Option<Value>>) = actions
+        .into_iter()
+        .map(|entry| (entry.action, entry.why))
+        .unzip();
+    if raw_whys.iter().flatten().any(|why| !why.is_string()) {
+        return Err(BlockError::Malformed);
+    }
+    let whys: Vec<Result<Option<String>, BlockError>> = raw_whys
+        .iter()
+        .map(|why| check_why(why.as_ref().and_then(Value::as_str)))
+        .collect();
     let refs = resolve_refs(&actions);
     let refused: Vec<Option<BlockError>> = actions
         .iter()
         .zip(&refs)
-        .map(|(action, reference)| {
+        .zip(&whys)
+        .map(|((action, reference), why)| {
             reference
                 .err()
                 .or_else(|| check_fields(action).err())
+                .or_else(|| why.as_ref().err().copied())
                 .or_else(|| check_scope(action, scope).err())
         })
         .collect();
@@ -1148,6 +1184,7 @@ pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, Blo
             .collect(),
         denials: vec![None; actions.len()],
         denial_details: vec![None; actions.len()],
+        whys: whys.into_iter().map(|why| why.ok().flatten()).collect(),
         indices: (0..actions.len()).collect(),
         rejections: Vec::new(),
         actions,
@@ -1235,6 +1272,25 @@ fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
             }
         })
         .collect()
+}
+
+/// The longest `why` a card shows, in characters.
+const MAX_WHY_CHARS: usize = 280;
+
+/// The trimmed `why` of an action, or the refusal of one that is empty, longer than
+/// [`MAX_WHY_CHARS`], or holds a control character such as a newline.
+fn check_why(why: Option<&str>) -> Result<Option<String>, BlockError> {
+    let Some(why) = why else {
+        return Ok(None);
+    };
+    let trimmed = why.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_WHY_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(BlockError::InvalidField("why"));
+    }
+    Ok(Some(trimmed.to_owned()))
 }
 
 /// Applies the workstream and objective field rules to one action.
@@ -2615,6 +2671,65 @@ mod tests {
         assert_eq!(parsed.actions()[1].kind(), ActionKind::ObjectiveAdd);
         assert_eq!(parsed.parent(0), None);
         assert_eq!(parsed.parent(1), Some(0));
+    }
+
+    #[test]
+    fn a_why_is_display_text_kept_out_of_the_action_and_its_digest() {
+        let plain = parse_block(&block(&propose(&[])), BlockScope::Global).unwrap();
+        let reason = json!("  Lets the retry module get tests.  ");
+        let text = block(&propose(&[("why", reason)]));
+        let explained = parse_block(&text, BlockScope::Global).unwrap();
+        assert_eq!(explained.why(0), Some("Lets the retry module get tests."));
+        assert_eq!(plain.why(0), None);
+        assert_eq!(
+            explained.actions()[0].canonical(None),
+            plain.actions()[0].canonical(None)
+        );
+    }
+
+    #[test]
+    fn a_why_that_is_empty_long_or_multiline_refuses_only_its_action() {
+        let long = "x".repeat(281);
+        for why in [long.as_str(), "   ", "Keep the\nlog."] {
+            let text = block(&format!("{},{CANCEL}", propose(&[("why", json!(why))])));
+            let parsed = parse_block(&text, BlockScope::Global).unwrap();
+            assert_eq!(parsed.rejections().len(), 1, "{why:?}");
+            assert_eq!(
+                parsed.rejections()[0].line(),
+                "action 0 task.propose: invalid_field:why"
+            );
+            assert_eq!(parsed.actions().len(), 1, "{why:?}");
+            assert_eq!(parsed.actions()[0].kind(), ActionKind::TaskCancel);
+        }
+        let at_limit = parse(&block(&propose(&[("why", json!("x".repeat(280)))]))).unwrap();
+        assert_eq!(at_limit.why(0).map(str::len), Some(280));
+    }
+
+    #[test]
+    fn a_why_that_is_not_a_string_makes_the_block_malformed_and_null_reads_as_absent() {
+        let text = block(&format!("{},{CANCEL}", propose(&[("why", json!(5))])));
+        assert_eq!(
+            parse_block(&text, BlockScope::Global).err(),
+            Some(BlockError::Malformed)
+        );
+        let unset = parse_block(
+            &block(&propose(&[("why", json!(null))])),
+            BlockScope::Global,
+        )
+        .unwrap();
+        assert_eq!(unset.actions().len(), 1);
+        assert_eq!(unset.why(0), None);
+    }
+
+    #[test]
+    fn screened_keeps_each_why_with_its_action() {
+        let text = block(
+            r#"{"kind":"task.cancel","task_id":"task-1","why":"Stop the stale attempt."},{"kind":"task.retry","task_id":"task-2","why":"Try the task again."}"#,
+        );
+        let parsed = parse_block(&text, BlockScope::Global).unwrap();
+        let screened = parsed.screened(|index, _| (index == 0).then_some(BlockError::OutOfScope));
+        assert_eq!(screened.actions().len(), 1);
+        assert_eq!(screened.why(0), Some("Try the task again."));
     }
 
     #[test]

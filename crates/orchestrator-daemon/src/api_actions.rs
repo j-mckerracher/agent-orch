@@ -2668,6 +2668,7 @@ impl DaemonApi {
             "error_code": proposal.error_code,
             "denial": proposal.denial,
             "error_detail": proposal.error_detail,
+            "why": proposal.why,
             "grant_id": approved_by
                 .as_deref()
                 .and_then(|actor| actor.strip_prefix("grant:"))
