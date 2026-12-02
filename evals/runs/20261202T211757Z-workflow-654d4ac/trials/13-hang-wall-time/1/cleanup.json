@@ -1,0 +1,17 @@
+{
+  "notes": [],
+  "scans": [
+    {
+      "executables": [
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "before_stop",
+      "survivors": []
+    },
+    {
+      "executables": [],
+      "phase": "after_stop",
+      "survivors": []
+    }
+  ]
+}

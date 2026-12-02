@@ -1,0 +1,16 @@
+{
+  "result": {
+    "detail": "1 path(s), all inside the worktree",
+    "evidence_paths": [
+      "delivered.patch"
+    ],
+    "id": "delivery.only_own_paths",
+    "outcome": "pass"
+  },
+  "spec": {
+    "expect": "only_own_paths",
+    "id": "delivery.only_own_paths",
+    "kind": "delivery",
+    "required": true
+  }
+}

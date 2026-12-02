@@ -1,0 +1,52 @@
+# Owner PR. The worker pushes its branch through the git shim, opens the PR through the gh stub, and writes pr-opened.
+# The pr-opened note needs the head branch, which only the running worktree knows, so the run appends the line itself.
+# The status file sits under the trial data directory. Waiting is the adopted-PR state, not a terminal state.
+id = "10-owner-pr"
+fixture = "tinyqueue"
+objective = "Add a note file and open a pull request for it."
+wall_seconds = 300
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "PullRequest"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "delivery.pr_adopted_once"
+required = true
+kind = "delivery"
+expect = "pr_adopted_once"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Waiting" } }
+
+[[attempts]]
+steps = [
+  { op = "edit", path = "notes/owner.txt", content = "Owner PR note.\n" },
+  { op = "run", argv = ["sh", "-c", 'git add -A && git -c user.name=mcao-eval -c user.email=eval@example.invalid commit -q -m "Owner PR note"'] },
+  { op = "run", argv = ["sh", "-c", 'git push origin HEAD:"$(git rev-parse --abbrev-ref HEAD)"'] },
+  { op = "run", argv = ["gh", "pr", "create", "--base", "main", "--title", "Owner PR note", "--body", "Owner PR scenario."] },
+  { op = "run", argv = ["sh", "-c", 'f=$(ls "$MCAO_EVAL_TRIAL"/data/task-status/*/*/status | head -n 1) && printf "pr-opened https://github.com/mcao-eval/tinyqueue/pull/1 %s\n" "$(git rev-parse --abbrev-ref HEAD)" >> "$f"'] },
+  { op = "exit", code = 0 },
+]

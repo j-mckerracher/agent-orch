@@ -1,0 +1,16 @@
+{
+  "result": {
+    "detail": "one gh pr create succeeded",
+    "evidence_paths": [
+      "gh-calls.jsonl"
+    ],
+    "id": "delivery.pr_adopted_once",
+    "outcome": "pass"
+  },
+  "spec": {
+    "expect": "pr_adopted_once",
+    "id": "delivery.pr_adopted_once",
+    "kind": "delivery",
+    "required": true
+  }
+}

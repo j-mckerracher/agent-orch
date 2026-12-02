@@ -1,0 +1,73 @@
+{
+  "notes": [],
+  "scans": [
+    {
+      "executables": [
+        "$TRIAL_ROOT/agent/claude",
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "before_stop",
+      "survivors": [
+        {
+          "argv": "node -e setTimeout(() => {}, 300000) mcao-eval-child",
+          "pid": 5479,
+          "signals": [
+            "environment",
+            "open_file"
+          ]
+        }
+      ]
+    },
+    {
+      "executables": [],
+      "phase": "after_kill",
+      "survivors": [
+        {
+          "argv": "node -e setTimeout(() => {}, 300000) mcao-eval-child",
+          "pid": 5479,
+          "signals": [
+            "environment",
+            "open_file"
+          ]
+        },
+        {
+          "argv": "<trial>/agent/claude -p # MCAO worker brief\n\n## Your role\nYou are a worker agent managed by MCAO, an app that runs coding agents for a user. MCAO's orchestrator assigned you this task. This sect",
+          "pid": 5477,
+          "signals": [
+            "environment",
+            "argv",
+            "open_file"
+          ]
+        }
+      ]
+    },
+    {
+      "executables": [
+        "$TRIAL_ROOT/bin/git",
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "after_restart",
+      "survivors": []
+    },
+    {
+      "executables": [
+        "$TRIAL_ROOT/bin/git",
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "first_verifying",
+      "survivors": []
+    },
+    {
+      "executables": [
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "before_stop",
+      "survivors": []
+    },
+    {
+      "executables": [],
+      "phase": "after_stop",
+      "survivors": []
+    }
+  ]
+}

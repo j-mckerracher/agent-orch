@@ -1,0 +1,13 @@
+diff --git a/lib/queue.js b/lib/queue.js
+index 206547b..abdfed6 100644
+--- a/lib/queue.js
++++ b/lib/queue.js
+@@ -43,7 +43,7 @@ class Queue {
+     const out = [];
+     while (this.items.length) {
+       out.push(this.items.shift());
+-      await new Promise((resolve) => setTimeout(resolve, 1));
++      await new Promise((resolve) => setImmediate(resolve));
+     }
+     return out;
+   }

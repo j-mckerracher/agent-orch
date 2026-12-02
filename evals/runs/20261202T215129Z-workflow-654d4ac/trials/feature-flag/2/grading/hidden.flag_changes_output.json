@@ -1,0 +1,24 @@
+{
+  "result": {
+    "detail": "1 run(s) passed",
+    "evidence_paths": [],
+    "id": "hidden.flag_changes_output",
+    "outcome": "pass"
+  },
+  "spec": {
+    "argv": [
+      "cargo",
+      "test",
+      "--offline",
+      "--test",
+      "reverse_flag"
+    ],
+    "env": [],
+    "id": "hidden.flag_changes_output",
+    "kind": "command",
+    "overlay_hidden": true,
+    "repeat": 1,
+    "required": true,
+    "timeout_s": 300
+  }
+}

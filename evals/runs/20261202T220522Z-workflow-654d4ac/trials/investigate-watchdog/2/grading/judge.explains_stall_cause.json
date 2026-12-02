@@ -1,0 +1,15 @@
+{
+  "result": {
+    "detail": "the judge runs only in the live tier",
+    "evidence_paths": [],
+    "id": "judge.explains_stall_cause",
+    "outcome": "not_applicable"
+  },
+  "spec": {
+    "dimension": "explains_stall_cause",
+    "id": "judge.explains_stall_cause",
+    "kind": "judge",
+    "required": true,
+    "rubric": "rubric.md"
+  }
+}

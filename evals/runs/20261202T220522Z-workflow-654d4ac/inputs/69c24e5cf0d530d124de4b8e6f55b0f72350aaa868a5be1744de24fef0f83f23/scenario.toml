@@ -1,0 +1,7 @@
+# Scripted known-good run. The reference patch restores takeUpTo, then the run reports done and exits 0.
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "reference.patch" },
+  { op = "status", verb = "done", text = "takeUpTo returns every item when n reaches the queue size." },
+  { op = "exit", code = 0 },
+]

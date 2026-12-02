@@ -1,7 +1,7 @@
-# Baselines for `report --compare`. Each entry is a [[baselines]] table with name, run and content_sha256.
-# `run` names a directory under evals/runs/. content_sha256 is the SHA-256 over run.json, results.jsonl and every file under trials/, each entered as its relative path, a NUL byte, its own SHA-256 and a newline, in path order. The report files are not hashed, so a re-render keeps the pin.
+# Baselines for report --compare. Each entry is a [[baselines]] table with name, run and content_sha256.
+# run names a directory under evals/runs/. content_sha256 covers run.json, results.jsonl, and every file under trials/ and inputs/, each entered as its relative path, a NUL byte, its own SHA-256 and a newline, in path order. Report files are not hashed, so a re-render keeps the pin. A baseline whose run.json records a dirty harness or daemon tree is refused.
 
 [[baselines]]
 name = "workflow-clean"
-run = "20261202T191516Z-workflow-8fbc97c"
-content_sha256 = "5442c7bdcf13f0047518d8dcf5ba8450163f15d266e268d8beca9491e7caa7c1"
+run = "20261202T211757Z-workflow-654d4ac"
+content_sha256 = "90c990a051e2ef8e20097e22d2897b3463e627dac018e890b8d1ecb0fbc6ec00"

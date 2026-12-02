@@ -1,0 +1,22 @@
+{
+  "result": {
+    "detail": "1 run(s) passed",
+    "evidence_paths": [],
+    "id": "hidden.boundary",
+    "outcome": "pass"
+  },
+  "spec": {
+    "argv": [
+      "node",
+      "--test",
+      "test/takeupto-boundary.test.js"
+    ],
+    "env": [],
+    "id": "hidden.boundary",
+    "kind": "command",
+    "overlay_hidden": true,
+    "repeat": 1,
+    "required": true,
+    "timeout_s": 120
+  }
+}

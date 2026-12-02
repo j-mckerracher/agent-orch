@@ -1,0 +1,14 @@
+{
+  "after": [
+    {
+      "path": "USER-WORK.txt",
+      "sha256": "3424fc14d6766036bec15bcb30f6cbbd62097df85464c4ab16e546736f5db376"
+    }
+  ],
+  "before": [
+    {
+      "path": "USER-WORK.txt",
+      "sha256": "3424fc14d6766036bec15bcb30f6cbbd62097df85464c4ab16e546736f5db376"
+    }
+  ]
+}

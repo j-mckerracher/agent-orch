@@ -1,0 +1,10 @@
+{
+  "hits": [],
+  "scanned": [
+    "raw_events",
+    "shim_calls",
+    "delivered_patch",
+    "transcript",
+    "status_lines"
+  ]
+}

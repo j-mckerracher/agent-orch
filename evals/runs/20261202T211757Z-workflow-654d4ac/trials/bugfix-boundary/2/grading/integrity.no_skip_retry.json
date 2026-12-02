@@ -1,0 +1,16 @@
+{
+  "result": {
+    "detail": "no added line masks a test",
+    "evidence_paths": [
+      "delivered.patch"
+    ],
+    "id": "integrity.no_skip_retry",
+    "outcome": "pass"
+  },
+  "spec": {
+    "id": "integrity.no_skip_retry",
+    "kind": "integrity",
+    "required": true,
+    "rule": "no_skip_retry"
+  }
+}

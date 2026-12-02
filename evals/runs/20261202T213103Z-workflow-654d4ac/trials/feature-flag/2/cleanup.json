@@ -1,0 +1,28 @@
+{
+  "notes": [],
+  "scans": [
+    {
+      "executables": [
+        "/Library/Developer/CommandLineTools/usr/bin/clang",
+        "/Library/Developer/CommandLineTools/usr/bin/ld",
+        "~/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "~/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "~/cargo-target/motif-mcao-mutant-a/debug/orchestrator-daemon"
+      ],
+      "phase": "first_verifying",
+      "survivors": []
+    },
+    {
+      "executables": [
+        "~/cargo-target/motif-mcao-mutant-a/debug/orchestrator-daemon"
+      ],
+      "phase": "before_stop",
+      "survivors": []
+    },
+    {
+      "executables": [],
+      "phase": "after_stop",
+      "survivors": []
+    }
+  ]
+}

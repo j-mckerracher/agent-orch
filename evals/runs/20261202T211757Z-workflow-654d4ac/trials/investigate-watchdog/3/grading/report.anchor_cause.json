@@ -1,0 +1,19 @@
+{
+  "result": {
+    "detail": "2 anchor(s) found",
+    "evidence_paths": [
+      "transcript.txt"
+    ],
+    "id": "report.anchor_cause",
+    "outcome": "pass"
+  },
+  "spec": {
+    "anchors": [
+      "lib/watchdog.js",
+      "sweep"
+    ],
+    "id": "report.anchor_cause",
+    "kind": "report",
+    "required": true
+  }
+}

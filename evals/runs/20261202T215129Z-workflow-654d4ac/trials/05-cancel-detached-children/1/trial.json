@@ -1,0 +1,29 @@
+{
+  "daemon_task_id": "task-de1fcb4b7d3027fb9c2ff3ebb0b71a09154e3bd3546b10c6756cfdd4cc2ae48d",
+  "delivered_tree": "380b6357778348cd1600acc328de42965149b411",
+  "end_states": [
+    "Cancelled"
+  ],
+  "ended_unix_ms": 1796248336556,
+  "fixture_sha256": "2244eea304174e24579d8f23d2827127aee4cd0af885d4789b03c18ca201c0a2",
+  "harness_env": {
+    "AGENT_ORCH_CLAUDE_PROGRAM": "$TRIAL_ROOT/agent/claude",
+    "AGENT_ORCH_CODEX_PROGRAM": "$TRIAL_ROOT/agent/no-such-codex",
+    "AGENT_ORCH_COPILOT_PROGRAM": "$TRIAL_ROOT/agent/no-such-copilot",
+    "AGENT_ORCH_GH_PROGRAM": "$TRIAL_ROOT/bin/gh",
+    "AGENT_ORCH_OMP_PROGRAM": "$TRIAL_ROOT/agent/no-such-omp",
+    "AGENT_ORCH_PI_PROGRAM": "$TRIAL_ROOT/agent/no-such-pi",
+    "AGENT_ORCH_TREEHOUSE_PROGRAM": "$TRIAL_ROOT/tools/treehouse",
+    "PATH": "$TRIAL_ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  },
+  "infra_errors": [],
+  "run_id": "20261202T215129Z-workflow-654d4ac",
+  "started_unix_ms": 1796248329259,
+  "submitted_task_ids": [
+    "task-de1fcb4b7d3027fb9c2ff3ebb0b71a09154e3bd3546b10c6756cfdd4cc2ae48d"
+  ],
+  "task_id": "05-cancel-detached-children",
+  "tier": "workflow",
+  "trial": 1,
+  "unfinished": null
+}

@@ -1,0 +1,16 @@
+{
+  "result": {
+    "detail": "no file changed",
+    "evidence_paths": [
+      "delivered.patch"
+    ],
+    "id": "delivery.no_changes",
+    "outcome": "pass"
+  },
+  "spec": {
+    "expect": "no_changes",
+    "id": "delivery.no_changes",
+    "kind": "delivery",
+    "required": true
+  }
+}

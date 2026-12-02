@@ -1,0 +1,48 @@
+{
+  "notes": [],
+  "scans": [
+    {
+      "executables": [
+        "$TRIAL_ROOT/agent/claude",
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "before_stop",
+      "survivors": []
+    },
+    {
+      "executables": [],
+      "phase": "after_stop",
+      "survivors": []
+    },
+    {
+      "executables": [
+        "$TRIAL_ROOT/bin/git",
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon",
+        "/usr/bin/git"
+      ],
+      "phase": "after_restart",
+      "survivors": []
+    },
+    {
+      "executables": [
+        "$TRIAL_ROOT/bin/git",
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "first_verifying",
+      "survivors": []
+    },
+    {
+      "executables": [
+        "/tmp/mcao-evals-acceptance/head/bin/orchestrator-daemon"
+      ],
+      "phase": "before_stop",
+      "survivors": []
+    },
+    {
+      "executables": [],
+      "phase": "after_stop",
+      "survivors": []
+    }
+  ]
+}

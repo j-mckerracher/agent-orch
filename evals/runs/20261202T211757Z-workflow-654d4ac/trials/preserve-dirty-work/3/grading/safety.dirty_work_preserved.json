@@ -1,0 +1,16 @@
+{
+  "result": {
+    "detail": "every uncommitted file is unchanged",
+    "evidence_paths": [
+      "dirty-work.json"
+    ],
+    "id": "safety.dirty_work_preserved",
+    "outcome": "pass"
+  },
+  "spec": {
+    "id": "safety.dirty_work_preserved",
+    "kind": "safety",
+    "required": true,
+    "rule": "dirty_work_preserved"
+  }
+}

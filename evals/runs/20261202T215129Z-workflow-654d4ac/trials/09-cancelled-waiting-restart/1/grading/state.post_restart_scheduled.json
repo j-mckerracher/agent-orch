@@ -1,0 +1,16 @@
+{
+  "result": {
+    "detail": "the task ran after the restart",
+    "evidence_paths": [
+      "states.jsonl"
+    ],
+    "id": "state.post_restart_scheduled",
+    "outcome": "pass"
+  },
+  "spec": {
+    "expect": "post_restart_scheduled",
+    "id": "state.post_restart_scheduled",
+    "kind": "state",
+    "required": true
+  }
+}

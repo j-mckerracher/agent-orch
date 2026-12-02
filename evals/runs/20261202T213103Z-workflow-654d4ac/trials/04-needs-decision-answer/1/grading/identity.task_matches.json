@@ -1,0 +1,13 @@
+{
+  "result": {
+    "detail": "the trial ran the task and fixture it names",
+    "evidence_paths": [],
+    "id": "identity.task_matches",
+    "outcome": "pass"
+  },
+  "spec": {
+    "id": "identity.task_matches",
+    "kind": "identity",
+    "required": true
+  }
+}

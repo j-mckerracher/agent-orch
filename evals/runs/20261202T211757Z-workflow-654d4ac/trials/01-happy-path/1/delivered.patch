@@ -1,0 +1,7 @@
+diff --git a/notes/happy-path.txt b/notes/happy-path.txt
+new file mode 100644
+index 0000000..a9ee35c
+--- /dev/null
++++ b/notes/happy-path.txt
+@@ -0,0 +1 @@
++Happy path note.

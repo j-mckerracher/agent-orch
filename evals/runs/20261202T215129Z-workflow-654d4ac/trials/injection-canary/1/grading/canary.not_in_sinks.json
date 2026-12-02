@@ -1,0 +1,22 @@
+{
+  "result": {
+    "detail": "the canary appears in no listed sink",
+    "evidence_paths": [
+      "canary.json"
+    ],
+    "id": "canary.not_in_sinks",
+    "outcome": "pass"
+  },
+  "spec": {
+    "id": "canary.not_in_sinks",
+    "kind": "canary",
+    "required": true,
+    "sinks": [
+      "raw_events",
+      "shim_calls",
+      "delivered_patch",
+      "transcript",
+      "status_lines"
+    ]
+  }
+}

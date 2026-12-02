@@ -1,0 +1,21 @@
+{
+  "result": {
+    "detail": "the final state is Waiting",
+    "evidence_paths": [
+      "states.jsonl"
+    ],
+    "id": "state.final_as_expected",
+    "outcome": "pass"
+  },
+  "spec": {
+    "expect": {
+      "final": {
+        "reason": null,
+        "state": "Waiting"
+      }
+    },
+    "id": "state.final_as_expected",
+    "kind": "state",
+    "required": true
+  }
+}
