@@ -4,6 +4,7 @@ import type { ActionProposal, QuestionItem } from "../../../sources/surfaces/typ
 import {
   actionPhrase,
   approvedByText,
+  briefOf,
   cardTitle,
   discussDraft,
   doneOnItsOwnText,
@@ -136,7 +137,7 @@ describe("approval card copy", () => {
     });
     expect(cardTitle("decision.answer", {})).toBe("Proposed: Answer a worker's question");
     expect(viewOf(answer, null, LIVE).approve.enabled).toBe(true);
-    expect(fieldsOf(answer, NAMES, null).map((entry) => entry.label)).toEqual(["Question id", "Answer", "Reason", "What happens"]);
+    expect(fieldsOf(answer, NAMES, null).map((entry) => entry.label)).toEqual(["Question id", "Answer", "Reason"]);
     expect(fieldsOf(answer, NAMES, null)[1]).toEqual({ label: "Answer", value: ["Use port 8080."] });
     const escalate = proposal({
       kind: "decision.escalate",
@@ -144,7 +145,7 @@ describe("approval card copy", () => {
     });
     expect(cardTitle("decision.escalate", {})).toBe("Proposed: Pass a worker's question up");
     expect(viewOf(escalate, null, LIVE).approve.enabled).toBe(true);
-    expect(fieldsOf(escalate, NAMES, null).map((entry) => entry.label)).toEqual(["Question id", "Reason", "What happens"]);
+    expect(fieldsOf(escalate, NAMES, null).map((entry) => entry.label)).toEqual(["Question id", "Reason"]);
   });
 
   it("names each kind's heading, fields and button action", () => {
@@ -735,15 +736,11 @@ describe("revise, hold and remove card copy", () => {
     expect([done(revise), done(hold), done(remove)]).toEqual(["Revision started", "Held", "Removed"]);
   });
 
-  it("phase4d_revise_card_shows_the_title_the_whole_added_instruction_and_the_effect", () => {
+  it("phase4d_revise_card_shows_the_title_and_the_whole_instruction", () => {
     expect(fieldsOf(revise, NAMES, null)).toEqual([
       { label: "Task title", value: "Add refresh-token expiry" },
       { label: "Task state now", value: "Running" },
-      { label: "Added instruction", value: ["Also cover the expired token.", "Keep the public API."] },
-      {
-        label: "What happens",
-        value: "The current attempt stops. Its work is kept. A new task starts with the old objective plus this instruction.",
-      },
+      { label: "Instruction for the worker", value: ["Also cover the expired token.", "Keep the public API."] },
       { label: "Task id", value: "task-0123" },
     ]);
     expect(fieldsOf({ ...revise, target: null }, NAMES, null)[0]).toEqual({ label: "Task title", value: "(not available)" });
@@ -752,17 +749,13 @@ describe("revise, hold and remove card copy", () => {
   it("phase4d_hold_card_shows_the_date_in_words_and_where_the_decision_stays", () => {
     const rows = fieldsOf(hold, NAMES, null);
     expect(rows).toContainEqual({ label: "Until", value: "21 November 2026" });
-    expect(rows).toContainEqual({
-      label: "What happens",
-      value: "It stays in Review and Decisions, marked Held, and comes back on that day.",
-    });
+    expect(briefOf(hold).approve).toBe("It stays in Review and Decisions, marked Held, and comes back on that day.");
   });
 
   it("phase4d_remove_card_shows_the_folder_name_and_the_task_counts_never_a_path", () => {
     expect(fieldsOf(remove, NAMES, null)).toEqual([
       { label: "Project", value: "alpha (p-3fa9c1d2)" },
       { label: "Tasks", value: "4 tasks are kept in history. Running tasks: 0" },
-      expect.objectContaining({ label: "What happens" }),
     ]);
     const one = { ...remove, target: { projectName: "alpha", taskCount: 1, runningTasks: 1 } };
     expect(fieldsOf(one, NAMES, null)[1]).toEqual({ label: "Tasks", value: "1 task is kept in history. Running tasks: 1" });
@@ -877,7 +870,6 @@ describe("coordinator route and report card copy", () => {
       { label: "Project", value: "alpha (p-3fa9c1d2)" },
       { label: "Coordinator", value: "Active" },
       { label: "Work", value: ["Write the troubleshooting page.", "Cover sign-in failures."] },
-      expect.objectContaining({ label: "What happens" }),
     ]);
     const inactive = { ...route, target: { projectName: "alpha", coordinatorActive: false } };
     expect(fieldsOf(inactive, NAMES, null)[1]!.value).toMatch(/^Not active/);
@@ -892,10 +884,9 @@ describe("coordinator route and report card copy", () => {
       { label: "Request work", value: ["Write the troubleshooting page."] },
       { label: "Request answered", value: "No" },
       { label: "Key", value: "docs" },
-      expect.objectContaining({ label: "What happens" }),
     ]);
     const caveat = proposal({ kind: "coordinator.report", params: { verb: "caveat", note: "Screens may go stale." } });
-    expect(fieldsOf(caveat, NAMES, null).map((row) => row.label)).toEqual(["Report", "Note", "What happens"]);
+    expect(fieldsOf(caveat, NAMES, null).map((row) => row.label)).toEqual(["Report", "Note"]);
     expect(actionPhrase(caveat, NAMES)).toBe("report to the orchestrator Screens may go stale.");
   });
 
@@ -1003,5 +994,31 @@ describe("Ask about this drafts", () => {
     expect(questionDraft(question({ question: "Which branch?\n\n  Main or dev?" }))).toBe(
       'About your question "Which branch? Main or dev?" (question question-1): ',
     );
+  });
+});
+
+describe("briefOf", () => {
+  const explained = proposal({
+    kind: "task.revise",
+    params: { task_id: "task-0123", added_intent: "Keep the public API." },
+    target: { taskTitle: "Add refresh-token expiry", taskState: "Running" },
+    why: "The refresh token can expire mid-request, so sign-in fails.",
+  });
+
+  it("leads a revise card with the orchestrator's reason and what approving does", () => {
+    expect(briefOf(explained)).toEqual({
+      why: "The refresh token can expire mid-request, so sign-in fails.",
+      approve: "The current attempt stops. Its work is kept. A new task starts with the old objective plus this instruction.",
+    });
+  });
+
+  it("says the orchestrator gave no reason while the card waits, and nothing once it is settled", () => {
+    expect(briefOf(proposal({ kind: "task.revise" })).why).toBe("The orchestrator gave no reason.");
+    expect(briefOf(proposal({ kind: "task.revise", state: "executed" })).why).toBeNull();
+  });
+
+  it("gives a task proposal no approve sentence", () => {
+    const propose = proposal({ kind: "task.propose", params: { project: "p-3fa9c1d2", objective: "Add unit tests." } });
+    expect(briefOf(propose).approve).toBeNull();
   });
 });

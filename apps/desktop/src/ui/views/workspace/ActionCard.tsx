@@ -8,6 +8,7 @@ import { Notice } from "../../widgets";
 import {
   actionPhrase,
   approvedByText,
+  briefOf,
   cardTitle,
   doneOnItsOwnText,
   fieldsOf,
@@ -86,6 +87,7 @@ export function ActionCard({
   const approvedBy = approvedByText(proposal);
   const onItsOwn = doneOnItsOwnText(proposal);
   const fields = fieldsOf(proposal, names, parent);
+  const brief = briefOf(proposal);
   const folder = projectFolderField(proposal, projectFolders);
   const detailFields = folder === null ? fields : [...fields, folder];
   // "Nothing runs until you approve." is the card's resting message; every other message says why something is off or what happened.
@@ -127,6 +129,13 @@ export function ActionCard({
         </Pill>
         {!live && <Badge tone="placeholder">Fixture data</Badge>}
       </header>
+      {brief.why !== null && <p className="ws-action-detail">{brief.why}</p>}
+      {view.state === "pending" && brief.approve !== null && (
+        <>
+          <p className="ws-action-approver">If you approve: {brief.approve}</p>
+          <p className="ws-action-approver">If you reject: nothing runs.</p>
+        </>
+      )}
       <dl className="ws-action-fields">
         {fields.slice(0, FACT_COUNT).map((item) => (
           <div key={item.label} className="ws-action-field">

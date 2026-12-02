@@ -9,6 +9,7 @@ import { releaseBusyKey } from "./useHolds";
 import type { ActionDecisions } from "../workspace/useActionDecisions";
 import {
   approvedByText,
+  briefOf,
   discussDraft,
   fieldsOf,
   newerRecord,
@@ -160,6 +161,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
   const error = decisions.errors.get(proposal.id) ?? null;
   const approvedBy = approvedByText(proposal);
   const pending = view.state === "pending";
+  const brief = briefOf(proposal);
   // Also on a decided row: the card is settled, but the conversation about it does not end.
   const askAbout = env.canOpen(item.proposal.scope) ? (
     <Button
@@ -218,6 +220,13 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
         )
       }
     >
+      {brief.why !== null && <p className="rq-detail">{brief.why}</p>}
+      {pending && brief.approve !== null && (
+        <>
+          <p className="rq-note">If you approve: {brief.approve}</p>
+          <p className="rq-note">If you reject: nothing runs.</p>
+        </>
+      )}
       {(!pending || !view.approve.enabled) && (
         <Notice id={messageId} tone={view.message.tone}>
           {view.message.text}
