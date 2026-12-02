@@ -1372,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-evals"
-version = "0.1.83"
+version = "0.1.86"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-fake-agent"
-version = "0.1.83"
+version = "0.1.86"
 dependencies = [
  "libc",
  "serde",
