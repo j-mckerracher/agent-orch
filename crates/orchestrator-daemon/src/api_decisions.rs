@@ -634,10 +634,9 @@ fn cut_chars(text: &str, limit: usize) -> String {
 }
 
 /// Stems of the words that name a decision only the user makes: an action that needs the user's
-/// word (cancel, discard, merge, remove), a sign-in or credential, or spend or publishing. A word
-/// that starts with a stem matches.
+/// word (discard, merge, remove), a sign-in or credential, or spend or publishing. A word that
+/// starts with a stem matches. A cancel is the orchestrator's own call.
 const USER_WORD_STEMS: &[&str] = &[
-    "cancel",
     "discard",
     "merge",
     "remov",

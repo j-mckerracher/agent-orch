@@ -23,8 +23,8 @@
 //! * Gates are append-only: a gate's description can not be edited and a gate
 //!   can not be removed, so acceptance criteria can not be loosened after the
 //!   fact. Only a gate's state and evidence task change.
-//! * `Suspended` is advisory data for the UI. The scheduler does not consult
-//!   it.
+//! * A task linked to a `Suspended` workstream does not start or resume: the scheduler holds it
+//!   queued or waiting until the workstream is active again. A running task is not stopped.
 //!
 //! Updated: 2026-11-10T19:30:00+00:00.
 

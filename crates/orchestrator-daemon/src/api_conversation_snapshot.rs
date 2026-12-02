@@ -11,7 +11,7 @@
 //! Every free-text field is flattened to one bounded line, so no field can
 //! start a line of its own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use orchestrator_agents::{AgentCatalog, CatalogState, ModelOption};
 use orchestrator_core::approval::ApprovalActionKind;
@@ -50,6 +50,8 @@ const WORKSTREAM_TASK_LINES: usize = 10;
 const ROUTED_READ: usize = 20;
 /// Fixed marker on a task the global orchestrator routed to this workstream.
 const ROUTED_MARKER: &str = " (routed by the global orchestrator)";
+/// Fixed note on a task the scheduler holds back because its workstream is suspended.
+const SUSPENDED_NOTE: &str = "; held: its workstream is suspended, so it does not start or resume";
 /// Gate lines listed under one objective.
 const GATE_LINES: usize = 20;
 /// Bytes kept from a title, summary, id or gate description.
@@ -280,7 +282,7 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 
 /// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides an
 /// ordinary choice itself, and `decision.ask` is refused for one.
-const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (cancel, discard, merge, remove), a sign-in or credential, or uncovered spend or publishing.";
+const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (discard, merge, remove), a sign-in or credential, or uncovered spend or publishing.";
 
 /// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch and the authority
 /// model decide, never the model. A turn has the user's authority until it fetches web content,
@@ -711,6 +713,7 @@ fn this_workstream_tasks(store: &SqliteStore, workstream_id: &str, actions: bool
     } else {
         Vec::new()
     };
+    let suspended = store.tasks_in_suspended_workstreams().unwrap_or_default();
     let items = overview
         .newest
         .iter()
@@ -720,7 +723,7 @@ fn this_workstream_tasks(store: &SqliteStore, workstream_id: &str, actions: bool
             } else {
                 ""
             };
-            format!("{}{marker}", task_line(task))
+            format!("{}{marker}", task_line(task, &suspended))
         })
         .collect();
     Block {
@@ -807,6 +810,8 @@ fn workstreams(store: &SqliteStore, actions: bool) -> Block {
 
 /// The task count line, then the open tasks, newest first.
 fn tasks(store: &SqliteStore) -> Vec<Block> {
+    // A failed read only drops the note: the scheduler still holds the tasks back.
+    let suspended = store.tasks_in_suspended_workstreams().unwrap_or_default();
     match store.task_overview(OPEN_TASK_LINES) {
         Ok(overview) => {
             let open_total = overview
@@ -819,7 +824,11 @@ fn tasks(store: &SqliteStore) -> Vec<Block> {
                 Block::text(task_counts(&overview.counts)),
                 Block {
                     head: "Open tasks (up to 20, newest first):".to_owned(),
-                    items: overview.open.iter().map(task_line).collect(),
+                    items: overview
+                        .open
+                        .iter()
+                        .map(|task| task_line(task, &suspended))
+                        .collect(),
                     total: open_total,
                     rank: RANK_OPEN_TASKS,
                 },
@@ -1498,9 +1507,10 @@ pub(super) fn task_title(objective: &str) -> String {
 }
 
 /// One open task. A failed task names its stored reason, a candidate names its file count and the
-/// minutes it has waited for review, and a task with a report says whether it was relayed. Each
-/// fact is bounded and redacted. None is a path or a diff.
-fn task_line(task: &OpenTask) -> String {
+/// minutes it has waited for review, and a task with a report says whether it was relayed. A task
+/// in `suspended` says the scheduler holds it back. Each fact is bounded and redacted. None is a
+/// path or a diff.
+fn task_line(task: &OpenTask, suspended: &BTreeSet<String>) -> String {
     let workstream = task
         .workstream_id
         .as_deref()
@@ -1551,6 +1561,9 @@ fn task_line(task: &OpenTask) -> String {
         } else {
             "; report relayed no"
         });
+    }
+    if suspended.contains(&task.id) {
+        line.push_str(SUSPENDED_NOTE);
     }
     line
 }
@@ -1831,6 +1844,7 @@ mod tests {
         for kind in [
             "workstream.create",
             "task.propose",
+            "task.cancel",
             "task.retry",
             "task.message",
             "coordinator.route",
@@ -1838,7 +1852,6 @@ mod tests {
             assert!(user.contains(kind), "{user}");
         }
         for kind in [
-            "task.cancel",
             "task.revise",
             "delivery.merge",
             "project.remove",

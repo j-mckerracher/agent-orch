@@ -188,6 +188,9 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
           return wait("unknown", on ? `Worktree in use by ${on}` : "Shared worktree in use",
             on ? `Waiting for ${on} to release the shared worktree.` : "Waiting for a shared worktree to be released.",
             "Check the task using this worktree and wait for it to finish. Do not delete an active task's worktree.");
+        case "workstream_suspended":
+          return wait("paused", "Workstream suspended", "This task's workstream is suspended.",
+            "Make the workstream active in Workstreams when you want this task to start.");
         case "dispatch_pending":
           return wait("unknown", "No blocker reported",
             "The scheduler reports no blocker, but an agent launch is not confirmed.", CHECK_DISPATCH);

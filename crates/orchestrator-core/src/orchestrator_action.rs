@@ -345,9 +345,11 @@ impl ActionKind {
     /// Who may make an action of this kind happen. One match with no wildcard, so a new kind
     /// does not compile until it is classified. [`Action::authority`] narrows one case further.
     ///
-    /// User word: cancelling, revising and merging work and removing a project (plan 5.5), and
+    /// User word: revising and merging work and removing a project (plan 5.5), and
     /// `decision.hold`, which hides the user's pending cards until a date: an orchestrator that
-    /// read hostile text must not be able to bury a card the user has to see.
+    /// read hostile text must not be able to bury a card the user has to see. A cancel is the
+    /// orchestrator's own: it only stops work, which a retry restarts, and an orchestrator
+    /// cancels a stalled or drifting worker without asking.
     ///
     /// `memory.set` is autonomous only for a learning; [`Action::authority`] makes a preference
     /// the user's word. `coordinator.report` only informs Global. `coordinator.route` creates
@@ -361,6 +363,7 @@ impl ActionKind {
             | Self::ObjectiveAdd
             | Self::ObjectiveRevise
             | Self::TaskPropose
+            | Self::TaskCancel
             | Self::TaskRetry
             | Self::WorkstreamLinkTask
             | Self::TaskArchive
@@ -373,8 +376,7 @@ impl ActionKind {
             | Self::MemorySet
             | Self::CoordinatorRoute
             | Self::CoordinatorReport => ActionAuthority::Autonomous,
-            Self::TaskCancel
-            | Self::TaskRevise
+            Self::TaskRevise
             | Self::DeliveryMerge
             | Self::ProjectRemove
             | Self::ProjectRegister
@@ -2259,6 +2261,7 @@ mod tests {
                 | "objective.add"
                 | "objective.revise"
                 | "task.propose"
+                | "task.cancel"
                 | "task.retry"
                 | "workstream.link_task"
                 | "decision.ask"
@@ -2272,7 +2275,7 @@ mod tests {
                 | "coordinator.report"
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
                 | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
-                "task.cancel" | "task.revise" | "delivery.merge" | "project.remove"
+                "task.revise" | "delivery.merge" | "project.remove"
                 | "decision.hold" | "project.register" | "task.discard" | "memory.remove" => UserWord,
                 other => panic!("{other} is not classified in this test"),
             };
@@ -2280,11 +2283,16 @@ mod tests {
         }
     }
 
-    /// Nothing a grant may never cover, and no merge, can run on its own.
+    /// Nothing a grant may never cover, and no merge, can run on its own, except a cancel: it
+    /// runs on its own while the user's autonomy switch is on, and no grant covers it when the
+    /// switch is off.
     #[test]
     fn never_grantable_kinds_and_merge_need_the_users_word() {
         for kind in ActionKind::ALL {
-            if NEVER_GRANTABLE.contains(&kind.as_str()) || kind == ActionKind::DeliveryMerge {
+            if kind == ActionKind::TaskCancel {
+                assert_eq!(kind.authority(), ActionAuthority::Autonomous);
+            } else if NEVER_GRANTABLE.contains(&kind.as_str()) || kind == ActionKind::DeliveryMerge
+            {
                 assert_eq!(kind.authority(), ActionAuthority::UserWord, "{kind:?}");
             }
         }

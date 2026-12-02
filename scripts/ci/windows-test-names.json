@@ -856,7 +856,7 @@
    "api::authority_tests::the_switch_off_leaves_every_card_pending_and_turning_it_on_runs_no_old_card",
    "api::authority_tests::user_word_cards_stay_pending",
    "api::conversation_snapshot::tests::the_snapshot_says_which_kinds_run_at_once_for_this_turn",
-   "a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user",
+   "a_user_turn_runs_its_autonomous_cards_and_leaves_a_revise_for_the_user",
    "api::conversation_snapshot::tests::a_refused_shared_preference_write_names_its_reason_and_entry",
    "api::conversation_snapshot::tests::a_snapshot_without_preferences_or_learnings_has_no_such_block",
    "api::conversation_snapshot::tests::a_wake_turn_snapshot_lists_the_shared_preferences",

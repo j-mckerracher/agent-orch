@@ -603,6 +603,21 @@ impl SqliteStore {
         })
     }
 
+    /// Ids of the tasks linked to a suspended workstream. The scheduler holds them back.
+    pub fn tasks_in_suspended_workstreams(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, StoreError> {
+        self.call(|pool| async move {
+            let ids = sqlx::query_scalar::<_, String>(
+                "SELECT l.task_id FROM workstream_tasks l \
+                 JOIN workstreams w ON w.id = l.workstream_id WHERE w.state = 'suspended'",
+            )
+            .fetch_all(&pool)
+            .await?;
+            Ok(ids.into_iter().collect())
+        })
+    }
+
     /// Lists the audit snapshots of one workstream or objective, oldest first.
     pub fn workstream_revisions(
         &self,
