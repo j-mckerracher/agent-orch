@@ -53,12 +53,12 @@ describe("daemon error mapping", () => {
     expect(new DaemonError("conflict", "m").indeterminate).toBe(false);
   });
 
-  it("treats a committed result as known and applied, not as a failure with an unknown outcome", () => {
+  it("treats a committed result as completed without failed or unknown wording", () => {
     const committed = new DaemonError("committed-result-too-large", "m", -32030);
     expect(committed.indeterminate).toBe(false);
     expect(committed.committed).toBe(true);
     const text = failureText("Retrying the task", committed);
-    expect(text).toMatch(/applied this change/);
+    expect(text).toMatch(/finished this request/);
     expect(text).not.toMatch(/failed|unknown/i);
   });
 });

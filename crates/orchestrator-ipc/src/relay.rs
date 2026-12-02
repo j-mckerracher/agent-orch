@@ -365,7 +365,9 @@ fn run(
     max_body: usize,
     mut on_event: impl FnMut(RelayEvent),
 ) {
-    let mut frames = Reassembler::new(max_body);
+    // Incoming replies keep the local 16 MiB cap even after fallback to a 0.1.84 daemon,
+    // which rejects `max_body` in the handshake but already sends replies up to 16 MiB.
+    let mut frames = Reassembler::new(MAX_BODY);
     let mut outgoing = Outgoing::default();
     // Set once and never again: on macOS setsockopt fails with EINVAL after the daemon has
     // closed the stream, and that failure would read as a local I/O error, not a remote close.

@@ -333,6 +333,7 @@ fn read_part(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn write<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<(), FrameError> {
     write_with_limit(stream, value, MAX_BODY)
 }

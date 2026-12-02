@@ -193,13 +193,13 @@ pub enum RpcError {
     IdempotencyInProgress,
     SlowConsumer,
     ResultTooLarge,
-    /// A keyed mutation applied, but its result is too large to return. Sent only for params with a
-    /// string `idempotency_key`, whose handler stores its reply under that key before answering.
-    /// The caller can rely on three things: the mutation succeeded; the same key with the same params
-    /// replays the stored reply, so it answers this again and never applies the change twice; and
-    /// the same key with other params is `IdempotencyConflict`. It cannot learn the result, or the
-    /// record's current state: `tasks.get` and `tasks.list` return whole records, so a record this
-    /// large can answer `ResultTooLarge` there too.
+    /// A keyed request completed on the daemon and stored its reply under `idempotency_key`, but
+    /// the serialized reply exceeded the negotiated frame limit. Sent only for params with a string
+    /// `idempotency_key`. The caller can rely on three things: the daemon finished handling the
+    /// request and persisted its outcome under the key; the same key with the same params replays
+    /// this answer without re-running the handler; and the same key with other params returns
+    /// `IdempotencyConflict`. It does not reveal the serialized reply body (which could itself
+    /// carry a domain outcome such as a failed proposal revision) or the record's current state.
     CommittedResultTooLarge,
     ReplayGap,
     EpochMismatch,
@@ -283,7 +283,7 @@ impl RpcError {
             Self::IdempotencyInProgress => "idempotent operation is still in progress",
             Self::SlowConsumer => "event subscriber fell behind",
             Self::ResultTooLarge => "result exceeds size limit",
-            Self::CommittedResultTooLarge => "operation committed; result exceeds size limit",
+            Self::CommittedResultTooLarge => "keyed request completed; result exceeds size limit",
             Self::ReplayGap => "event cursor is ahead of the durable journal",
             Self::EpochMismatch => "event cursor belongs to a different durable journal",
             Self::ConversationBusy => "conversation has a reply in progress",
@@ -436,7 +436,7 @@ pub enum IpcError {
     SlowConsumer,
     #[error("RPC result exceeds size limit")]
     ResultTooLarge,
-    #[error("RPC operation committed; result exceeds size limit")]
+    #[error("RPC keyed request completed; result exceeds size limit")]
     CommittedResultTooLarge,
     #[error("event cursor is ahead of the durable journal")]
     ReplayGap,

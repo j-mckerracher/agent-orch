@@ -35,12 +35,16 @@ export function useTaskActions(row: WorkRow, live: boolean): { items: MenuItem[]
     sources.retry.provenance,
   );
 
-  const write = (action: Action, text: string, request: () => Promise<string>) =>
+  const write = (action: Action, text: string, request: () => Promise<string>, onCommitted?: () => void) =>
     action.run(`${text}…`, async (): Promise<Outcome> => {
       try {
         return { kind: "saved", text: await request() };
       } catch (error) {
         const failure = asDaemonError(error);
+        if (failure.committed) {
+          onCommitted?.();
+          return { kind: "committed", text: failureText(text, failure) };
+        }
         throw new Error(`${failureText(text, failure)}${failure.message ? ` (${failure.message})` : ""}`);
       }
     });
@@ -78,12 +82,20 @@ export function useTaskActions(row: WorkRow, live: boolean): { items: MenuItem[]
       label: "Reassign",
       reason,
       onSelect: () =>
-        void write(reassign, "Reassigning the task", async () => {
-          await retry(ref);
-          void data.watchTask(row.id);
-          void data.refreshAll();
-          return "The request for a new attempt was accepted by the daemon.";
-        }),
+        void write(
+          reassign,
+          "Reassigning the task",
+          async () => {
+            await retry(ref);
+            void data.watchTask(row.id);
+            void data.refreshAll();
+            return "The request for a new attempt was accepted by the daemon.";
+          },
+          () => {
+            void data.watchTask(row.id);
+            void data.refreshAll();
+          },
+        ),
     });
   }
 

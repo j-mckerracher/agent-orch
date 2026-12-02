@@ -203,7 +203,13 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
       try {
         await realRetry.call(sources.retry, taskRef);
       } catch (error) {
-        return { kind: "failed", text: failureText("Retrying the task", asDaemonError(error)) };
+        const failure = asDaemonError(error);
+        if (failure.committed) {
+          void data.watchTask(taskId);
+          void data.refreshAll();
+          return { kind: "committed", text: failureText("Retrying the task", failure) };
+        }
+        return { kind: "failed", text: failureText("Retrying the task", failure) };
       }
       void data.watchTask(taskId);
       void data.refreshAll();
@@ -240,7 +246,13 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
   const cancelTask = () =>
     void cancelAction.run("Canceling the task…", async () => {
       const result = await data.cancelTask(taskId);
-      if (!result.ok) return { kind: "failed", text: failureText("Canceling the task", result.error) };
+      if (!result.ok) {
+        if (result.error.committed) {
+          void data.watchTask(taskId);
+          return { kind: "committed", text: failureText("Canceling the task", result.error) };
+        }
+        return { kind: "failed", text: failureText("Canceling the task", result.error) };
+      }
       void data.watchTask(taskId);
       return {
         kind: "saved",

@@ -106,9 +106,10 @@ export class DaemonError extends Error {
   }
 
   /**
-   * True when the daemon applied the mutation but could not return its result. The outcome is known:
-   * the change is saved, and the same key and params replay this answer rather than apply it again.
-   * The result and the record's current state are not known from this reply.
+   * True when the daemon finished handling a keyed request and stored its reply under the key,
+   * but the serialized reply exceeded the negotiated frame limit. Repeating the same key and
+   * params replays this answer without re-running the handler; other params return conflict.
+   * The reply body (including any domain-level failure inside it) and current state are not known.
    */
   get committed(): boolean {
     return this.kind === "committed-result-too-large";
@@ -229,8 +230,8 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
     nextStep: "Narrow the request.",
   },
   "committed-result-too-large": {
-    reason: "The daemon applied this change, but its result is too large to return.",
-    nextStep: "Do not repeat it; the change is already saved.",
+    reason: "The daemon finished this request, but its result is too large to return.",
+    nextStep: "Do not repeat it; refresh to check the current state.",
   },
   "replay-gap": {
     reason: "The saved event position is no longer valid.",

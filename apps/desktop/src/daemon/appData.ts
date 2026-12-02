@@ -540,6 +540,7 @@ export class AppData extends Store<AppDataSnapshot> {
     } catch (error) {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
+      if (failure.committed) void this.refreshAll();
       return { ok: false, error: failure };
     }
   }
@@ -643,10 +644,14 @@ export class AppData extends Store<AppDataSnapshot> {
     try {
       const result = await this.connection.api().tasksMessage(taskId, text, key, delivery);
       this.tracker.settle(scope, null);
+      // Reopening or steering a task starts a new run lifecycle, so any retained committed cancel
+      // key from a prior run must retire so a future cancel on the new run is not replayed away.
+      this.tracker.settle(`cancel:${taskId}`, null);
       return { ok: true, value: Boolean(result.queued ?? result.steered) };
     } catch (error) {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
+      if (failure.committed) this.tracker.settle(`cancel:${taskId}`, null);
       return { ok: false, error: failure };
     }
   }

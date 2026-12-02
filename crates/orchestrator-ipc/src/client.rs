@@ -38,7 +38,9 @@ pub struct Client {
     approver: Option<Arc<ApproverSecret>>,
     /// What the welcome said: true only when the daemon accepted the proof.
     approver_granted: bool,
-    /// Negotiated frame body limit for both reads and writes on this session.
+    /// Negotiated outgoing request body limit on this session.
+    /// Incoming reads stay at `MAX_BODY` so a 0.1.84 daemon (which sends up to 16 MiB without
+    /// advertising `max_body`) is never disconnected after fallback.
     max_body: usize,
 }
 
@@ -879,7 +881,10 @@ impl Client {
             self.max_body,
         )?;
         loop {
-            match protocol::read_with_limit::<IncomingMessage>(&mut self.stream, self.max_body)? {
+            match protocol::read_with_limit::<IncomingMessage>(
+                &mut self.stream,
+                protocol::MAX_BODY,
+            )? {
                 IncomingMessage::Notification(notification) => {
                     self.queue_notification(notification)?;
                 }
@@ -901,7 +906,10 @@ impl Client {
             if let Some(event) = self.events.pop_front() {
                 return event;
             }
-            match protocol::read_with_limit::<IncomingMessage>(&mut self.stream, self.max_body)? {
+            match protocol::read_with_limit::<IncomingMessage>(
+                &mut self.stream,
+                protocol::MAX_BODY,
+            )? {
                 IncomingMessage::Notification(notification) => {
                     self.queue_notification(notification)?;
                 }

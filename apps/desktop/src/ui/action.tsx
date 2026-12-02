@@ -16,7 +16,7 @@ import { Notice } from "./widgets";
 
 /** What one action tells the person when it ends. */
 export interface Outcome {
-  kind: "saved" | "fixture" | "failed";
+  kind: "saved" | "fixture" | "committed" | "failed";
   text: string;
 }
 
@@ -65,7 +65,7 @@ export function useAction() {
     running.current = false;
     if (!mounted.current) return;
     setState({ phase: "done", outcome });
-    if (outcome.kind !== "failed") timer.current = setTimeout(() => setState(IDLE), CLEAR_MS);
+    if (outcome.kind !== "failed" && outcome.kind !== "committed") timer.current = setTimeout(() => setState(IDLE), CLEAR_MS);
   }, []);
 
   /** Runs the last action again with the values it had. */
@@ -85,12 +85,20 @@ export type Action = ReturnType<typeof useAction>;
 export function ActionStatus({ action, className }: { action: Action; className?: string }) {
   const { state } = action;
   const failed = state.phase === "done" && state.outcome.kind === "failed" ? state.outcome : null;
+  const committed = state.phase === "done" && state.outcome.kind === "committed" ? state.outcome : null;
   return (
     <div className={`ui-action-status${className ? ` ${className}` : ""}`}>
       <div role="status">
         {state.phase === "pending" && <span className="ui-action-pending">{state.text}</span>}
-        {state.phase === "done" && !failed && <Notice tone={state.outcome.kind === "fixture" ? "info" : "ok"}>{state.outcome.text}</Notice>}
+        {state.phase === "done" && !failed && !committed && (
+          <Notice tone={state.outcome.kind === "fixture" ? "info" : "ok"}>{state.outcome.text}</Notice>
+        )}
       </div>
+      {committed && (
+        <Notice tone="warn" role="status">
+          {committed.text}
+        </Notice>
+      )}
       {failed && (
         <Notice tone="bad" role="alert">
           {failed.text}{" "}
