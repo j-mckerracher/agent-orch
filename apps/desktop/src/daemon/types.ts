@@ -997,6 +997,8 @@ export interface ConversationWireEntry {
   runtime?: { name: string; version: string };
   /** `wake` on the opening entry of an automatic turn only. Absent otherwise and from older daemons. */
   origin?: string;
+  /** Set on a `user_message` entry whose message carried images. Absent otherwise and from older daemons. */
+  attachments?: ConversationAttachmentWire[];
   created_at: string;
 }
 
@@ -2119,4 +2121,16 @@ export interface ConversationSteerResult {
   entry?: ConversationWireEntry | ClearedEntryReference;
   turn: ConversationWireTurn | null;
   epoch: string;
+}
+
+/** An image a user message carried. Metadata only: the bytes come from `conversations.attachment`. */
+export interface ConversationAttachmentWire {
+  id: string;
+  mime_type: string;
+  byte_size: number;
+}
+
+/** `conversations.attachment` result: one image's bytes as standard base64, with its metadata. */
+export interface ConversationAttachmentResult extends ConversationAttachmentWire {
+  data: string;
 }

@@ -108,6 +108,7 @@ const ROWS: Row[] = [
   row("workstreamsSetTaskPolicy", "workstreams.set_task_policy", (a) => a.workstreamsSetTaskPolicy(REAL, FX, { max_retries: 2 }, "k"), (a) => a.workstreamsSetTaskPolicy(REAL, "t1", { max_retries: 2 }, "k")),
   row("conversationsSend", "conversations.send", (a) => a.conversationsSend({ kind: "workstream", workstream_id: FX }, "hi", "k"), (a) => a.conversationsSend({ kind: "global" }, "hi", "k")),
   row("conversationsGet", "conversations.get", (a) => a.conversationsGet({ kind: "workstream", workstream_id: FX }), (a) => a.conversationsGet({ kind: "global" })),
+  row("conversationsAttachment", "conversations.attachment", (a) => a.conversationsAttachment(FX), (a) => a.conversationsAttachment(REAL)),
   row("conversationsCancel", "conversations.cancel", (a) => a.conversationsCancel({ kind: "global" }, FX, "k"), (a) => a.conversationsCancel({ kind: "global" }, "turn-1", "k")),
   row("conversationsInterrupt", "conversations.interrupt", (a) => a.conversationsInterrupt({ kind: "global" }, FX, "k"), (a) => a.conversationsInterrupt({ kind: "global" }, "turn-1", "k")),
   row("conversationsSteer", "conversations.steer", (a) => a.conversationsSteer({ kind: "global" }, FX, "hi", "k"), (a) => a.conversationsSteer({ kind: "global" }, "turn-1", "hi", "k")),

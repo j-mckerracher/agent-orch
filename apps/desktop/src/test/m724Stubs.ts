@@ -97,6 +97,22 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
     error_code: errorCode,
     created_at: at,
   });
+  // The pictures a message carried, by attachment id: `conversations.attachment` answers from them.
+  const images = new Map<string, { id: string; mime_type: string; byte_size: number; data: string }>();
+  // The message entry, with each picture described as the daemon does: metadata on the entry, bytes by `conversations.attachment`.
+  const sentEntry = (turnId: string, params: Record<string, unknown>): ConversationWireEntry => {
+    const sent = entry(turnId, "user_message", "user", String(params.text), null, "user");
+    const carried = (params.images ?? []) as Array<{ mime_type: string; data: string }>;
+    if (carried.length === 0) return sent;
+    return {
+      ...sent,
+      attachments: carried.map((image, ordinal) => {
+        const attachment = { id: `${turnId}:attachment:${ordinal}`, mime_type: image.mime_type, byte_size: atob(image.data).length };
+        images.set(attachment.id, { ...attachment, data: image.data });
+        return attachment;
+      }),
+    };
+  };
   const base = (id: string, status: ConversationWireTurn["state"], code: string | null): ConversationWireTurn => ({
     id,
     state: status,
@@ -131,7 +147,7 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
       }
     }
     const id = `turn-${++turns}`;
-    const sent = entry(id, "user_message", "user", String(params.text), null, "user");
+    const sent = sentEntry(id, params);
     state.entries.push(sent);
     state.turn = base(id, "running", null);
     if (state.outcome === "runtime_unavailable") state.finishRunning("runtime_unavailable");
@@ -202,6 +218,11 @@ export function stubConversation(fake: FakeDaemon, outcome: Outcome = "runtime_u
       turn: state.turn,
       epoch: "epoch-1",
     };
+  });
+  fake.stub("conversations.attachment", (params: Record<string, unknown>) => {
+    const image = images.get(String(params.attachment_id));
+    if (!image) throw new StubRpcError(-32010, "resource was not found");
+    return image;
   });
   return state;
 }

@@ -225,6 +225,23 @@ describe("DaemonApi placeholder-id guard", () => {
   });
 });
 
+describe("DaemonApi conversation images", () => {
+  it("sends images with a message only when there are some, and reads one attachment by id", async () => {
+    const fake = new FakeDaemon();
+    const api = new DaemonApi(await open(fake));
+    fake.stub("conversations.send", {});
+    fake.stub("conversations.attachment", { id: "att-1", mime_type: "image/png", byte_size: 3, data: "AAAA" });
+    const image = { mime_type: "image/png", data: "AAAA" };
+    await api.conversationsSend({ kind: "global" }, "look", "k1", undefined, undefined, undefined, undefined, [image]);
+    await api.conversationsSend({ kind: "global" }, "plain", "k2", undefined, undefined, undefined, undefined, []);
+    const [withImage, withoutImages] = fake.callsTo("conversations.send").map((c) => c.params as Record<string, unknown>);
+    expect(withImage).toMatchObject({ text: "look", idempotency_key: "k1", images: [image] });
+    expect(withoutImages).not.toHaveProperty("images");
+    await expect(api.conversationsAttachment("att-1")).resolves.toMatchObject({ id: "att-1", mime_type: "image/png", data: "AAAA" });
+    expect(fake.callsTo("conversations.attachment")[0]!.params).toEqual({ attachment_id: "att-1" });
+  });
+});
+
 describe("DaemonApi actionsPending", () => {
   const listed = {
     proposals: [

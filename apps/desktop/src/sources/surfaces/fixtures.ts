@@ -364,6 +364,9 @@ function conversationProposals(data: ConversationData): ActionProposal[] {
   return [...data.proposals.map((proposal) => ({ ...proposal, denial: proposal.denial ?? null, target: proposal.target ?? null })), ...TASK_CARDS];
 }
 
+/** A 1x1 PNG: the placeholder a fixture answers `attachment` with, since fixture messages carry no pictures. */
+const FIXTURE_PICTURE_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
 function conversationSource(ctx: Ctx): ConversationSource {
   const envelope = conversationFixture as unknown as Envelope<ConversationData>;
   const counter = { n: 0 };
@@ -438,6 +441,7 @@ function conversationSource(ctx: Ctx): ConversationSource {
         entryId: `fixture:sent-${counter.n}`,
       });
     },
+    attachment: (): Promise<string> => Promise.resolve(FIXTURE_PICTURE_BASE64),
     clear: (target: ConversationTarget): Promise<ClearReceipt> => {
       const base = receipt("D10", envelope, ctx, counter, "history clear");
       cleared.add(keyOf(target));

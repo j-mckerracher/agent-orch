@@ -53,6 +53,7 @@ import type {
   PullRequestLink,
   QueuedConversationMessage,
   RoutedIn,
+  SendImage,
   SendReceipt,
   WakeRecord,
 } from "./types";
@@ -93,9 +94,20 @@ function dropPartialLeadingTurn(entries: ConversationWireEntry[]): ConversationW
 export const PROJECT_CONVERSATIONS_REQUIRED =
   "Update the daemon to enable project coordinator replies. Your message has not been sent.";
 
+/** The prefixes of the daemon's picture refusals: `invalid-params`, with the stable code and `: ` at the start of the message. */
+const IMAGE_REFUSAL_PREFIXES = ["images_unsupported: ", "images_not_queueable: "];
+
+/** The text after the code when the daemon refused a message's pictures; null for any other error. Only the prefix is matched. */
+export function imageRefusalOf(error: DaemonError): string | null {
+  if (error.kind !== "invalid-params") return null;
+  const prefix = IMAGE_REFUSAL_PREFIXES.find((item) => error.message.startsWith(item));
+  return prefix === undefined ? null : error.message.slice(prefix.length);
+}
+
 export const LIVE_METHODS = [
   "conversations.get",
   "conversations.send",
+  "conversations.attachment",
   "conversations.cancel",
   "conversations.clear",
   RESOLVE_METHOD,
@@ -297,6 +309,9 @@ export function mapEntries(wire: readonly ConversationWireEntry[], withProposals
           turnId: entry.turn_id,
           sequence: entry.sequence,
           ...(entry.origin === "wake" ? { origin: "wake" as const } : {}),
+          ...(entry.attachments?.length
+            ? { attachments: entry.attachments.map((image) => ({ id: image.id, mimeType: image.mime_type, byteSize: image.byte_size })) }
+            : {}),
         });
         break;
       case "thinking_chunk":
@@ -485,7 +500,9 @@ export function createLiveConversation(
     permission?: PermissionLevel,
     mode?: ModeSelection,
     delivery?: ConversationDelivery,
+    images?: readonly SendImage[],
   ) => Promise<SendReceipt>;
+  attachment: (id: string) => Promise<string>;
 } {
   const scopeOf = (target: ConversationTarget) => JSON.stringify(toWireTarget(target));
   const requireSupported = (target: ConversationTarget) => {
@@ -608,23 +625,33 @@ export function createLiveConversation(
       return liveRead(provenance, now, read, describeNotFound(target));
     },
 
-    async send(target, text, selection, permission, mode, delivery) {
+    async send(target, text, selection, permission, mode, delivery, images) {
       refuseFixture(target);
       requireSupported(target);
       const scope = `send:${scopeOf(target)}`;
       // A retry with another choice is another message: it must not reuse the key of the first. A request
-      // without a permission, mode, or delivery keeps the key it always had.
+      // without a permission, mode, delivery, or image keeps the key it always had. Images are named by their ids.
       const fingerprint = [
         text,
         selection ?? null,
         ...(permission === undefined ? [] : [permission]),
         ...(mode === undefined ? [] : [mode]),
         ...(delivery === undefined ? [] : [delivery]),
+        ...(images === undefined || images.length === 0 ? [] : [images.map((image) => image.id)]),
       ];
       const key = keys.keyFor(scope, JSON.stringify(fingerprint));
       try {
         const result = await retryWhileStarting(() =>
-          connection.api().conversationsSend(toWireTarget(target), text, key, selection, permission, mode, delivery),
+          connection.api().conversationsSend(
+            toWireTarget(target),
+            text,
+            key,
+            selection,
+            permission,
+            mode,
+            delivery,
+            images?.map((image) => ({ mime_type: image.mimeType, data: image.data })),
+          ),
         );
         keys.settle(scope, null);
         if (result.queued && result.queued_message) {
@@ -677,6 +704,11 @@ export function createLiveConversation(
         keys.settle(scope, asDaemonError(error));
         throw error;
       }
+    },
+
+    async attachment(id) {
+      const result = await connection.api().conversationsAttachment(id);
+      return result.data;
     },
 
     async clear(target): Promise<ClearReceipt> {
