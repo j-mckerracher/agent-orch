@@ -274,13 +274,47 @@ mod tests {
         assert!(!debug.contains("top-secret-line"));
         assert!(debug.contains("<redacted 15 bytes>"));
     }
+
+    #[test]
+    fn image_debug_never_prints_the_bytes() {
+        let image = ImageInput {
+            mime_type: "image/png".to_owned(),
+            data: b"secret".to_vec(),
+        };
+        assert_eq!(
+            format!("{image:?}"),
+            r#"ImageInput { mime_type: "image/png", data: <redacted 6 bytes> }"#
+        );
+    }
+}
+
+/// One image sent with a turn. `data` holds the decoded bytes; adapters base64-encode them when
+/// they write a frame.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImageInput {
+    pub mime_type: String,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImageInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageInput")
+            .field("mime_type", &self.mime_type)
+            .field(
+                "data",
+                &format_args!("<redacted {} bytes>", self.data.len()),
+            )
+            .finish()
+    }
 }
 
 #[async_trait]
 pub trait InteractiveAgentHandle: AgentHandle {
-    /// Send one follow-up user prompt on the live session.
+    /// Send one follow-up user prompt, with its images, on the live session.
     /// Returns `Err(AgentError::Protocol(_))` if the child already exited or a turn is still running.
-    async fn send_turn(&mut self, prompt: &str) -> Result<()>;
+    /// A protocol that cannot carry images returns `Err(AgentError::Protocol(_))` before it writes
+    /// anything. Images are never dropped.
+    async fn send_turn(&mut self, prompt: &str, images: &[ImageInput]) -> Result<()>;
 
     /// Answer the event whose id is `approval_id`.
     /// Returns `Err(AgentError::Protocol(_))` if the id was never issued or was already answered.

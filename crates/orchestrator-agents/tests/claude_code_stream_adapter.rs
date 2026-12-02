@@ -5,8 +5,8 @@
 use orchestrator_agents::modes::{self, ModeRequest};
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
-    ClaudeCodeAdapter, ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, InteractiveAgentHandle,
-    ReportedCost, SteerOutcome, TurnControlSupport, TurnOutcome,
+    ClaudeCodeAdapter, ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, ImageInput,
+    InteractiveAgentHandle, ReportedCost, SteerOutcome, TurnControlSupport, TurnOutcome,
 };
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
@@ -193,9 +193,9 @@ async fn result_frames_map_to_turn_outcome() {
 async fn second_turn_is_refused_while_one_is_running() {
     let (dir, mut handle) = session(INIT).await;
     next(&mut handle).await;
-    handle.send_turn("first").await.expect("first turn");
+    handle.send_turn("first", &[]).await.expect("first turn");
     assert!(matches!(
-        handle.send_turn("second").await,
+        handle.send_turn("second", &[]).await,
         Err(orchestrator_agents::AgentError::Protocol(message)) if message == "turn still running"
     ));
     handle.wait().await.expect("wait");
@@ -247,13 +247,13 @@ async fn malformed_result_ends_the_turn_so_the_next_turn_can_start() {
     let script = format!("{INIT}{}\n", r#"{"type":"result","subtype":"success"}"#);
     let (dir, mut handle) = session(&script).await;
     next(&mut handle).await;
-    handle.send_turn("first").await.expect("first turn");
+    handle.send_turn("first", &[]).await.expect("first turn");
     assert!(matches!(
         next(&mut handle).await,
         AgentEvent::ProtocolError { .. }
     ));
     handle
-        .send_turn("second")
+        .send_turn("second", &[])
         .await
         .expect("second turn after a malformed result");
     handle.wait().await.expect("wait");
@@ -364,7 +364,7 @@ async fn blank_stdout_lines_produce_no_events() {
             session_id: Uuid::parse_str(SESSION_ID).expect("session uuid"),
         }
     );
-    handle.send_turn("go").await.expect("send_turn");
+    handle.send_turn("go", &[]).await.expect("send_turn");
     assert_eq!(
         next(&mut handle).await,
         AgentEvent::TurnFinished {
@@ -410,7 +410,7 @@ async fn interrupt_and_steer_send_wire_frames_and_refuse_when_idle() {
         Err(AgentError::Protocol(_))
     ));
 
-    handle.send_turn("first").await.expect("send_turn");
+    handle.send_turn("first", &[]).await.expect("send_turn");
     assert_eq!(
         handle.steer_turn("adjust course").await.expect("steer"),
         SteerOutcome::Native
@@ -536,7 +536,7 @@ async fn level_argv_runs_two_turns_on_one_process() {
             AgentEvent::SessionStarted { .. }
         ));
 
-        handle.send_turn("first").await.expect("first turn");
+        handle.send_turn("first", &[]).await.expect("first turn");
         assert_eq!(
             next(&mut handle).await,
             AgentEvent::MessageDelta {
@@ -549,7 +549,7 @@ async fn level_argv_runs_two_turns_on_one_process() {
                 outcome: TurnOutcome::Success
             }
         );
-        handle.send_turn("second").await.expect("second turn");
+        handle.send_turn("second", &[]).await.expect("second turn");
         assert_eq!(
             next(&mut handle).await,
             AgentEvent::MessageDelta {
@@ -587,7 +587,7 @@ async fn each_turn_reports_its_own_usage_and_the_context_window() {
     let (_dir, mut handle) = session_with_args(&script, session_argv(PermissionLevel::Auto)).await;
     next(&mut handle).await;
 
-    handle.send_turn("first").await.expect("first turn");
+    handle.send_turn("first", &[]).await.expect("first turn");
     next(&mut handle).await;
     next(&mut handle).await;
     let first = handle.take_usage();
@@ -605,7 +605,7 @@ async fn each_turn_reports_its_own_usage_and_the_context_window() {
         "taken usage is not reported twice"
     );
 
-    handle.send_turn("second").await.expect("second turn");
+    handle.send_turn("second", &[]).await.expect("second turn");
     next(&mut handle).await;
     next(&mut handle).await;
     let second = handle.take_usage();
@@ -631,7 +631,7 @@ async fn unexpected_approval_is_denied_and_the_session_continues() {
         session_with_args(&script, session_argv(PermissionLevel::Restricted)).await;
     next(&mut handle).await;
 
-    handle.send_turn("first").await.expect("first turn");
+    handle.send_turn("first", &[]).await.expect("first turn");
     let AgentEvent::ApprovalRequested {
         approval_id,
         description,
@@ -651,7 +651,7 @@ async fn unexpected_approval_is_denied_and_the_session_continues() {
         }
     );
 
-    handle.send_turn("second").await.expect("second turn");
+    handle.send_turn("second", &[]).await.expect("second turn");
     assert_eq!(
         next(&mut handle).await,
         AgentEvent::MessageDelta {
@@ -678,4 +678,70 @@ async fn unexpected_approval_is_denied_and_the_session_continues() {
         "{}",
         lines[2]
     );
+}
+
+#[tokio::test]
+async fn a_turn_with_images_sends_content_blocks_on_the_wire() {
+    let (dir, mut handle) = session(INIT).await;
+    next(&mut handle).await;
+    let image = ImageInput {
+        mime_type: "image/png".to_owned(),
+        data: b"foo".to_vec(),
+    };
+    handle.send_turn("look", &[image]).await.expect("send_turn");
+    handle.wait().await.expect("wait");
+    let frame: Value = serde_json::from_str(&stdin_lines(dir.path())[1]).expect("user frame");
+    assert_eq!(
+        frame,
+        json!({
+            "type": "user",
+            "message": {"role": "user", "content": [
+                {"type": "text", "text": "look"},
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": "Zm9v"},
+                },
+            ]},
+            "parent_tool_use_id": null,
+            "session_id": "",
+        })
+    );
+}
+
+#[tokio::test]
+async fn one_shot_turn_with_images_writes_one_user_line_then_closes_stdin() {
+    let (dir, mut request) = child("");
+    let mode = modes::resolve(
+        "claude-code",
+        &ModeRequest::Legacy(PermissionLevel::Restricted),
+    )
+    .expect("mode");
+    let image = ImageInput {
+        mime_type: "image/png".to_owned(),
+        data: b"foo".to_vec(),
+    };
+    let turn = ClaudeCodeAdapter::conversation_turn(
+        &mode,
+        "describe",
+        &[image],
+        None,
+        None,
+        None,
+        None,
+        &CliGuardProjection::default(),
+    )
+    .expect("one-shot turn");
+    request.args = turn.args.clone();
+    let mut handle = ClaudeCodeAdapter::new()
+        .spawn_turn(request, turn.stdin.as_deref())
+        .await
+        .expect("spawn");
+    handle.wait().await.expect("wait");
+
+    assert_eq!(
+        stdin_lines(dir.path()),
+        [turn.stdin.clone().expect("stdin frame")]
+    );
+    let argv = std::fs::read_to_string(dir.path().join("argv.txt")).expect("argv log");
+    assert!(argv.lines().eq(turn.args.iter().map(String::as_str)));
 }

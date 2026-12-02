@@ -20,6 +20,8 @@
 //! store. A push stream is not provided; the global event journal requires a
 //! task id and is not extended here.
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use orchestrator_agents::modes::{self, ModeRequest};
 use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::permission::PermissionLevel;
@@ -27,8 +29,11 @@ use orchestrator_store::{
     ActionBlockOutcome, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
     TurnState, TurnTrigger, MAX_CONVERSATION_MESSAGE_BYTES,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use super::conversation_images::{
+    images_not_queueable_message, images_unsupported_message, validate_images, ImageParam,
+};
 use super::conversation_runtime::{Choice, RuntimeIdentity, SteerResult};
 use super::conversation_snapshot::{state_tag, task_title};
 use super::monitoring::{quiet_turn_ids, wake_record_wire};
@@ -122,6 +127,10 @@ struct ConversationSendParams {
     mode: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery: Option<SendDelivery>,
+    /// The images the message carries (J2-01). Omitted when there are none, so the request serializes
+    /// as it did before and its idempotency fingerprint is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<ImageParam>>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +139,12 @@ struct ConversationGetParams {
     target: TargetParam,
     after_sequence: Option<i64>,
     epoch: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationAttachmentParams {
+    attachment_id: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -206,7 +221,15 @@ impl DaemonApi {
         actions: bool,
     ) -> Result<Value, RpcError> {
         let request: ConversationSendParams = parse_params(params)?;
-        if request.text.trim().is_empty() || request.text.len() > MAX_CONVERSATION_MESSAGE_BYTES {
+        // Images are checked and decoded before anything else, so a bad image reaches no store.
+        let images = match &request.images {
+            Some(images) => validate_images(images)?,
+            None => Vec::new(),
+        };
+        // Text may be empty only when images travel with it.
+        if (request.text.trim().is_empty() && images.is_empty())
+            || request.text.len() > MAX_CONVERSATION_MESSAGE_BYTES
+        {
             return Err(RpcError::InvalidParams);
         }
         let choice = request
@@ -222,16 +245,32 @@ impl DaemonApi {
             (None, None) => ModeRequest::Legacy(PermissionLevel::Restricted),
         };
         let delivery = request.delivery.unwrap_or(SendDelivery::Send);
+        // Images travel only with a message sent to an idle conversation. A queued or steered message
+        // has no images of its own, so it is refused rather than sent without them.
+        if !images.is_empty() && delivery != SendDelivery::Send {
+            return Err(RpcError::InvalidParamsDetail(images_not_queueable_message()));
+        }
         let key = request.idempotency_key.clone();
         self.conversations.prepare(choice.as_ref())?;
+        // The support check runs under the gate, after the replay check and before the key is
+        // claimed. A refused message records nothing, so a retry with another agent is not replayed
+        // as a refusal.
+        let check_mode = (!images.is_empty()).then(|| mode.clone());
         // The idempotency record keeps references only, never the message text
         // (DPES-1105). Every reply, the first one included, is read back from the store.
-        let reference = idempotency::run(
+        let reference = idempotency::run_guarded(
             &self.store,
             &self.idempotency_gate,
             "conversations.send",
             &key,
             &request,
+            || match check_mode {
+                Some(mode) => self
+                    .conversations
+                    .check_images(choice.as_ref(), &mode)
+                    .map_err(map_conversation_error),
+                None => Ok(()),
+            },
             || {
                 let target = request.target.to_store();
                 self.conversations.require_target(&target)?;
@@ -245,6 +284,7 @@ impl DaemonApi {
                     choice.as_ref(),
                     mode.clone(),
                     actions,
+                    images,
                 ) {
                     Ok(begun) => Ok(json!({
                         "entry_id": begun.user_entry.id,
@@ -355,12 +395,37 @@ impl DaemonApi {
                 .conversation_entry(entry_id)
                 .map_err(map_store_error)?
             {
-                Some(entry) => entry_json(&entry),
+                Some(entry) => {
+                    let mut value = entry_json(&entry);
+                    let mut attachments =
+                        attachments_by_entry(&self.store, std::slice::from_ref(&entry))?;
+                    if let Some(list) = attachments.remove(&entry.id) {
+                        value["attachments"] = list;
+                    }
+                    value
+                }
                 None => cleared_reference_json(reference)?,
             };
             reply["entry"] = entry;
         }
         Ok(reply)
+    }
+
+    /// `conversations.attachment` (J2-01): one image of a message, as base64. History reads carry only
+    /// the metadata, so a client fetches each image here, one at a time.
+    pub(super) fn conversations_attachment(&self, params: Value) -> Result<Value, RpcError> {
+        let request: ConversationAttachmentParams = parse_params(params)?;
+        let attachment = self
+            .store
+            .conversation_attachment(&request.attachment_id)
+            .map_err(map_store_error)?
+            .ok_or(RpcError::NotFound)?;
+        Ok(json!({
+            "id": attachment.id,
+            "mime_type": attachment.mime_type,
+            "byte_size": attachment.bytes.len(),
+            "data": STANDARD.encode(&attachment.bytes),
+        }))
     }
 
     /// Permanently deletes one conversation's history (DPES-1105). Refused with
@@ -438,6 +503,8 @@ impl DaemonApi {
         let more = page.entries.len() > CONVERSATION_PAGE_SIZE;
         page.entries.truncate(CONVERSATION_PAGE_SIZE);
         let next_after_sequence = page.entries.last().map_or(cursor, |entry| entry.sequence);
+        // The attachments of every user message on the page, read in one store call.
+        let mut attachments = attachments_by_entry(&self.store, &page.entries)?;
         let entries = page
             .entries
             .iter()
@@ -447,7 +514,13 @@ impl DaemonApi {
                     "reply_chunk" | "thinking_chunk" | "tool_started" | "tool_finished"
                 ) && quiet_turns.contains(entry.turn_id.as_str()))
             })
-            .map(|entry| entry_wire(&self.store, entry))
+            .map(|entry| -> Result<Value, RpcError> {
+                let mut value = entry_wire(&self.store, entry)?;
+                if let Some(list) = attachments.remove(&entry.id) {
+                    value["attachments"] = list;
+                }
+                Ok(value)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let queued: Vec<Value> = self
             .store
@@ -718,7 +791,42 @@ pub(super) fn map_conversation_error(error: ConversationError) -> RpcError {
         ConversationError::ReplyTooLarge
         | ConversationError::ThinkingFull
         | ConversationError::InvalidInput(_) => RpcError::InvalidParams,
+        ConversationError::ImagesUnsupported { agent, detail } => {
+            RpcError::InvalidParamsDetail(images_unsupported_message(&agent, &detail))
+        }
     }
+}
+
+/// The attachments of each user message among `entries`, as wire objects keyed by entry id. The whole
+/// list is read in one store call, so a history page costs one query, not one per message.
+fn attachments_by_entry(
+    store: &SqliteStore,
+    entries: &[ConversationEntry],
+) -> Result<HashMap<String, Value>, RpcError> {
+    let ids: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.kind == "user_message")
+        .map(|entry| entry.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // The store returns each message's images in entry and ordinal order.
+    let metas = store
+        .conversation_attachments_for_entries(&ids)
+        .map_err(map_store_error)?;
+    let mut by_entry: HashMap<String, Vec<Value>> = HashMap::new();
+    for meta in metas {
+        by_entry.entry(meta.entry_id).or_default().push(json!({
+            "id": meta.id,
+            "mime_type": meta.mime_type,
+            "byte_size": meta.byte_size,
+        }));
+    }
+    Ok(by_entry
+        .into_iter()
+        .map(|(entry_id, list)| (entry_id, Value::Array(list)))
+        .collect())
 }
 
 fn entry_json(entry: &ConversationEntry) -> Value {

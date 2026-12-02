@@ -612,6 +612,7 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // M7-08 (proposed names): conversations share the coordinator capability.
         "conversations.send"
         | "conversations.get"
+        | "conversations.attachment"
         | "conversations.cancel"
         | "conversations.interrupt"
         | "conversations.set_composer"

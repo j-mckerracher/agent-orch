@@ -51,6 +51,14 @@ pub struct ClaudeCodeAdapter {
     program: Option<PathBuf>,
 }
 
+/// One one-shot Claude turn. `args` is the argv for [`ClaudeCodeAdapter::spawn_turn`].
+/// `stdin`, when set, is the one user frame the turn writes before it closes stdin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeTurn {
+    pub args: Vec<String>,
+    pub stdin: Option<String>,
+}
+
 impl ClaudeCodeAdapter {
     /// Launch `claude`, resolved against PATH.
     pub fn new() -> Self {
@@ -100,6 +108,39 @@ impl ClaudeCodeAdapter {
     pub fn locate(&self) -> Option<PathBuf> {
         crate::locate::locate_program(&self.program())
     }
+
+    /// Launches a turn from [`ClaudeCodeAdapter::conversation_turn`]. With `stdin`, that line is
+    /// the only input: it is written, then stdin closes, so the CLI runs the turn and exits.
+    /// Without it, this is [`AgentAdapter::spawn`].
+    pub async fn spawn_turn(
+        &self,
+        request: AgentLaunchRequest,
+        stdin: Option<&str>,
+    ) -> Result<Box<dyn AgentHandle>> {
+        let launch = LaunchRequest {
+            git_guard: request.git_guard,
+            program: request.program,
+            args: request.args,
+            working_dir: request.working_dir,
+            env_names: PROVIDER_ENV.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let supervisor = match stdin {
+            None => ChildSupervisor::launch(&launch)?,
+            Some(line) => {
+                let (supervisor, mut writer) = ChildSupervisor::launch_with_stdin(&launch)?;
+                writer.write_line(line).await?;
+                writer.close();
+                supervisor
+            }
+        };
+        Ok(Box::new(ClaudeCodeHandle {
+            supervisor,
+            parser: StreamParser::new(),
+            cancelled: false,
+            code: None,
+            exited: false,
+        }))
+    }
 }
 
 impl RoutableAdapter for ClaudeCodeAdapter {
@@ -132,20 +173,7 @@ impl AgentAdapter for ClaudeCodeAdapter {
     }
 
     async fn spawn(&self, request: AgentLaunchRequest) -> Result<Box<dyn AgentHandle>> {
-        let supervisor = ChildSupervisor::launch(&LaunchRequest {
-            git_guard: request.git_guard,
-            program: request.program,
-            args: request.args,
-            working_dir: request.working_dir,
-            env_names: PROVIDER_ENV.iter().map(|name| (*name).to_owned()).collect(),
-        })?;
-        Ok(Box::new(ClaudeCodeHandle {
-            supervisor,
-            parser: StreamParser::new(),
-            cancelled: false,
-            code: None,
-            exited: false,
-        }))
+        self.spawn_turn(request, None).await
     }
 }
 

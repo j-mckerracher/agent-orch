@@ -1,0 +1,304 @@
+//! Image attachments on a chat message (J2-01): the caps, the wire shape and the validator.
+//!
+//! The daemon is the authority on every cap; the desktop mirrors them only to refuse early. An image
+//! must begin with the signature of its declared type, so a file renamed to a supported type is
+//! refused. Every violation is `InvalidParams` and names its rule, never the image's bytes or its
+//! declared type.
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use orchestrator_agents::ImageInput;
+use orchestrator_ipc::RpcError;
+use serde::{Deserialize, Serialize};
+
+/// Most images one message carries.
+pub(crate) const MAX_IMAGES_PER_MESSAGE: usize = 3;
+/// Most decoded bytes one image carries.
+pub(crate) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Most decoded bytes one message carries across its images. Their base64 text stays under the IPC frame.
+pub(crate) const MAX_IMAGE_BYTES_PER_MESSAGE: usize = 8 * 1024 * 1024;
+/// The longest base64 text an image at `MAX_IMAGE_BYTES` can have: four characters per three bytes.
+const MAX_IMAGE_TEXT_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
+const MIB: usize = 1024 * 1024;
+
+/// The code that leads the refusal of a send or turn whose agent cannot take its images.
+pub(crate) const IMAGES_UNSUPPORTED: &str = "images_unsupported";
+
+/// The image types a message may carry, by declared mime type.
+const ALLOWED_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// One image as the desktop sends it: its declared type, and its bytes as standard base64 without a
+/// `data:` prefix.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageParam {
+    pub(crate) mime_type: String,
+    pub(crate) data: String,
+}
+
+/// Checks a message's images and decodes them. Violations are `InvalidParams` and name the rule.
+pub(crate) fn validate_images(images: &[ImageParam]) -> Result<Vec<ImageInput>, RpcError> {
+    if images.is_empty() || images.len() > MAX_IMAGES_PER_MESSAGE {
+        return Err(invalid(format!(
+            "images: send 1 to {MAX_IMAGES_PER_MESSAGE} images per message"
+        )));
+    }
+    let mut decoded = Vec::with_capacity(images.len());
+    let mut total = 0;
+    for (index, image) in images.iter().enumerate() {
+        let image = decode(index + 1, image)?;
+        total += image.data.len();
+        if total > MAX_IMAGE_BYTES_PER_MESSAGE {
+            return Err(invalid(format!(
+                "images: together they are larger than {} MiB",
+                MAX_IMAGE_BYTES_PER_MESSAGE / MIB
+            )));
+        }
+        decoded.push(image);
+    }
+    Ok(decoded)
+}
+
+/// Decodes image `number`, counted from one, and checks its type, size and signature.
+fn decode(number: usize, image: &ImageParam) -> Result<ImageInput, RpcError> {
+    let too_large = || {
+        invalid(format!(
+            "image {number} is larger than {} MiB",
+            MAX_IMAGE_BYTES / MIB
+        ))
+    };
+    if !ALLOWED_TYPES.contains(&image.mime_type.as_str()) {
+        return Err(invalid(format!(
+            "image {number} is not png, jpeg, gif or webp"
+        )));
+    }
+    // Checked before decoding, so a huge text is refused without being decoded.
+    if image.data.len() > MAX_IMAGE_TEXT_BYTES {
+        return Err(too_large());
+    }
+    let data = STANDARD
+        .decode(&image.data)
+        .map_err(|_| invalid(format!("image {number} is not standard base64")))?;
+    if data.is_empty() {
+        return Err(invalid(format!("image {number} is empty")));
+    }
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err(too_large());
+    }
+    if !has_signature(&image.mime_type, &data) {
+        return Err(invalid(format!(
+            "image {number} does not match its declared type"
+        )));
+    }
+    Ok(ImageInput {
+        mime_type: image.mime_type.clone(),
+        data,
+    })
+}
+
+/// Whether `data` begins with the signature of `mime_type`.
+fn has_signature(mime_type: &str, data: &[u8]) -> bool {
+    match mime_type {
+        "image/png" => data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "image/jpeg" => data.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => data.starts_with(b"GIF8"),
+        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()),
+        _ => false,
+    }
+}
+
+fn invalid(message: String) -> RpcError {
+    RpcError::InvalidParamsDetail(message)
+}
+
+/// The message of a send whose agent cannot take its images on the route it runs. It leads with the
+/// code, names the agent and says what to do. `reason` is the daemon's own sentence.
+pub(crate) fn images_unsupported_message(agent: &str, reason: &str) -> String {
+    format!(
+        "{IMAGES_UNSUPPORTED}: {agent} cannot take images for this message. {reason} \
+         Remove the images or choose another agent."
+    )
+}
+
+/// The message of images sent with queue or steer delivery. Images travel only to an idle conversation.
+pub(crate) fn images_not_queueable_message() -> String {
+    "images_not_queueable: images can only be sent to an idle conversation. Wait for the reply to \
+     finish, or remove the images."
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0];
+    const GIF: &[u8] = b"GIF89a\x01\x00";
+    const WEBP: &[u8] = b"RIFF\x0c\x00\x00\x00WEBPVP8 ";
+
+    fn image(mime_type: &str, bytes: &[u8]) -> ImageParam {
+        ImageParam {
+            mime_type: mime_type.to_owned(),
+            data: STANDARD.encode(bytes),
+        }
+    }
+
+    /// The message of a refused batch. Panics when the batch is accepted or refused another way.
+    fn refusal(images: &[ImageParam]) -> String {
+        match validate_images(images) {
+            Err(RpcError::InvalidParamsDetail(message)) => {
+                assert!(
+                    !message.starts_with(IMAGES_UNSUPPORTED)
+                        && !message.starts_with("images_not_queueable"),
+                    "a validation refusal must not lead with a refusal code: {message}"
+                );
+                message
+            }
+            Err(other) => panic!("not a validation refusal: {other:?}"),
+            Ok(_) => panic!("the batch was accepted"),
+        }
+    }
+
+    #[test]
+    fn accepts_each_allowed_type_with_its_signature() {
+        for (mime_type, bytes) in [
+            ("image/png", PNG),
+            ("image/jpeg", JPEG),
+            ("image/gif", GIF),
+            ("image/webp", WEBP),
+        ] {
+            let decoded = validate_images(&[image(mime_type, bytes)]).unwrap();
+            assert_eq!(decoded.len(), 1);
+            assert_eq!(decoded[0].mime_type, mime_type);
+            assert_eq!(decoded[0].data, bytes);
+        }
+    }
+
+    #[test]
+    fn refuses_a_count_outside_one_to_three() {
+        assert!(refusal(&[]).starts_with("images: send 1 to 3 images"));
+        let four = [
+            image("image/png", PNG),
+            image("image/png", PNG),
+            image("image/png", PNG),
+            image("image/png", PNG),
+        ];
+        assert!(refusal(&four).starts_with("images: send 1 to 3 images"));
+        let three = [
+            image("image/png", PNG),
+            image("image/png", PNG),
+            image("image/png", PNG),
+        ];
+        assert_eq!(validate_images(&three).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn refuses_a_type_outside_the_allow_list() {
+        assert_eq!(
+            refusal(&[image("image/bmp", b"BM\x00\x00")]),
+            "image 1 is not png, jpeg, gif or webp"
+        );
+    }
+
+    #[test]
+    fn refuses_bytes_that_do_not_match_the_declared_type() {
+        assert_eq!(
+            refusal(&[image("image/png", JPEG)]),
+            "image 1 does not match its declared type"
+        );
+        assert_eq!(
+            refusal(&[image("image/gif", PNG)]),
+            "image 1 does not match its declared type"
+        );
+        assert_eq!(
+            refusal(&[image("image/webp", b"RIFF\x0c\x00\x00\x00WAVEfmt ")]),
+            "image 1 does not match its declared type"
+        );
+    }
+
+    #[test]
+    fn refuses_text_that_is_not_standard_base64() {
+        let not_base64 = ImageParam {
+            mime_type: "image/png".to_owned(),
+            data: "not base64!".to_owned(),
+        };
+        assert_eq!(refusal(&[not_base64]), "image 1 is not standard base64");
+        let prefixed = ImageParam {
+            mime_type: "image/png".to_owned(),
+            data: format!("data:image/png;base64,{}", STANDARD.encode(PNG)),
+        };
+        assert_eq!(refusal(&[prefixed]), "image 1 is not standard base64");
+        let trailing_newline = ImageParam {
+            mime_type: "image/png".to_owned(),
+            data: format!("{}\n", STANDARD.encode(PNG)),
+        };
+        assert_eq!(
+            refusal(&[trailing_newline]),
+            "image 1 is not standard base64"
+        );
+    }
+
+    #[test]
+    fn refuses_an_empty_image() {
+        let empty = ImageParam {
+            mime_type: "image/png".to_owned(),
+            data: String::new(),
+        };
+        assert_eq!(refusal(&[empty]), "image 1 is empty");
+    }
+
+    #[test]
+    fn caps_each_image_at_four_mebibytes() {
+        let mut exact = PNG.to_vec();
+        exact.resize(MAX_IMAGE_BYTES, 0);
+        let decoded = validate_images(&[image("image/png", &exact)]).unwrap();
+        assert_eq!(decoded[0].data.len(), MAX_IMAGE_BYTES);
+        let mut over = PNG.to_vec();
+        over.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert_eq!(
+            refusal(&[image("image/png", &over)]),
+            "image 1 is larger than 4 MiB"
+        );
+    }
+
+    #[test]
+    fn caps_a_message_at_eight_mebibytes_across_its_images() {
+        let mut three_mib = PNG.to_vec();
+        three_mib.resize(3 * MIB, 0);
+        let three = [
+            image("image/png", &three_mib),
+            image("image/png", &three_mib),
+            image("image/png", &three_mib),
+        ];
+        assert_eq!(
+            refusal(&three),
+            "images: together they are larger than 8 MiB"
+        );
+        let mut four_mib = PNG.to_vec();
+        four_mib.resize(MAX_IMAGE_BYTES, 0);
+        let two = [image("image/png", &four_mib), image("image/png", &four_mib)];
+        assert_eq!(validate_images(&two).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn webp_needs_both_riff_and_webp_markers() {
+        assert_eq!(
+            validate_images(&[image("image/webp", WEBP)]).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            refusal(&[image("image/webp", b"RIFF\x0c\x00\x00\x00WAVE")]),
+            "image 1 does not match its declared type"
+        );
+    }
+
+    #[test]
+    fn refusal_messages_lead_with_their_code() {
+        let unsupported =
+            images_unsupported_message("codex", "Codex takes no images on any route.");
+        assert!(unsupported.starts_with("images_unsupported: codex cannot take images"));
+        assert!(unsupported.ends_with("Remove the images or choose another agent."));
+        assert!(images_not_queueable_message()
+            .starts_with("images_not_queueable: images can only be sent to an idle conversation"));
+    }
+}

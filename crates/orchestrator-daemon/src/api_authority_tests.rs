@@ -56,6 +56,7 @@ fn begin_turn_at(api: &DaemonApi, id: &str, opened: Opened, level: PermissionLev
             "test-runtime",
             "1.0.0",
             trigger,
+            Vec::new(),
         )
         .unwrap();
     if matches!(opened, Opened::Relay) {
@@ -850,6 +851,7 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
                 "test-runtime",
                 "1.0.0",
                 TurnTrigger::Wake,
+                Vec::new(),
             )
             .unwrap();
         api.store
@@ -894,6 +896,7 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
             "test-runtime",
             "1.0.0",
             TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store
@@ -931,6 +934,7 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
             "test-runtime",
             "1.0.0",
             TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store

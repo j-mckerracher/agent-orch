@@ -18,14 +18,14 @@ use uuid::Uuid;
 
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, ApprovalDecision, InteractiveAgentHandle, Result, StderrText,
+    AgentLaunchRequest, ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, StderrText,
     SteerDisposition, SteerOutcome, TurnControlSupport, TurnOutcome,
 };
 use crate::omp::locate::{locate_omp, version_meets_minimum};
 use crate::omp::transport::{
-    extension_ui_cancel_response, extension_ui_confirm_response, negotiate_v2_command,
-    parse_extension_ui_request, parse_host_tool_call, parse_ready, parse_response,
-    ChunkReassembler, ExtensionUiRequest, HostToolCall, OmpRpcResponse, ReadyFrame,
+    encode_base64, extension_ui_cancel_response, extension_ui_confirm_response,
+    negotiate_v2_command, parse_extension_ui_request, parse_host_tool_call, parse_ready,
+    parse_response, ChunkReassembler, ExtensionUiRequest, HostToolCall, OmpRpcResponse, ReadyFrame,
 };
 use crate::omp::usage::{omp_message_end_usage, omp_session_stats_usage};
 use crate::omp::{OmpMode, REQUIRED_PROTOCOL_VERSION};
@@ -846,7 +846,7 @@ impl AgentHandle for OmpHandle {
 
 #[async_trait]
 impl InteractiveAgentHandle for OmpHandle {
-    async fn send_turn(&mut self, prompt: &str) -> Result<()> {
+    async fn send_turn(&mut self, prompt: &str, images: &[ImageInput]) -> Result<()> {
         if self.exited {
             return Err(AgentError::Protocol(
                 "session has already exited".to_owned(),
@@ -856,11 +856,7 @@ impl InteractiveAgentHandle for OmpHandle {
             return Err(AgentError::Protocol("a turn is already running".to_owned()));
         }
         let id = self.alloc_id("turn");
-        let cmd = json!({
-            "id": id,
-            "type": "prompt",
-            "message": prompt,
-        });
+        let cmd = prompt_frame(&id, prompt, images);
         self.stdin.write_line(&cmd.to_string()).await?;
         self.turn_open = true;
         Ok(())
@@ -913,6 +909,23 @@ impl InteractiveAgentHandle for OmpHandle {
     }
 }
 
+/// The RPC `prompt` frame for one turn. `images` appear only when there are some, so a text-only
+/// frame is the same bytes it was before images existed.
+pub fn prompt_frame(id: &str, message: &str, images: &[ImageInput]) -> Value {
+    let mut frame = json!({"id": id, "type": "prompt", "message": message});
+    if !images.is_empty() {
+        let images = images.iter().map(|image| {
+            json!({
+                "type": "image",
+                "data": encode_base64(&image.data),
+                "mimeType": image.mime_type,
+            })
+        });
+        frame["images"] = Value::Array(images.collect());
+    }
+    frame
+}
+
 fn ensure_omp_mode(args: &mut Vec<String>, mode: OmpMode) -> Result<()> {
     let expected = match mode {
         OmpMode::Rpc => "rpc",
@@ -951,4 +964,34 @@ fn ensure_omp_mode(args: &mut Vec<String>, mode: OmpMode) -> Result<()> {
         args.insert(0, "--mode".to_owned());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_frame_without_images_is_the_text_only_frame() {
+        assert_eq!(
+            prompt_frame("turn-1", "hi", &[]).to_string(),
+            r#"{"id":"turn-1","message":"hi","type":"prompt"}"#
+        );
+    }
+
+    #[test]
+    fn prompt_frame_with_images_carries_base64_entries() {
+        let images = [ImageInput {
+            mime_type: "image/png".to_owned(),
+            data: b"foo".to_vec(),
+        }];
+        assert_eq!(
+            prompt_frame("turn-1", "look", &images),
+            json!({
+                "id": "turn-1",
+                "type": "prompt",
+                "message": "look",
+                "images": [{"type": "image", "data": "Zm9v", "mimeType": "image/png"}],
+            })
+        );
+    }
 }

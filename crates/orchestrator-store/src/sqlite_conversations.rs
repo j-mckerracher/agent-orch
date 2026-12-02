@@ -43,6 +43,7 @@ use sqlx::SqlitePool;
 use crate::sqlite_actions::{
     delete_scope_proposals, insert_block_proposals, ActionBlockOutcome, TurnBlock,
 };
+use crate::sqlite_attachments::{insert_attachments, NewAttachment};
 use crate::sqlite_conversation_usage::TurnTrigger;
 use crate::sqlite_history::{
     bump_coordinator, coordinator_generation, coordinator_removed, coordinator_scope_id,
@@ -278,6 +279,11 @@ pub enum ConversationError {
     InvalidInput(&'static str),
     /// The conversation already holds [`MAX_QUEUED_CONVERSATION_MESSAGES`] queued messages.
     QueueFull,
+    /// The agent and route cannot carry the message's images. Nothing was written.
+    ImagesUnsupported {
+        agent: String,
+        detail: String,
+    },
 }
 
 impl fmt::Display for ConversationError {
@@ -299,6 +305,9 @@ impl fmt::Display for ConversationError {
             Self::ThinkingFull => formatter.write_str("thinking exceeds its size bound"),
             Self::InvalidInput(field) => write!(formatter, "invalid {field}"),
             Self::QueueFull => formatter.write_str("conversation queue is full"),
+            Self::ImagesUnsupported { agent, detail } => {
+                write!(formatter, "{agent} cannot carry images: {detail}")
+            }
         }
     }
 }
@@ -350,12 +359,16 @@ impl SqliteStore {
             runtime_name,
             runtime_version,
             TurnTrigger::User,
+            Vec::new(),
         )
     }
 
     /// Like [`Self::begin_conversation_turn`], and records what opened the turn. A wake
     /// turn (DPES-1105 phase 3) stores its opening text, written by the daemon, as the
     /// opening entry and is marked by [`TurnTrigger::Wake`].
+    /// Its images are written in the same transaction as the message. The text may be empty when
+    /// there are images.
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_conversation_turn_as(
         &self,
         target: &ConversationTarget,
@@ -364,12 +377,16 @@ impl SqliteStore {
         runtime_name: &str,
         runtime_version: &str,
         trigger: TurnTrigger,
+        attachments: Vec<NewAttachment>,
     ) -> Result<BegunTurn, ConversationError> {
         target.validate()?;
         if turn_id.is_empty() || runtime_name.is_empty() || runtime_version.is_empty() {
             return Err(ConversationError::InvalidInput("turn or runtime identity"));
         }
-        if text.trim().is_empty() || text.len() > MAX_CONVERSATION_MESSAGE_BYTES {
+        // A message needs text or images, and its text may be empty when it has images.
+        if (text.trim().is_empty() && attachments.is_empty())
+            || text.len() > MAX_CONVERSATION_MESSAGE_BYTES
+        {
             return Err(ConversationError::InvalidInput("message"));
         }
         let conversation_id = target.id();
@@ -444,6 +461,14 @@ impl SqliteStore {
                 "user",
                 &text,
                 None,
+            )
+            .await?;
+            insert_attachments(
+                &mut transaction,
+                &conversation_id,
+                &turn_id,
+                &user_entry.id,
+                &attachments,
             )
             .await?;
             let turn = load_turn(&mut transaction, &turn_id)
@@ -1322,6 +1347,11 @@ impl SqliteStore {
             // clear must not reset a cap or the token budget.
             delete_scope_wake_records(&mut transaction, &conversation_id).await?;
             tombstone_conversation_sends(&mut transaction, &conversation_id).await?;
+            // An entry's images go first: each one references its entry.
+            sqlx::query("DELETE FROM conversation_attachments WHERE conversation_id = ?")
+                .bind(&conversation_id)
+                .execute(&mut *transaction)
+                .await?;
             sqlx::query("DELETE FROM conversation_entries WHERE conversation_id = ?")
                 .bind(&conversation_id)
                 .execute(&mut *transaction)

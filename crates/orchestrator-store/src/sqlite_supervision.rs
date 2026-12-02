@@ -890,6 +890,7 @@ mod tests {
                 "runtime",
                 "1.0.0",
                 crate::TurnTrigger::User,
+                Vec::new(),
             )
             .unwrap();
         store

@@ -1,5 +1,9 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use orchestrator_agents::ImageInput;
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::retention::DAY_MS;
 use orchestrator_store::{ConversationTarget, Store, TurnOutcome, TurnTrigger};
 
@@ -29,6 +33,10 @@ struct TestRuntime {
     seen: Mutex<Vec<String>>,
     /// History pairs and workstream context each turn was started with.
     requests: Mutex<Vec<Seen>>,
+    /// The reason every turn with images is refused, when set: an agent that cannot take images.
+    refuse_images: Option<&'static str>,
+    /// The images each turn was started with, in turn order.
+    received: Mutex<Vec<Vec<ImageInput>>>,
 }
 
 impl TestRuntime {
@@ -37,6 +45,15 @@ impl TestRuntime {
     }
 
     fn versioned(version: &str, mode: Mode) -> Arc<Self> {
+        Self::with_refusal(version, mode, None)
+    }
+
+    /// A runtime whose agent cannot take images, for `reason`. Its turns reply with text.
+    fn refusing_images(reason: &'static str) -> Arc<Self> {
+        Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), Some(reason))
+    }
+
+    fn with_refusal(version: &str, mode: Mode, refuse_images: Option<&'static str>) -> Arc<Self> {
         Arc::new(Self {
             identity: RuntimeIdentity {
                 name: "test-runtime".into(),
@@ -48,6 +65,8 @@ impl TestRuntime {
             started: AtomicUsize::new(0),
             seen: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
+            refuse_images,
+            received: Mutex::new(Vec::new()),
         })
     }
 
@@ -69,6 +88,15 @@ impl ConversationRuntime for TestRuntime {
         self.identity.clone()
     }
 
+    fn images_refusal(
+        &self,
+        _choice: Option<&Choice>,
+        _tier: PermissionLevel,
+        _offers_tools: bool,
+    ) -> Option<&'static str> {
+        self.refuse_images
+    }
+
     /// Only the version the tests pin (`1.0.0`) is verified; any other is not.
     fn verified(&self, identity: &RuntimeIdentity) -> bool {
         identity.version == "1.0.0"
@@ -81,6 +109,7 @@ impl ConversationRuntime for TestRuntime {
     ) -> Result<Box<dyn TurnControl>, RuntimeFailure> {
         self.started.fetch_add(1, Ordering::SeqCst);
         self.seen.lock().unwrap().push(request.text.clone());
+        self.received.lock().unwrap().push(request.images.clone());
         self.requests.lock().unwrap().push((
             request
                 .history
@@ -547,6 +576,7 @@ fn a_send_without_a_choice_serializes_as_it_did_before_selection_existed() {
         permission: None,
         mode: None,
         delivery: None,
+        images: None,
     };
     // The idempotency fingerprint hashes this encoding, so an absent choice or level must add no key.
     assert_eq!(
@@ -565,6 +595,7 @@ fn a_chosen_permission_is_part_of_the_encoding_the_idempotency_fingerprint_hashe
         permission: Some(PermissionLevel::Auto),
         mode: None,
         delivery: None,
+        images: None,
     };
     // The same key with another level is a different request, so it conflicts.
     assert_eq!(
@@ -1370,6 +1401,7 @@ fn wake_exchange(api: &DaemonApi, turn: &str, reply: &str) {
             "test-runtime",
             "1.0.0",
             TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store.append_reply_chunk(turn, reply).unwrap();
@@ -1467,4 +1499,184 @@ fn a_conversation_that_lost_old_messages_says_so_on_its_page() {
         json!({"pruned_count": 15, "retention_days": 90}),
         "{page}"
     );
+}
+
+const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+
+/// One PNG in a send's `images` list, as the desktop sends it.
+fn png_images() -> Value {
+    json!([{"mime_type": "image/png", "data": STANDARD.encode(PNG)}])
+}
+
+#[test]
+fn an_image_send_is_stored_delivered_and_served_back() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["a cat".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    let sent = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "what is this", "idempotency_key": "img-1", "images": png_images()}),
+        )
+        .unwrap();
+    let attachments = sent["entry"]["attachments"].as_array().unwrap();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0]["mime_type"], "image/png");
+    assert_eq!(attachments[0]["byte_size"], PNG.len());
+    let id = attachments[0]["id"].as_str().unwrap().to_owned();
+
+    // The agent started with the message's image, once.
+    let received = runtime.received.lock().unwrap().clone();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].len(), 1);
+    assert_eq!(received[0][0].data, PNG);
+
+    // History carries the metadata on the user message only.
+    let page = get(&api, global(), 0);
+    let entries = page["entries"].as_array().unwrap();
+    let user = entries
+        .iter()
+        .find(|entry| entry["kind"] == "user_message")
+        .unwrap();
+    assert_eq!(
+        user["attachments"],
+        json!([{"id": id, "mime_type": "image/png", "byte_size": PNG.len()}])
+    );
+    assert!(entries
+        .iter()
+        .filter(|entry| entry["kind"] != "user_message")
+        .all(|entry| entry.get("attachments").is_none()));
+
+    // The bytes come back one image at a time.
+    let fetched = api
+        .dispatch("conversations.attachment", json!({"attachment_id": id}))
+        .unwrap();
+    assert_eq!(
+        fetched,
+        json!({"id": id, "mime_type": "image/png", "byte_size": PNG.len(), "data": STANDARD.encode(PNG)})
+    );
+
+    // An image with no text is a valid message. A text-only message has no attachments key.
+    let image_only = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "", "idempotency_key": "img-2", "images": png_images()}),
+        )
+        .unwrap();
+    assert_eq!(
+        image_only["entry"]["attachments"].as_array().unwrap().len(),
+        1
+    );
+    let text_only = send(&api, global(), "and this", "txt-1").unwrap();
+    assert!(text_only["entry"].get("attachments").is_none());
+}
+
+#[test]
+fn an_agent_that_cannot_take_images_refuses_them_and_writes_nothing() {
+    let runtime = TestRuntime::refusing_images("Codex takes no images on any route.");
+    let (_directory, api) = pinned(runtime.clone());
+    let refused = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "look", "idempotency_key": "refuse-1", "images": png_images()}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        RpcError::InvalidParamsDetail(
+            "images_unsupported: test-runtime cannot take images for this message. Codex takes no images on any route. Remove the images or choose another agent.".to_owned()
+        )
+    );
+    // Nothing was written, and the agent never started.
+    assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
+    let page = api
+        .store
+        .conversation_page(&ConversationTarget::Global, 0, 10)
+        .unwrap();
+    assert!(page.entries.is_empty());
+    assert!(page.latest_turn.is_none());
+    // The refusal claimed no key, so the same key sends the message without images.
+    let sent = send(&api, global(), "look", "refuse-1").unwrap();
+    assert_eq!(sent["turn"]["state"], "completed");
+}
+
+#[test]
+fn images_sent_with_queue_or_steer_are_refused_before_anything_is_written() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, api) = pinned(runtime);
+    // The first turn is held running, so queue and steer would apply.
+    send(&api, global(), "first", "run-1").unwrap();
+    for delivery in ["queue", "steer"] {
+        let refused = api
+            .dispatch(
+                "conversations.send",
+                json!({"target": global(), "text": "second", "idempotency_key": format!("{delivery}-1"), "delivery": delivery, "images": png_images()}),
+            )
+            .unwrap_err();
+        let RpcError::InvalidParamsDetail(message) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(
+            message.starts_with(
+                "images_not_queueable: images can only be sent to an idle conversation"
+            ),
+            "{message}"
+        );
+    }
+    assert_eq!(kinds(&get(&api, global(), 0)), ["user_message"]);
+    assert!(api
+        .store
+        .list_queued_conversation_messages(&ConversationTarget::Global)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn invalid_images_are_refused_as_invalid_params_and_nothing_runs() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    let empty_list = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "x", "idempotency_key": "bad-1", "images": []}),
+        )
+        .unwrap_err();
+    let RpcError::InvalidParamsDetail(message) = &empty_list else {
+        panic!("{empty_list:?}");
+    };
+    assert!(
+        message.starts_with("images: send 1 to 3 images"),
+        "{message}"
+    );
+    let wrong_type = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "x", "idempotency_key": "bad-2", "images": [{"mime_type": "image/bmp", "data": STANDARD.encode(PNG)}]}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        wrong_type,
+        RpcError::InvalidParamsDetail("image 1 is not png, jpeg, gif or webp".to_owned())
+    );
+    // Text is still required when no images travel with it.
+    let empty_text = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "  ", "idempotency_key": "bad-3"}),
+        )
+        .unwrap_err();
+    assert_eq!(empty_text, RpcError::InvalidParams);
+    assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_unknown_attachment_is_not_found() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime);
+    let error = api
+        .dispatch(
+            "conversations.attachment",
+            json!({"attachment_id": "conversation-attachment-missing"}),
+        )
+        .unwrap_err();
+    assert_eq!(error, RpcError::NotFound);
 }

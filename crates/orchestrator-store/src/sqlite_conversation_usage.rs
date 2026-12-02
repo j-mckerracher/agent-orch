@@ -305,7 +305,15 @@ mod tests {
         let (_directory, store) = open();
         let target = ConversationTarget::Global;
         store
-            .begin_conversation_turn_as(&target, "turn-1", "hi", "codex", "1", TurnTrigger::Wake)
+            .begin_conversation_turn_as(
+                &target,
+                "turn-1",
+                "hi",
+                "codex",
+                "1",
+                TurnTrigger::Wake,
+                Vec::new(),
+            )
             .unwrap();
         store
             .finish_conversation_turn("turn-1", &TurnOutcome::Completed)

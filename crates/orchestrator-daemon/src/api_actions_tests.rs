@@ -585,6 +585,7 @@ fn every_level_gets_the_block_format_only_when_the_session_negotiated_it() {
                 mcp: None,
                 charter: None,
                 rules: None,
+                images: Vec::new(),
                 working_dir: None,
                 wake_routed: false,
             };

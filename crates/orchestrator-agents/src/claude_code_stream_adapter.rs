@@ -2,7 +2,8 @@
 //!
 //! One long-lived `claude` process reads user turns as stream-json on stdin and
 //! reports tool approvals and plans as `can_use_tool` control requests on stdout.
-//! The one-shot `ClaudeCodeAdapter` is unchanged. `spawn_interactive_with_args` launches
+//! `user_message_frame` builds the user frame for every turn, with or without images.
+//! `spawn_interactive_with_args` launches
 //! `AgentLaunchRequest::args` verbatim (empty means the fixed argv), and `spawn_interactive`
 //! always uses the fixed argv. Only Deny answers approvals; Approve is
 //! refused until its allow frame is verified on the raw wire.
@@ -23,10 +24,11 @@ use uuid::Uuid;
 use crate::claude_code_adapter::StreamParser;
 use crate::contract::{
     AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome,
+    AgentLaunchRequest, ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, SteerOutcome,
     TurnControlSupport,
 };
 use crate::locate_program;
+use crate::omp::transport::encode_base64;
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::input_summary;
 use crate::usage::UsageReport;
@@ -279,6 +281,37 @@ impl ClaudeCodeStreamHandle {
     }
 }
 
+/// The stream-json user frame for one turn. Without images `content` is the prompt string. With
+/// images it is a block array: the text block, left out when the prompt is empty because the API
+/// rejects an empty text block, then one base64 image block per image.
+pub fn user_message_frame(prompt: &str, images: &[ImageInput]) -> Value {
+    let content = if images.is_empty() {
+        Value::String(prompt.to_owned())
+    } else {
+        let mut blocks = Vec::new();
+        if !prompt.is_empty() {
+            blocks.push(json!({"type": "text", "text": prompt}));
+        }
+        blocks.extend(images.iter().map(|image| {
+            json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.mime_type,
+                    "data": encode_base64(&image.data),
+                },
+            })
+        }));
+        Value::Array(blocks)
+    };
+    json!({
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": null,
+        "session_id": "",
+    })
+}
+
 /// JSON string literal with escaping. `Value` display cannot fail.
 fn json_str(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
@@ -361,19 +394,14 @@ impl AgentHandle for ClaudeCodeStreamHandle {
 
 #[async_trait]
 impl InteractiveAgentHandle for ClaudeCodeStreamHandle {
-    async fn send_turn(&mut self, prompt: &str) -> Result<()> {
+    async fn send_turn(&mut self, prompt: &str, images: &[ImageInput]) -> Result<()> {
         if self.exited || self.supervisor.try_exited().unwrap_or(true) {
             return Err(AgentError::Protocol("session ended".to_owned()));
         }
         if self.turn_open {
             return Err(AgentError::Protocol("turn still running".to_owned()));
         }
-        let frame = json!({
-            "type": "user",
-            "message": {"role": "user", "content": prompt},
-            "parent_tool_use_id": null,
-            "session_id": "",
-        });
+        let frame = user_message_frame(prompt, images);
         self.stdin.write_line(&frame.to_string()).await?;
         self.turn_open = true;
         Ok(())
@@ -429,13 +457,65 @@ impl InteractiveAgentHandle for ClaudeCodeStreamHandle {
         if !self.turn_open {
             return Err(AgentError::Protocol("no turn is running".to_owned()));
         }
-        let frame = json!({
-            "type": "user",
-            "message": {"role": "user", "content": prompt},
-            "parent_tool_use_id": null,
-            "session_id": "",
-        });
+        let frame = user_message_frame(prompt, &[]);
         self.stdin.write_line(&frame.to_string()).await?;
         Ok(SteerOutcome::Native)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_frame_without_images_is_the_text_only_frame() {
+        assert_eq!(
+            user_message_frame("hi", &[]).to_string(),
+            json!({
+                "type": "user",
+                "message": {"role": "user", "content": "hi"},
+                "parent_tool_use_id": null,
+                "session_id": "",
+            })
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn user_frame_with_images_sends_text_then_base64_image_blocks() {
+        let images = [ImageInput {
+            mime_type: "image/png".to_owned(),
+            data: b"foo".to_vec(),
+        }];
+        assert_eq!(
+            user_message_frame("look", &images),
+            json!({
+                "type": "user",
+                "message": {"role": "user", "content": [
+                    {"type": "text", "text": "look"},
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "Zm9v"},
+                    },
+                ]},
+                "parent_tool_use_id": null,
+                "session_id": "",
+            })
+        );
+    }
+
+    #[test]
+    fn user_frame_with_images_and_no_text_omits_the_empty_text_block() {
+        let images = [ImageInput {
+            mime_type: "image/png".to_owned(),
+            data: b"foo".to_vec(),
+        }];
+        assert_eq!(
+            user_message_frame("", &images)["message"]["content"],
+            json!([{
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "Zm9v"},
+            }])
+        );
     }
 }

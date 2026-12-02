@@ -447,6 +447,7 @@ fn a_task_origin_keeps_the_users_request_after_the_transcript_is_cleared() {
             "runtime",
             "1.0.0",
             TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
     store

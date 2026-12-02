@@ -5,8 +5,8 @@
 use orchestrator_agents::modes::{self, ModeRequest};
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
-    CopilotAcpAdapter, CopilotAcpHandle, CopilotAdapter, InteractiveAgentHandle, SteerOutcome,
-    TurnControlSupport, TurnOutcome,
+    CopilotAcpAdapter, CopilotAcpHandle, CopilotAdapter, ImageInput, InteractiveAgentHandle,
+    SteerOutcome, TurnControlSupport, TurnOutcome,
 };
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
@@ -269,7 +269,7 @@ async fn turn_outcome_for(prompt_result: &str) -> AgentEvent {
     started(&mut handle).await;
     handle.set_plan_mode().await.expect("plan mode");
     handle
-        .send_turn("Add a docstring to calc.py")
+        .send_turn("Add a docstring to calc.py", &[])
         .await
         .expect("send_turn");
     let event = expect_event(&mut handle).await;
@@ -356,7 +356,7 @@ async fn prompt_error_response_finishes_turn_as_failure() {
     ]);
     let mut handle = spawn(&dir, None).await.expect("spawn");
     started(&mut handle).await;
-    handle.send_turn("hi").await.expect("send_turn");
+    handle.send_turn("hi", &[]).await.expect("send_turn");
     assert_eq!(
         expect_event(&mut handle).await,
         AgentEvent::TurnFinished {
@@ -398,7 +398,7 @@ async fn permission_request_without_an_integer_id_fails_the_exit_after_a_complet
     ]);
     let mut handle = spawn(&dir, None).await.expect("spawn");
     started(&mut handle).await;
-    handle.send_turn("edit").await.expect("send_turn");
+    handle.send_turn("edit", &[]).await.expect("send_turn");
     assert!(matches!(
         expect_event(&mut handle).await,
         AgentEvent::ProtocolError { .. }
@@ -432,7 +432,7 @@ async fn interrupt_sends_cancel_notification_and_steer_is_unsupported() {
         Err(AgentError::Protocol(_))
     ));
 
-    handle.send_turn("start").await.expect("send_turn");
+    handle.send_turn("start", &[]).await.expect("send_turn");
     assert_eq!(
         handle.steer_turn("redirect").await.expect("steer"),
         SteerOutcome::Unsupported
@@ -556,7 +556,7 @@ async fn level_argv_runs_two_prompts_on_one_process() {
         let mut handle = spawn_with_args(&dir, argv.clone()).await.expect("spawn");
         started(&mut handle).await;
 
-        handle.send_turn("first").await.expect("first prompt");
+        handle.send_turn("first", &[]).await.expect("first prompt");
         assert_eq!(
             expect_event(&mut handle).await,
             AgentEvent::MessageDelta {
@@ -569,7 +569,10 @@ async fn level_argv_runs_two_prompts_on_one_process() {
                 outcome: TurnOutcome::Success
             }
         );
-        handle.send_turn("second").await.expect("second prompt");
+        handle
+            .send_turn("second", &[])
+            .await
+            .expect("second prompt");
         assert_eq!(
             expect_event(&mut handle).await,
             AgentEvent::MessageDelta {
@@ -606,7 +609,7 @@ async fn each_prompt_reports_its_own_usage() {
     let mut handle = spawn(&dir, None).await.expect("spawn");
     started(&mut handle).await;
 
-    handle.send_turn("first").await.expect("first prompt");
+    handle.send_turn("first", &[]).await.expect("first prompt");
     expect_event(&mut handle).await;
     expect_event(&mut handle).await;
     let first = handle.take_usage();
@@ -617,7 +620,10 @@ async fn each_prompt_reports_its_own_usage() {
     assert_eq!(first[0].cache_read_tokens, Some(80));
     assert_eq!(first[0].cache_write_tokens, Some(5));
 
-    handle.send_turn("second").await.expect("second prompt");
+    handle
+        .send_turn("second", &[])
+        .await
+        .expect("second prompt");
     expect_event(&mut handle).await;
     expect_event(&mut handle).await;
     let second = handle.take_usage();
@@ -643,7 +649,7 @@ async fn unexpected_permission_request_is_denied_and_the_session_continues() {
     let mut handle = spawn(&dir, None).await.expect("spawn");
     started(&mut handle).await;
 
-    handle.send_turn("first").await.expect("first prompt");
+    handle.send_turn("first", &[]).await.expect("first prompt");
     let AgentEvent::ApprovalRequested { approval_id, .. } = expect_event(&mut handle).await else {
         panic!("expected an approval request");
     };
@@ -663,7 +669,10 @@ async fn unexpected_permission_request_is_denied_and_the_session_continues() {
         }
     );
 
-    handle.send_turn("second").await.expect("second prompt");
+    handle
+        .send_turn("second", &[])
+        .await
+        .expect("second prompt");
     assert_eq!(
         expect_event(&mut handle).await,
         AgentEvent::MessageDelta {
@@ -690,5 +699,27 @@ async fn unexpected_permission_request_is_denied_and_the_session_continues() {
             "id": 0,
             "result": {"outcome": {"outcome": "selected", "optionId": "reject_once"}},
         })
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_with_images_sends_the_image_block_after_the_text() {
+    let dir = workdir(&[INITIALIZE, SESSION_NEW, SET_CONFIG_ACK]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+    let image = ImageInput {
+        mime_type: "image/png".to_owned(),
+        data: b"foo".to_vec(),
+    };
+    handle.send_turn("look", &[image]).await.expect("send_turn");
+    let frames = finish(handle, &dir).await;
+    let prompt = frames.last().expect("prompt frame");
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(
+        prompt["params"]["prompt"],
+        json!([
+            {"type": "text", "text": "look"},
+            {"type": "image", "mimeType": "image/png", "data": "Zm9v"},
+        ])
     );
 }

@@ -1052,6 +1052,7 @@ mod tests {
                 runtime,
                 "1",
                 TurnTrigger::Wake,
+                Vec::new(),
             )
             .unwrap();
         store.finish_conversation_turn(id, &outcome).unwrap();
@@ -1128,6 +1129,7 @@ mod tests {
                 "codex",
                 "1",
                 TurnTrigger::User,
+                Vec::new(),
             )
             .unwrap();
         store

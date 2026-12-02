@@ -175,17 +175,17 @@ pub async fn session_without_a_turn_is_failed_on_exit<P: Provider>(provider: &P)
 pub async fn send_turn_is_refused_after_the_session_exits<P: Provider>(provider: &P) {
     let mut session = open_started(provider, &[]).await;
     session.handle.wait().await.expect("wait");
-    assert_protocol_refusal(session.handle.send_turn("too late").await);
+    assert_protocol_refusal(session.handle.send_turn("too late", &[]).await);
 }
 
 pub async fn send_turn_is_refused_while_a_turn_runs<P: Provider>(provider: &P) {
     let mut session = open_started(provider, &[]).await;
     session
         .handle
-        .send_turn("first turn")
+        .send_turn("first turn", &[])
         .await
         .expect("first turn");
-    assert_protocol_refusal(session.handle.send_turn("second turn").await);
+    assert_protocol_refusal(session.handle.send_turn("second turn", &[]).await);
     let (_, stdin) = session.finish().await;
     assert_eq!(
         stdin
@@ -200,7 +200,11 @@ pub async fn send_turn_is_refused_while_a_turn_runs<P: Provider>(provider: &P) {
 pub async fn successful_turn_completes_the_session<P: Provider>(provider: &P) {
     let turns = [vec![provider.text("hello"), provider.turn_succeeded(0)]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("say hello").await.expect("send");
+    session
+        .handle
+        .send_turn("say hello", &[])
+        .await
+        .expect("send");
     assert_eq!(session.next_event().await, text_event("hello"));
     assert_eq!(
         session.next_event().await,
@@ -213,7 +217,11 @@ pub async fn successful_turn_completes_the_session<P: Provider>(provider: &P) {
 pub async fn failed_turn_fails_the_session<P: Provider>(provider: &P) {
     let turns = [vec![provider.turn_failed(0)]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("do the task").await.expect("send");
+    session
+        .handle
+        .send_turn("do the task", &[])
+        .await
+        .expect("send");
     assert_eq!(
         session.next_event().await,
         turn_finished(TurnOutcome::Failure)
@@ -228,7 +236,11 @@ pub async fn finished_turn_frees_the_session_for_the_next_turn<P: Provider>(prov
         vec![provider.text("two"), provider.turn_succeeded(1)],
     ];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("first").await.expect("first turn");
+    session
+        .handle
+        .send_turn("first", &[])
+        .await
+        .expect("first turn");
     assert_eq!(session.next_event().await, text_event("one"));
     assert_eq!(
         session.next_event().await,
@@ -236,7 +248,7 @@ pub async fn finished_turn_frees_the_session_for_the_next_turn<P: Provider>(prov
     );
     session
         .handle
-        .send_turn("second")
+        .send_turn("second", &[])
         .await
         .expect("second turn after the first finished");
     assert_eq!(session.next_event().await, text_event("two"));
@@ -265,7 +277,7 @@ pub async fn approval_answers_each_id_at_most_once<P: Provider>(provider: &P) {
     let mut session = open_started(provider, &turns).await;
     session
         .handle
-        .send_turn("make a change")
+        .send_turn("make a change", &[])
         .await
         .expect("send");
     let approval_id = match session.next_event().await {
@@ -293,7 +305,7 @@ pub async fn plan_proposal_is_answerable_once<P: Planning>(provider: &P) {
     let mut session = open_started(provider, &turns).await;
     session
         .handle
-        .send_turn("plan the change")
+        .send_turn("plan the change", &[])
         .await
         .expect("send");
     let approval_id = match session.next_event().await {
@@ -320,7 +332,7 @@ pub async fn plan_proposal_is_answerable_once<P: Planning>(provider: &P) {
 pub async fn empty_plan_is_a_protocol_error<P: Planning>(provider: &P) {
     let turns = [vec![provider.plan("")]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("plan").await.expect("send");
+    session.handle.send_turn("plan", &[]).await.expect("send");
     assert!(matches!(
         session.next_event().await,
         AgentEvent::ProtocolError { .. }
@@ -339,7 +351,7 @@ pub async fn cancel_ends_the_session_as_cancelled_and_is_idempotent<P: Provider>
 pub async fn cancel_after_a_natural_exit_keeps_the_completed_outcome<P: Provider>(provider: &P) {
     let turns = [vec![provider.text("hi"), provider.turn_succeeded(0)]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     assert_eq!(session.next_event().await, text_event("hi"));
     assert_eq!(
         session.next_event().await,
@@ -364,7 +376,7 @@ pub async fn malformed_frame_is_a_protocol_error_and_parsing_continues<P: Provid
         provider.turn_succeeded(0),
     ]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     assert!(matches!(
         session.next_event().await,
         AgentEvent::ProtocolError { .. }
@@ -386,7 +398,7 @@ pub async fn protocol_violation_fails_the_exit_even_after_a_completed_turn<P: Pr
         provider.turn_succeeded(0),
     ]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     assert!(matches!(
         session.next_event().await,
         AgentEvent::ProtocolError { .. }
@@ -407,7 +419,7 @@ pub async fn oversized_frame_is_a_protocol_error_and_parsing_continues<P: Provid
         provider.turn_succeeded(0),
     ]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     assert!(matches!(
         session.next_event().await,
         AgentEvent::ProtocolError { .. }
@@ -424,7 +436,7 @@ pub async fn large_frame_below_the_line_limit_is_delivered_intact<P: Provider>(p
     let large = "b".repeat(2 * 1024 * 1024);
     let turns = [vec![provider.text(&large), provider.turn_succeeded(0)]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     let delivered = session.next_event().await;
     assert!(
         matches!(&delivered, AgentEvent::MessageDelta { text } if *text == large),
@@ -444,7 +456,7 @@ pub async fn unknown_notification_is_skipped_without_ending_the_session<P: Provi
         provider.turn_succeeded(0),
     ]];
     let mut session = open_started(provider, &turns).await;
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     assert_eq!(session.next_event().await, text_event("after"));
     assert_eq!(
         session.next_event().await,
@@ -458,7 +470,7 @@ pub async fn text_deltas_round_trip_exactly<P: Provider>(provider: &P) {
     let mut turn: Vec<String> = texts.iter().map(|text| provider.text(text)).collect();
     turn.push(provider.turn_succeeded(0));
     let mut session = open_started(provider, &[turn]).await;
-    session.handle.send_turn("echo").await.expect("send");
+    session.handle.send_turn("echo", &[]).await.expect("send");
     for text in &texts {
         assert_eq!(session.next_event().await, text_event(text));
     }
@@ -477,7 +489,7 @@ pub async fn junk_lines_are_each_a_protocol_error_and_the_session_continues<P: P
     turn.push(provider.text("ok"));
     turn.push(provider.turn_succeeded(0));
     let mut session = open_started(provider, &[turn]).await;
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     for _ in &junk {
         assert!(matches!(
             session.next_event().await,
@@ -510,7 +522,7 @@ pub async fn nonzero_exit_fails_the_session_after_a_completed_turn<P: Provider>(
     let turns = [vec![provider.text("done"), provider.turn_succeeded(0)]];
     let mut session = open_started(provider, &turns).await;
     std::fs::write(session.dir.path().join("exit_code"), "3").expect("exit code file");
-    session.handle.send_turn("go").await.expect("send");
+    session.handle.send_turn("go", &[]).await.expect("send");
     assert_eq!(session.next_event().await, text_event("done"));
     assert_eq!(
         session.next_event().await,

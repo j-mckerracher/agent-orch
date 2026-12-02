@@ -19,9 +19,10 @@ use uuid::Uuid;
 
 use crate::contract::{
     AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest,
-    ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
+    ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
     TurnOutcome,
 };
+use crate::omp::transport::encode_base64;
 use crate::usage::{copilot_prompt_usage, UsageReport};
 use orchestrator_runtime::process_tree::RunMarker;
 
@@ -436,7 +437,7 @@ impl AgentHandle for CopilotAcpHandle {
 
 #[async_trait]
 impl InteractiveAgentHandle for CopilotAcpHandle {
-    async fn send_turn(&mut self, prompt: &str) -> Result<()> {
+    async fn send_turn(&mut self, prompt: &str, images: &[ImageInput]) -> Result<()> {
         // try_exited catches a child that died before its exit event was read.
         if self.exited || self.supervisor.try_exited().unwrap_or(false) {
             return Err(AgentError::Protocol(
@@ -453,7 +454,7 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
             "method": "session/prompt",
             "params": {
                 "sessionId": self.session_id,
-                "prompt": [{"type": "text", "text": prompt}],
+                "prompt": prompt_blocks(prompt, images),
             },
         });
         self.send(frame).await?;
@@ -572,4 +573,57 @@ fn first_text(content: &Value) -> String {
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
+}
+
+/// The `session/prompt` content blocks: the text block, then one base64 image block per image.
+/// Without images this is the text block alone, as before. With images, an empty text block is
+/// left out.
+pub fn prompt_blocks(text: &str, images: &[ImageInput]) -> Value {
+    let mut blocks = Vec::new();
+    if images.is_empty() || !text.is_empty() {
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    blocks.extend(images.iter().map(|image| {
+        json!({"type": "image", "mimeType": image.mime_type, "data": encode_base64(&image.data)})
+    }));
+    Value::Array(blocks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> ImageInput {
+        ImageInput {
+            mime_type: "image/png".to_owned(),
+            data: b"foo".to_vec(),
+        }
+    }
+
+    #[test]
+    fn prompt_blocks_without_images_is_the_text_block_alone() {
+        assert_eq!(
+            prompt_blocks("hi", &[]),
+            json!([{"type": "text", "text": "hi"}])
+        );
+    }
+
+    #[test]
+    fn prompt_blocks_with_images_puts_each_image_after_the_text() {
+        assert_eq!(
+            prompt_blocks("look", &[image()]),
+            json!([
+                {"type": "text", "text": "look"},
+                {"type": "image", "mimeType": "image/png", "data": "Zm9v"},
+            ])
+        );
+    }
+
+    #[test]
+    fn prompt_blocks_with_images_and_no_text_omits_the_empty_text_block() {
+        assert_eq!(
+            prompt_blocks("", &[image()]),
+            json!([{"type": "image", "mimeType": "image/png", "data": "Zm9v"}])
+        );
+    }
 }
