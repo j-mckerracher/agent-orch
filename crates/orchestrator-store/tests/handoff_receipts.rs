@@ -987,3 +987,92 @@ fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
 }
+
+#[test]
+fn a_new_receipt_carries_a_uuid_v7_that_a_repeat_claim_returns_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    let first = claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    let id = first
+        .correlation_id
+        .clone()
+        .expect("a new receipt carries a correlation id");
+    assert_eq!(
+        uuid::Uuid::parse_str(&id).unwrap().get_version_num(),
+        7,
+        "{id}"
+    );
+    let again = store
+        .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+        .unwrap();
+    assert_eq!(again, HandoffClaim::Existing(first));
+}
+
+#[test]
+fn each_delivery_has_its_own_correlation_id_and_settling_keeps_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    pr_pending_receipt(&store, "cloud-1");
+    start_cloud_task(&store, "cloud-2", RUN);
+    let before = store
+        .handoff_receipt("cloud-1", RUN, 1)
+        .unwrap()
+        .unwrap()
+        .correlation_id;
+    let other = claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-2", RUN, 1))
+            .unwrap(),
+    );
+    let opened = store
+        .settle_handoff_pr_opened("cloud-1", RUN, 1, &pull_request(7))
+        .unwrap();
+    assert!(before.is_some());
+    assert_eq!(opened.correlation_id, before);
+    assert_ne!(other.correlation_id, before);
+}
+
+#[test]
+fn the_database_refuses_a_correlation_id_that_is_not_a_uuid_v7_or_that_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    start_cloud_task(&store, "cloud-1", RUN);
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+
+    let changed = raw_exec(
+        &path,
+        "UPDATE handoff_receipts SET correlation_id = '0195c0de-0000-7000-8000-000000000000' \
+         WHERE task_id = 'cloud-1'",
+    )
+    .unwrap_err();
+    assert!(
+        changed.contains("never changes its correlation id"),
+        "{changed}"
+    );
+
+    start_cloud_task(&store, "cloud-2", RUN);
+    let version_four = raw_exec(
+        &path,
+        &format!(
+            "INSERT INTO handoff_receipts \
+             (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, correlation_id) \
+             VALUES ('cloud-2', '{RUN}', 1, '{BASE}', '{CANDIDATE}', '{BRANCH}', 'pending', \
+             '0195c0de-0000-4000-8000-000000000000')"
+        ),
+    )
+    .unwrap_err();
+    assert!(
+        version_four.contains("CHECK constraint failed"),
+        "{version_four}"
+    );
+}

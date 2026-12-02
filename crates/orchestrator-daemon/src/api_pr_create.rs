@@ -35,7 +35,8 @@ use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use orchestrator_core::approval::{
-    Actor, ApprovalAction, ApprovalActionKind, ApprovalState, ApproverAllowlist, ParameterDigest,
+    Actor, ApprovalAction, ApprovalActionKind, ApprovalEvent, ApprovalState, ApproverAllowlist,
+    ParameterDigest,
 };
 use orchestrator_core::authorization::{self, Action, ActionKind, Authorization};
 use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget};
@@ -55,6 +56,7 @@ use orchestrator_git::pr_evidence::{
 };
 use orchestrator_git::verification::{CommandStatus, VerificationStatus};
 use orchestrator_git::Repository;
+use orchestrator_store::audit_identity::resolve_local_identity;
 use orchestrator_store::siem_export;
 use orchestrator_store::{
     HandoffBinding, HandoffClaim, HandoffPullRequest, HandoffReceipt, HandoffState, SqliteStore,
@@ -824,7 +826,15 @@ impl DaemonApi {
         }
 
         let jira = jira_key(task).map_err(&fail)?;
-        let evidence = evidence(&self.store, task, candidate, remote, jira).map_err(&fail)?;
+        let evidence = evidence(
+            &self.store,
+            &self.config.data_dir,
+            task,
+            candidate,
+            remote,
+            jira,
+        )
+        .map_err(&fail)?;
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task, jira);
 
@@ -1226,6 +1236,7 @@ fn grant_refusal(error: &orchestrator_core::approval::ApprovalError) -> Refusal 
 /// The change type is `Feat` for every cloud candidate; the author corrects it in the body if needed.
 fn evidence(
     store: &SqliteStore,
+    private_dir: &Path,
     task: &TaskRecord,
     candidate: &Candidate,
     repo: &RepoRef,
@@ -1235,6 +1246,7 @@ fn evidence(
         jira: JiraKey::parse(jira).map_err(|_| "no_jira_key")?,
         task_id: task.contract.id.clone(),
         approval_id: candidate.approval_id.clone(),
+        requester: requester(store, private_dir, &candidate.approval_id)?,
         run: RunId::parse(&candidate.run_id).map_err(|_| "bad_run_id")?,
         attempt: NonZeroU32::new(candidate.attempt_number).ok_or("bad_attempt")?,
         base: CommitSha::parse(&candidate.base).map_err(|_| "bad_base")?,
@@ -1246,6 +1258,28 @@ fn evidence(
         verification: Some(verification_record(store, task, &candidate.commit)?),
         ci_run_ids: Vec::new(),
     })
+}
+
+/// The requester the approval names, as the pull request body shows it. The approval's
+/// `requested_by` actor has no GitHub login, so the body shows the pseudonym of that account: the
+/// `hmac-sha256:` id the audit envelope records for it in this home. A reviewer can join the two,
+/// and the account name stays inside `audit_identity`.
+fn requester(
+    store: &SqliteStore,
+    private_dir: &Path,
+    approval_id: &str,
+) -> Result<String, Refusal> {
+    let by = store
+        .approval_events(approval_id)
+        .map_err(|_| "internal")?
+        .into_iter()
+        .find_map(|event| match event {
+            ApprovalEvent::Requested { by } => Some(by),
+            _ => None,
+        })
+        .ok_or("internal")?;
+    let identity = resolve_local_identity(private_dir, by.id()).map_err(|_| "internal")?;
+    Ok(identity.user_id)
 }
 
 /// The verifier's record of the candidate commit, from the newest run that checked it. The run must

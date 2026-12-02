@@ -19,6 +19,7 @@ use orchestrator_core::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
 use orchestrator_git::github::{GitHub, GitHubError, NewPullRequest, RepoRef};
 use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub, Method};
 use orchestrator_private_fs::create_private_file;
+use orchestrator_store::audit_identity::resolve_local_identity;
 use orchestrator_store::siem_export::{self, Exporter, CONFIG_FILE};
 use orchestrator_store::{
     HandoffBinding, HandoffReceipt, HandoffState, ProjectDefaultsRow, SettingsPatch, SqliteStore,
@@ -410,6 +411,46 @@ fn the_pull_request_body_names_the_task_and_the_approval() {
     assert!(body.contains(&format!("Task: `{TASK}`")), "{body}");
     assert!(body.contains(&format!("Approval: `{approval}`")), "{body}");
     assert!(body.contains(JIRA), "{body}");
+}
+
+#[test]
+fn the_pull_request_body_names_the_requester_as_its_accounts_pseudonym() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    // The pseudonym the audit envelope records for this account in this home. A reviewer can
+    // join the two with it.
+    let pseudonym = resolve_local_identity(pr._data.path(), pr.actor.id())
+        .unwrap()
+        .user_id;
+    let body = &pr.created()[0].body;
+    assert!(
+        body.contains(&format!("Requester: `{pseudonym}`")),
+        "{body}"
+    );
+    assert!(
+        !body.contains(pr.actor.id()),
+        "the account name is in the body: {body}"
+    );
+    assert!(!body.contains('@'), "{body}");
+}
+
+#[test]
+fn the_delivery_persists_a_uuid_v7_correlation_id_on_its_receipt() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let receipt = pr.store().handoff_receipt(TASK, RUN, 1).unwrap().unwrap();
+    let id = receipt
+        .correlation_id
+        .expect("a delivery carries a correlation id");
+    assert_eq!(
+        uuid::Uuid::parse_str(&id).unwrap().get_version_num(),
+        7,
+        "{id}"
+    );
 }
 
 #[test]
