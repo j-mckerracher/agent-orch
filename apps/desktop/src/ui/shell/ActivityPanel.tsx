@@ -28,7 +28,8 @@
  * content and scrolls inside itself past 90% of the column height (`ActivityPanel.css`). The sections are direct
  * children of `.activity-sections`: Execution queue, Attention (a link to Review, not a disclosure), Agent slots,
  * then System Usage (`ResourceStrip`, expanded). Execution queue, Agent slots and every queue row start collapsed.
- * This component renders no landmark.
+ * Agent slots flashes like Attention while queued tasks cannot start (a closed load gate or paused work), and its
+ * body opens with the reason. This component renders no landmark.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
@@ -37,6 +38,7 @@ import { asDaemonError, type DaemonError } from "../../daemon/errors";
 import { notOk, observation } from "../../sources/surfaces/result";
 import type {
   ActivitySnapshot,
+  LoadHold,
   Measured,
   Provenance,
   QueueEntry,
@@ -98,6 +100,28 @@ const WAITING_LABEL: Record<WaitingReason, { text: string; tone: Tone }> = {
   paused: { text: "Dispatch paused", tone: "warn" },
   unknown: { text: "Waiting (reason not reported)", tone: "neutral" },
 };
+
+/** What stops every queued task from starting. A full slot count or a per-task wait is not one. */
+type DispatchBlock = { kind: "load"; hold: LoadHold } | { kind: "paused" };
+
+const METER_LABEL: Record<LoadHold["meter"], string> = { cpu: "CPU", memory: "memory", disk: "disk" };
+
+function blockText(block: DispatchBlock): string {
+  if (block.kind === "paused") return "Work is paused. Resume dispatch below to let agents start.";
+  const { meter, meanPercent, limitPercent, reopenPercent } = block.hold;
+  const name = METER_LABEL[meter];
+  // The daemon rounds the mean down, so a mean shown at the reopen level is still just over it.
+  const now = meanPercent > reopenPercent ? `${meanPercent}%` : `just over ${reopenPercent}%`;
+  const fix =
+    meter === "disk"
+      ? "Free disk space on this machine, or raise the disk limit in Queue settings."
+      : `Wait for ${name} use to drop, or raise its limit in Queue settings.`;
+  return (
+    `The machine load gate is closed. Average ${name} use is ${now} over the last minute. ` +
+    `Once closed, the gate opens only when ${name} use averages ${reopenPercent}% or lower, ` +
+    `${limitPercent - reopenPercent} points under its ${limitPercent}% limit. ${fix}`
+  );
+}
 
 function Placeholder({ id }: { id: "D11" | "D12" }) {
   return (
@@ -566,6 +590,13 @@ export function ActivityPanel() {
       ? null
       : unavailableText(snapshot.slots);
   const budget = formatBudget(usage);
+  const loadHold =
+    !settingsReadFailed && settingsResult.status === "ok" && settingsResult.data.gate.state === "closed" ? settingsResult.data.gate.hold : null;
+  const blocks: DispatchBlock[] = [
+    ...(workPauseState === "paused" ? [{ kind: "paused" } as const] : []),
+    ...(loadHold ? [{ kind: "load", hold: loadHold } as const] : []),
+  ];
+  const agentsBlocked = blocks.length > 0 && queued.length > 0;
 
   const attentionLabel =
     attentionCount === null
@@ -674,11 +705,23 @@ export function ActivityPanel() {
 
           <Disclosure
             summary="Agent slots"
-            count={snapshot?.slots.status === "ok" ? `${snapshot.slots.value.used} / ${snapshot.slots.value.limit}` : "not available"}
-            className="activity-group"
+            count={`${snapshot?.slots.status === "ok" ? `${snapshot.slots.value.used} / ${snapshot.slots.value.limit}` : "not available"}${agentsBlocked ? " · blocked" : ""}`}
+            className={agentsBlocked ? "activity-group activity-group-attention-waiting" : "activity-group"}
             data-testid="activity-slots"
           >
             {fixture && <Placeholder id="D11" />}
+            {blocks.length > 0 && (
+              <div className="activity-blocked" role="status" data-testid="activity-blocked">
+                <p>
+                  <strong>
+                    {queued.length > 0 ? `${queued.length} queued ${queued.length === 1 ? "task" : "tasks"} cannot start.` : "New tasks cannot start."}
+                  </strong>
+                </p>
+                {blocks.map((block) => (
+                  <p key={block.kind}>{blockText(block)}</p>
+                ))}
+              </div>
+            )}
             {snapshot?.slots.status === "ok" ? (
               <p data-testid="activity-slots-value">
                 {snapshot.slots.value.used} of {snapshot.slots.value.limit} slots in use ·{" "}
