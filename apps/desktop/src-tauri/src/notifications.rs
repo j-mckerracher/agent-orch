@@ -1487,19 +1487,19 @@ fn delivery_allowed(known: bool, enabled: bool, permission: Permission) -> bool 
     known && notification_allowed(enabled, permission)
 }
 
-fn send_due_reminder(inner: &Inner) {
-    let now = unix_now();
-    let (enabled, interval, permission, known, due) = {
-        let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-        let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let interval = durable.settings.reminder_interval_minutes;
-        let due = reminders_due(
-            &durable.markers,
-            &runtime.pending_ids,
-            runtime.held_ids.as_ref(),
-            now,
-            interval,
-        )
+/// The announced decisions whose reminder is due now. Reminders wait while an enable notice is owed: that notice
+/// counts the same decisions and restarts their interval, so a reminder first would repeat them.
+fn due_reminders(
+    durable: &DurableState,
+    pending: &BTreeSet<String>,
+    held: Option<&BTreeSet<String>>,
+    now: u64,
+) -> Vec<String> {
+    if durable.enable_notice_owed {
+        return Vec::new();
+    }
+    let interval = durable.settings.reminder_interval_minutes;
+    reminders_due(&durable.markers, pending, held, now, interval)
         .into_iter()
         // Announced first (see `notify_new`), so an enable notice is never doubled by a reminder.
         .filter(|id| {
@@ -1508,7 +1508,16 @@ fn send_due_reminder(inner: &Inner) {
                 .get(id)
                 .is_some_and(|marker| marker.new_notification_attempted)
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn send_due_reminder(inner: &Inner) {
+    let now = unix_now();
+    let (enabled, interval, permission, known, due) = {
+        let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let interval = durable.settings.reminder_interval_minutes;
+        let due = due_reminders(&durable, &runtime.pending_ids, runtime.held_ids.as_ref(), now);
         (
             durable.settings.enabled,
             interval,
@@ -2299,5 +2308,34 @@ mod tests {
         update_settings(&path, &mut state, disable).unwrap();
         assert!(!state.enable_notice_owed);
         assert!(notice_decisions(&state, &pending, true, Permission::Granted).is_empty());
+    }
+
+    #[test]
+    fn reminders_wait_for_an_owed_enable_notice() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        // One decision was announced earlier and is overdue; another arrived while notifications were off.
+        durable.markers.insert(
+            "announced".into(),
+            Marker {
+                new_notification_attempted: true,
+                ..marker()
+            },
+        );
+        durable.markers.insert("unseen".into(), marker());
+        let pending = BTreeSet::from(["announced".to_owned(), "unseen".to_owned()]);
+        let held = BTreeSet::new();
+        let overdue = 1_000 + FOUR_HOURS;
+        durable.enable_notice_owed = true;
+        assert!(due_reminders(&durable, &pending, Some(&held), overdue).is_empty());
+
+        // The enable notice counts both decisions and restarts their intervals, so nothing is due right after it.
+        let counted = notice_decisions(&durable, &pending, true, Permission::Granted);
+        mark_announced(&mut durable, &counted, overdue);
+        assert!(due_reminders(&durable, &pending, Some(&held), overdue).is_empty());
+        assert_eq!(
+            due_reminders(&durable, &pending, Some(&held), overdue + FOUR_HOURS),
+            ["announced".to_owned(), "unseen".to_owned()]
+        );
     }
 }
