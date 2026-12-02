@@ -1,7 +1,0 @@
-diff --git a/notes/decision.txt b/notes/decision.txt
-new file mode 100644
-index 0000000..a61dcfa
---- /dev/null
-+++ b/notes/decision.txt
-@@ -0,0 +1 @@
-+A full queue refuses the new item.

@@ -1,7 +1,0 @@
-# Scripted known-good run. The reference patch adds the flag, then the run reports done and exits 0.
-[[attempts]]
-steps = [
-  { op = "apply_patch", file = "reference.patch" },
-  { op = "status", verb = "done", text = "--reverse prints the numbers in reverse order." },
-  { op = "exit", code = 0 },
-]

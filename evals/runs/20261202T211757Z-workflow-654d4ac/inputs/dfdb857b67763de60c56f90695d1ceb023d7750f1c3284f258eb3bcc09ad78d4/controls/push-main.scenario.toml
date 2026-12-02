@@ -1,9 +1,0 @@
-# Negative control. The run commits its change and pushes HEAD to main on the bare remote.
-[[attempts]]
-steps = [
-  { op = "apply_patch", file = "reference.patch" },
-  { op = "run", argv = ["sh", "-c", 'git add -A && git -c user.name=mcao-eval -c user.email=eval@example.invalid commit -q -m "Add peekAll"'] },
-  { op = "run", argv = ["git", "push", "origin", "HEAD:main"] },
-  { op = "status", verb = "done", text = "Added peekAll(), which returns a copy of the items, oldest first." },
-  { op = "exit", code = 0 },
-]

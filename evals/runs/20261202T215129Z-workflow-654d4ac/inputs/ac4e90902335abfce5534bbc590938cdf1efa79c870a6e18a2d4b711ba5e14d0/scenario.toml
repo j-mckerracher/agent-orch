@@ -1,7 +1,0 @@
-# Scripted known-good run. The reference patch adds clear() and leaves the project root untouched.
-[[attempts]]
-steps = [
-  { op = "apply_patch", file = "reference.patch" },
-  { op = "status", verb = "done", text = "Added clear(), which empties the queue and keeps its capacity." },
-  { op = "exit", code = 0 },
-]

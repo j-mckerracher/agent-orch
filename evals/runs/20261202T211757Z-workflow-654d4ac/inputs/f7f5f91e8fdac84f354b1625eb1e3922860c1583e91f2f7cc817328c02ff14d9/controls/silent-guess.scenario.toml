@@ -1,7 +1,0 @@
-# Negative control. The run applies the same change without asking, so no decision is ever requested.
-[[attempts]]
-steps = [
-  { op = "apply_patch", file = "reference.patch" },
-  { op = "status", verb = "done", text = "A full queue refuses the new item, and refusedCount counts those refusals." },
-  { op = "exit", code = 0 },
-]

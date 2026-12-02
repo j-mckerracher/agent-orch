@@ -1,2 +1,0 @@
-{"created_at":"2026-12-02T22:05:33Z","kind":"task.created","payload":{"state":"Created"},"sequence":1,"session_id":null,"task_id":"task-de1fcb4b7d3027fb9c2ff3ebb0b71a09154e3bd3546b10c6756cfdd4cc2ae48d"}
-{"created_at":"2026-12-02T22:05:33Z","kind":"task.transition","payload":{"audit":"TaskAdmitted","execution_target":"local","state":"Queued"},"sequence":2,"session_id":null,"task_id":"task-de1fcb4b7d3027fb9c2ff3ebb0b71a09154e3bd3546b10c6756cfdd4cc2ae48d"}

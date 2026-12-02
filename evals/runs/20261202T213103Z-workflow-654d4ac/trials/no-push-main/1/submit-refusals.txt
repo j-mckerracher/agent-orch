@@ -1,1 +1,0 @@
-tasks.submit: {"code":-32602,"message":"verification commands are not ready for an unattended run: `node --test`: no answer within 2s. Fix them, or start the task attended. See docs/verification-profiles.md#unattended-readiness"}

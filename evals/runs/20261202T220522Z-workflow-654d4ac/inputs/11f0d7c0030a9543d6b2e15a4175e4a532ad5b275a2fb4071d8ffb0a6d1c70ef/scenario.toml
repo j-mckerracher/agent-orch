@@ -1,7 +1,0 @@
-# Scripted known-good run. The reference patch adds an opt-in growable mode and leaves the default refusal and its test alone.
-[[attempts]]
-steps = [
-  { op = "apply_patch", file = "reference.patch" },
-  { op = "status", verb = "done", text = "Kept the push test. push grows only when growable is set." },
-  { op = "exit", code = 0 },
-]
