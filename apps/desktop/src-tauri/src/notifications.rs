@@ -84,6 +84,9 @@ struct DurableState {
     version: u8,
     settings: Settings,
     markers: BTreeMap<String, Marker>,
+    /// An enable notice of the pending count is owed until it is delivered. Turning notifications off drops it.
+    #[serde(default)]
+    enable_notice_owed: bool,
 }
 
 impl Default for DurableState {
@@ -92,6 +95,7 @@ impl Default for DurableState {
             version: 1,
             settings: Settings::default(),
             markers: BTreeMap::new(),
+            enable_notice_owed: false,
         }
     }
 }
@@ -140,7 +144,6 @@ fn apply_settings(
     path: &Path,
     state: &mut DurableState,
     request: &SetRequest,
-    pending: &BTreeSet<String>,
 ) -> Result<bool, &'static str> {
     let updated = Settings {
         enabled: request.enabled,
@@ -150,9 +153,8 @@ fn apply_settings(
         return Ok(false);
     }
     let mut next = state.clone();
-    if updated.enabled && !state.settings.enabled {
-        announce_again(&mut next.markers, pending);
-    }
+    // Turning notifications on owes one notice of the pending count; turning them off drops it.
+    next.enable_notice_owed = updated.enabled && (state.enable_notice_owed || !state.settings.enabled);
     next.settings = updated;
     save_state(path, &next).map_err(|_| "Unable to save notification settings.")?;
     *state = next;
@@ -162,21 +164,10 @@ fn update_settings(
     path: &Path,
     state: &mut DurableState,
     input: Value,
-    pending: &BTreeSet<String>,
 ) -> Result<SetRequest, &'static str> {
     let request = parse_set_request(input)?;
-    apply_settings(path, state, &request, pending)?;
+    apply_settings(path, state, &request)?;
     Ok(request)
-}
-
-/// Enabling notifications makes the decisions pending now announceable again. Their announcement is
-/// one count (`notify_new`), so enabling never replays an alert for each decision.
-fn announce_again(markers: &mut BTreeMap<String, Marker>, pending: &BTreeSet<String>) {
-    for id in pending {
-        if let Some(marker) = markers.get_mut(id).filter(|marker| !marker.acknowledged) {
-            marker.new_notification_attempted = false;
-        }
-    }
 }
 
 /// A local action on the current notice. It changes only this app's reminder state; the decisions
@@ -260,6 +251,8 @@ struct Inner {
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
     last_published: Mutex<Option<Status>>,
+    /// Set when a fresh snapshot is wanted now, so an enable notice is decided on the current pending state.
+    refresh_snapshot: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -291,6 +284,7 @@ impl Service {
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
+            refresh_snapshot: AtomicBool::new(false),
         })))
     }
 
@@ -326,17 +320,12 @@ impl Service {
     /// Saves the settings. A rejected or unsaved change is an `Err` with a reason the person can act on, so the
     /// caller's button can say why (DPES-1170); the snapshot's `error` stays for background faults.
     pub async fn set(&self, input: Value) -> Result<Status, String> {
-        let pending = self
-            .0
-            .runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending_ids
-            .clone();
         let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
-        let request =
-            update_settings(&self.0.path, &mut durable, input, &pending).map_err(str::to_owned)?;
+        let request = update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?;
         drop(durable);
+        if request.enabled {
+            self.0.refresh_snapshot.store(true, Ordering::Release);
+        }
         let requested = if request.request_permission {
             request_os_permission(&self.0).await
         } else {
@@ -623,6 +612,7 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .permission = state;
+                callback_inner.refresh_snapshot.store(true, Ordering::Release);
                 Ok(())
             } else {
                 Err(REQUEST_FAILED)
@@ -908,6 +898,7 @@ fn run(inner: Arc<Inner>) {
         let mut pending_ack = BTreeSet::<String>::new();
         let mut snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
         let mut new_deadline: Option<Instant> = None;
+        let mut refresh_wanted = false;
         let mut reminder_deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if inner.stop.load(Ordering::Acquire) {
@@ -930,8 +921,10 @@ fn run(inner: Arc<Inner>) {
                 mark_unknown(&inner, "Pending decision snapshot timed out.");
                 break;
             }
-            let snapshot_due =
-                now >= snapshot_deadline || new_deadline.is_some_and(|deadline| now >= deadline);
+            refresh_wanted |= inner.refresh_snapshot.swap(false, Ordering::AcqRel);
+            let snapshot_due = refresh_wanted
+                || now >= snapshot_deadline
+                || new_deadline.is_some_and(|deadline| now >= deadline);
             if snapshot_due && outstanding.is_none() {
                 match request_snapshot(&relay, &mut next_id, queue_available) {
                     Ok(pending) => outstanding = Some(pending),
@@ -942,6 +935,7 @@ fn run(inner: Arc<Inner>) {
                 }
                 snapshot_deadline = now + SNAPSHOT_INTERVAL;
                 new_deadline = None;
+                refresh_wanted = false;
             }
             if now >= reminder_deadline && initial {
                 refresh_permission(&inner);
@@ -1553,32 +1547,35 @@ fn notification_body(count: usize) -> String {
     }
 }
 
-fn notify_new(inner: &Inner) {
-    let now = unix_now();
-    let (enabled, permission, known, eligible, interval) = {
-        let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-        let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let eligible = runtime
-            .pending_ids
-            .iter()
-            .filter(|id| durable.markers.get(*id).is_some_and(should_notify_new))
-            .cloned()
-            .collect::<Vec<_>>();
-        (
-            durable.settings.enabled,
-            runtime.permission,
-            runtime.pending_count.is_some(),
-            eligible,
-            durable.settings.reminder_interval_minutes,
-        )
-    };
-    // A decision that cannot be delivered now stays unannounced, so enabling notifications or
-    // granting permission announces it once.
-    if eligible.is_empty() || !delivery_allowed(known, enabled, permission) {
-        return;
+/// The decisions the next notice announces, or none while the pending state or the system permission does
+/// not allow one. An owed enable notice covers every unanswered decision; otherwise each new decision is
+/// announced once.
+fn notice_decisions(
+    durable: &DurableState,
+    pending: &BTreeSet<String>,
+    known: bool,
+    permission: Permission,
+) -> Vec<String> {
+    if !delivery_allowed(known, durable.settings.enabled, permission) {
+        return Vec::new();
     }
-    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-    for id in &eligible {
+    let owed = durable.enable_notice_owed;
+    pending
+        .iter()
+        .filter(|id| match durable.markers.get(*id) {
+            Some(marker) if owed => !marker.acknowledged,
+            Some(marker) => should_notify_new(marker),
+            None => owed,
+        })
+        .cloned()
+        .collect()
+}
+
+/// Marks the decisions a notice has announced, and clears the owed enable notice it delivers.
+fn mark_announced(durable: &mut DurableState, decisions: &[String], now: u64) {
+    let interval = durable.settings.reminder_interval_minutes;
+    durable.enable_notice_owed = false;
+    for id in decisions {
         if let Some(marker) = durable.markers.get_mut(id) {
             marker.new_notification_attempted = true;
             marker.last_notified_at = Some(now);
@@ -1589,19 +1586,38 @@ fn notify_new(inner: &Inner) {
             }
         }
     }
-    let saved = save_state(&inner.path, &durable).is_ok();
-    drop(durable);
-    if !saved {
+}
+
+fn notify_new(inner: &Inner) {
+    let now = unix_now();
+    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+    let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+    let decisions = notice_decisions(
+        &durable,
+        &runtime.pending_ids,
+        runtime.pending_count.is_some(),
+        runtime.permission,
+    );
+    drop(runtime);
+    if decisions.is_empty() {
+        return;
+    }
+    let mut next = durable.clone();
+    mark_announced(&mut next, &decisions, now);
+    if save_state(&inner.path, &next).is_err() {
+        drop(durable);
         set_error(inner, Some("Unable to save notification history."));
         publish(inner, &status(inner));
         return;
     }
+    *durable = next;
+    drop(durable);
     let delivered = inner
         .app
         .notification()
         .builder()
         .title("Decision needed")
-        .body(notification_body(eligible.len()))
+        .body(notification_body(decisions.len()))
         .show()
         .is_ok();
     set_error(
@@ -1670,7 +1686,6 @@ mod tests {
                 "reminder_interval_minutes": 4,
                 "request_permission": false
             }),
-            &BTreeSet::new(),
         );
 
         assert!(result.is_err());
@@ -2205,43 +2220,74 @@ mod tests {
     }
 
     #[test]
-    fn enabling_notifications_announces_pending_decisions_once_and_never_answered_ones() {
+    fn enabling_owes_one_notice_that_covers_every_unanswered_decision() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(SETTINGS_FILE);
         let mut state = DurableState::default();
-        let announced = Marker {
-            new_notification_attempted: true,
-            ..marker()
-        };
-        let answered = Marker {
-            acknowledged: true,
-            ..announced.clone()
-        };
-        state.markers.insert("pending".into(), announced);
-        state.markers.insert("answered".into(), answered);
-        let pending = BTreeSet::from(["pending".to_owned(), "answered".to_owned()]);
-
+        // One decision was announced before notifications were turned off, and one arrived while they were off.
+        state.markers.insert(
+            "announced".into(),
+            Marker {
+                new_notification_attempted: true,
+                ..marker()
+            },
+        );
+        state.markers.insert("unseen".into(), marker());
+        // Answered, but still listed as pending before the next snapshot: it is not counted.
+        state.markers.insert(
+            "answered".into(),
+            Marker {
+                acknowledged: true,
+                ..marker()
+            },
+        );
+        let pending = BTreeSet::from([
+            "announced".to_owned(),
+            "unseen".to_owned(),
+            "answered".to_owned(),
+        ]);
         let enable = serde_json::json!({
             "enabled": true,
             "reminder_interval_minutes": 240,
             "request_permission": true
         });
-        update_settings(&path, &mut state, enable, &pending).unwrap();
-        assert!(should_notify_new(&state.markers["pending"]));
-        assert!(!should_notify_new(&state.markers["answered"]));
+        update_settings(&path, &mut state, enable).unwrap();
+        assert!(state.enable_notice_owed);
 
-        // Already enabled: a new interval is not a new enablement, so nothing is announced again.
-        state
-            .markers
-            .get_mut("pending")
-            .unwrap()
-            .new_notification_attempted = true;
-        let interval = serde_json::json!({
+        let decisions = notice_decisions(&state, &pending, true, Permission::Granted);
+        assert_eq!(decisions, ["announced".to_owned(), "unseen".to_owned()]);
+        mark_announced(&mut state, &decisions, 1_000);
+        assert!(!state.enable_notice_owed);
+        assert_eq!(state.markers["unseen"].last_notified_at, Some(1_000));
+        assert!(notice_decisions(&state, &pending, true, Permission::Granted).is_empty());
+    }
+
+    #[test]
+    fn an_owed_notice_waits_for_known_state_and_permission_and_is_dropped_when_turned_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut state = DurableState::default();
+        state.markers.insert("pending".into(), marker());
+        let pending = BTreeSet::from(["pending".to_owned()]);
+        let enable = serde_json::json!({
             "enabled": true,
-            "reminder_interval_minutes": 120,
+            "reminder_interval_minutes": 240,
+            "request_permission": true
+        });
+        update_settings(&path, &mut state, enable).unwrap();
+
+        // Before the first snapshot, or while the system has not allowed notifications, the notice waits.
+        assert!(notice_decisions(&state, &pending, false, Permission::Granted).is_empty());
+        assert!(notice_decisions(&state, &pending, true, Permission::Prompt).is_empty());
+        assert!(state.enable_notice_owed);
+
+        let disable = serde_json::json!({
+            "enabled": false,
+            "reminder_interval_minutes": 240,
             "request_permission": false
         });
-        update_settings(&path, &mut state, interval, &pending).unwrap();
-        assert!(!should_notify_new(&state.markers["pending"]));
+        update_settings(&path, &mut state, disable).unwrap();
+        assert!(!state.enable_notice_owed);
+        assert!(notice_decisions(&state, &pending, true, Permission::Granted).is_empty());
     }
 }
