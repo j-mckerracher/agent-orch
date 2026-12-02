@@ -20,8 +20,8 @@ use crate::protocol::{
     self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, MAX_RESPONSE_BODY, VERSION,
 };
 use crate::transport::{connect_fail_fast as connect_local, IpcStream, TransportError};
-use crate::Capability;
-use serde_json::Value;
+use crate::{Capability, RpcError};
+use serde_json::{json, Value};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -309,15 +309,21 @@ fn run(
         loop {
             while !closing {
                 match queue.try_recv() {
-                    Ok(Command::Send(message)) => {
-                        let Ok(frame) = protocol::encode_request(&message) else {
-                            break 'serve CloseReason::Io;
-                        };
-                        if outgoing.is_empty() {
-                            progress = Instant::now();
+                    Ok(Command::Send(message)) => match protocol::encode_request(&message) {
+                        Ok(frame) => {
+                            if outgoing.is_empty() {
+                                progress = Instant::now();
+                            }
+                            outgoing.push(frame);
                         }
-                        outgoing.push(frame);
-                    }
+                        // Nothing was written, so only this request's caller fails and the
+                        // connection keeps serving every other call.
+                        Err(_) => {
+                            if let Some(reply) = oversized_request_reply(&message) {
+                                on_event(RelayEvent::Message(reply));
+                            }
+                        }
+                    },
                     Ok(Command::Close) | Err(TryRecvError::Disconnected) => closing = true,
                     Err(TryRecvError::Empty) => break,
                 }
@@ -374,6 +380,20 @@ fn run(
     // `Closed` is refused, not queued behind a worker that has stopped reading.
     drop(queue);
     on_event(RelayEvent::Closed(reason));
+}
+
+/// The error reply for a request the relay refused to send. A notification has no id, so no
+/// caller waits on it and it gets no reply.
+fn oversized_request_reply(message: &Value) -> Option<Value> {
+    let id = message.get("id")?;
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": RpcError::InvalidParams.code(),
+            "message": "request exceeds size limit",
+        },
+    }))
 }
 
 enum Poll {
