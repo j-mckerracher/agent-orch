@@ -121,6 +121,15 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+/// A turn-on or turn-off's place in the order its page made them: the session of the page load it came from, and its
+/// count within that session. A session starts over with each page load.
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(deny_unknown_fields)]
+struct ToggleOrder {
+    session: u64,
+    sequence: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetRequest {
@@ -128,8 +137,8 @@ struct SetRequest {
     enabled: Option<bool>,
     reminder_interval_minutes: Option<u16>,
     request_permission: bool,
-    /// Orders a turn-on or turn-off as the person made it. An older one that arrives late is refused.
-    sequence: Option<u64>,
+    /// Places a turn-on or turn-off in its page's order. Interval saves carry none.
+    order: Option<ToggleOrder>,
 }
 fn parse_set_request(input: Value) -> Result<SetRequest, &'static str> {
     if input.get("enabled").is_none() || input.get("reminder_interval_minutes").is_none() {
@@ -164,10 +173,19 @@ fn apply_settings(
     *state = next;
     Ok(true)
 }
-/// Accepts a turn-on or turn-off unless a newer one has been accepted. Clicks are ordered by the page, and an older one
-/// that arrives late must not undo the newer one. Returns whether it was accepted.
-fn accept_toggle(last: &AtomicU64, sequence: u64) -> bool {
-    sequence >= last.fetch_max(sequence, Ordering::AcqRel)
+/// Accepts a turn-on or turn-off unless a newer one from the same page session has been accepted. Each page session
+/// numbers its clicks in the order it made them, so an older click that arrives late is refused. A new session starts
+/// over, and no clock is read.
+fn accept_toggle(last: &mut ToggleOrder, order: ToggleOrder) -> bool {
+    if order.session != last.session {
+        *last = order;
+        return true;
+    }
+    if order.sequence < last.sequence {
+        return false;
+    }
+    last.sequence = order.sequence;
+    true
 }
 
 /// A local action on the current notice. It changes only this app's reminder state; the decisions
@@ -293,8 +311,8 @@ struct Inner {
     /// Bumped on each enable transition, under the state lock. A send clears the obligation it was made for
     /// only while no newer enable has been made.
     enable_epoch: AtomicU64,
-    /// The newest turn-on or turn-off accepted so far. An older one that arrives late is refused.
-    toggle_sequence: AtomicU64,
+    /// The newest turn-on or turn-off accepted, by page session and count. Read and written under the prompt lock.
+    toggle_order: Mutex<ToggleOrder>,
     /// The OS prompt request that is waiting for an answer, if any. It is locked across each settings save, so a
     /// Disable always finds the waiter an Enable installed, and an Enable never opens a prompt after a Disable saved.
     prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
@@ -333,7 +351,7 @@ impl Service {
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
             enable_epoch: AtomicU64::new(0),
-            toggle_sequence: AtomicU64::new(0),
+            toggle_order: Mutex::new(ToggleOrder::default()),
             prompt_waiter: Mutex::new(None),
         })))
     }
@@ -399,8 +417,13 @@ impl Service {
             .prompt_waiter
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(sequence) = request.sequence {
-            if !accept_toggle(&self.0.toggle_sequence, sequence) {
+        if let Some(order) = request.order {
+            let mut last = self
+                .0
+                .toggle_order
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !accept_toggle(&mut last, order) {
                 return Ok(None);
             }
         }
@@ -1857,12 +1880,14 @@ mod tests {
 
     #[test]
     fn an_older_toggle_that_arrives_late_is_refused() {
-        let last = AtomicU64::new(0);
-        assert!(accept_toggle(&last, 5));
-        assert!(accept_toggle(&last, 7));
-        assert!(!accept_toggle(&last, 6));
-        assert!(accept_toggle(&last, 7));
-        assert!(accept_toggle(&last, 9));
+        let mut last = ToggleOrder::default();
+        let order = |session, sequence| ToggleOrder { session, sequence };
+        assert!(accept_toggle(&mut last, order(7, 1)));
+        assert!(accept_toggle(&mut last, order(7, 2)));
+        assert!(!accept_toggle(&mut last, order(7, 1)));
+        assert!(accept_toggle(&mut last, order(7, 2)));
+        // A reopened window is a new page session, so its clicks start over.
+        assert!(accept_toggle(&mut last, order(9, 1)));
     }
 
     fn marker() -> Marker {

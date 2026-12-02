@@ -114,13 +114,15 @@ function isNativeHost(): boolean {
 }
 
 /**
- * Orders turn-ons and turn-offs in the order the person made them. The host runs commands as they arrive, so an older
- * one could otherwise land after a newer one and undo it.
+ * Orders this page's turn-ons and turn-offs. The session number is unique to each page load and the count restarts with
+ * it, so the host refuses an older count of the same session that arrives late, and a reopened window starts over. No
+ * clock is read, so a clock that moves backward cannot make the host refuse new clicks.
  */
-let lastToggleSequence = 0;
-function nextToggleSequence(): number {
-  lastToggleSequence = Math.max(lastToggleSequence + 1, Date.now());
-  return lastToggleSequence;
+const TOGGLE_SESSION = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER) + 1;
+let toggleCount = 0;
+function nextToggleOrder(): { session: number; sequence: number } {
+  toggleCount += 1;
+  return { session: TOGGLE_SESSION, sequence: toggleCount };
 }
 
 export function createDecisionNotificationsClient(): DecisionNotificationsClient {
@@ -138,7 +140,7 @@ export function createDecisionNotificationsClient(): DecisionNotificationsClient
       if (!isNativeHost()) return PREVIEW_SNAPSHOT;
       try {
         // A turn-on or turn-off is ordered when it is sent. An interval save keeps the saved state and needs no order.
-        const ordered = settings.enabled === null ? settings : { ...settings, sequence: nextToggleSequence() };
+        const ordered = settings.enabled === null ? settings : { ...settings, order: nextToggleOrder() };
         return parseSnapshot(await invoke<unknown>("decision_notifications_set", { settings: ordered }));
       } catch (error) {
         throw new Error(reasonOf(error, "Notification settings could not be saved."));
