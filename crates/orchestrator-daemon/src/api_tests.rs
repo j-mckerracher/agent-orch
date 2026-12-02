@@ -1051,6 +1051,7 @@ fn update_idle_is_refused_while_a_conversation_turn_runs() {
         Arc::new(conversation_agent::StoreWorkstreams(api.store.clone())),
         false,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
 
     assert!(!api.try_begin_idle_shutdown());

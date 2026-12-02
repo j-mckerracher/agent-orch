@@ -5,7 +5,7 @@ use base64::Engine as _;
 use orchestrator_agents::ImageInput;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::retention::DAY_MS;
-use orchestrator_store::{ConversationTarget, Store, TurnOutcome, TurnTrigger};
+use orchestrator_store::{ConversationTarget, DispatchDefaults, Store, TurnOutcome, TurnTrigger};
 
 use super::super::conversation_runtime::{
     Choice, ConversationRuntime, ConversationService, NoWorkstreams, ReplySink, RuntimeFailure,
@@ -156,6 +156,7 @@ fn api_with(
         workstreams,
         pinned,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     (directory, api)
 }
@@ -1679,4 +1680,54 @@ fn an_unknown_attachment_is_not_found() {
         )
         .unwrap_err();
     assert_eq!(error, RpcError::NotFound);
+}
+
+#[test]
+fn a_workstream_turn_without_a_choice_runs_its_sub_orchestrator_and_hands_over_to_the_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    let defaults: DispatchDefaults = serde_json::from_value(json!({
+        "default_agent": "codex",
+        "providers": {},
+        "sub_orchestrator": {
+            "primary": {"agent": "claude-code", "selection": {"model": "sonnet"}},
+            "backup": {"agent": "codex", "selection": {}}
+        }
+    }))
+    .unwrap();
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(defaults),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+    let chosen = |agent: &str, model: Option<&str>| Choice {
+        agent: agent.to_owned(),
+        model: model.map(str::to_owned),
+        effort: None,
+    };
+    assert_eq!(
+        api.conversations.turn_choice(&workstream, None).unwrap(),
+        Some(chosen("claude-code", Some("sonnet")))
+    );
+    assert_eq!(
+        api.conversations
+            .turn_choice(&ConversationTarget::Global, None)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        api.conversations
+            .turn_choice(&workstream, Some(chosen("codex", Some("gpt-5"))))
+            .unwrap(),
+        Some(chosen("codex", Some("gpt-5")))
+    );
+    api.config
+        .provider_limits
+        .report("claude-code", Instant::now());
+    assert_eq!(
+        api.conversations.turn_choice(&workstream, None).unwrap(),
+        Some(chosen("codex", None))
+    );
 }

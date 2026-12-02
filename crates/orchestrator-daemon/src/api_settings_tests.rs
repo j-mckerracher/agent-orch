@@ -57,6 +57,34 @@ fn dispatch_defaults_reject_invalid_settings_without_partial_writes() {
 }
 
 #[test]
+fn role_choices_refuse_a_non_canonical_agent_and_a_sub_orchestrator_that_is_not_a_chat_agent() {
+    let (_directory, api) = new_api();
+    let before = get(&api);
+    for (index, defaults) in [
+        json!({"default_agent": null, "providers": {}, "scout": {"primary": {"agent": "Claude Code", "selection": {}}, "backup": null}}),
+        json!({"default_agent": null, "providers": {}, "implementation_backup": {"agent": "claude", "selection": {}}}),
+        json!({"default_agent": null, "providers": {}, "sub_orchestrator": {"primary": {"agent": "omp", "selection": {}}, "backup": null}}),
+        json!({"default_agent": null, "providers": {}, "sub_orchestrator": {"primary": null, "backup": {"agent": "pi", "selection": {}}}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            api.dispatch(
+                "settings.set",
+                json!({
+                    "idempotency_key": format!("roles-bad-{index}"),
+                    "load": {"cpu_percent": 70},
+                    "dispatch_defaults": defaults,
+                })
+            ),
+            Err(RpcError::InvalidParams)
+        );
+        assert_eq!(get(&api), before);
+    }
+}
+
+#[test]
 fn settings_get_returns_limits_and_the_gate_with_no_path() {
     let (directory, api) = new_api();
 

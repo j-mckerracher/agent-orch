@@ -272,6 +272,59 @@ fn dispatch_defaults_refuse_invalid_or_unavailable_catalog_choices() {
     assert_eq!(api.dispatch("tasks.list", json!({})).unwrap(), json!([]));
 }
 
+#[test]
+fn a_scout_task_runs_its_primary_and_hands_over_to_its_backup_while_the_primary_is_limited() {
+    let fixture = Fixture::new();
+    let agents = agents(&fixture);
+    let api = api_for(&fixture, &agents);
+    save_dispatch_defaults(
+        &api,
+        "scout-save",
+        json!({
+            "default_agent": "codex",
+            "providers": {},
+            "scout": {
+                "primary": {"agent": "claude-code", "selection": {}},
+                "backup": {"agent": "codex", "selection": {}}
+            }
+        }),
+    )
+    .unwrap();
+    let scout = submit_investigation(&fixture, &api, "scout-primary").unwrap();
+    assert_eq!(scout["contract"]["agent"], "claude-code");
+    api.provider_limits().report("claude-code", Instant::now());
+    let handed_over = submit_investigation(&fixture, &api, "scout-backup").unwrap();
+    assert_eq!(handed_over["contract"]["agent"], "codex");
+    let implementation =
+        submit_with(&fixture, &api, "scout-implementation", "", Value::Null).unwrap();
+    assert_eq!(implementation["contract"]["agent"], "codex");
+}
+
+fn submit_investigation(fixture: &Fixture, api: &DaemonApi, key: &str) -> Result<Value, RpcError> {
+    api.dispatch(
+        "tasks.submit",
+        json!({
+            "idempotency_key": key,
+            "contract": {
+                "execution_target": "local",
+                "project_id": fixture.project_id(),
+                "parent_id": null,
+                "objective": format!("objective of {key}"),
+                "kind": "Investigate",
+                "agent": "",
+                "dependencies": [],
+                "verification": "None",
+                "delivery": "ReportOnly",
+                "autonomy": "WorkspaceWrites",
+                "max_retries": 0,
+                "max_repairs": 0,
+                "profile": "standard",
+                "permission": "auto"
+            }
+        }),
+    )
+}
+
 fn submit_with(
     fixture: &Fixture,
     api: &DaemonApi,

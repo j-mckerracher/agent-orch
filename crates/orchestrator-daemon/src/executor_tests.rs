@@ -112,6 +112,7 @@ impl Fixture {
             export_user_id: None,
             cloud_caps: CloudCaps::default(),
             cloud_uploads: Arc::default(),
+            provider_limits: Arc::default(),
             cloud_run: Err(crate::executor::CloudRunSettingsError::Missing(
                 "AGENT_ORCH_CLOUD_TARGET",
             )),
