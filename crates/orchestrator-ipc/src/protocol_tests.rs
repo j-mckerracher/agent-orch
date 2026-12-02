@@ -25,7 +25,8 @@ fn oversized_length_is_rejected_before_body_read() {
         fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
             assert!(!self.0, "oversized frame must not request body bytes");
             self.0 = true;
-            let header = [0, VERSION as u8, 0, 0x10, 0, 1];
+            let length = (MAX_BODY as u32 + 1).to_be_bytes();
+            let header = [0, VERSION as u8, length[0], length[1], length[2], length[3]];
             output.copy_from_slice(&header);
             Ok(HEADER_LEN)
         }

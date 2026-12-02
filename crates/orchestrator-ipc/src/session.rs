@@ -1,6 +1,8 @@
 use crate::approver::{require_approver, ApproverSecret};
 use crate::auth::{authenticate, AuthError, Secret};
-use crate::protocol::{self, Capability, Handshake, RpcFailure, RpcId, RpcRequest, RpcResponse};
+use crate::protocol::{
+    self, Capability, FrameError, Handshake, RpcFailure, RpcId, RpcRequest, RpcResponse,
+};
 use crate::transport::IpcStream;
 use crate::{CallContext, Health, IpcError, IpcEvent, RpcError, RpcHandler};
 use serde_json::{json, Value};
@@ -739,21 +741,33 @@ fn write_rpc_error(stream: &mut Box<dyn IpcStream>, id: RpcId, error: RpcError) 
 }
 
 fn write_result(stream: &mut Box<dyn IpcStream>, id: RpcId, result: Value) -> Result<(), IpcError> {
-    let written = protocol::write(
-        stream,
-        &RpcResponse {
-            jsonrpc: "2.0".into(),
-            id,
-            result: Some(result),
-            error: None,
-        },
-    );
-    if let Err(error) = &written {
-        // The caller closes the connection on this; say why (error kind only).
-        eprintln!("orchestrator-ipc: response write failed, closing connection: {error}");
+    let response = RpcResponse {
+        jsonrpc: "2.0".into(),
+        id,
+        result: Some(result),
+        error: None,
+    };
+    match protocol::write(stream, &response) {
+        Ok(()) => Ok(()),
+        // Nothing reached the stream, so framing is intact: refuse this request, not the
+        // connection. Closing it took every other read down and the client reconnected in a loop.
+        Err(FrameError::Oversized { declared, maximum }) => {
+            eprintln!("orchestrator-ipc: response of {declared} bytes exceeds maximum {maximum}, answered result_too_large");
+            let error = RpcError::ResultTooLarge;
+            let failure = RpcFailure {
+                code: error.code(),
+                message: error.message().into(),
+                data: error.data(),
+            };
+            write_failure(stream, response.id, failure).map_err(FrameError::from)?;
+            Ok(())
+        }
+        Err(error) => {
+            // The caller closes the connection on this; say why (error kind only).
+            eprintln!("orchestrator-ipc: response write failed, closing connection: {error}");
+            Err(error.into())
+        }
     }
-    written?;
-    Ok(())
 }
 
 fn write_error(
@@ -1089,6 +1103,60 @@ mod tests {
         let mut health = connect(dir.path(), &[Capability::Health]);
         assert!(!server.is_finished());
         assert!(health.shutdown_if_idle().unwrap());
+        server.join().unwrap();
+    }
+
+    struct Oversized;
+
+    impl RpcHandler for Oversized {
+        fn capabilities(&self) -> Vec<Capability> {
+            vec![Capability::Health, Capability::Tasks]
+        }
+
+        fn dispatch(&self, method: &str, _: Value) -> Result<Value, RpcError> {
+            match method {
+                "tasks.list" => Ok(json!("x".repeat(protocol::MAX_BODY))),
+                // Over the old 1 MiB cap, which `tasks.list` outgrew at 184 tasks.
+                _ => Ok(json!("y".repeat(2 * 1024 * 1024))),
+            }
+        }
+
+        fn events_after(&self, _: i64, _: usize) -> Result<Vec<IpcEvent>, RpcError> {
+            Ok(Vec::new())
+        }
+
+        fn keep_alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn an_oversized_result_fails_only_its_request_and_the_connection_stays_usable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let server = {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                Server::serve_with_handler(
+                    ServerConfig::new(dir, "oversized-test")
+                        .with_idle_timeout(Duration::from_secs(30))
+                        .with_stream_timeout(Duration::from_secs(5)),
+                    Arc::new(Oversized),
+                )
+                .unwrap();
+            })
+        };
+        let mut client = connect(dir.path(), &[Capability::Health, Capability::Tasks]);
+
+        assert!(matches!(
+            client.call("tasks.list", Value::Null),
+            Err(IpcError::ResultTooLarge)
+        ));
+        assert_eq!(
+            client.call("tasks.get", Value::Null).unwrap(),
+            json!("y".repeat(2 * 1024 * 1024))
+        );
+
+        client.shutdown().unwrap();
         server.join().unwrap();
     }
 }

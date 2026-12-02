@@ -1,9 +1,10 @@
 //! Authenticated local JSON-RPC control plane between daemon and clients.
 //!
-//! Updated: 2026-11-08T17:19:10+00:00. Each frame is `u16` protocol version
+//! Updated: 2026-12-01T22:30:00-07:00. Each frame is `u16` protocol version
 //! (big-endian), `u32` JSON byte length (big-endian), then exactly that many
-//! UTF-8 JSON bytes. Version 1 is current. Bodies over 1 MiB are rejected
-//! before allocation. Typed frame errors distinguish oversized, truncated,
+//! UTF-8 JSON bytes. Version 1 is current. Bodies over 16 MiB are rejected
+//! before allocation, and a result over it is answered `result_too_large`
+//! without closing the connection. Typed frame errors distinguish oversized, truncated,
 //! wrong-version, malformed-JSON, and I/O failures. Malformed-JSON errors carry
 //! no parser detail or input text. JSON-RPC 2.0 `handshake` is the first
 //! request on each stream. Request IDs accept strings and numbers. Its params

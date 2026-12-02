@@ -5,7 +5,9 @@ use thiserror::Error;
 
 pub(crate) const VERSION: u16 = 1;
 pub(crate) const HEADER_LEN: usize = 6;
-pub(crate) const MAX_BODY: usize = 1024 * 1024;
+// shortcut: `tasks.list` sends every full task record (~6 KB each at 184 tasks), so this holds
+// about 2,500 tasks; page or slim the list before a store gets near that.
+pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum FrameError {
