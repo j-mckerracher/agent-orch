@@ -80,7 +80,7 @@ export function NewTaskDialog({
   const block = intakeBlock(workItem);
   const picks: SubmitDraft = inPlace ? { ...draft, delivery: "ReportOnly" } : draft;
   const policy = policyChoiceOf(picks);
-  const noticeChoice: EffectivePolicyChoice = { ...policy.choice, ...(draft.agent.trim() === "" ? {} : { agent: draft.agent.trim() }) };
+  const noticeChoice: EffectivePolicyChoice = { kind: draft.kind, ...policy.choice, ...(draft.agent.trim() === "" ? {} : { agent: draft.agent.trim() }) };
 
   const submit = async () => {
     if (busy) return;

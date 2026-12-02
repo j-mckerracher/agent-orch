@@ -29,14 +29,10 @@ function freshChoice(agent: string | null): AgentChoice | null {
   return agent === null ? null : { agent, selection: {} };
 }
 
-/** A backup must not be the same agent, model and effort as its primary. */
+/** A backup on its primary's provider could never take over: provider limits are kept per provider, whatever the model or effort. */
 function duplicatesPrimary(backup: AgentChoice | null, primary: AgentChoice | null): boolean {
   if (backup === null || primary === null) return false;
-  return (
-    backup.agent === primary.agent &&
-    (backup.selection.model ?? "") === (primary.selection.model ?? "") &&
-    (backup.selection.effort ?? "") === (primary.selection.effort ?? "")
-  );
+  return backup.agent === primary.agent;
 }
 
 /** One provider's model and effort pickers. `names` are the two labels. */
@@ -132,6 +128,7 @@ function ChoiceRows({
   none,
   providers,
   allowed = () => true,
+  primary,
   choice,
   disabled,
   onAgent,
@@ -142,6 +139,8 @@ function ChoiceRows({
   none: string;
   providers: ModelProvider[];
   allowed?: (provider: ModelProvider) => boolean;
+  /** The backup's primary provider: listed but disabled, so a saved choice of it still shows. */
+  primary?: string | null;
   choice: AgentChoice | null;
   disabled: boolean;
   onAgent: (agent: string | null) => void;
@@ -162,11 +161,12 @@ function ChoiceRows({
           <option value="">{none}</option>
           {choice && !chosen && <option value={choice.agent}>{choice.agent} (unavailable)</option>}
           {offered.map((provider) => {
-            const selectable = provider.launchable && provider.installed;
+            const available = provider.launchable && provider.installed;
+            const reason = provider.id === primary ? " (same as primary)" : available ? "" : " (unavailable)";
             return (
-              <option key={provider.id} value={provider.id} disabled={!selectable}>
+              <option key={provider.id} value={provider.id} disabled={!available || provider.id === primary}>
                 {provider.name}
-                {selectable ? "" : " (unavailable)"}
+                {reason}
               </option>
             );
           })}
@@ -224,6 +224,9 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
   };
   // The implementation primary is the default provider and its saved pair; it is not a role slot.
   const implementation = value.defaultAgent ? { agent: value.defaultAgent, selection: value.providers[value.defaultAgent] ?? {} } : null;
+  // What each backup is compared with. A scout with no primary runs the implementation default. An unset
+  // sub-orchestrator primary is the Global default, which this page cannot read, so nothing is compared with it.
+  const backupPrimary = { implementation, scout: value.scout.primary ?? implementation, subOrchestrator: value.subOrchestrator.primary };
   const roleRows = (
     role: "scout" | "subOrchestrator",
     slot: keyof RoleChoices,
@@ -240,6 +243,7 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
         none={none}
         providers={providers}
         allowed={allowed}
+        primary={slot === "backup" ? backupPrimary[role]?.agent : undefined}
         choice={roles[slot]}
         disabled={locked}
         onAgent={(agent) => set(freshChoice(agent))}
@@ -285,14 +289,13 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
 
   usePageSave(reason, async (): Promise<Outcome> => {
     const backups = [
-      { what: "The implementation backup", backup: value.implementationBackup, primary: implementation },
-      { what: "The scout backup", backup: value.scout.backup, primary: value.scout.primary ?? implementation },
-      // With no sub-orchestrator primary, the backup is compared with the implementation default on this page.
-      { what: "The sub-orchestrator backup", backup: value.subOrchestrator.backup, primary: value.subOrchestrator.primary ?? implementation },
+      { what: "The implementation backup", backup: value.implementationBackup, primary: backupPrimary.implementation },
+      { what: "The scout backup", backup: value.scout.backup, primary: backupPrimary.scout },
+      { what: "The sub-orchestrator backup", backup: value.subOrchestrator.backup, primary: backupPrimary.subOrchestrator },
     ];
     for (const { what, backup, primary } of backups) {
       if (duplicatesPrimary(backup, primary)) {
-        return { kind: "failed", text: `${what} matches its primary. Choose a different provider, model or effort, or No backup.` };
+        return { kind: "failed", text: `${what} uses the same provider as its primary. Choose a different provider, or No backup.` };
       }
     }
     try {
@@ -355,6 +358,7 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
           names={{ provider: "Backup provider", model: "Backup model", effort: "Backup effort" }}
           none="No backup"
           providers={providers}
+          primary={backupPrimary.implementation?.agent}
           choice={value.implementationBackup}
           disabled={locked}
           onAgent={(agent) => change({ ...value, implementationBackup: freshChoice(agent) })}

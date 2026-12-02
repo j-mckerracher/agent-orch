@@ -438,25 +438,34 @@ describe("Agent dispatch defaults", () => {
     });
   });
 
-  it("refuses a backup identical to its primary and sends no settings.set", async () => {
-    const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: "codex", providers: {} } });
+  it("refuses a backup on its primary's provider even with a different model, and sends no settings.set", async () => {
+    const { fake, services } = await dispatchPage({
+      ...OPEN,
+      dispatch_defaults: { default_agent: "codex", providers: {}, implementation_backup: { agent: "codex", selection: { model: "m1" } } },
+    });
     const user = userEvent.setup();
     page(services, "agents");
-    await user.selectOptions(await screen.findByLabelText("Backup provider"), "codex");
+    expect(await screen.findByLabelText("Backup provider")).toHaveValue("codex");
     await user.click(screen.getByRole("button", { name: SAVE }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The implementation backup matches its primary.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The implementation backup uses the same provider as its primary. Choose a different provider, or No backup.",
+    );
     expect(fake.callsTo("settings.set")).toHaveLength(0);
   });
 
-  it("refuses a sub-orchestrator backup identical to the implementation default when no sub-orchestrator primary is set", async () => {
+  it("does not refuse a sub-orchestrator backup that matches only the implementation default", async () => {
     const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: "codex", providers: { codex: { model: "m1" } } } });
     const user = userEvent.setup();
     page(services, "agents");
-    await user.selectOptions(await screen.findByLabelText("Sub-orchestrator backup provider"), "codex");
+    const backupProvider = await screen.findByLabelText("Sub-orchestrator backup provider");
+    expect(await within(backupProvider).findByRole("option", { name: "codex" })).toBeEnabled();
+    await user.selectOptions(backupProvider, "codex");
     await user.selectOptions(screen.getByLabelText("Sub-orchestrator backup model"), "m1");
     await user.click(screen.getByRole("button", { name: SAVE }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The sub-orchestrator backup matches its primary.");
-    expect(fake.callsTo("settings.set")).toHaveLength(0);
+    expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
+    expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({
+      dispatch_defaults: { sub_orchestrator: { primary: null, backup: { agent: "codex", selection: { model: "m1" } } } },
+    });
   });
 
   it("offers only codex, claude-code and github-copilot to sub-orchestrators, and every provider to scouts", async () => {
@@ -483,6 +492,32 @@ describe("Agent dispatch defaults", () => {
     expect(optionsOf(scout.getByLabelText("Scout provider"))).toEqual([
       "Same as implementation", "codex", "Claude Code", "Pi", "GitHub Copilot", "omp",
     ]);
+  });
+
+  it("disables a backup's primary provider in its provider list", async () => {
+    const { services } = await dispatchPage({
+      ...OPEN,
+      dispatch_defaults: {
+        default_agent: "codex",
+        providers: {},
+        scout: { primary: { agent: "claude-code", selection: {} }, backup: null },
+        sub_orchestrator: { primary: { agent: "codex", selection: {} }, backup: null },
+      },
+    });
+    page(services, "agents");
+    const optionOf = async (select: string, name: string) => within(await screen.findByLabelText(select)).findByRole("option", { name });
+    expect(await optionOf("Backup provider", "codex (same as primary)")).toBeDisabled();
+    expect(await optionOf("Backup provider", "claude-code")).toBeEnabled();
+    expect(await optionOf("Scout backup provider", "claude-code (same as primary)")).toBeDisabled();
+    expect(await optionOf("Scout backup provider", "codex")).toBeEnabled();
+    expect(await optionOf("Sub-orchestrator backup provider", "codex (same as primary)")).toBeDisabled();
+  });
+
+  it("disables the implementation default in the scout backup list when the scout has no primary", async () => {
+    const { services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: "codex", providers: {} } });
+    page(services, "agents");
+    const scoutBackup = await screen.findByLabelText("Scout backup provider");
+    expect(await within(scoutBackup).findByRole("option", { name: "codex (same as primary)" })).toBeDisabled();
   });
 });
 

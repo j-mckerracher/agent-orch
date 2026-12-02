@@ -761,10 +761,11 @@ export interface TaskPolicyChoice {
   verification?: VerificationPolicy;
 }
 
-/** DPES-692. What a task asks for: each field left out inherits. `agent` and `work_class` are the task's own choices. */
+/** DPES-692. What a task asks for: `agent`, `work_class` and `kind` are the task's own choices; a field left out inherits, and a `kind` left out is Implement. */
 export interface EffectivePolicyChoice extends TaskPolicyChoice {
   agent?: string;
   work_class?: string;
+  kind?: TaskKind;
 }
 
 /** DPES-692. Params of `projects.effective_policy`: the project and the task's own choices, if it made any. */
