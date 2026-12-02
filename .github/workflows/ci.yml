@@ -234,6 +234,205 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  engine-daemon-tests:
+    name: "windows: daemon (${{ matrix.shard }})"
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - "unit:1/12"
+          - "unit:2/12"
+          - "unit:3/12"
+          - "unit:4/12"
+          - "unit:5/12"
+          - "unit:6/12"
+          - "unit:7/12"
+          - "unit:8/12"
+          - "unit:9/12"
+          - "unit:10/12"
+          - "unit:11/12"
+          - "unit:12/12"
+          - "conv:1/2"
+          - "conv:2/2"
+          - "other"
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: "true"
+      RUST_TOOLCHAIN: "1.96.0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      DAEMON_TEST_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Configure git
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git config --global --list | grep -E '^core\.(autocrlf|longpaths)='
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.20.0
+          package-manager-cache: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -Vv
+          cargo -V
+          cargo clippy -V
+          node --version
+          npm --version
+          git --version
+
+      - name: Restore the Cargo cache
+        id: cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-v2-windows-engine-tests-a-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-v2-windows-engine-tests-a-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: Touch the local sources after the cache restore
+        run: find crates apps/desktop/src-tauri -type f -exec touch {} +
+
+      - name: Fetch pinned treehouse
+        run: |
+          node apps/desktop/scripts/prepare-treehouse-sidecar.mjs --dest "$GITHUB_WORKSPACE/target/treehouse"
+          exe=""; if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          echo "AGENT_ORCH_TREEHOUSE_PROGRAM=$GITHUB_WORKSPACE/target/treehouse/treehouse$exe" >> "$GITHUB_ENV"
+
+      - name: Exclude the workspace from Defender scanning
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+
+      - name: Native gates
+        run: |
+          node scripts/ci/run-gates.mjs \
+            --only "$(node scripts/ci/windows-jobs.mjs gates engine-daemon-tests)" \
+            --evidence-dir "$RUNNER_TEMP/evidence" \
+            --target-dir "$RUNNER_TEMP/target" \
+            --test-tmp "$RUNNER_TEMP/tt" \
+            --target-from-cache
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-evidence-windows-daemon-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 30
+
+  engine-store-tests:
+    name: "windows: store (${{ matrix.shard }}/6)"
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: "true"
+      RUST_TOOLCHAIN: "1.96.0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      STORE_TEST_SHARD: ${{ matrix.shard }}/6
+    steps:
+      - name: Configure git
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git config --global --list | grep -E '^core\.(autocrlf|longpaths)='
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.20.0
+          package-manager-cache: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -Vv
+          cargo -V
+          cargo clippy -V
+          node --version
+          npm --version
+          git --version
+
+      - name: Restore the Cargo cache
+        id: cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-v2-windows-engine-tests-b-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-v2-windows-engine-tests-b-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: Touch the local sources after the cache restore
+        run: find crates apps/desktop/src-tauri -type f -exec touch {} +
+
+      - name: Exclude the workspace from Defender scanning
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+
+      - name: Native gates
+        run: |
+          node scripts/ci/run-gates.mjs \
+            --only "$(node scripts/ci/windows-jobs.mjs gates engine-store-tests)" \
+            --evidence-dir "$RUNNER_TEMP/evidence" \
+            --target-dir "$RUNNER_TEMP/target" \
+            --test-tmp "$RUNNER_TEMP/tt" \
+            --target-from-cache
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-evidence-windows-store-${{ matrix.shard }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 30
+
   engine-tests-a:
     name: "windows: engine tests (a)"
     needs: changes
@@ -821,7 +1020,7 @@ jobs:
   # was selected and must be skipped (or succeed) when it was not. The harness always runs.
   gates-windows:
     name: gates (windows)
-    needs: [changes, harness, engine-build, engine-tests-a, engine-tests-b, tauri-build, tauri-tests, desktop, desktop-package]
+    needs: [changes, harness, engine-build, engine-daemon-tests, engine-tests-a, engine-store-tests, engine-tests-b, tauri-build, tauri-tests, desktop, desktop-package]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -913,12 +1112,14 @@ jobs:
         env:
           LEG: ${{ matrix.job }}
         run: |
+          while IFS= read -r line; do
+            [ -n "$line" ] && export "$line"
+          done < <(node scripts/ci/windows-jobs.mjs macos-env "$LEG")
           node scripts/ci/run-gates.mjs \
             --only "$(node scripts/ci/windows-jobs.mjs macos-gates "$LEG")" \
             --evidence-dir "$RUNNER_TEMP/evidence" \
             --target-dir "$RUNNER_TEMP/target" \
             --test-tmp "$RUNNER_TEMP/tt"
-
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

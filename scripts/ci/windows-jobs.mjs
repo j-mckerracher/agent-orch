@@ -34,17 +34,27 @@ export const JOBS = [
     gates: ["daemon-build", "windows-transport-tests", "cli-build", "p12-windows-checks", "clippy-scoped"],
   },
   {
+    id: "engine-daemon-tests",
+    group: "engine",
+    gates: ["daemon-tests"],
+  },
+  {
     id: "engine-tests-a",
     group: "engine",
     gates: [
-      "ipc-tests", "daemon-tests", "daemon-lifecycle", "coordinator-review-tests",
+      "ipc-tests", "daemon-lifecycle", "coordinator-review-tests",
       "cli-cleanup-safety-tests", "runtime-command-line-tests", "cli-command-line-tests",
     ],
   },
   {
+    id: "engine-store-tests",
+    group: "engine",
+    gates: ["store-tests"],
+  },
+  {
     id: "engine-tests-b",
     group: "engine",
-    gates: ["git-lib-tests", "private-fs-tests", "store-tests", "lock-takeover-test", "diagnostics-tests"],
+    gates: ["git-lib-tests", "private-fs-tests", "lock-takeover-test", "diagnostics-tests"],
   },
   {
     id: "tauri-build",
@@ -56,28 +66,51 @@ export const JOBS = [
   { id: "desktop-package", group: "package", gates: ["desktop-npm-ci", "desktop-package-win"] },
 ];
 
-// The macOS native gates, split the same way so that no job runs longer than about ten minutes. `daemon-tests`
-// alone takes up to seven minutes, so it has the engine job to itself. A job runs when any of its groups is selected,
-// by the same rules as the Windows jobs (every event but a pull request selects every group).
+// The macOS native gates, split into parallel legs so every leg completes within the 5-minute budget.
+// `daemon-tests` and `store-tests` run as sharded matrix legs (`env.DAEMON_TEST_SHARD` / `env.STORE_TEST_SHARD`).
+// A job runs when any of its groups is selected, by the same rules as the Windows jobs.
 export const MACOS_JOBS = [
-  { id: "engine", groups: ["engine"], gates: ["daemon-tests", "daemon-lifecycle", "coordinator-review-tests"] },
+  ...Array.from({ length: 10 }, (_, i) => ({
+    id: `daemon-unit-${i + 1}`,
+    groups: ["engine"],
+    gates: ["daemon-tests"],
+    env: { DAEMON_TEST_SHARD: `unit:${i + 1}/10` },
+  })),
+  { id: "daemon-conv-1", groups: ["engine"], gates: ["daemon-tests"], env: { DAEMON_TEST_SHARD: "conv:1/2" } },
+  { id: "daemon-conv-2", groups: ["engine"], gates: ["daemon-tests"], env: { DAEMON_TEST_SHARD: "conv:2/2" } },
+  {
+    id: "daemon-int",
+    groups: ["engine"],
+    gates: ["daemon-tests", "daemon-lifecycle", "coordinator-review-tests"],
+    env: { DAEMON_TEST_SHARD: "other" },
+  },
+  ...Array.from({ length: 6 }, (_, i) => ({
+    id: `store-${i + 1}`,
+    groups: ["engine"],
+    gates: ["store-tests"],
+    env: { STORE_TEST_SHARD: `${i + 1}/6` },
+  })),
   {
     id: "crates",
     groups: ["engine", "smoke"],
     gates: [
-      "node-self-tests", "ipc-tests", "git-lib-tests", "cli-cleanup-safety-tests", "private-fs-tests", "store-tests",
+      "node-self-tests", "ipc-tests", "git-lib-tests", "cli-cleanup-safety-tests", "private-fs-tests",
       "lock-takeover-test", "diagnostics-tests", "runtime-command-line-tests", "cli-command-line-tests", "clippy-scoped",
-      "workspace-tests",
     ],
   },
+  { id: "workspace", groups: ["engine"], gates: ["workspace-tests"] },
   {
-    id: "desktop",
-    groups: ["desktop", "tauri", "package"],
-    gates: [
-      "daemon-build", "desktop-npm-ci", "desktop-tsc", "desktop-build", "desktop-vitest", "desktop-e2e", "desktop-geometry",
-      "tauri-build", "tauri-tests", "tauri-clippy-clean", "tauri-clippy", "desktop-package-mac",
-    ],
+    id: "desktop-ui",
+    groups: ["desktop"],
+    gates: ["desktop-npm-ci", "desktop-tsc", "desktop-build", "desktop-vitest", "desktop-geometry"],
   },
+  { id: "desktop-e2e", groups: ["desktop", "engine"], gates: ["daemon-build", "desktop-npm-ci", "desktop-e2e"] },
+  {
+    id: "tauri",
+    groups: ["tauri"],
+    gates: ["desktop-npm-ci", "desktop-build", "tauri-build", "tauri-tests", "tauri-clippy-clean", "tauri-clippy"],
+  },
+  { id: "desktop-package", groups: ["package"], gates: ["desktop-npm-ci", "desktop-package-mac"] },
 ];
 
 export const GROUPS = ["engine", "tauri", "desktop", "package", "smoke"];
@@ -216,6 +249,12 @@ async function cli(argv) {
     process.stdout.write(`${job.gates.join(",")}\n`);
     return 0;
   }
+  if (command === "macos-env") {
+    const job = MACOS_JOBS.find((j) => j.id === rest[0]);
+    if (!job) throw new Error(`unknown macOS job '${rest[0]}'`);
+    for (const [k, v] of Object.entries(job.env ?? {})) process.stdout.write(`${k}=${v}\n`);
+    return 0;
+  }
   if (command === "verdict") {
     const verdict = windowsVerdict(JSON.parse(process.env.NEEDS ?? "{}"));
     const table = summaryTable(verdict);
@@ -223,7 +262,7 @@ async function cli(argv) {
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, table);
     return verdict.ok ? 0 : 1;
   }
-  throw new Error("usage: windows-jobs.mjs select --event <name> | gates <job-id> | verdict | macos-gates <job-id>");
+  throw new Error("usage: windows-jobs.mjs select --event <name> | gates <job-id> | verdict | macos-gates <job-id> | macos-env <job-id>");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
