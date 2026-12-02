@@ -244,6 +244,9 @@ struct RuntimeState {
     /// Tickets issued to permission reads and answers, and the newest ticket whose result was applied.
     permission_issued: u64,
     permission_applied: u64,
+    /// Bumped when a fresh snapshot is wanted: a permission change or an enable. A snapshot
+    /// decides an enable notice only when it was requested after the latest bump.
+    refresh_generation: u64,
 }
 
 /// Takes the next ticket for a permission read or answer, in the order they begin.
@@ -253,14 +256,26 @@ fn take_permission_ticket(runtime: &mut RuntimeState) -> u64 {
 }
 
 /// Applies a permission result unless a newer one already was, so a read that began before an answer cannot
-/// overwrite it. Returns whether the result was applied.
+/// overwrite it. A change bumps the refresh generation under the same lock, so a snapshot that sees the new
+/// permission also sees a newer generation. Returns whether the result was applied.
 fn apply_permission(runtime: &mut RuntimeState, ticket: u64, permission: Permission) -> bool {
     if ticket <= runtime.permission_applied {
         return false;
     }
     runtime.permission_applied = ticket;
-    runtime.permission = permission;
+    if runtime.permission != permission {
+        runtime.permission = permission;
+        runtime.refresh_generation += 1;
+    }
     true
+}
+
+fn current_generation(inner: &Inner) -> u64 {
+    inner
+        .runtime
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .refresh_generation
 }
 
 struct Inner {
@@ -272,9 +287,6 @@ struct Inner {
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
     last_published: Mutex<Option<Status>>,
-    /// Bumped whenever a fresh snapshot is wanted. A snapshot decides an enable notice only when it was
-    /// requested after the latest bump.
-    refresh_generation: AtomicU64,
     /// Bumped on each enable transition, under the state lock. A send clears the obligation it was made for
     /// only while no newer enable has been made.
     enable_epoch: AtomicU64,
@@ -301,6 +313,7 @@ impl Service {
             held_ids: None,
             permission_issued: 0,
             permission_applied: 0,
+            refresh_generation: 0,
         };
         Ok(Self(Arc::new(Inner {
             app,
@@ -311,7 +324,6 @@ impl Service {
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
-            refresh_generation: AtomicU64::new(0),
             enable_epoch: AtomicU64::new(0),
         })))
     }
@@ -357,7 +369,11 @@ impl Service {
                 // An enable transition, recorded under the state lock. A snapshot or send that began before it
                 // predates it, so it decides or settles nothing for the new obligation.
                 self.0.enable_epoch.fetch_add(1, Ordering::AcqRel);
-                self.0.refresh_generation.fetch_add(1, Ordering::AcqRel);
+                self.0
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .refresh_generation += 1;
             }
             applied
         };
@@ -648,9 +664,6 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                     let ticket = take_permission_ticket(&mut runtime);
                     apply_permission(&mut runtime, ticket, state);
                 }
-                callback_inner
-                    .refresh_generation
-                    .fetch_add(1, Ordering::AcqRel);
                 Ok(())
             } else {
                 Err(REQUEST_FAILED)
@@ -930,7 +943,7 @@ fn run(inner: Arc<Inner>) {
             continue;
         }
         next_id += 1;
-        let mut outstanding_generation = inner.refresh_generation.load(Ordering::Acquire);
+        let mut outstanding_generation = current_generation(&inner);
         let mut outstanding = match request_snapshot(&relay, &mut next_id, queue_available) {
             Ok(outstanding) => Some(outstanding),
             Err(_) => {
@@ -969,13 +982,12 @@ fn run(inner: Arc<Inner>) {
                 mark_unknown(&inner, "Pending decision snapshot timed out.");
                 break;
             }
-            let refresh_requested =
-                inner.refresh_generation.load(Ordering::Acquire) != outstanding_generation;
+            let refresh_requested = current_generation(&inner) != outstanding_generation;
             let snapshot_due = refresh_requested
                 || now >= snapshot_deadline
                 || new_deadline.is_some_and(|deadline| now >= deadline);
             if snapshot_due && outstanding.is_none() {
-                outstanding_generation = inner.refresh_generation.load(Ordering::Acquire);
+                outstanding_generation = current_generation(&inner);
                 match request_snapshot(&relay, &mut next_id, queue_available) {
                     Ok(pending) => outstanding = Some(pending),
                     Err(_) => {
@@ -1626,9 +1638,10 @@ fn notice_decisions(
         return Vec::new();
     }
     let owed = durable.enable_notice_owed;
-    // An enable notice counts every pending decision, so it waits until each one has a marker. A decision
-    // counted without one could be alerted again once a marker slot frees up.
-    if owed && pending.iter().any(|id| !durable.markers.contains_key(id)) {
+    // An enable notice counts the decisions it can mark, so it waits while one can still get a marker.
+    // Once the marker map is full, the rest are announced when a slot frees, so the notice does not wait on them.
+    let room = durable.markers.len() < MAX_MARKERS;
+    if owed && room && pending.iter().any(|id| !durable.markers.contains_key(id)) {
         return Vec::new();
     }
     pending
@@ -1642,16 +1655,19 @@ fn notice_decisions(
         .collect()
 }
 
-/// Whether an owed enable notice has nothing left to count: no decision is unanswered, and the permission
-/// allows a notice. It is then settled without a send, so a later launch treats decisions that arrive as
-/// its baseline rather than as a fresh enable count.
+/// Whether an owed enable notice has nothing left to count, so it is settled without a send: no decision is
+/// unanswered, or the marker map is full and every decision it could count is answered. The permission must allow
+/// a notice. A later launch then treats decisions that arrive as its baseline, not as a fresh enable count.
 fn enable_notice_settled(
     durable: &DurableState,
     unanswered: Option<usize>,
+    nothing_to_count: bool,
     permission: Permission,
 ) -> bool {
+    let counted = unanswered == Some(0)
+        || (nothing_to_count && unanswered.is_some() && durable.markers.len() >= MAX_MARKERS);
     durable.enable_notice_owed
-        && unanswered == Some(0)
+        && counted
         && delivery_allowed(true, durable.settings.enabled, permission)
 }
 
@@ -1687,7 +1703,7 @@ fn notify_new(inner: &Inner, generation: u64) {
         let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         // Checked under the state lock, which an enable also takes, so a snapshot that predates an enable
         // cannot send a partial count.
-        if inner.refresh_generation.load(Ordering::Acquire) != generation {
+        if runtime.refresh_generation != generation {
             return;
         }
         let decisions = notice_decisions(
@@ -1696,7 +1712,12 @@ fn notify_new(inner: &Inner, generation: u64) {
             runtime.pending_count.is_some(),
             runtime.permission,
         );
-        let settled = enable_notice_settled(&durable, runtime.pending_count, runtime.permission);
+        let settled = enable_notice_settled(
+            &durable,
+            runtime.pending_count,
+            decisions.is_empty(),
+            runtime.permission,
+        );
         (
             decisions,
             inner.enable_epoch.load(Ordering::Acquire),
@@ -2282,6 +2303,100 @@ mod tests {
     }
 
     #[test]
+    fn permission_change_bumps_the_refresh_generation_once() {
+        let mut runtime = RuntimeState::default();
+        let granted = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, granted, Permission::Granted));
+        assert_eq!(runtime.refresh_generation, 1);
+
+        // The same permission again is no change, so outstanding snapshots stay valid.
+        let repeat = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, repeat, Permission::Granted));
+        assert_eq!(runtime.refresh_generation, 1);
+
+        // A read that began before the last answer is discarded and bumps nothing.
+        let stale = take_permission_ticket(&mut runtime);
+        let denied = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, denied, Permission::Denied));
+        assert!(!apply_permission(&mut runtime, stale, Permission::Granted));
+        assert_eq!(runtime.permission, Permission::Denied);
+        assert_eq!(runtime.refresh_generation, 2);
+    }
+
+    #[test]
+    fn enable_notice_at_the_marker_cap_counts_marked_decisions_without_waiting() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        let mut pending = BTreeSet::new();
+        for index in 0..MAX_MARKERS {
+            let id = format!("approval-{index}");
+            durable.markers.insert(id.clone(), marker());
+            pending.insert(id);
+        }
+        pending.insert("approval-overflow".to_owned());
+        let counted = notice_decisions(&durable, &pending, true, Permission::Granted);
+        assert_eq!(counted.len(), MAX_MARKERS);
+        assert!(!counted.contains(&"approval-overflow".to_owned()));
+    }
+
+    #[test]
+    fn enable_notice_waits_for_markers_while_the_map_has_room() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("approval-0".into(), marker());
+        let pending = BTreeSet::from(["approval-0".to_owned(), "approval-1".to_owned()]);
+        assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
+        assert!(!enable_notice_settled(
+            &durable,
+            Some(2),
+            true,
+            Permission::Granted
+        ));
+    }
+
+    #[test]
+    fn enable_notice_at_the_marker_cap_settles_when_nothing_is_countable() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        let mut pending = BTreeSet::new();
+        for index in 0..MAX_MARKERS {
+            let id = format!("approval-{index}");
+            durable.markers.insert(
+                id.clone(),
+                Marker {
+                    acknowledged: true,
+                    ..marker()
+                },
+            );
+            pending.insert(id);
+        }
+        pending.insert("approval-overflow".to_owned());
+        let decisions = notice_decisions(&durable, &pending, true, Permission::Granted);
+        assert!(decisions.is_empty());
+        assert!(enable_notice_settled(
+            &durable,
+            Some(1),
+            decisions.is_empty(),
+            Permission::Granted
+        ));
+        assert!(!enable_notice_settled(
+            &durable,
+            None,
+            decisions.is_empty(),
+            Permission::Granted
+        ));
+        assert!(!enable_notice_settled(
+            &durable,
+            Some(1),
+            decisions.is_empty(),
+            Permission::Denied
+        ));
+    }
+
+    #[test]
     fn unavailable_status_preserves_native_command_failure_contract() {
         let status = unavailable_status("service initialization failed");
         let serialized = serde_json::to_value(&status).unwrap();
@@ -2510,15 +2625,22 @@ mod tests {
         durable.settings.enabled = true;
         durable.enable_notice_owed = true;
         // An unknown pending state, or a permission that does not allow a notice, never settles it.
-        assert!(!enable_notice_settled(&durable, None, Permission::Granted));
+        assert!(!enable_notice_settled(
+            &durable,
+            None,
+            false,
+            Permission::Granted
+        ));
         assert!(!enable_notice_settled(
             &durable,
             Some(0),
+            false,
             Permission::Prompt
         ));
         assert!(enable_notice_settled(
             &durable,
             Some(0),
+            false,
             Permission::Granted
         ));
         // A later launch loads the settled state, so decisions that arrive then are not an enable count.
