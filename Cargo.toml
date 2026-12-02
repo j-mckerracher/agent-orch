@@ -30,7 +30,11 @@ members = [
     "crates/orchestrator-local-usage",
     "crates/orchestrator-cli",
     "crates/orchestrator-cloud",
+    "crates/orchestrator-fake-agent",
+    "crates/orchestrator-evals",
 ]
+# Rust fixtures under evals/ are standalone packages, kept out of the workspace.
+exclude = ["evals"]
 
 [workspace.package]
 version = "0.1.83"

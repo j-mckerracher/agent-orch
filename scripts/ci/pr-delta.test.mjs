@@ -163,6 +163,25 @@ test("a global input or an unmapped path runs every gate, even beside prose", ()
   assert.deepEqual(pick(groupsForDeltaFiles(null)), ALL, "no verified baseline");
 });
 
+test("an evals path reaches no gate, even beside a fixture manifest that would otherwise run every gate", () => {
+  const result = groupsForDeltaFiles(["evals/tasks/x/task.toml", "evals/tasks/x/repo/package.json"]);
+  assert.deepEqual(pick(result), NONE);
+  assert.doesNotMatch(result.reason, /global input/);
+});
+
+test("an evals path beside a crate reaches the crate's gates and not the desktop gate", () => {
+  assert.deepEqual(
+    pick(groupsForDeltaFiles(["evals/tasks/x/repo/package.json", "crates/orchestrator-evals/src/lib.rs"])),
+    { ...NONE, engine: true, tauri: true, package: true },
+  );
+});
+
+test("an evals path beside a harness file still runs every gate, as a global input", () => {
+  const result = groupsForDeltaFiles(["evals/tasks/x/task.toml", "scripts/ci/x.mjs"]);
+  assert.deepEqual(pick(result), ALL);
+  assert.equal(result.reason, "scripts/ci/x.mjs is a global input");
+});
+
 test("Security skips only a delta of ordinary prose, and Lint runs only for Markdown, YAML or a workflow", () => {
   assert.equal(shouldRunSecurityForDelta(["docs/cli.md"]).run, false);
   assert.equal(shouldRunSecurityForDelta(["crates/a.rs"]).run, true);
