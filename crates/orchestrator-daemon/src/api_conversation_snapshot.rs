@@ -28,7 +28,7 @@ use orchestrator_store::{
 };
 
 use super::actions::decision_scope;
-use super::conversation_agent::sanitize;
+use super::conversation_agent::{sanitize, OMP};
 use super::conversation_runtime::Choice;
 use super::landing_api::landing_of;
 use super::load::LoadReading;
@@ -37,7 +37,8 @@ use super::project_root::FakeRoots;
 use super::project_root::{root_note, ProjectRoots};
 use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 
-/// Largest snapshot, in bytes. Shares the command line with the preamble.
+/// Largest snapshot, in bytes. Shares the command line with the preamble. An OMP turn takes its
+/// prompt over its RPC channel and has no tools to page a cut list, so its snapshot is not cut.
 const SNAPSHOT_MAX_BYTES: usize = 8 * 1024;
 /// Longest models entry for one agent. A catalog can list hundreds of models; the first ones
 /// are kept, and the rest of the line is cut with an ellipsis.
@@ -174,6 +175,7 @@ pub(crate) fn build_snapshot_from(
     catalogs: &[AgentCatalog],
     selected: Option<&Choice>,
 ) -> String {
+    let uncut = selected.is_some_and(|choice| choice.agent == OMP);
     let scope = match target {
         ConversationTarget::Global => "Scope: the global orchestrator.",
         ConversationTarget::Workstream(_) => "Scope: one workstream.",
@@ -206,7 +208,7 @@ pub(crate) fn build_snapshot_from(
     }
     blocks.push(projects(store, roots));
     blocks.push(workstreams(store, actions));
-    blocks.extend(tasks(store));
+    blocks.extend(tasks(store, uncut));
     blocks.push(approvals(store));
     if let Some(routed) = orchestrator_questions(store, target) {
         blocks.push(routed);
@@ -263,7 +265,14 @@ pub(crate) fn build_snapshot_from(
     blocks.extend(decisions(store, target));
     blocks.extend(memory(store, target));
     blocks.push(Block::text("END APP STATE"));
-    lay_out(blocks)
+    lay_out(
+        blocks,
+        if uncut {
+            usize::MAX
+        } else {
+            SNAPSHOT_MAX_BYTES
+        },
+    )
 }
 
 fn format_selected_chat_model(choice: &Choice) -> String {
@@ -600,11 +609,11 @@ fn model_entry(model: &ModelOption, adapter_efforts: &[String]) -> String {
     format!("{}{name}{levels}", model.id)
 }
 
-/// Lays the blocks out in order. Lists are fitted by rank, so the most
+/// Lays the blocks out in order within `max_bytes`. Lists are fitted by rank, so the most
 /// important ones keep their items when the budget runs out.
-fn lay_out(blocks: Vec<Block>) -> String {
+fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     let fixed: usize = blocks.iter().map(|block| block.head.len() + 1).sum();
-    let mut budget = SNAPSHOT_MAX_BYTES.saturating_sub(fixed);
+    let mut budget = max_bytes.saturating_sub(fixed);
     let mut order: Vec<usize> = (0..blocks.len()).collect();
     order.sort_by_key(|&index| blocks[index].rank);
     let mut shown = vec![0; blocks.len()];
@@ -808,11 +817,16 @@ fn workstreams(store: &SqliteStore, actions: bool) -> Block {
     }
 }
 
-/// The task count line, then the open tasks, newest first.
-fn tasks(store: &SqliteStore) -> Vec<Block> {
+/// The task count line, then the open tasks, newest first: all of them when `uncut`.
+fn tasks(store: &SqliteStore, uncut: bool) -> Vec<Block> {
     // A failed read only drops the note: the scheduler still holds the tasks back.
     let suspended = store.tasks_in_suspended_workstreams().unwrap_or_default();
-    match store.task_overview(OPEN_TASK_LINES) {
+    let (limit, head) = if uncut {
+        (usize::MAX, "Open tasks (newest first):")
+    } else {
+        (OPEN_TASK_LINES, "Open tasks (up to 20, newest first):")
+    };
+    match store.task_overview(limit) {
         Ok(overview) => {
             let open_total = overview
                 .counts
@@ -823,7 +837,7 @@ fn tasks(store: &SqliteStore) -> Vec<Block> {
             vec![
                 Block::text(task_counts(&overview.counts)),
                 Block {
-                    head: "Open tasks (up to 20, newest first):".to_owned(),
+                    head: head.to_owned(),
                     items: overview
                         .open
                         .iter()
@@ -2237,9 +2251,23 @@ mod tests {
             )
             .unwrap();
         let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+        let omp = Choice {
+            agent: OMP.to_owned(),
+            model: None,
+            effort: None,
+        };
         for snapshot in [
             snapshot_for_global(&store),
             build_snapshot(&store, &workstream, false, &open_load()),
+            build_snapshot_from(
+                &store,
+                &FakeRoots::new(),
+                &ConversationTarget::Global,
+                false,
+                &open_load(),
+                &[],
+                Some(&omp),
+            ),
         ] {
             let line = |id: &str| {
                 snapshot
@@ -2878,7 +2906,7 @@ mod tests {
             Block::text("END"),
         ];
 
-        let text = lay_out(blocks);
+        let text = lay_out(blocks, SNAPSHOT_MAX_BYTES);
 
         let count = |prefix: &str| text.lines().filter(|line| line.starts_with(prefix)).count();
         assert_eq!(count("- s"), 8, "preferences keep every line");
@@ -3227,6 +3255,50 @@ mod tests {
             "denied proposal was crowded out of snapshot:\n{snapshot}"
         );
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES, "{}", snapshot.len());
+    }
+
+    #[test]
+    fn an_omp_turn_lists_every_open_task_and_a_command_line_turn_is_cut() {
+        let (_directory, store) = store();
+        make_project(&store, "/work/repo", "/work/repo", json!({}));
+        for i in 0..30 {
+            make_task_in(
+                &store,
+                "/work/repo",
+                &format!("t-{i:02}"),
+                &format!("open task {i}"),
+            );
+        }
+        let snapshot = |agent: &str| {
+            let choice = Choice {
+                agent: agent.to_owned(),
+                model: None,
+                effort: None,
+            };
+            build_snapshot_from(
+                &store,
+                &FakeRoots::new(),
+                &ConversationTarget::Global,
+                true,
+                &open_load(),
+                &[],
+                Some(&choice),
+            )
+        };
+
+        let omp = snapshot(OMP);
+        assert!(
+            omp.contains("\n- t-29 ") && omp.contains("\n- t-00 "),
+            "{omp}"
+        );
+        assert!(!omp.contains("- and "), "{omp}");
+
+        let codex = snapshot("codex");
+        assert!(
+            codex.contains("\n- t-29 ") && !codex.contains("\n- t-00 "),
+            "{codex}"
+        );
+        assert!(codex.contains("- and 10 more"), "{codex}");
     }
 }
 

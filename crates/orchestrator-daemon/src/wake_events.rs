@@ -13,8 +13,11 @@ use sha2::{Digest, Sha256};
 
 use super::conversation_agent::sanitize;
 
-/// Longest id kept in a notice or a dedupe key, in bytes.
+/// Longest id kept in a dedupe key, or in a notice for an id that is not a task's, in bytes.
 const ID_BYTES: usize = 64;
+/// Longest task id a notice names, in bytes. A daemon task id is 69 bytes, and a turn proposes
+/// on the id its notice shows, so the id must not be cut.
+const TASK_ID_BYTES: usize = WAKE_SUBJECT_CHARS;
 /// `wake_records.subject` holds at most this many characters (migration 0070).
 const WAKE_SUBJECT_CHARS: usize = 128;
 /// A run of this many id characters looks like a token and is not shown.
@@ -38,6 +41,15 @@ pub(crate) struct Candidate {
 
 /// Keeps a daemon-made id short and plain.
 fn safe_id(id: &str) -> String {
+    plain_id(id, ID_BYTES)
+}
+
+/// A task id as a notice names it: plain, and whole unless it is longer than any daemon id.
+fn task_id_text(id: &str) -> String {
+    plain_id(id, TASK_ID_BYTES)
+}
+
+fn plain_id(id: &str, max_bytes: usize) -> String {
     let mut safe: String = id
         .chars()
         .map(|c| {
@@ -48,7 +60,7 @@ fn safe_id(id: &str) -> String {
             }
         })
         .collect();
-    safe.truncate(ID_BYTES);
+    safe.truncate(max_bytes);
     safe
 }
 
@@ -128,7 +140,7 @@ fn redact_word(word: &str, tokens: bool, paths: bool) -> String {
 /// "t-12 (Fix the login bug)", with the request the user made when they started the task, or just
 /// the id when the task has neither.
 fn describe(task_id: &str, facts: Option<&TaskWakeFacts>) -> String {
-    let id = safe_id(task_id);
+    let id = task_id_text(task_id);
     let objective = facts
         .map(|facts| redact(&facts.objective))
         .filter(|objective| !objective.trim().is_empty());
@@ -307,6 +319,11 @@ fn failure(
         Some(reason) => format!("{task} {words}: {reason}"),
         None => format!("{task} {words}."),
     };
+    // The longest objective, request and reason with a whole task id run past the store's limit.
+    let notice = cut(
+        &notice,
+        crate::api::conversation_runtime::WAKE_BRIEF_LINE_BYTES,
+    );
     Candidate {
         subject: task_id.clone(),
         dedupe_key: format!("failed:{task_id}:{}", event.sequence),
@@ -340,7 +357,7 @@ fn candidate_notice(task: &str, facts: Option<&TaskWakeFacts>) -> String {
 pub(crate) fn report_relay_failed_notice(task_id: &str) -> String {
     format!(
         "Report from task {} is ready; automatic relay failed. Open the task to read it.",
-        safe_id(task_id)
+        task_id_text(task_id)
     )
 }
 
@@ -368,10 +385,10 @@ pub(crate) fn coordinator_report_notice(
     report: &orchestrator_store::CoordinatorReport,
 ) -> String {
     let label = cut(&reason_text(project_label), LABEL_BYTES);
-    let task = report
-        .task_id
-        .as_deref()
-        .map_or_else(|| "a task".to_owned(), |id| format!("task {}", safe_id(id)));
+    let task = report.task_id.as_deref().map_or_else(
+        || "a task".to_owned(),
+        |id| format!("task {}", task_id_text(id)),
+    );
     let request = report
         .request_id
         .as_deref()
@@ -648,6 +665,25 @@ mod tests {
                 None,
             ),
             None
+        );
+    }
+
+    #[test]
+    fn the_longest_failure_notice_names_the_whole_task_id_and_fits_the_store() {
+        let mut event = event("task.transition", json!({"state": "VerificationFailed"}));
+        event.task_id = format!("task-{}", "a1".repeat(32));
+        let mut failed = facts(&"o ".repeat(40));
+        failed.request_text = Some("r ".repeat(80));
+        failed.failure_reason = Some("f ".repeat(80));
+        let notice = classify(&event, Some(&failed)).unwrap().notice;
+        assert!(
+            notice.starts_with(&format!("Task {} (", event.task_id)),
+            "{notice}"
+        );
+        assert!(
+            notice.len() <= crate::api::conversation_runtime::WAKE_BRIEF_LINE_BYTES,
+            "{}",
+            notice.len()
         );
     }
 

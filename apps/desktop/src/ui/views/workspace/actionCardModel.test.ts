@@ -952,6 +952,14 @@ describe("Ask about this drafts", () => {
     expect(discussDraft(update, NAMES)).toBe('About your pending card "Update workstream: Alpha stream" (proposal proposal-8): ');
   });
 
+  it.each([
+    ["task.archive", "Archive task"],
+    ["task.discard", "Discard task"],
+  ])("names a %s card by its task's title", (kind, heading) => {
+    const card = proposal({ id: "proposal-9", kind, params: { task_id: "task-1" }, target: { taskTitle: "Correct the board", taskState: "Failed" } });
+    expect(discussDraft(card, NAMES)).toBe(`About your pending card "${heading}: Correct the board" (proposal proposal-9): `);
+  });
+
   it.each(["approved", "executed", "rejected", "failed", "superseded", "expired"])("says the card is %s", (state) => {
     expect(discussDraft(proposal({ state }), NAMES)).toBe(
       `About your ${state} card "Create workstream: Post-MVP work" (proposal proposal-1): `,

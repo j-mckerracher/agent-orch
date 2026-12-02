@@ -346,7 +346,9 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
     p.kind === "task.revise" ||
     p.kind === "decision.hold" ||
     p.kind === "decision.ask" ||
-    p.kind === "task.message"
+    p.kind === "task.message" ||
+    p.kind === "task.archive" ||
+    p.kind === "task.discard"
   ) {
     return shorten(p.target?.taskTitle || text(p.params.task_id));
   }

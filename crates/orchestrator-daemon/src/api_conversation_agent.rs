@@ -1041,11 +1041,16 @@ impl ConversationRuntime for AgentRuntime {
             request.mcp = None;
         }
         // The MCP flags share the command line with the prompt, so their length comes off the
-        // prompt's budget.
-        let reserve = mcp
-            .as_ref()
-            .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
-        let prompt = build_prompt_reserving(&request, reserve);
+        // prompt's budget. An OMP prompt goes over its RPC channel, so no command line bounds it.
+        let budget = if selected.agent == OMP {
+            usize::MAX
+        } else {
+            let reserve = mcp
+                .as_ref()
+                .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
+            MAX_PROMPT_UNITS.saturating_sub(reserve)
+        };
+        let prompt = build_prompt_within(&request, budget);
         let (cli_role, project_code) = match &request.target {
             ConversationTarget::Project(id) => (
                 CliRole::ProjectCoordinator,
@@ -1781,13 +1786,12 @@ impl Prompt {
 /// exchanges are dropped while the prompt would not fit a Windows command line.
 #[cfg(test)]
 pub(crate) fn build_prompt(request: &TurnRequest) -> Prompt {
-    build_prompt_reserving(request, 0)
+    build_prompt_within(request, MAX_PROMPT_UNITS)
 }
 
-/// [`build_prompt`] with `reserve` UTF-16 units taken off the budget, for arguments that
-/// share the command line with the prompt (the MCP flags).
-pub(crate) fn build_prompt_reserving(request: &TurnRequest, reserve: usize) -> Prompt {
-    let budget = MAX_PROMPT_UNITS.saturating_sub(reserve);
+/// [`build_prompt`] within `budget` UTF-16 units, for a command line that also carries other
+/// arguments (the MCP flags), or for a prompt that no command line carries.
+pub(crate) fn build_prompt_within(request: &TurnRequest, budget: usize) -> Prompt {
     let instructions = if request.actions {
         INSTRUCTIONS_WITH_ACTIONS
     } else {
@@ -3192,7 +3196,7 @@ mod tests {
             let (_server, wiring) = runtime.start_mcp(&asked, &selected).unwrap();
             let reserve = mcp_argv_units(agent, &wiring);
             assert!(reserve > 0, "{agent}");
-            let prompt = build_prompt_reserving(&asked, reserve);
+            let prompt = build_prompt_within(&asked, MAX_PROMPT_UNITS - reserve);
             assert!(prompt.content.contains("old 399"), "{agent}");
             assert!(!prompt.content.contains("Operator: old 0\n"), "{agent}");
             let mut args = vec![prompt.joined()];
