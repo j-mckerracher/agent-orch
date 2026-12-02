@@ -79,7 +79,7 @@ Names are proposals so concurrent daemon work does not collide; no new
   after later messages arrive. Every proposal also carries `denial` (the reason the
   envelope refused a task, otherwise `null`) and `target` (display data read at
   response time). `target` is `{"project_name": …}` for a task proposal,
-  `{"task_title": …, "task_state": …}` for a cancel, retry or link, and `null` for
+  `{"task_title": …, "task_state": …}` for a cancel, retry, link, archive or discard, and `null` for
   the other kinds or a task that no longer exists. Neither holds a path. See "Task
   proposals" below.
 - `actions.resolve {proposal_id, decision, digest, idempotency_key}` — `decision`

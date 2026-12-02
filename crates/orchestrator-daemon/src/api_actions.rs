@@ -2789,6 +2789,8 @@ impl DaemonApi {
             },
             Action::TaskMessage(message) => &message.task_id,
             Action::WorkstreamLinkTask(link) => &link.task_id,
+            Action::TaskArchive(archive) => &archive.task_id,
+            Action::TaskDiscard(discard) => &discard.task_id,
             _ => return Value::Null,
         };
         match self.store.get(task_id) {
