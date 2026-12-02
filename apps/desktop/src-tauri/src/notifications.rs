@@ -321,9 +321,10 @@ impl Service {
     /// Saves the settings. A rejected or unsaved change is an `Err` with a reason the person can act on, so the
     /// caller's button can say why (DPES-1170); the snapshot's `error` stays for background faults.
     pub async fn set(&self, input: Value) -> Result<Status, String> {
-        let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
-        let request = update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?;
-        drop(durable);
+        let request = {
+            let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
+            update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?
+        };
         if request.enabled {
             self.0.refresh_snapshot.store(true, Ordering::Release);
         }
