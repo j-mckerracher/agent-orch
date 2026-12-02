@@ -416,6 +416,53 @@ describe("notifications settings section", () => {
     expect(await screen.findByText(/Notifications: enabled · Permission: granted/)).toBeInTheDocument();
   });
 
+  it("does not let a delayed read replace an answer that arrived after it", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    let answerEnable: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    let answerSave: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    let answerRead: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            answerEnable = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            answerSave = resolve;
+          }),
+      );
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    vi.mocked(fake.client.get).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answerRead = resolve;
+        }),
+    );
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Reminder interval"), "60");
+    await user.click(screen.getByRole("button", { name: "Save reminder interval" }));
+
+    // The Enable answer is superseded by the save, so the host is read. The save is accepted first, and the read
+    // answers last with the older interval, which must not replace the saved one.
+    await act(async () =>
+      answerEnable?.(snapshot({ enabled: false, permission: "prompt", reminder_interval_minutes: 240, pending_count: 1 })),
+    );
+    await act(async () =>
+      answerSave?.(snapshot({ enabled: false, permission: "prompt", reminder_interval_minutes: 60, pending_count: 1 })),
+    );
+    expect(await screen.findByText("Saved. Reminders repeat every hour.")).toBeInTheDocument();
+    await act(async () =>
+      answerRead?.(snapshot({ enabled: false, permission: "prompt", reminder_interval_minutes: 240, pending_count: 1 })),
+    );
+    expect(screen.getByLabelText("Reminder interval")).toHaveValue("60");
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));
