@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../App";
 import { DaemonError } from "../daemon/errors";
+import { failureText } from "../ui/widgets";
 import { createServices } from "../ui/createServices";
 import { reviewGlobalViews } from "../ui/views/review/register";
 import { createFixtureChangeRequestSource, createFixtureReviewEvidenceSource } from "./sources";
@@ -52,8 +53,13 @@ describe("daemon error mapping", () => {
     expect(new DaemonError("conflict", "m").indeterminate).toBe(false);
   });
 
-  it("treats a committed result as indeterminate, so its key is kept", () => {
-    expect(new DaemonError("committed-result-too-large", "m").indeterminate).toBe(true);
+  it("treats a committed result as known and applied, not as a failure with an unknown outcome", () => {
+    const committed = new DaemonError("committed-result-too-large", "m", -32030);
+    expect(committed.indeterminate).toBe(false);
+    expect(committed.committed).toBe(true);
+    const text = failureText("Retrying the task", committed);
+    expect(text).toMatch(/applied this change/);
+    expect(text).not.toMatch(/failed|unknown/i);
   });
 });
 

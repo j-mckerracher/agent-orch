@@ -100,10 +100,14 @@ export class DaemonError extends Error {
       this.kind === "timeout" ||
       this.kind === "disconnected" ||
       this.kind === "idempotency-in-progress" ||
-      this.kind === "committed-result-too-large" ||
       this.kind === "internal" ||
       this.kind === "protocol"
     );
+  }
+
+  /** True when the daemon applied the mutation but could not return its result. The outcome is known. */
+  get committed(): boolean {
+    return this.kind === "committed-result-too-large";
   }
 
   /** Connection-level failures that make cached data stale. */
@@ -222,7 +226,7 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   },
   "committed-result-too-large": {
     reason: "The daemon applied this change, but its result is too large to return.",
-    nextStep: "Refresh to check the current state before trying again.",
+    nextStep: "Do not repeat it; the change is already saved.",
   },
   "replay-gap": {
     reason: "The saved event position is no longer valid.",
