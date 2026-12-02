@@ -172,4 +172,50 @@ describe("usePendingImages", () => {
     await act(() => pending);
     expect(result.current.images).toEqual([]);
   });
+
+  it("reports reading from the request until the files are staged", async () => {
+    const { result } = renderHook(() => usePendingImages());
+    expect(result.current.reading).toBe(false);
+
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = result.current.addFiles([png("a.png")]);
+    });
+    expect(result.current.reading).toBe(true);
+    expect(result.current.images).toEqual([]);
+
+    await act(() => pending);
+    expect(result.current.reading).toBe(false);
+    expect(result.current.images.map((image) => image.name)).toEqual(["a.png"]);
+  });
+
+  it("keeps reading until every overlapping add is staged", async () => {
+    const { result } = renderHook(() => usePendingImages());
+
+    let first: Promise<void> = Promise.resolve();
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.addFiles([png("a.png")]);
+      second = result.current.addFiles([png("b.png")]);
+    });
+    await act(() => first);
+    await act(() => second);
+
+    expect(result.current.reading).toBe(false);
+    expect(result.current.images.map((image) => image.name)).toEqual(["a.png", "b.png"]);
+  });
+
+  it("stops reading when the target is cleared, even before the cancelled read ends", async () => {
+    const { result } = renderHook(() => usePendingImages());
+
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = result.current.addFiles([png("a.png")]);
+      result.current.clear();
+    });
+    expect(result.current.reading).toBe(false);
+
+    await act(() => pending);
+    expect(result.current.reading).toBe(false);
+  });
 });

@@ -73,6 +73,7 @@ export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdca
 const POLL_MS = 1000;
 const FLASH_CLASS = "ws-action-card--flash";
 const FLASH_MS = 2000;
+const IMAGES_READING = "Images are still being read. Send once they appear under the message.";
 const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan…";
 // MAX_CONVERSATION_MESSAGE_BYTES in crates/orchestrator-store/src/sqlite_conversations.rs; the daemon refuses longer text
 // as invalid-params because the prompt must fit a Windows command line.
@@ -743,6 +744,8 @@ function Conversation({
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
     else if (draftBytes > MAX_MESSAGE_BYTES)
       blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
+    // A picture still being read is not in `staged` yet, so a send now would leave it behind for the next message.
+    else if (pendingImages.reading) blocked = IMAGES_READING;
     // A picture goes only with a message that starts a turn: the daemon refuses it with `queue` or `steer`.
     else if (staged.length > 0 && userRunning) blocked = "Images send when this conversation is idle.";
   }
