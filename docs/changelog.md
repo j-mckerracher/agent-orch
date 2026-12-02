@@ -5,6 +5,59 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.81](https://github.com/mc-innersource/motif-mcao/compare/v0.1.80...v0.1.81) (2026-12-02)
+
+
+### Features
+
+* **authority:** DPES-1108 - Give wakes and Full/Extended turns user authority ([a36b4dd](https://github.com/mc-innersource/motif-mcao/commit/a36b4dd91474cf64124858dfc0d84575efc32b6a))
+* **desktop:** DPES-1108 - Add Ask about this to Review rows ([968e681](https://github.com/mc-innersource/motif-mcao/commit/968e6813b40a89b5fd353d545f58cf75ec50b557))
+* **desktop:** DPES-1108 - Add Ask about this to Review rows ([c5091c3](https://github.com/mc-innersource/motif-mcao/commit/c5091c36281087717f8023b36049426e96348d57))
+* **settings:** DPES-1108 - Expose heartbeat intervals, monitoring composer status, and docs ([d971776](https://github.com/mc-innersource/motif-mcao/commit/d9717766cb244c93ab2b0668f1199e4fa59dcc8f))
+* **settings:** DPES-1108 - Expose heartbeat intervals, monitoring composer status, and docs ([ecc7619](https://github.com/mc-innersource/motif-mcao/commit/ecc76191507be9758a15aa18d673f5810c25033b))
+* **wake:** DPES-1108 - Add global open-work heartbeat, brief, and proactive wake prompt ([78b2766](https://github.com/mc-innersource/motif-mcao/commit/78b27669adf323a3d5ef0a2fab9f9c177c55251c))
+* **wake:** DPES-1108 - Add global open-work heartbeat, brief, and proactive wake prompt ([1a148f1](https://github.com/mc-innersource/motif-mcao/commit/1a148f1475f30899a59531cda0a00b0206b20aea))
+* **wake:** DPES-1108 - Persist composer selection and run wakes at it ([12d906e](https://github.com/mc-innersource/motif-mcao/commit/12d906e5b928083fb04f06374d0cf715fd990fba))
+* **wake:** DPES-1108 - Persist composer selection and run wakes at it ([171e6f4](https://github.com/mc-innersource/motif-mcao/commit/171e6f4a0b3c78401a57c2c3f333850fff7564cc))
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1106 - Confirm stale catalog rejections and cancel OMP on wait error ([1572a93](https://github.com/mc-innersource/motif-mcao/commit/1572a9387842a8a1269f481453fc3cd5afda876f))
+* **daemon:** DPES-1106 - Reuse stale catalog in chat selection and exit OMP probe cleanly ([64e2846](https://github.com/mc-innersource/motif-mcao/commit/64e2846a2e07e2d6321bda0c12f88b2da6d41610))
+* **daemon:** DPES-1106 - Reuse stale catalog in chat selection and exit OMP probe cleanly ([14d1999](https://github.com/mc-innersource/motif-mcao/commit/14d1999f57fde0b8fa6b56fdced6c963b653d7df))
+* **desktop:** DPES-1106 - Drain gh stderr to EOF and omit oversized output before redaction ([ebb3bf1](https://github.com/mc-innersource/motif-mcao/commit/ebb3bf172e82c841c3e7967ecaa35635a3cb9a78))
+* **desktop:** DPES-1108 - Address review on Ask about this ([12ba4a7](https://github.com/mc-innersource/motif-mcao/commit/12ba4a75bb92d420ad1a925b955b63a6610a683f))
+* **desktop:** DPES-1108 - Keep Conversation mounted across target switches ([c3d10e7](https://github.com/mc-innersource/motif-mcao/commit/c3d10e77e821e154b73290d450bbef4a1848fd2e))
+* **desktop:** DPES-1108 - Sync composer on first live load of selected target ([7ebde41](https://github.com/mc-innersource/motif-mcao/commit/7ebde41446f9559f3b1541e163bf5daa2132300a))
+* **monitoring:** DPES-1108 - Resolve composer mode summary via modes table ([621ef8e](https://github.com/mc-innersource/motif-mcao/commit/621ef8e9208b31caaf546af8f9178207c85c6bec))
+* **settings:** DPES-1108 - Omit heartbeat intervals on older daemons and test mode resolution ([c27e8c3](https://github.com/mc-innersource/motif-mcao/commit/c27e8c3f5c9a61224bb442635163cbbb03b75670))
+* **tests:** DPES-1106 - Fix inherited wake_tests assertions after PR 1740 ([4645929](https://github.com/mc-innersource/motif-mcao/commit/46459293d3b82e547806d17df0da12dcc0503ce8))
+* **tests:** DPES-1106 - Update Full-turn integration test for DPES-1108 authority ([85beb3a](https://github.com/mc-innersource/motif-mcao/commit/85beb3af07dcd55d0d1d61dbe46b7819ad2a8143))
+* **tests:** DPES-1108 - Fix unknown mode label and wake_tests assertions ([ea7c1a4](https://github.com/mc-innersource/motif-mcao/commit/ea7c1a48e100d3e8a6c6244ddcd2201bf4d40e27))
+* **tests:** DPES-1108 - Update authority tests for wake user-origin behavior ([1ba323b](https://github.com/mc-innersource/motif-mcao/commit/1ba323b8b624c3ad2c41e5b00c4b8e6af14b2a67))
+* **tests:** DPES-1108 - Update Full integration test for autonomous execution ([6ca9034](https://github.com/mc-innersource/motif-mcao/commit/6ca9034f91db554c3d79474f6a929322ba22af9d))
+* **wake:** DPES-1108 - Address PR [#1697](https://github.com/mc-innersource/motif-mcao/issues/1697) review findings ([094ccbc](https://github.com/mc-innersource/motif-mcao/commit/094ccbcead5792255055d91f97ac26ef332b0bfd))
+* **windows:** DPES-1106 - Add CREATE_NO_WINDOW to remaining runtime child spawns ([5bc6b61](https://github.com/mc-innersource/motif-mcao/commit/5bc6b617f0120faa37bccbe4e20ec46bcb5fd99d))
+* **windows:** DPES-1106 - Fix Windows update checks and agents.capabilities timeout ([9a83fe7](https://github.com/mc-innersource/motif-mcao/commit/9a83fe7ebeb85e62aea55e145e15e084781f55dc))
+* **windows:** DPES-1106 - Fix Windows update checks and agents.capabilities timeout ([5515798](https://github.com/mc-innersource/motif-mcao/commit/5515798305c7749eef5f7b745f676f026d1a06b6))
+* **windows:** DPES-1106 - Suppress console popups and guard future child spawns ([00746be](https://github.com/mc-innersource/motif-mcao/commit/00746bed173a1dfeb17953995fd4aac621d21a19))
+
+
+### Tests
+
+* **ci:** DPES-1108 - Track the renamed Full turn integration test ([55fb4f7](https://github.com/mc-innersource/motif-mcao/commit/55fb4f7182c37cfedca4af47afd9aa10ed3b1810))
+* **daemon:** DPES-1108 - Fix two wake tests that fail on main ([1044e46](https://github.com/mc-innersource/motif-mcao/commit/1044e466a3eeab3d6210593059070c7ff40a142c))
+* **daemon:** DPES-1108 - Update the Full turn integration test to the new authority ([b5cb362](https://github.com/mc-innersource/motif-mcao/commit/b5cb362dc54de6f20c3f3ac14a8860607a233388))
+* **desktop:** DPES-1108 - Register the project in the project proposal ask test ([3d7e7bb](https://github.com/mc-innersource/motif-mcao/commit/3d7e7bb33cb9736ec73def6685ee9cfc3b5cf582))
+* **windows:** DPES-1106 - Guard against Windows child spawns missing CREATE_NO_WINDOW ([1860f60](https://github.com/mc-innersource/motif-mcao/commit/1860f60e6c8c9e1b956194e2535891008f3a316d))
+* **windows:** DPES-1106 - Validate flag value, binding, and order in console guard ([f5a736e](https://github.com/mc-innersource/motif-mcao/commit/f5a736e78e49bbc61eded0f88b74dc6ba30949ec))
+
+
+### CI
+
+* **macos:** DPES-1108 - Raise macos matrix timeout to 45 minutes and remove unused constant ([cb0c113](https://github.com/mc-innersource/motif-mcao/commit/cb0c113435c3c452a03de787217873e15caaa464))
+
 ## [0.1.80](https://github.com/mc-innersource/motif-mcao/compare/v0.1.79...v0.1.80) (2026-12-01)
 
 
