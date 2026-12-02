@@ -3,13 +3,16 @@ import type {
   ConversationEntry,
   ConversationTarget,
   LiveConversationTarget,
+  MonitoringComposer,
   MonitoringMode,
   MonitoringState,
   PausedTarget,
+  PermissionLevel,
   WakeRecord,
 } from "../../../sources/surfaces/types";
 import { formatAt } from "./time";
 import { parseInstant } from "../../../sources/surfaces/instant";
+import { PERMISSION_LEVELS, permissionLabel } from "./permissionLevel";
 
 export const WAKE_LABEL = "Update, not a reply to you";
 export const PAUSED_TEXT = "Monitoring paused: limit reached";
@@ -52,6 +55,31 @@ export function pausedFor(state: MonitoringState, target: ConversationTarget): P
 /** Unseen updates for `target`. */
 export function unseenFor(state: MonitoringState | null, target: ConversationTarget): number {
   return state?.unseen.find((item) => sameTarget(item.target, target))?.count ?? 0;
+}
+
+/** The stored composer selection of `target`, or null when the daemon sent none for it. */
+export function composerFor(state: MonitoringState, target: ConversationTarget): MonitoringComposer | null {
+  return state.composers?.find((item) => sameTarget(item.target, target)) ?? null;
+}
+
+const isPermissionLevel = (level: string): level is PermissionLevel => PERMISSION_LEVELS.some((known) => known === level);
+
+/** `Wakes act with your authority at Auto · Build`: the level the wakes run at, then the chat mode when there is one. */
+export function authorityText(composer: Pick<MonitoringComposer, "level" | "modeLabel">): string {
+  const level = isPermissionLevel(composer.level) ? permissionLabel(composer.level) : "unknown level";
+  const parts = [level, composer.modeLabel].filter((part) => part !== "");
+  return `Wakes act with your authority at ${parts.join(" · ")}`;
+}
+
+/** `Composer: agent codex, model gpt-5, effort high.`; a value left unset reads as the daemon's default. */
+export function composerSummaryText(composer: Pick<MonitoringComposer, "agent" | "model" | "effort">): string {
+  return `Composer: agent ${composer.agent ?? "daemon default"}, model ${composer.model ?? "daemon default"}, effort ${composer.effort ?? "daemon default"}.`;
+}
+
+/** `Next check about 10:20 AM GMT`, or null when none is scheduled or the instant is one this app cannot read. */
+export function nextCheckText(nextCheckAt: string | null | undefined): string | null {
+  if (!nextCheckAt || Number.isNaN(parseInstant(nextCheckAt))) return null;
+  return `Next check about ${formatAt(nextCheckAt)}`;
 }
 
 /** The paused words, with the local time the pause is expected to end when it is known and still ahead. */

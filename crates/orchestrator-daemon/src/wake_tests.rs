@@ -2993,7 +2993,13 @@ fn settings_get_carries_the_supervision_and_wake_limit_groups() {
 
     assert_eq!(
         body["supervision"],
-        json!({"base_interval_secs": 600, "min_interval_secs": 60, "attempt_wall_minutes": 120})
+        json!({
+            "base_interval_secs": 600,
+            "min_interval_secs": 60,
+            "attempt_wall_minutes": 120,
+            "open_work_check_minutes": 1440,
+            "idle_check_minutes": 1440,
+        })
     );
     assert_eq!(
         body["wake_limits"],
@@ -3097,6 +3103,8 @@ fn settings_set_refuses_an_empty_patch_an_empty_group_and_the_mode() {
         json!({"wake_limits": {"hourly_cap": 0}}),
         json!({"wake_limits": {"daily_token_budget": 0}}),
         json!({"supervision": {"attempt_wall_minutes": 4}}),
+        json!({"supervision": {"open_work_check_minutes": 0}}),
+        json!({"supervision": {"idle_check_minutes": 1441}}),
     ]
     .into_iter()
     .enumerate()
@@ -3123,7 +3131,13 @@ fn the_limits_survive_a_restart_for_the_new_groups_too() {
             "settings.set",
             json!({
                 "idempotency_key": "s-1",
-                "supervision": {"base_interval_secs": 900, "min_interval_secs": 30, "attempt_wall_minutes": 60},
+                "supervision": {
+                    "base_interval_secs": 900,
+                    "min_interval_secs": 30,
+                    "attempt_wall_minutes": 60,
+                    "open_work_check_minutes": 20,
+                    "idle_check_minutes": 90,
+                },
                 "wake_limits": {"hourly_cap": 3, "daily_cap": null, "daily_token_budget": 1000},
             }),
         )
@@ -3140,7 +3154,13 @@ fn the_limits_survive_a_restart_for_the_new_groups_too() {
     let body = api.dispatch("settings.get", Value::Null).unwrap();
     assert_eq!(
         body["supervision"],
-        json!({"base_interval_secs": 900, "min_interval_secs": 30, "attempt_wall_minutes": 60})
+        json!({
+            "base_interval_secs": 900,
+            "min_interval_secs": 30,
+            "attempt_wall_minutes": 60,
+            "open_work_check_minutes": 20,
+            "idle_check_minutes": 90,
+        })
     );
     assert_eq!(
         body["wake_limits"],
@@ -3150,6 +3170,80 @@ fn the_limits_survive_a_restart_for_the_new_groups_too() {
         api.dispatch("monitoring.get", json!({})).unwrap()["mode"],
         "quiet"
     );
+}
+
+#[test]
+fn monitoring_get_exposes_next_check_at_and_stored_composer_summary() {
+    let f = heartbeat_fixture();
+    f.api
+        .dispatch(
+            "conversations.set_composer",
+            json!({
+                "target": {"kind": "global"},
+                "selection": {"agent": "omp", "model": "claude-sonnet", "effort": "high"},
+                "mode": {"permission": "auto", "work": "default"},
+            }),
+        )
+        .unwrap();
+    tick(&f);
+    let body = f.api.dispatch("monitoring.get", json!({})).unwrap();
+    assert!(
+        body["next_check_at"].as_str().is_some(),
+        "next_check_at should be set after the first heartbeat tick: {body}"
+    );
+    let composers = body["composers"].as_array().unwrap();
+    let global = composers
+        .iter()
+        .find(|entry| entry["target"] == json!({"kind": "global"}))
+        .expect("global composer entry");
+    assert_eq!(global["agent"], "omp");
+    assert_eq!(global["model"], "claude-sonnet");
+    assert_eq!(global["effort"], "high");
+    assert_eq!(global["level"], "auto");
+    assert_eq!(global["mode_label"], "Auto · Default");
+}
+
+#[test]
+fn monitoring_get_resolves_native_claude_full_mode_and_reports_unknown_for_invalid_mode() {
+    let f = heartbeat_fixture();
+    f.api
+        .dispatch(
+            "conversations.set_composer",
+            json!({
+                "target": {"kind": "global"},
+                "selection": {"agent": "claude-code"},
+                "mode": {"permission": "bypassPermissions"},
+            }),
+        )
+        .unwrap();
+    let body = f.api.dispatch("monitoring.get", json!({})).unwrap();
+    let global = body["composers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["target"] == json!({"kind": "global"}))
+        .expect("global composer entry");
+    assert_eq!(global["level"], "full");
+
+    f.api
+        .dispatch(
+            "conversations.set_composer",
+            json!({
+                "target": {"kind": "global"},
+                "selection": {"agent": "claude-code"},
+                "mode": {"permission": "not-a-real-mode"},
+            }),
+        )
+        .unwrap();
+    let body = f.api.dispatch("monitoring.get", json!({})).unwrap();
+    let global = body["composers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["target"] == json!({"kind": "global"}))
+        .expect("global composer entry");
+    assert_eq!(global["level"], "unknown");
+    assert_eq!(global["mode_label"], "Unknown");
 }
 
 // ---- usage -------------------------------------------------------------------------------

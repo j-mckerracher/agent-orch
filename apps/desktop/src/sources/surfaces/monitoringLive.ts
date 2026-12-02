@@ -30,6 +30,20 @@ export function mapMonitoring(wire: MonitoringWire): MonitoringState {
     mode: wire.mode,
     paused: wire.paused.map((item) => ({ target: targetOf(item.target), reason: item.reason, until: item.until })),
     unseen: wire.unseen.map((item) => ({ target: targetOf(item.target), count: item.count })),
+    // Absent from an older daemon: the chip then shows no next check and no composer.
+    ...(wire.next_check_at === undefined ? {} : { nextCheckAt: wire.next_check_at }),
+    ...(wire.composers === undefined
+      ? {}
+      : {
+          composers: wire.composers.map((item) => ({
+            target: targetOf(item.target),
+            agent: item.agent,
+            model: item.model,
+            effort: item.effort,
+            level: item.level,
+            modeLabel: item.mode_label,
+          })),
+        }),
   };
 }
 

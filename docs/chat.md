@@ -28,7 +28,7 @@ The coordinator panel shows the scope, how many of its tasks are not finished, i
 
 The model picker's **Harness** select lists OMP, Claude Code, Codex, and GitHub Copilot, in that order. OMP is the bundled harness; the other three run as their own CLI. A harness the daemon cannot launch is listed but cannot be chosen, with the reason shown.
 
-Under OMP, a **Provider** select lists Claude Code, Codex, and GitHub Copilot: it filters OMP's models to that provider's and shows that provider's sign-in panel. Under one of the other harnesses, Provider shows that harness, locked. The model picker lists the models and efforts the daemon's catalog reports for the chosen harness or provider. Your choice is sent with each message and remembered in the app until you change it. If you name no agent, the daemon uses the default agent set in Settings, with the model and effort saved for it. With no default set, it uses Codex, then Claude Code.
+Under OMP, a **Provider** select lists Claude Code, Codex, and GitHub Copilot: it filters OMP's models to that provider's and shows that provider's sign-in panel. Under one of the other harnesses, Provider shows that harness, locked. The model picker lists the models and efforts the daemon's catalog reports for the chosen harness or provider. Your composer choice (agent, model, effort, and mode or permission level) is saved in the daemon per conversation via `conversations.set_composer` whenever you change a dropdown and on load, and automatic wakes for that conversation run at that stored selection. If you name no agent, the daemon uses the default agent set in Settings, with the model and effort saved for it. With no default set, it uses Codex, then Claude Code.
 
 ## Choose a permission level
 
@@ -48,7 +48,7 @@ After an update to Copilot, Claude Code, or Codex, an unfamiliar version can sti
 
 ## How the orchestrator writes to you
 
-Every reply, including automatic updates, follows the same rules. It states outcomes, what they mean for you and the decision you have next, without internal terms or task ids. Its last paragraph restates every outcome and every decision still waiting on you, so you can read only that. A failure is reported with its evidence. Worker output and reports are summarized, never passed on word for word. An automatic update about running work posts nothing when there is nothing to tell you.
+Every reply, including automatic updates, follows the same rules. It states outcomes, what they mean for you and the decision you have next, without internal terms or task ids. Its last paragraph restates every outcome and every decision still waiting on you, so you can read only that. A failure is reported with its evidence. Worker output and reports are summarized, never passed on word for word. Automatic check-ins act proactively to unblock stuck or failed work and assign available work, and post nothing when nothing is blocked, no work is available to assign, and nothing needs your word.
 
 When a reply acted on or reported tasks that have a pull request MCAO recorded, the links are listed under the reply as `Pull request 12: https://github.com/<owner>/<repo>/pull/12`. The app builds each link from its own records, not from the reply text. The app does not open links, so use the copy button next to each one.
 

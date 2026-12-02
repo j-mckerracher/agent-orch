@@ -247,6 +247,10 @@ struct SupervisionParams {
     min_interval_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attempt_wall_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open_work_check_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idle_check_minutes: Option<u32>,
 }
 
 impl SupervisionParams {
@@ -255,6 +259,8 @@ impl SupervisionParams {
         if self.base_interval_secs.is_none()
             && self.min_interval_secs.is_none()
             && self.attempt_wall_minutes.is_none()
+            && self.open_work_check_minutes.is_none()
+            && self.idle_check_minutes.is_none()
         {
             return Err(RpcError::InvalidParams);
         }
@@ -266,7 +272,8 @@ impl SupervisionParams {
             base_interval_secs: self.base_interval_secs,
             min_interval_secs: self.min_interval_secs,
             attempt_wall_minutes: self.attempt_wall_minutes,
-            ..Default::default()
+            open_work_check_minutes: self.open_work_check_minutes,
+            idle_check_minutes: self.idle_check_minutes,
         }
     }
 
@@ -275,6 +282,8 @@ impl SupervisionParams {
             ("base_interval_secs", self.base_interval_secs),
             ("min_interval_secs", self.min_interval_secs),
             ("attempt_wall_minutes", self.attempt_wall_minutes),
+            ("open_work_check_minutes", self.open_work_check_minutes),
+            ("idle_check_minutes", self.idle_check_minutes),
         ]
         .into_iter()
         .filter_map(|(name, value)| value.map(|value| (name, value.to_string())))
@@ -749,6 +758,8 @@ impl DaemonApi {
                 "base_interval_secs": settings.supervision.base_interval_secs,
                 "min_interval_secs": settings.supervision.min_interval_secs,
                 "attempt_wall_minutes": settings.supervision.attempt_wall_minutes,
+                "open_work_check_minutes": settings.supervision.open_work_check_minutes,
+                "idle_check_minutes": settings.supervision.idle_check_minutes,
             },
             "wake_limits": {
                 "hourly_cap": settings.wake_limits.hourly,

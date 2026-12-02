@@ -7,6 +7,8 @@ export const BASE_MINUTES_MAX = 240;
 export const MIN_SECONDS_FLOOR = 10;
 export const WALL_MINUTES_MIN = 5;
 export const WALL_MINUTES_MAX = 1440;
+export const CHECK_MINUTES_MIN = 1;
+export const CHECK_MINUTES_MAX = 1440;
 export const HOURLY_CAP_MAX = 1000;
 export const DAILY_CAP_MAX = 10000;
 
@@ -22,7 +24,7 @@ export const FIXTURE_SAVE_TEXT = "Fixture data: nothing was saved.";
 export const CROSS_FIELD_ERROR = "The fastest interval cannot be slower than the check interval.";
 export const INVALID_REASON = "Fix the fields marked as invalid before saving.";
 
-export type SupervisionField = "baseMinutes" | "minSeconds" | "wallMinutes";
+export type SupervisionField = "baseMinutes" | "minSeconds" | "wallMinutes" | "openWorkMinutes" | "idleMinutes";
 export type WakeField = "hourlyCap" | "dailyCap" | "dailyTokenBudget";
 export type SupervisionTyped = Partial<Record<SupervisionField, string>>;
 export type WakeTyped = Partial<Record<WakeField, string>>;
@@ -31,6 +33,8 @@ export const SUPERVISION_LABEL: Record<SupervisionField, string> = {
   baseMinutes: "Check interval with one task running (minutes)",
   minSeconds: "Fastest check interval (seconds)",
   wallMinutes: "Longest time a task may run before it is flagged (minutes)",
+  openWorkMinutes: "Global check interval while work is open (minutes)",
+  idleMinutes: "Global check interval while idle (minutes)",
 };
 export const WAKE_LABEL: Record<WakeField, string> = {
   hourlyCap: "Replies per hour, per conversation",
@@ -62,6 +66,8 @@ export function supervisionText(saved: SupervisionSettings): Record<SupervisionF
     baseMinutes: String(saved.baseIntervalSecs / 60),
     minSeconds: String(saved.minIntervalSecs),
     wallMinutes: String(saved.attemptWallMinutes),
+    openWorkMinutes: saved.openWorkCheckMinutes === undefined ? "" : String(saved.openWorkCheckMinutes),
+    idleMinutes: saved.idleCheckMinutes === undefined ? "" : String(saved.idleCheckMinutes),
   };
 }
 
@@ -91,6 +97,8 @@ export function supervisionErrors(saved: SupervisionSettings, typed: Supervision
     baseMinutes: base === undefined || inRange(base, BASE_MINUTES_MIN, BASE_MINUTES_MAX) !== null ? null : rangeError(BASE_MINUTES_MIN, BASE_MINUTES_MAX),
     minSeconds: minError,
     wallMinutes: wall === undefined || inRange(wall, WALL_MINUTES_MIN, WALL_MINUTES_MAX) !== null ? null : rangeError(WALL_MINUTES_MIN, WALL_MINUTES_MAX),
+    openWorkMinutes: typed.openWorkMinutes === undefined || inRange(typed.openWorkMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX) !== null ? null : rangeError(CHECK_MINUTES_MIN, CHECK_MINUTES_MAX),
+    idleMinutes: typed.idleMinutes === undefined || inRange(typed.idleMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX) !== null ? null : rangeError(CHECK_MINUTES_MIN, CHECK_MINUTES_MAX),
   };
 }
 
@@ -104,6 +112,14 @@ export function supervisionPatch(saved: SupervisionSettings, typed: SupervisionT
   if (minSeconds !== null) patch.minIntervalSecs = minSeconds;
   const wall = inRange(shown.wallMinutes, WALL_MINUTES_MIN, WALL_MINUTES_MAX);
   if (wall !== null) patch.attemptWallMinutes = wall;
+  if (saved.openWorkCheckMinutes !== undefined) {
+    const openWork = inRange(shown.openWorkMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX);
+    if (openWork !== null) patch.openWorkCheckMinutes = openWork;
+  }
+  if (saved.idleCheckMinutes !== undefined) {
+    const idle = inRange(shown.idleMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX);
+    if (idle !== null) patch.idleCheckMinutes = idle;
+  }
   return patch;
 }
 

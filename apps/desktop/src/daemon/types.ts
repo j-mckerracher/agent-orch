@@ -1295,11 +1295,15 @@ export interface McpWire {
   enabled: boolean;
 }
 
-/** `settings.get` supervision group: the stall-check intervals in seconds and the attempt wall-time bound in minutes. */
+/** `settings.get` supervision group: the stall-check intervals in seconds, the attempt wall-time bound in minutes, and the global check intervals in minutes. */
 export interface SupervisionWire {
   base_interval_secs: number;
   min_interval_secs: number;
   attempt_wall_minutes: number;
+  /** The global check interval while work is open, 1 to 1440 minutes. Absent from an older daemon. */
+  open_work_check_minutes?: number;
+  /** The global check interval while nothing is open, 1 to 1440 minutes. Absent from an older daemon. */
+  idle_check_minutes?: number;
 }
 
 /** `settings.get` wake_limits group. `null` is no limit. */
@@ -1459,6 +1463,20 @@ export interface MonitoringWire {
   /** Phase 5b: set while the mode is `away`. Absent from a daemon without `standing_approvals`. */
   away_since_ms?: number | null;
   brief_pending?: boolean;
+  /** RFC 3339 time of the next scheduled global check; null while monitoring is off, paused, or has no scheduler. Absent from an older daemon. */
+  next_check_at?: string | null;
+  /** The stored composer selection of each Global and workstream target. Absent from an older daemon. */
+  composers?: MonitoringComposerWire[];
+}
+
+/** One target's stored composer selection and the authority its automatic replies act with. `level` and `mode_label` stay strings. */
+export interface MonitoringComposerWire {
+  target: MonitoringTargetWire;
+  agent: string | null;
+  model: string | null;
+  effort: string | null;
+  level: string;
+  mode_label: string;
 }
 
 /** Totals for the return brief window (capability `standing_approvals`, DPES-1105 Phase 5b). */
