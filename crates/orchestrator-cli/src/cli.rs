@@ -52,6 +52,14 @@ enum Commands {
         /// Task identifier.
         task_id: String,
     },
+    /// Show one task's metadata-only timeline in journal sequence order.
+    Timeline {
+        /// Task identifier.
+        task_id: String,
+        /// Print the entries as a JSON array instead of a Markdown table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Request owner-routed cancellation of a running task's agent.
     Cancel {
         /// Task identifier.
@@ -125,6 +133,10 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::inspect_task(&data_dir, &task_id)?;
             Ok(0)
         }
+        Commands::Timeline { task_id, json } => {
+            workflow::show_timeline(&data_dir, &task_id, json)?;
+            Ok(0)
+        }
         Commands::Cancel { task_id } => {
             workflow::cancel_task(&data_dir, &task_id)?;
             Ok(0)
@@ -169,6 +181,7 @@ mod tests {
         let commands = [
             vec!["tasks"],
             vec!["inspect", "task-1"],
+            vec!["timeline", "task-1", "--json"],
             vec!["cancel", "task-1"],
             vec![
                 "recover-owner",
