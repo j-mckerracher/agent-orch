@@ -372,6 +372,42 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitFor(() => expect(fake.callsTo("conversations.get").length).toBeGreaterThanOrEqual(2));
   });
 
+  it("records a chat message while an agent probe still blocks its connection", async () => {
+    const fake = liveDaemon();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services);
+    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    await user.type(box, "send while probing");
+    const button = screen.getByRole("button", { name: "Send message to alpha coordinator" });
+    await waitFor(() => expect(button).toBeEnabled());
+    const before = fake.callsTo("agents.capabilities").length;
+    const handle = fake.handle.bind(fake);
+    const held: Array<() => void> = [];
+    let probing: Parameters<FakeDaemon["handle"]>[0] | undefined;
+    const spy = vi.spyOn(fake, "handle").mockImplementation((channel, request) => {
+      if (channel === probing || (probing === undefined && request.method === "agents.capabilities")) {
+        probing = channel;
+        held.push(() => handle(channel, request));
+        return;
+      }
+      handle(channel, request);
+    });
+    const catalog = services.surfaces.models.catalog();
+    const agents = services.sources.agents.listAgents();
+    try {
+      await waitFor(() => expect(probing).toBeDefined());
+      await user.click(button);
+      expect(await screen.findByText("Hello from the runtime.")).toBeVisible();
+      expect(box).toHaveValue("");
+    } finally {
+      spy.mockRestore();
+      for (const call of held) call();
+    }
+    expect(await catalog).toMatchObject({ status: "ok" });
+    expect(await agents).toMatchObject({ state: "ready" });
+    expect(fake.callsTo("agents.capabilities")).toHaveLength(before + 1);
+  });
+
   it("keeps the draft after a failed send and reuses the idempotency key when an indeterminate send is retried", async () => {
     const fake = liveDaemon();
     const services = track(build({ fake }));

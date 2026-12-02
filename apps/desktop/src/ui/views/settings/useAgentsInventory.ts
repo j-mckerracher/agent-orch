@@ -16,7 +16,7 @@ export function useAgentsInventory(): { live: boolean; inventory: Load<Inventory
         return result.state === "ready" ? { state: "ready", data: inventoryFromPreview(result.data) } : result;
       }
       try {
-        const entries = await connection.api().agentsCapabilities();
+        const entries = await connection.agentsCapabilities();
         return entries.length === 0 ? { state: "empty" } : { state: "ready", data: inventoryFromDaemon(entries) };
       } catch (error) {
         const failed = asDaemonError(error);
