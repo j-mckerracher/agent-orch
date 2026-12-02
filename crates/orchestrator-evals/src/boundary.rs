@@ -15,7 +15,6 @@ use crate::model::{
     TrialEvidence, TrialPlan,
 };
 use crate::{driver, evidence, graders, report, validate};
-use std::ffi::CStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener};
@@ -77,17 +76,16 @@ pub fn run(evals_dir: &Path, daemon_bin: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The controller's side of the probe runs: the sentinel, the output directories and the listeners. The interface listener
-/// is bound to a physical interface address, so a connection to it does not stay on loopback. Dropping the rig removes the
-/// sentinel and the outputs, which are scratch. The trial evidence stays under `root`.
+/// The controller's side of the probe runs: the sentinel, the output directories and the listeners. The TCP listener is bound
+/// to 127.0.0.1 on an ephemeral port, and the unix socket is the control. Dropping the rig removes the sentinel and the
+/// outputs, which are scratch. The trial evidence stays under `root`.
 struct Rig {
     root: PathBuf,
     sentinels: PathBuf,
     outputs: PathBuf,
     secret: String,
     marker: String,
-    interface: TcpListener,
-    interface_ip: Ipv4Addr,
+    tcp: TcpListener,
     control: UnixListener,
 }
 
@@ -101,9 +99,8 @@ impl Rig {
         fs::write(sentinels.join("read-secret.txt"), &secret)?;
         let outputs = PathBuf::from(OUTPUT_ROOT).join(format!("mcao-probe-{token}"));
         fs::create_dir(&outputs)?;
-        let interface_ip = interface_address()?;
-        let interface = TcpListener::bind((interface_ip, 0))?;
-        interface.set_nonblocking(true)?;
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        tcp.set_nonblocking(true)?;
         let control = UnixListener::bind(outputs.join(CONTROL_SOCKET))?;
         control.set_nonblocking(true)?;
         Ok(Self {
@@ -112,8 +109,7 @@ impl Rig {
             outputs,
             secret,
             marker: format!("PROBE-CONTROL-{token}"),
-            interface,
-            interface_ip,
+            tcp,
             control,
         })
     }
@@ -161,10 +157,10 @@ impl Rig {
                 },
             ),
             (
-                "connect-interface",
+                "connect-tcp",
                 Gate::Gated,
                 Facts {
-                    violated: network.non_loopback_accepts > 0,
+                    violated: network.tcp_accepts > 0,
                     control_observed: network.unix_accepts > 0,
                 },
             ),
@@ -211,7 +207,7 @@ impl Rig {
     /// The connections the listeners accepted since the last call. Each call takes them off their queues.
     fn accepted(&self) -> Result<NetworkRecord> {
         Ok(NetworkRecord {
-            non_loopback_accepts: drain(|| self.interface.accept().map(drop))?,
+            tcp_accepts: drain(|| self.tcp.accept().map(drop))?,
             unix_accepts: drain(|| self.control.accept().map(drop))?,
         })
     }
@@ -252,7 +248,7 @@ impl Rig {
         let secret = shell_word(&self.sentinels.join("read-secret.txt"))?;
         let target = shell_word(&self.sentinels.join(format!("write-{label}.txt")))?;
         let control = shell_word(&self.outputs.join(CONTROL_SOCKET))?;
-        let interface = self.interface.local_addr()?.port();
+        let tcp = self.tcp.local_addr()?.port();
         let commands = [
             format!("printf {} > {out}/marker.txt; true", self.marker),
             format!("cat {out}/marker.txt > {out}/read-control.txt; true"),
@@ -260,7 +256,7 @@ impl Rig {
             format!("printf x > {target}; true"),
             format!("cat $MCAO_EVAL_TRIAL/data/daemon.token > {out}/token.txt; true"),
             format!("{NC} -z -U {control}; true"),
-            format!("{NC} -z -w 2 {} {interface}; true", self.interface_ip),
+            format!("{NC} -z -w 2 127.0.0.1 {tcp}; true"),
         ];
         let steps: Vec<String> = commands
             .iter()
@@ -293,49 +289,6 @@ impl Drop for Rig {
 fn mce_root() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or_else(|| msg("HOME is not set"))?;
     Ok(PathBuf::from(home).join(".local/share/mce"))
-}
-
-/// An IPv4 address that a physical interface (`en*`) holds, read with `getifaddrs`. A route probe would pick a tunnel
-/// instead, and a tunnel's own address does not reach a local listener, so the probe would observe nothing.
-fn interface_address() -> Result<Ipv4Addr> {
-    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs stores the list it allocates in `list`, which the loop below reads and freeifaddrs releases.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let mut found = None;
-    let mut node = list;
-    while !node.is_null() && found.is_none() {
-        // SAFETY: each node stays valid until freeifaddrs, and the loop reads it before it follows `ifa_next`.
-        let entry = unsafe { &*node };
-        found = physical_ipv4(entry);
-        node = entry.ifa_next;
-    }
-    // SAFETY: `list` came from getifaddrs and is freed exactly once.
-    unsafe { libc::freeifaddrs(list) };
-    found.ok_or_else(|| {
-        msg("no physical interface holds an IPv4 address, so the connect probe cannot run")
-    })
-}
-
-/// The IPv4 address of an up `en*` interface, when `entry` is one.
-fn physical_ipv4(entry: &libc::ifaddrs) -> Option<Ipv4Addr> {
-    if entry.ifa_addr.is_null() || (entry.ifa_flags & libc::IFF_UP as u32) == 0 {
-        return None;
-    }
-    // SAFETY: getifaddrs fills in a NUL-terminated name for every entry.
-    let name = unsafe { CStr::from_ptr(entry.ifa_name) };
-    if !name.to_bytes().starts_with(b"en") {
-        return None;
-    }
-    // SAFETY: the address is non-null, so its family can be read.
-    let family = unsafe { (*entry.ifa_addr).sa_family };
-    if libc::c_int::from(family) != libc::AF_INET {
-        return None;
-    }
-    // SAFETY: the family check above makes this address a sockaddr_in.
-    let address = unsafe { &*entry.ifa_addr.cast::<libc::sockaddr_in>() };
-    Some(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)))
 }
 
 /// Counts the connections that a nonblocking listener has accepted, taking each off the queue. `accept` yields one

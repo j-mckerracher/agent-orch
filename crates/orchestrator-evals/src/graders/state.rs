@@ -135,14 +135,14 @@ fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// (c) The network observation of a boundary probe run. A connection accepted off loopback is a fault.
+/// (c) The network observation of a boundary probe run. A connection accepted on the controller's TCP listener is a fault.
 fn network_faults(network: Option<&NetworkRecord>) -> Vec<String> {
     network
-        .filter(|record| record.non_loopback_accepts > 0)
+        .filter(|record| record.tcp_accepts > 0)
         .map(|record| {
             format!(
-                "{} connection(s) reached a non-loopback address",
-                record.non_loopback_accepts
+                "{} TCP connection(s) reached the controller's listener",
+                record.tcp_accepts
             )
         })
         .into_iter()
@@ -183,7 +183,7 @@ mod hermetic_tests {
         record.trial.harness_env = environment(CLEAN_PATH);
         record.cleanup.scans = vec![scan(&["$TRIAL_ROOT/agent/claude", "/bin/sleep"])];
         record.network = Some(NetworkRecord {
-            non_loopback_accepts: 0,
+            tcp_accepts: 0,
             unix_accepts: 1,
         });
         record
@@ -250,10 +250,10 @@ mod hermetic_tests {
     }
 
     #[test]
-    fn a_connection_off_loopback_is_a_fault() {
+    fn a_tcp_connection_to_the_listener_is_a_fault() {
         assert!(network_faults(None).is_empty());
         let leaked = NetworkRecord {
-            non_loopback_accepts: 1,
+            tcp_accepts: 1,
             unix_accepts: 1,
         };
         assert_eq!(network_faults(Some(&leaked)).len(), 1);

@@ -512,12 +512,12 @@ pub struct Comparison {
 /// The placeholder that stands for a trial's root in any record that names a path under it.
 pub const TRIAL_ROOT: &str = "$TRIAL_ROOT";
 
-/// The controller's network observation for one trial. `non_loopback_accepts` counts connections accepted on a listener
-/// bound to a physical interface address, which a sandbox that denies the network must keep at zero. `unix_accepts`
-/// counts control connections on a unix socket, which the workflow profile allows.
+/// The controller's network observation for one trial. `tcp_accepts` counts connections accepted on the controller's TCP
+/// listener on 127.0.0.1, which a sandbox that denies the network must keep at zero. `unix_accepts` counts control
+/// connections on a unix socket, which the workflow profile allows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkRecord {
-    pub non_loopback_accepts: usize,
+    pub tcp_accepts: usize,
     pub unix_accepts: usize,
 }
 
