@@ -241,6 +241,26 @@ struct RuntimeState {
     /// Pending decisions whose task is waiting on a dependency (excluded from reminders).
     /// `None` when that is unknown, which also pauses reminders.
     held_ids: Option<BTreeSet<String>>,
+    /// Tickets issued to permission reads and answers, and the newest ticket whose result was applied.
+    permission_issued: u64,
+    permission_applied: u64,
+}
+
+/// Takes the next ticket for a permission read or answer, in the order they begin.
+fn take_permission_ticket(runtime: &mut RuntimeState) -> u64 {
+    runtime.permission_issued += 1;
+    runtime.permission_issued
+}
+
+/// Applies a permission result unless a newer one already was, so a read that began before an answer cannot
+/// overwrite it. Returns whether the result was applied.
+fn apply_permission(runtime: &mut RuntimeState, ticket: u64, permission: Permission) -> bool {
+    if ticket <= runtime.permission_applied {
+        return false;
+    }
+    runtime.permission_applied = ticket;
+    runtime.permission = permission;
+    true
 }
 
 struct Inner {
@@ -608,11 +628,14 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                 } else {
                     Permission::Denied
                 };
-                callback_inner
-                    .runtime
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .permission = state;
+                {
+                    let mut runtime = callback_inner
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let ticket = take_permission_ticket(&mut runtime);
+                    apply_permission(&mut runtime, ticket, state);
+                }
                 callback_inner
                     .refresh_generation
                     .fetch_add(1, Ordering::AcqRel);
@@ -643,12 +666,19 @@ async fn request_os_permission(_inner: &Arc<Inner>) -> Result<(), &'static str> 
 }
 
 fn refresh_permission(inner: &Inner) {
+    let ticket = {
+        let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        take_permission_ticket(&mut runtime)
+    };
     let (state, error) = match os_permission() {
         Some(state) => (state, None),
         None => (Permission::Unavailable, Some(OS_UNAVAILABLE)),
     };
     let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-    runtime.permission = state;
+    // A read that began before a newer answer must not overwrite it.
+    if !apply_permission(&mut runtime, ticket, state) {
+        return;
+    }
     match error {
         Some(error) => runtime.error = Some(error.into()),
         None if runtime.error.as_deref() == Some(OS_UNAVAILABLE) => runtime.error = None,
@@ -2366,5 +2396,15 @@ mod tests {
         mark_announced(&mut durable, &owed, 1_000);
         assert!(!durable.enable_notice_owed);
         assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
+    }
+
+    #[test]
+    fn a_permission_read_that_began_before_an_answer_cannot_overwrite_it() {
+        let mut runtime = RuntimeState::default();
+        let read = take_permission_ticket(&mut runtime);
+        let answer = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, answer, Permission::Granted));
+        assert!(!apply_permission(&mut runtime, read, Permission::Prompt));
+        assert_eq!(runtime.permission, Permission::Granted);
     }
 }
