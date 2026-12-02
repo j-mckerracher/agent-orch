@@ -116,7 +116,7 @@ test("the select command writes the group outputs for a push", () => {
   });
   const expected = groupOutputs(selectGroups({ eventName: "push" }));
   for (const group of GROUPS) assert.match(out, new RegExp(`^${group}=${expected[group]}$`, "m"), group);
-  assert.match(out, /^macos=\["engine","crates","desktop"\]$/m);
+  assert.ok(out.includes(`macos=${JSON.stringify(MACOS_JOBS.map((j) => j.id))}\n`));
 });
 
 // Every Windows gate must run in some job, no job may name a gate that is not a Windows gate, and a gate's
@@ -161,14 +161,15 @@ test("the macOS jobs cover every macOS gate once, each with its prerequisites", 
 });
 
 test("the macOS jobs follow the selected groups", () => {
+  const allMacIds = MACOS_JOBS.map((j) => j.id);
   const legs = (files, eventName = "pull_request") => macosJobs(groupOutputs(selectGroups({ eventName, changedFiles: files }), true));
-  assert.deepEqual(legs([], "push"), ["engine", "crates", "desktop"], "every event but a pull request runs them all");
+  assert.deepEqual(legs([], "push"), allMacIds, "every event but a pull request runs them all");
   assert.deepEqual(legs(["docs/cli.md"]), [], "docs only");
-  assert.deepEqual(legs(["apps/desktop/src/App.tsx"]), ["engine", "crates", "desktop"], "a UI change");
-  assert.deepEqual(legs(["apps/desktop/src-tauri/src/lib.rs"]), ["engine", "crates", "desktop"], "a Tauri host change");
-  assert.deepEqual(legs(["crates/orchestrator-daemon/src/main.rs"]), ["engine", "crates", "desktop"], "an engine crate");
-  assert.deepEqual(legs(["scripts/ci/gates.mjs"]), ["engine", "crates", "desktop"], "the harness");
-  assert.deepEqual(legs(["apps/desktop/src-tauri/sidecars/codeburn/x.mjs"]), ["engine", "crates", "desktop"], "a pinned sidecar");
+  assert.deepEqual(legs(["apps/desktop/src/App.tsx"]), allMacIds, "a UI change");
+  assert.deepEqual(legs(["apps/desktop/src-tauri/src/lib.rs"]), allMacIds, "a Tauri host change");
+  assert.deepEqual(legs(["crates/orchestrator-daemon/src/main.rs"]), allMacIds, "an engine crate");
+  assert.deepEqual(legs(["scripts/ci/gates.mjs"]), allMacIds, "the harness");
+  assert.deepEqual(legs(["apps/desktop/src-tauri/sidecars/codeburn/x.mjs"]), allMacIds, "a pinned sidecar");
 });
 
 test("the workflow has a job for each table entry and an aggregator that waits for all of them", () => {

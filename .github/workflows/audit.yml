@@ -64,7 +64,18 @@ jobs:
 
       # Built from crates.io with their own lockfiles: the organization's actions policy allows only
       # GitHub-owned, verified and mc-* actions, so a third-party installer action cannot run.
+      # Cache the compiled binaries by pinned versions so audit finishes well within 5 minutes.
+      - name: Cache cargo-deny and cargo-audit
+        id: audit-tools-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/bin/cargo-audit
+          key: cargo-audit-tools-ubuntu-24.04-deny-0.20.2-audit-0.22.2
+
       - name: Install cargo-deny and cargo-audit
+        if: steps.audit-tools-cache.outputs.cache-hit != 'true'
         run: cargo install --locked cargo-deny@0.20.2 cargo-audit@0.22.2
 
       - name: cargo deny (root workspace)

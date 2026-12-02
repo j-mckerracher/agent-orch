@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { daemonExpectedForShard, parseShardSpec, storeExpectedForShard, testBelongsToShard } from "./cargo-shard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const names = (file) => JSON.parse(readFileSync(join(here, file), "utf8"));
@@ -72,11 +73,41 @@ export function gatesFor(platform) {
       args: ["test", "--locked", "-p", "orchestrator-ipc"],
       expect: counts.ipc,
     },
-    {
-      name: "daemon-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 1800,
-      args: ["test", "--locked", "-p", "orchestrator-daemon"],
-      expect: counts.daemon, pattern: lifecyclePattern,
-    },
+    (() => {
+      const daemonShard = process.env.DAEMON_TEST_SHARD;
+      if (!daemonShard) {
+        return {
+          name: "daemon-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 1800,
+          args: ["test", "--locked", "-p", "orchestrator-daemon"],
+          expect: counts.daemon, pattern: lifecyclePattern,
+        };
+      }
+      const [kind, spec] = daemonShard.split(":");
+      if (kind === "unit") {
+        parseShardSpec(spec);
+        return {
+          name: "daemon-tests", mode: "test", cwd: ".", exe: "node", isolated: true, timeout: 1800,
+          args: ["scripts/ci/cargo-shard.mjs", "--pkg", "orchestrator-daemon", "--kind", "unit", "--target", "orchestrator-daemon", "--shard", spec],
+          expect: daemonExpectedForShard(counts.daemon, "unit", spec),
+        };
+      }
+      if (kind === "conv") {
+        parseShardSpec(spec);
+        return {
+          name: "daemon-tests", mode: "test", cwd: ".", exe: "node", isolated: true, timeout: 1800,
+          args: ["scripts/ci/cargo-shard.mjs", "--pkg", "orchestrator-daemon", "--kind", "test", "--target", "conversation_runtime", "--shard", spec],
+          expect: daemonExpectedForShard(counts.daemon, "conv", spec),
+        };
+      }
+      if (kind === "other") {
+        return {
+          name: "daemon-tests", mode: "test", cwd: ".", exe: "node", isolated: true, timeout: 1800,
+          args: ["scripts/ci/cargo-shard.mjs", "--pkg", "orchestrator-daemon", "--kind", "other-tests", "--exclude", "conversation_runtime"],
+          expect: daemonExpectedForShard(counts.daemon, "other"), pattern: lifecyclePattern,
+        };
+      }
+      throw new Error(`unsupported DAEMON_TEST_SHARD '${daemonShard}'`);
+    })(),
     {
       name: "daemon-lifecycle", mode: "lifecycle", cwd: ".", exe: "cargo", isolated: true, timeout: 1800,
       args: ["test", "--locked", "-p", "orchestrator-daemon", "--test", "lifecycle", "--", "--nocapture"],
@@ -100,7 +131,19 @@ export function gatesFor(platform) {
     // M6-01 and M6-03: the whole store crate, the one store test that checks the lock file's owner-only
     // protection when it is created and when a stale lock is taken over (also run alone, so it cannot hide
     // in the crate total), and the diagnostics crate.
-    suite("store-tests", ["-p", "orchestrator-store"], "store"),
+    (() => {
+      const storeShard = process.env.STORE_TEST_SHARD;
+      if (!storeShard) return suite("store-tests", ["-p", "orchestrator-store"], "store");
+      const { index, total } = parseShardSpec(storeShard);
+      const shardArgs = index === 1
+        ? ["scripts/ci/cargo-shard.mjs", "--pkg", "orchestrator-store", "--kind", "store-lib"]
+        : ["scripts/ci/cargo-shard.mjs", "--pkg", "orchestrator-store", "--kind", "store-int", "--shard", `${index - 1}/${total - 1}`];
+      return {
+        name: "store-tests", mode: "test", cwd: ".", exe: "node", isolated: true, timeout: 1800,
+        args: shardArgs,
+        expect: storeExpectedForShard(counts.store, index, total),
+      };
+    })(),
     suite(
       "lock-takeover-test",
       ["-p", "orchestrator-private-fs", "--lib", "the_lock_file_is_owner_only_when_created_and_when_taken_over"],
@@ -153,13 +196,19 @@ export function gatesFor(platform) {
   );
 
   if (!win) {
+    const workspaceShard = process.env.WORKSPACE_TEST_SHARD;
+    const workspaceArgs = workspaceShard === "1/2"
+      ? ["test", "--locked", "-p", "orchestrator-core", "-p", "orchestrator-agents", "-p", "orchestrator-git", "-p", "orchestrator-private-fs", "-p", "orchestrator-runtime", "-p", "orchestrator-diagnostics"]
+      : workspaceShard === "2/2"
+        ? ["test", "--locked", "-p", "orchestrator-engine", "-p", "orchestrator-host-metrics", "-p", "orchestrator-local-usage", "-p", "orchestrator-cli", "-p", "orchestrator-cloud"]
+        : [
+            "test", "--locked", "--workspace",
+            "--exclude", "orchestrator-daemon", "--exclude", "orchestrator-store", "--exclude", "orchestrator-ipc",
+          ];
     gates.push({
       name: "workspace-tests", mode: "test", cwd: ".", exe: "cargo", isolated: true, timeout: 3600,
       // The crates that daemon-tests, store-tests and ipc-tests run whole are excluded, so no test runs twice.
-      args: [
-        "test", "--locked", "--workspace",
-        "--exclude", "orchestrator-daemon", "--exclude", "orchestrator-store", "--exclude", "orchestrator-ipc",
-      ],
+      args: workspaceArgs,
     });
   }
 
@@ -196,12 +245,23 @@ export function gatesFor(platform) {
       crates: ["agent-orch-desktop"], needs: ["desktop-build"],
       artifacts: [{ target: `debug/MCAO${exe}`, record: "tauri-binary.txt" }],
     },
-    {
-      name: "tauri-tests", mode: "test", cwd: TAURI, exe: "cargo", isolated: true, timeout: 3600,
-      args: ["test", "--locked"], needs: ["desktop-build"],
-      expect: counts.tauri,
-    },
-    // Removes only this package's cached output so the next gate really lints it.
+    (() => {
+      const tauriShard = process.env.TAURI_TEST_SHARD;
+      if (!tauriShard) {
+        return {
+          name: "tauri-tests", mode: "test", cwd: TAURI, exe: "cargo", isolated: true, timeout: 3600,
+          args: ["test", "--locked"], needs: ["desktop-build"],
+          expect: counts.tauri,
+        };
+      }
+      const { index, total } = parseShardSpec(tauriShard);
+      return {
+        name: "tauri-tests", mode: "test", cwd: TAURI, exe: "node", isolated: true, timeout: 3600,
+        args: ["../../../scripts/ci/cargo-shard.mjs", "--pkg", "agent-orch-desktop", "--kind", "pkg", "--shard", tauriShard],
+        needs: ["desktop-build"],
+        expect: counts.tauri.filter((name) => testBelongsToShard(name, index, total)),
+      };
+    })(),
     { name: "tauri-clippy-clean", mode: "exit", cwd: TAURI, exe: "cargo", args: ["clean", "-p", "agent-orch-desktop"], timeout: 900 },
     {
       name: "tauri-clippy", mode: "lint", cwd: TAURI, exe: "cargo", timeout: 3600, needs: ["desktop-build"],
