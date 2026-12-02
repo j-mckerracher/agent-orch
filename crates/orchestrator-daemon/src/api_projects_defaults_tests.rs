@@ -728,6 +728,7 @@ fn set_machine_agent(api: &DaemonApi, agent: &str) {
             dispatch_defaults: Some(DispatchDefaults {
                 default_agent: Some(agent.to_owned()),
                 providers: Default::default(),
+                ..Default::default()
             }),
             ..SettingsPatch::default()
         })

@@ -52,8 +52,10 @@ use super::projects_defaults::{denial_of, revise_denial};
 use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
-use crate::executor::unix_now_ms;
+use crate::executor::{log_safe, unix_now_ms};
 use crate::mcp_server::McpView;
+use crate::provider_limits::ProviderLimits;
+use crate::role_choices;
 
 /// A wake turn that has nothing for the user replies with exactly this (DPES-1105).
 pub(crate) const QUIET_TOKEN: &str = "MCAO_QUIET";
@@ -305,6 +307,12 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// The identity that would answer a message sent with `choice`.
     fn identity(&self, choice: Option<&Choice>) -> RuntimeIdentity;
 
+    /// The agent and selection the Global default runs first, when that is readable. A sub-orchestrator
+    /// with no primary of its own fails over on this provider (DPES-1106).
+    fn global_default(&self) -> Option<orchestrator_store::AgentChoice> {
+        None
+    }
+
     /// The mode a turn with `mode` runs in, resolved for the agent `choice` selects, and
     /// recorded on the turn before it launches. `Err` refuses the mode: the turn fails with
     /// that code and no agent runs. The default resolves nothing.
@@ -410,6 +418,8 @@ impl WorkstreamDirectory for NoWorkstreams {
 
 struct Shared {
     store: Arc<SqliteStore>,
+    /// Agents that reported a provider limit, so a sub-orchestrator's backup takes over (DPES-1106).
+    limits: Arc<ProviderLimits>,
     /// Reads each project's root when a card is made, and when a snapshot lists the projects.
     project_roots: Arc<dyn ProjectRoots>,
     /// Read for the snapshot's machine load line. A closed gate never holds a turn.
@@ -697,6 +707,11 @@ pub(crate) struct ReplySink {
 pub(crate) struct SinkClosed;
 
 impl ReplySink {
+    /// Records that the agent of a failed turn reported a provider limit (DPES-1106).
+    pub(crate) fn report_provider_limit(&self, agent: &str) {
+        self.shared.limits.report(agent, Instant::now());
+    }
+
     /// Append reply text. Fails once the turn is canceled, failed, completed
     /// or too large. Text that may be an action block is held back until the
     /// turn completes (DPES-1105).
@@ -1185,11 +1200,13 @@ impl ConversationService {
         workstreams: Arc<dyn WorkstreamDirectory>,
         pinned: bool,
         load: Arc<LoadHandle>,
+        limits: Arc<ProviderLimits>,
     ) -> Self {
         let shared = Arc::new(Shared {
             store,
             project_roots,
             load,
+            limits,
             controls: Mutex::new(HashMap::new()),
             completed: Mutex::new(Vec::new()),
             on_completed: OnceLock::new(),
@@ -1456,7 +1473,7 @@ impl ConversationService {
     /// stored composer selection. Only when no row is stored (`Ok(None)`) does it fall back to the
     /// level of the newest user message, then Restricted. A store read or decode failure returns
     /// `Err` rather than silently falling back to a potentially higher historical level.
-    pub(crate) fn wake_composer_selection(
+    fn stored_composer_selection(
         &self,
         target: &ConversationTarget,
     ) -> Result<(Option<Choice>, ModeRequest), String> {
@@ -1494,6 +1511,70 @@ impl ConversationService {
             None,
             ModeRequest::Legacy(level.unwrap_or(PermissionLevel::Restricted)),
         ))
+    }
+
+    /// The agent, model and effort, and the mode, a wake of `target` runs at: the stored composer
+    /// selection, or the sub-orchestrator choice when it names none (DPES-1106).
+    pub(crate) fn wake_composer_selection(
+        &self,
+        target: &ConversationTarget,
+    ) -> Result<(Option<Choice>, ModeRequest), String> {
+        let (choice, mode) = self.stored_composer_selection(target)?;
+        let choice = self
+            .turn_choice(target, choice)
+            .map_err(|_| "the sub-orchestrator selection could not be read".to_owned())?;
+        Ok((choice, mode))
+    }
+
+    /// The choice a turn of `target` runs with. A choice the message or composer names stands. A
+    /// workstream or project turn that names none runs its sub-orchestrator choice. The Global
+    /// orchestrator, and a sub-orchestrator with no choice of its own, run the Global default.
+    pub(crate) fn turn_choice(
+        &self,
+        target: &ConversationTarget,
+        choice: Option<Choice>,
+    ) -> Result<Option<Choice>, ConversationError> {
+        if choice.is_some() || matches!(target, ConversationTarget::Global) {
+            return Ok(choice);
+        }
+        let defaults = self
+            .shared
+            .store
+            .orchestrator_settings()
+            .map_err(ConversationError::Store)?
+            .dispatch_defaults;
+        let global = self.global_default();
+        let Some(picked) = role_choices::sub_orchestrator_choice(
+            &defaults,
+            global.as_ref(),
+            &self.shared.limits,
+            Instant::now(),
+        ) else {
+            return Ok(None);
+        };
+        let primary = defaults
+            .sub_orchestrator
+            .primary
+            .as_ref()
+            .map(|primary| primary.agent.as_str())
+            .or(defaults.default_agent.as_deref());
+        if let Some(from) = primary.filter(|from| *from != picked.agent) {
+            eprintln!(
+                "orchestrator-daemon: sub-orchestrator turn runs on backup {} while {} is out of usage",
+                log_safe(&picked.agent),
+                log_safe(from)
+            );
+        }
+        Ok(Some(Choice {
+            agent: picked.agent,
+            model: picked.selection.model,
+            effort: picked.selection.effort,
+        }))
+    }
+
+    /// The agent and selection the Global default runs first, when it is readable (DPES-1106).
+    pub(crate) fn global_default(&self) -> Option<orchestrator_store::AgentChoice> {
+        self.runtime.global_default()
     }
 
     /// Stores the composer selection of `target`: the agent, model and effort (`None` for the
@@ -1542,7 +1623,7 @@ impl ConversationService {
     }
 
     /// Starts the turn of a user's relay of a scout report (DPES-1105 phase 4a): Restricted
-    /// always and the daemon's default model choice, whatever the chat was last set to, so
+    /// always, on the target's inherited choice (`turn_choice`), so
     /// the turn can only propose. `block` is the report inside its delimiters, handed to this
     /// one turn as data in its context; the stored opening text is `text`, written by the
     /// daemon, never the report. The turn is marked as one that read a report, so a proposal
@@ -1577,8 +1658,8 @@ impl ConversationService {
 
     /// The one start path. A `wake` brief makes the turn a wake turn and keeps the caller's
     /// composer selection and mode. A user relay of agent text (`evidence.is_some() && wake.is_none()`)
-    /// forces Restricted and drops the caller's model choice; any turn with evidence runs one-shot
-    /// outside the conversation's live session.
+    /// forces Restricted and takes the target's inherited choice in place of the caller's. Any turn
+    /// with evidence runs one-shot outside the conversation's live session.
     #[allow(clippy::too_many_arguments)]
     fn start_as(
         &self,
@@ -1594,9 +1675,10 @@ impl ConversationService {
         images: Vec<ImageInput>,
         files: Vec<FileInput>,
     ) -> Result<BegunTurn, ConversationError> {
-        // A user relay of agent text runs at Restricted with the default agent. A wake turn always
-        // runs at the conversation's composer selection and mode, even when its input includes
-        // agent text, though evidence still keeps the turn one-shot rather than in a live session.
+        // A user relay of agent text runs at Restricted on the target's inherited choice, never the
+        // caller's. A wake turn always runs at the conversation's composer selection and mode, even
+        // when its input includes agent text, though evidence still keeps the turn one-shot rather
+        // than in a live session.
         let routed = routed && evidence.is_none();
         let force_restricted = evidence.is_some() && wake.is_none();
         let mode = if force_restricted {
@@ -1604,7 +1686,13 @@ impl ConversationService {
         } else {
             mode
         };
-        let choice = if force_restricted { None } else { choice };
+        let relayed;
+        let choice = if force_restricted {
+            relayed = self.turn_choice(target, None)?;
+            relayed.as_ref()
+        } else {
+            choice
+        };
         let trigger = wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake);
         // A project coordinator acts like any orchestrator conversation (DPES-1108 phase 7); its
         // block is held to its own project when the turn completes.
@@ -1965,6 +2053,7 @@ impl ConversationService {
     }
 
     /// Enqueue a follow-up message to drain after the currently running turn finishes.
+    /// `choice` is the message's own selection; an inherited choice resolves when it starts.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue(
         &self,
@@ -2041,7 +2130,10 @@ impl ConversationService {
         Ok(SteerResult::Restarted(begun))
     }
 
-    fn drain_next_queued(&self, target: &ConversationTarget) {
+    /// Starts the next message queued for `target`, if one waits. The message's own selection is
+    /// what the user picked. An inherited choice is resolved now, so a primary that ran out since
+    /// the message was queued gives way to its backup.
+    pub(crate) fn drain_next_queued(&self, target: &ConversationTarget) {
         let Ok(Some(queued)) = self
             .shared
             .store
@@ -2053,6 +2145,9 @@ impl ConversationService {
             .selection_json
             .as_deref()
             .and_then(|raw| serde_json::from_str::<Choice>(raw).ok());
+        let Ok(choice) = self.turn_choice(target, choice) else {
+            return;
+        };
         let mode = decode_mode_request(&queued.mode_json)
             .unwrap_or(ModeRequest::Legacy(PermissionLevel::Restricted));
         let turn_id = crate::idempotency::stable_id("conversation-turn", &queued.idempotency_key);

@@ -53,6 +53,7 @@ struct EffectiveParams {
     verification: Option<VerificationPolicy>,
     agent: Option<String>,
     work_class: Option<String>,
+    kind: Option<TaskKind>,
 }
 
 /// What `projects.effective_policy` returns: the delivery and verification, and the agent.
@@ -303,32 +304,39 @@ impl DaemonApi {
             None,
         )?
         .agent;
-        let agent = self.effective_agent(Some(task_agent.as_str()), &request.project_id)?;
+        let kind = request.kind.unwrap_or(TaskKind::Implement);
+        let agent = self.effective_agent(Some(task_agent.as_str()), &request.project_id, kind)?;
         Ok(json!(EffectiveView { policy, agent }))
     }
 
-    /// The agent a task with `task_agent` runs in `project_id`, and the layer that names it.
-    /// `None` when no layer names one.
+    /// The agent a task of `kind` with `task_agent` runs in `project_id`, and the layer that names
+    /// it. `None` when no layer names one.
     pub(super) fn effective_agent(
         &self,
         task_agent: Option<&str>,
         project_id: &str,
+        kind: TaskKind,
     ) -> Result<Option<Resolved<String>>, RpcError> {
         let project_agent = self
             .store
             .project_defaults(project_id)
             .map_err(map_store_error)?
             .and_then(|row| row.agent);
-        let machine_agent = self
+        let settings = self
             .store
             .orchestrator_settings()
-            .map_err(map_store_error)?
-            .dispatch_defaults
-            .default_agent;
+            .map_err(map_store_error)?;
+        let role = role_choices::task_choice(
+            &settings.dispatch_defaults,
+            kind,
+            &self.config.provider_limits,
+            Instant::now(),
+        );
         Ok(resolve_agent(
             task_agent,
             project_agent.as_deref(),
-            machine_agent.as_deref(),
+            role.as_ref().map(|choice| choice.agent.as_str()),
+            settings.dispatch_defaults.default_agent.as_deref(),
         ))
     }
 

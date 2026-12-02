@@ -2,11 +2,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use orchestrator_agents::ImageInput;
+use orchestrator_agents::{AgentExit, CopilotSignIn, ImageInput};
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::retention::DAY_MS;
-use orchestrator_store::{ConversationTarget, Store, TurnOutcome, TurnTrigger};
+use orchestrator_store::{ConversationTarget, DispatchDefaults, Store, TurnOutcome, TurnTrigger};
 
+use super::super::conversation_agent::{fail_agent_turn, GITHUB_COPILOT};
 use super::super::conversation_runtime::{
     Choice, ConversationRuntime, ConversationService, NoWorkstreams, ReplySink, RuntimeFailure,
     RuntimeIdentity, TurnControl, TurnRequest, WorkstreamDirectory,
@@ -44,6 +45,8 @@ struct TestRuntime {
     refuse_files: bool,
     /// The files each turn was started with, by name and bytes, in turn order.
     received_files: Mutex<Vec<Vec<NamedBytes>>>,
+    /// The choice each turn was started with, in turn order.
+    choices: Mutex<Vec<Option<Choice>>>,
 }
 
 impl TestRuntime {
@@ -86,6 +89,7 @@ impl TestRuntime {
             received: Mutex::new(Vec::new()),
             refuse_files,
             received_files: Mutex::new(Vec::new()),
+            choices: Mutex::new(Vec::new()),
         })
     }
 
@@ -141,6 +145,7 @@ impl ConversationRuntime for TestRuntime {
                 .map(|file| (file.name.clone(), file.data.clone()))
                 .collect(),
         );
+        self.choices.lock().unwrap().push(request.choice.clone());
         self.requests.lock().unwrap().push((
             request
                 .history
@@ -187,6 +192,7 @@ fn api_with(
         workstreams,
         pinned,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     (directory, api)
 }
@@ -1825,4 +1831,222 @@ fn an_unknown_attachment_is_not_found() {
         )
         .unwrap_err();
     assert_eq!(error, RpcError::NotFound);
+}
+
+#[test]
+fn a_workstream_turn_without_a_choice_runs_its_sub_orchestrator_and_hands_over_to_the_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    let defaults: DispatchDefaults = serde_json::from_value(json!({
+        "default_agent": "codex",
+        "providers": {},
+        "sub_orchestrator": {
+            "primary": {"agent": "claude-code", "selection": {"model": "sonnet"}},
+            "backup": {"agent": "codex", "selection": {}}
+        }
+    }))
+    .unwrap();
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(defaults),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+    let chosen = |agent: &str, model: Option<&str>| Choice {
+        agent: agent.to_owned(),
+        model: model.map(str::to_owned),
+        effort: None,
+    };
+    assert_eq!(
+        api.conversations.turn_choice(&workstream, None).unwrap(),
+        Some(chosen("claude-code", Some("sonnet")))
+    );
+    assert_eq!(
+        api.conversations
+            .turn_choice(&ConversationTarget::Global, None)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        api.conversations
+            .turn_choice(&workstream, Some(chosen("codex", Some("gpt-5"))))
+            .unwrap(),
+        Some(chosen("codex", Some("gpt-5")))
+    );
+    api.config
+        .provider_limits
+        .report("claude-code", Instant::now());
+    assert_eq!(
+        api.conversations.turn_choice(&workstream, None).unwrap(),
+        Some(chosen("codex", None))
+    );
+}
+
+/// A sub-orchestrator whose primary is `claude-code` (sonnet) and whose backup is `codex`.
+fn sub_orchestrator_defaults(api: &DaemonApi) {
+    let defaults: DispatchDefaults = serde_json::from_value(json!({
+        "default_agent": "codex",
+        "providers": {},
+        "sub_orchestrator": {
+            "primary": {"agent": "claude-code", "selection": {"model": "sonnet"}},
+            "backup": {"agent": "codex", "selection": {}}
+        }
+    }))
+    .unwrap();
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(defaults),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+/// The choice a turn runs with: its agent, and the model it names, if any.
+fn picked(agent: &str, model: Option<&str>) -> Option<Choice> {
+    Some(Choice {
+        agent: agent.to_owned(),
+        model: model.map(str::to_owned),
+        effort: None,
+    })
+}
+
+fn workstream_json() -> Value {
+    json!({"kind": "workstream", "workstream_id": "ws-1"})
+}
+
+/// Starts a turn on the Global orchestrator that stays running, and returns its id.
+fn held_turn(api: &DaemonApi, key: &str) -> String {
+    let sent = send(api, global(), "hold", key).unwrap();
+    sent["turn"]["id"].as_str().unwrap().to_owned()
+}
+
+/// The error code a turn closed with, or `None` while it runs.
+fn stored_code(api: &DaemonApi, turn_id: &str) -> Option<String> {
+    api.store
+        .conversation_turn(turn_id)
+        .unwrap()
+        .unwrap()
+        .error_code
+}
+
+#[test]
+fn a_relay_of_a_workstream_report_runs_its_sub_orchestrator_and_fails_over_to_the_backup() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = api_with(runtime.clone(), true, Arc::new(Directory(&["ws-1"])));
+    sub_orchestrator_defaults(&api);
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+    api.conversations
+        .start_relay(&workstream, "relay-1", "Relay the report", "REPORT", false)
+        .unwrap();
+    api.conversations.interrupt(&workstream, "relay-1").unwrap();
+    api.config
+        .provider_limits
+        .report("claude-code", Instant::now());
+    api.conversations
+        .start_relay(&workstream, "relay-2", "Relay the report", "REPORT", false)
+        .unwrap();
+    assert_eq!(
+        *runtime.choices.lock().unwrap(),
+        vec![picked("claude-code", Some("sonnet")), picked("codex", None)]
+    );
+}
+
+#[test]
+fn a_queued_message_without_a_selection_fails_over_when_its_turn_starts() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = api_with(runtime.clone(), true, Arc::new(Directory(&["ws-1"])));
+    sub_orchestrator_defaults(&api);
+    let first = api
+        .dispatch(
+            "conversations.send",
+            json!({
+                "target": workstream_json(),
+                "text": "first",
+                "idempotency_key": "queue-inherit-1"
+            }),
+        )
+        .unwrap();
+    let running = first["turn"]["id"].as_str().unwrap().to_owned();
+    let queued = api
+        .dispatch(
+            "conversations.send",
+            json!({
+                "target": workstream_json(),
+                "text": "second",
+                "idempotency_key": "queue-inherit-2",
+                "delivery": "queue"
+            }),
+        )
+        .unwrap();
+    assert_eq!(queued["queued"], true);
+    api.config
+        .provider_limits
+        .report("claude-code", Instant::now());
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+    api.conversations.interrupt(&workstream, &running).unwrap();
+    api.conversations.drain_next_queued(&workstream);
+    assert_eq!(
+        *runtime.choices.lock().unwrap(),
+        vec![picked("claude-code", Some("sonnet")), picked("codex", None)]
+    );
+}
+
+#[test]
+fn a_provider_limit_closes_a_failed_turn_as_a_limit_and_marks_its_agent() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+    let turn = held_turn(&api, "limit-claude");
+    fail_agent_turn(
+        "claude-code",
+        &runtime.sink(),
+        &CopilotSignIn::default(),
+        Some("Claude AI usage limit reached|1700000000"),
+    );
+    assert_eq!(
+        stored_code(&api, &turn).as_deref(),
+        Some("runtime_provider_limit")
+    );
+    assert!(api
+        .config
+        .provider_limits
+        .is_limited("claude-code", Instant::now()));
+}
+
+#[test]
+fn a_copilot_failure_keeps_its_sign_in_code_unless_its_text_names_a_limit() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+    let signed_out = "Not logged in. Run copilot login.";
+    let sign_in = CopilotSignIn::default();
+    sign_in.record_run(&AgentExit::Failed {
+        code: None,
+        reason: Some(signed_out.to_owned()),
+    });
+    let turn = held_turn(&api, "copilot-signed-out");
+    fail_agent_turn(GITHUB_COPILOT, &runtime.sink(), &sign_in, Some(signed_out));
+    assert_eq!(
+        stored_code(&api, &turn).as_deref(),
+        Some("selection_authentication_failed")
+    );
+    assert!(!api
+        .config
+        .provider_limits
+        .is_limited(GITHUB_COPILOT, Instant::now()));
+
+    let turn = held_turn(&api, "copilot-limit");
+    fail_agent_turn(
+        GITHUB_COPILOT,
+        &runtime.sink(),
+        &sign_in,
+        Some("You have exceeded your premium request quota."),
+    );
+    assert_eq!(
+        stored_code(&api, &turn).as_deref(),
+        Some("runtime_provider_limit")
+    );
+    assert!(api
+        .config
+        .provider_limits
+        .is_limited(GITHUB_COPILOT, Instant::now()));
 }

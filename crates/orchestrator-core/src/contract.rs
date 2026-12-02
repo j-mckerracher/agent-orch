@@ -110,7 +110,7 @@ impl VerificationPolicy {
 /// actually offers it is decided against the live adapter catalog by the
 /// daemon; [`validate`] checks structure only. `None` fields mean "adapter
 /// default", which the engine reports as unknown rather than inventing a value.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSelection {
     #[serde(default, skip_serializing_if = "Option::is_none")]

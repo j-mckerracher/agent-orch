@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use orchestrator_agents::modes::ResolvedMode;
 use orchestrator_agents::{
-    AgentError, AgentEvent, AgentHandle, AgentLaunchRequest, ApprovalDecision,
+    AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, CodexAppServerAdapter, CodexAppServerHandle,
     CodexSessionProfile, CopilotAcpAdapter, CopilotAcpHandle, CopilotSignIn,
     InteractiveAgentHandle, OmpAdapter, OmpHandle, TurnOutcome,
@@ -68,6 +68,8 @@ const DEFAULT_CONTEXT_TOKENS: u64 = 150_000;
 const ESTIMATE_BYTES: u64 = 300 * 1024;
 /// How long a handoff turn may run before the session stops without one.
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a session process gets to end once its input closes, so its exit reason can be read.
+const EXIT_REASON_GRACE: Duration = Duration::from_secs(10);
 /// The most handoff text a session keeps. The store refuses more.
 const MAX_HANDOFF_BYTES: usize = 8 * 1024;
 /// Session model names the store accepts: 1 to 128 bytes.
@@ -739,10 +741,10 @@ impl Session {
                 sink.complete();
                 return true;
             }
-            Ended::Turn(TurnOutcome::Failure | TurnOutcome::Interrupted) => {
-                self.fail_for_agent(sink, None);
+            Ended::Turn(TurnOutcome::Failure | TurnOutcome::Interrupted) | Ended::Exited => {
+                let reason = self.exit_reason().await;
+                self.fail_for_agent(sink, reason.as_deref());
             }
-            Ended::Exited => self.fail_for_agent(sink, None),
             Ended::Stopped | Ended::Approval(_) => {}
         }
         // The process is not reused after a turn that did not complete. Its record and its state
@@ -988,6 +990,17 @@ impl Session {
             }
         } else {
             content
+        }
+    }
+
+    /// The reason the process gives for ending, read as a one-shot turn reads its exit. Closing
+    /// its input ends a process that is still running. `None` when it gives none, or it does not
+    /// end in time.
+    async fn exit_reason(&mut self) -> Option<String> {
+        let child = self.child.as_mut()?;
+        match tokio::time::timeout(EXIT_REASON_GRACE, child.agent().wait()).await {
+            Ok(Ok(AgentExit::Failed { reason, .. })) => reason,
+            _ => None,
         }
     }
 

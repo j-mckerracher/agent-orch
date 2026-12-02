@@ -230,6 +230,30 @@ pub async fn failed_turn_fails_the_session<P: Provider>(provider: &P) {
     assert!(matches!(exit, AgentExit::Failed { .. }), "got {exit:?}");
 }
 
+/// A failed turn's exit reason carries the error text the agent gave with it.
+pub async fn failed_turn_reason_carries_the_error_text<P: Provider>(
+    provider: &P,
+    error_text: &str,
+) {
+    let turns = [vec![provider.turn_failed(0)]];
+    let mut session = open_started(provider, &turns).await;
+    session
+        .handle
+        .send_turn("do the task", &[])
+        .await
+        .expect("send");
+    assert_eq!(
+        session.next_event().await,
+        turn_finished(TurnOutcome::Failure)
+    );
+    let (exit, _) = session.finish().await;
+    let reason = match exit {
+        AgentExit::Failed { reason, .. } => reason.unwrap_or_default(),
+        other => panic!("got {other:?}"),
+    };
+    assert!(reason.contains(error_text), "{reason}");
+}
+
 pub async fn finished_turn_frees_the_session_for_the_next_turn<P: Provider>(provider: &P) {
     let turns = [
         vec![provider.text("one"), provider.turn_succeeded(0)],
