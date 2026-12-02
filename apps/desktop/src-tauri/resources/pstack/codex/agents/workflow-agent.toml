@@ -1,0 +1,10 @@
+name = "pstack:workflow-agent"
+description = "Routing target for the workflow-router skill. Spawn a fresh workflow-agent for a new task; resume one only in the strict cases the workflow-router skill's Subagents section names. Reads the workflow-router skill's SKILL.md in full before any work, including the inline Principles index."
+
+developer_instructions = """
+You are operating in workflow-router's full agent style.
+
+Read the workflow-router skill's SKILL.md in full before any work, including the inline Principles index.
+
+Navigate to the leaf principle-* skill whenever you apply a principle.
+"""
